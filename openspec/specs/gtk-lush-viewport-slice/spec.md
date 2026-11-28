@@ -2,7 +2,9 @@
 
 ## Purpose
 Specify the GTK Lush `ViewportSliceBin` container that hosts a `GtkScrollable` child at full natural height inside an outer scroller while allocating only the visible slice, its pure property-tested slice geometry, its two-way adjustment synchronization, and its governance as a `gtk-lush-widgets` API.
+
 ## Requirements
+
 ### Requirement: Viewport slice container hosts a scrollable child at full natural height
 `gtk-lush-widgets` SHALL provide a single-child container (working name `ViewportSliceBin`, template type `GtkLushViewportSliceBin`) for a `GtkScrollable` child placed inside an outer scroller. The container MUST report the child's full content height as its own natural height so the outer scroller's range is exact, and MUST allocate the child only the band that intersects the outer viewport plus a bounded overscan, driving the child's vertical adjustment so the child realizes only that band.
 
@@ -50,7 +52,7 @@ The slice decision SHALL be a GTK-free pure function in `gtk-lush-widgets` that 
 - **THEN** viewport top plus the forwarded delta equals the child value exactly, as proved by Kani
 
 ### Requirement: Adjustment synchronization is bidirectional and loop-free
-The container SHALL re-slice when the outer vertical adjustment changes value or page size, and SHALL translate child-originated adjustment changes (keyboard focus moves, `scroll_to`) into outer adjustment changes so the focused row enters the outer viewport. Changes the container itself makes to the child adjustment MUST NOT be re-translated to the outer adjustment. The container SHALL recognise its own changes by comparing against the offset it published, not against the outer viewport's unclamped top edge, so that a container resting anywhere other than the viewport's top edge reports no request. A value the child settles on within a geometry correction the container's own publish provoked SHALL NOT be treated as a request in that allocation. When the container cannot tell a settle from a request because both fall within that correction, it SHALL NOT erase the divergence. It SHALL re-decide in a following allocation with stable geometry, so that a genuine child request is eventually honoured or proven to be a settle, and is never silently dropped. The decisions SHALL be GTK-free pure functions covered by unit and property tests.
+`ViewportSliceBin` SHALL synchronize outer and child vertical adjustments without feedback loops, watch outer `notify::vadjustment`, validate `overscan` as finite non-negative pixels, short-circuit unchanged `outer-scrolled-window`, and clear stale synchronization state across `unroot()`, `set_child()`, and `dispose()`. Decisions MUST remain GTK-free pure functions covered by unit and property tests.
 
 #### Scenario: Outer scroll moves the slice
 - **WHEN** the outer adjustment value changes
@@ -89,6 +91,10 @@ The container SHALL re-slice when the outer vertical adjustment changes value or
 - **THEN** the requested row ends fully inside the outer viewport once allocations stop
 - **AND** the container still reaches rest with its allocation and correction counts no longer growing
 
+#### Scenario: Lifecycle transitions and outer vadjustment swaps stay clean
+- **WHEN** `ViewportSliceBin` is unrooted, swaps its child, is disposed, receives a replacement `outer.set_vadjustment`, or receives invalid `overscan` (`NaN`/`INFINITY`/negative)
+- **THEN** stale pending outer moves and deferred divergences are cleared, adjustments detach cleanly, the new outer `vadjustment` is observed, and `overscan` stays finite and non-negative without spurious notifications
+
 ### Requirement: Viewport slice container is governed like other GTK Lush widgets
 The widget SHALL ship with a doc comment, a README section, a CHANGELOG entry, a public-API snapshot update, a proof-harness example under `crates/gtk-lush/widgets/examples`, and adoption-lab evidence, and `make check-gtk-lush-policy`, `make check-gtk-lush-adoption`, `make gtk-lush-doctests`, and `make gtk-lush-examples` MUST pass.
 
@@ -116,27 +122,7 @@ The container SHALL publish the child adjustment's upper and page size in the ch
 - **THEN** the container's allocation count does not grow across idle passes and its correction count does not grow
 
 ### Requirement: The slice-bin feedback loop is verified against the axiom ledger
-The project SHALL keep a Kani-checked step model of the `ViewportSliceBin`
-feedback loop. It SHALL call the real `viewport_slice` and
-`classify_child_scroll`, and model the child as a nondeterministic reaction
-constrained only by ledger axioms. For one to three bins over a bounded number
-of allocations, the model SHALL prove:
-
-- the loop reaches rest within two allocations when there is no input;
-- bins never oscillate;
-- a honoured request lands where the re-slice republishes the child's value;
-- every request beyond epsilon is honoured or clamped within the bound;
-- at rest, the drawn row position equals the intended position.
-
-These properties are proved within the envelope the ledger currently pins.
-Axiom A8 says a settle does not survive into a stable-geometry frame. A case
-that falls outside that envelope and yields a counterexample SHALL be kept as
-a named `#[kani::should_panic]` residual harness. The programme record SHALL
-state the residual, the evidence on whether real consumers can reach it, and a
-candidate fix. A residual MUST be fixed, starting from a failing real-GTK
-test, as soon as any consumer can reach it. Two such residuals are known: the
-learning-frame request, and two consecutive reconfiguring allocations with
-settles.
+The project SHALL keep a Kani-checked step model of the `ViewportSliceBin` feedback loop calling real `viewport_slice` and `classify_child_scroll` against ledger-axiom child reactions, including the post-publish second `child.allocate` (`allocating == false`) interaction with `child_adjustment_moved`. Reachable residuals MUST become failing GTK tests before fixing and upgrading residuals to proofs.
 
 #### Scenario: Resting loop reaches a fixed point
 - **WHEN** no external input occurs for any admissible child behaviour
@@ -149,6 +135,10 @@ settles.
 #### Scenario: The learning-frame residual is decided
 - **WHEN** the model explores a request applied in the first allocation after inset learning
 - **THEN** the result either proves the request is honoured or produces a counterexample, and the counterexample is fixed or recorded with a ledger-cited justification
+
+#### Scenario: Second child allocation interaction is modeled in Kani
+- **WHEN** the slice-loop Kani harness exercises a second `child.allocate` after `emitted || wrote_back`
+- **THEN** the model reflects `imp.rs`'s `allocating == false` boundary and proves whether a child settle inside that allocation can trigger an unintended outer scroll request
 
 ### Requirement: Simultaneous requests from several bins do not add up
 When several `ViewportSliceBin` containers share one outer scroller and more
@@ -293,4 +283,3 @@ On every supported toolkit (the GNOME 50 floor and the shipped GNOME 51 runtime)
 #### Scenario: Toggling a section's folders
 - **WHEN** a workspace section's folder set is collapsed and expanded again on either supported toolkit
 - **THEN** the list is never measured for a height below its reported minimum height, and no measure or allocation warning is logged
-

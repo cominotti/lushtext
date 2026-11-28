@@ -181,9 +181,11 @@ CLOSE_PROTECTED_STEP_MEASURED_IN = (
 )
 # harden-gtk-lush-widgets-geometry added Pass-2 second-allocate checks to
 # widgets-slice-loop-*: runs 46166266999 and 46166269918 measured five of the
-# six shards cleanly; widgets-slice-loop-pairs exceeded 30 min on CI and is
-# split into widgets-slice-loop-pairs and widgets-slice-loop-pairs-two.
+# six shards cleanly; widgets-slice-loop-pairs exceeded 30 min on CI and was
+# split into widgets-slice-loop-pairs and widgets-slice-loop-pairs-two, both
+# measured on CI by runs 46193017450 and 46193020226.
 WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN = "; runs 46166266999, 46166269918 (max of the two)"
+WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN = "runs 46193017450, 46193020226 (max of the two)"
 CLOSE_PROTECTED_FINAL_RAISED_IN = "; raised by runs 42281883363, 42291228680 (max of the two)"
 # bound-lists-by-budget-not-count's two CI pull-request runs on PR #87:
 # 42322273437 (2.76 min, 1.63 GiB) and 42331071390 (2.53 min, 1.63 GiB);
@@ -378,25 +380,17 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_bin_allocation_",
         ),
         gate="scheduled",
-        ci_minutes=14.0,
-        ci_peak_gib=3.1,
-        measured_in=(
-            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
-            "9.94 min verification (260.80s + 335.73s) / 3088 MiB envelope peak; split "
-            "after runs 46166266999 and 46166269918 exceeded 30 min before split"
-        ),
+        ci_minutes=24.9,
+        ci_peak_gib=2.1,
+        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN,
     ),
     "widgets-slice-loop-pairs-two": Shard(
         "gtk-lush-widgets",
         ("kani_proofs::slice_bin_decision_",),
         gate="scheduled",
-        ci_minutes=12.0,
-        ci_peak_gib=3.1,
-        measured_in=(
-            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
-            "8.54 min verification (512.61s) / 3088 MiB envelope peak; split from "
-            "widgets-slice-loop-pairs after runs 46166266999 and 46166269918"
-        ),
+        ci_minutes=9.0,
+        ci_peak_gib=1.7,
+        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN,
     ),
     "widgets-slice-loop-unbounded": Shard(
         "gtk-lush-widgets",
