@@ -2,7 +2,9 @@
 
 ## Purpose
 Define LushText's same-session visual geometry invariant system so agents and maintainers can prove protected UI regions remain stable while allowed regions change intentionally.
+
 ## Requirements
+
 ### Requirement: Visual invariant manifests define protected and allowed regions
 The project SHALL define visual geometry invariants through reviewable manifests that name the scenario, fixture state, capture steps, readiness gates, protected regions, allowed-changing regions, and evidence artifacts. Protected regions MUST identify whether exact pixel equality, bounded movement, positive allocation, clipping absence, or coarse nonblank detail is the required proof.
 
@@ -108,15 +110,10 @@ failures, but it MUST NOT satisfy the invariant when rendered pixels drift.
 - **AND** proof policy does not count the scenario as verified
 
 ### Requirement: Visual proof policy rejects incomplete animation evidence
-The visual proof policy SHALL require animation-frame evidence for changes that
-touch native minimap rendering, source-map geometry, editor width reflow,
-workspace-sidebar consuming animations, animation capture tooling, or proof
-policy itself. The policy MUST reject evidence that lacks stream mode,
-intermediate mapped frames, required anchors, per-frame pass/fail results,
-timing/skew metadata, or bounded failure artifacts.
+The visual proof policy SHALL require animation-frame evidence for changes touching native minimap rendering, source-map geometry, editor width reflow, workspace-sidebar animation coordination, `RenderHoldOverlay` (`crates/gtk-lush/widgets/src/render_hold.rs`), animation capture tooling, or proof policy itself, rejecting missing stream mode, intermediate frames, anchors, skew metadata, or failure artifacts.
 
 #### Scenario: Sensitive diff requires animation proof
-- **WHEN** a change modifies minimap rendering, source-map geometry, editor-page width reflow, workspace-sidebar animation coordination, animation capture tooling, or visual proof policy
+- **WHEN** a change modifies minimap rendering, source-map geometry, editor-page width reflow, workspace-sidebar animation coordination, `crates/gtk-lush/widgets/src/render_hold.rs`, animation capture tooling, or visual proof policy
 - **THEN** proof policy requires a passing native-minimap animation-frame artifact for the relevant scenario
 - **AND** a final-settle artifact alone does not satisfy the requirement
 
@@ -579,26 +576,7 @@ The Rust-authoritative visual proof policy SHALL require a passing `workspace-tr
 - **THEN** the policy does not require the sidebar invariant
 
 ### Requirement: Staged window composition causes no visible layout jump
-The visual-geometry lane SHALL include a same-session scenario that captures the first presented
-frame and the fully composed window of one process, both at the restored window size. Capturing
-the first frame MAY use a test-only hold after it; the hold SHALL NOT exist in shipped builds. Its
-invariant, `first-frame-shell-chrome`, SHALL protect these regions with zero pixel difference:
-- the header bar;
-- the tab bar;
-- the status bar;
-- the right edge of the workspace rail;
-- the left edge of the document-properties pane when it is restored open.
-
-The editor content, rail content, and pane content regions SHALL be declared as allowed to change,
-with geometry-anchor assertions on their bounds. The scenario SHALL cover a wide window with both
-secondary surfaces requested, a medium window, and a compact window. Changes to the composition
-stages or to the visibility defaults of staged content SHALL require this invariant in the root
-summary's `pixel_verified_invariant_ids`.
-
-Because two captures cannot show the frames between them, a deterministic widget test SHALL also
-record, at every `after-paint` from the first frame until composition completes and without any
-hold, the bounds of the header bar, tab bar and status bar, the Open button's visible form, and
-the rail and pane edges, and SHALL fail if any of them changes.
+The visual-geometry lane SHALL capture first-frame vs. composed window chrome (`first-frame-shell-chrome`: header, tab bar, status bar, rail right edge, properties pane left edge) across wide, medium, and compact windows, paired with a deterministic `after-paint` bounds trace. Changes to composition stages, defaults, `ClipBin` (`clip_bin/`), or `single_child.rs` SHALL require this invariant and be flagged visual-sensitive.
 
 #### Scenario: Chrome is identical before and after composition
 - **WHEN** the scenario captures the first frame and the composed window's settled frame
@@ -612,6 +590,10 @@ the rail and pane edges, and SHALL fail if any of them changes.
 - **WHEN** the per-frame trace runs over an unheld composition at a width where the Open-button breakpoint applies
 - **THEN** every recorded chrome bound and the Open button's form are the same at every painted frame
 
+#### Scenario: ClipBin and single_child edits trigger shell chrome proof
+- **WHEN** a change modifies `crates/gtk-lush/widgets/src/clip_bin/` or `crates/gtk-lush/widgets/src/single_child.rs`
+- **THEN** `is_visual_sensitive()` returns `true` and visual proof policy requires `first-frame-shell-chrome`
+
 ### Requirement: Visual proof policy excludes widget tests and preserves digests across commits
 Both `scripts/check-visual-proof-policy.py` and `crates/cargo-gtk-proof/src/policy.rs` SHALL exclude `crates/lushtext/tests/widget/` from visual-sensitive smoke triggers and SHALL compute `changed_files` as the union of `base_ref...HEAD` and working-tree status when a base ref is supplied so digests stay identical across staging and commit.
 
@@ -622,4 +604,3 @@ Both `scripts/check-visual-proof-policy.py` and `crates/cargo-gtk-proof/src/poli
 #### Scenario: Visual digest survives commit under base-ref
 - **WHEN** `visual-geometry-smoke` runs with `--base-ref origin/main` on dirty UI edits and those edits are then committed cleanly
 - **THEN** `cargo run -q -p cargo-gtk-proof -- policy --base-ref origin/main` passes against the same summary without re-running Mutter
-
