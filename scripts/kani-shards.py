@@ -179,6 +179,11 @@ CLOSE_PROTECTED_STEP_MEASURED_IN = (
     "runs 42169248534, 42172535348, 42281883363, 42291228680 (max of the four; "
     "the last two on the final harnesses)"
 )
+# harden-gtk-lush-widgets-geometry added Pass-2 second-allocate checks to
+# widgets-slice-loop-*: runs 46166266999 and 46166269918 measured five of the
+# six shards cleanly; widgets-slice-loop-pairs exceeded 30 min on CI and is
+# split into widgets-slice-loop-pairs and widgets-slice-loop-pairs-two.
+WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN = "; runs 46166266999, 46166269918 (max of the two)"
 CLOSE_PROTECTED_FINAL_RAISED_IN = "; raised by runs 42281883363, 42291228680 (max of the two)"
 # bound-lists-by-budget-not-count's two CI pull-request runs on PR #87:
 # 42322273437 (2.76 min, 1.63 GiB) and 42331071390 (2.53 min, 1.63 GiB);
@@ -313,13 +318,10 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_loop_rests_with_two_bins",
         ),
         gate="scheduled",
-        ci_minutes=11.8,
+        ci_minutes=13.2,
         ci_peak_gib=1.8,
         measured_in=(
-            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
-            "6.67 min verification / 1711 MiB envelope peak (2 harnesses with second-allocate); "
-            "prior 11.8 min / 1.7 GiB in "
-            + CLOSED_LOOP_MEASURED_IN
+            CLOSED_LOOP_MEASURED_IN + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
         ),
     ),
     # The anchor model of extend-closed-loop-geometry-verification made the
@@ -328,14 +330,12 @@ SHARDS: dict[str, Shard] = {
         "gtk-lush-widgets",
         ("kani_proofs::slice_loop_rests_with_three_bins",),
         gate="scheduled",
-        ci_minutes=15.3,
+        ci_minutes=17.4,
         ci_peak_gib=1.8,
         measured_in=(
-            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
-            "9.05 min verification / 1720 MiB envelope peak (with second-allocate); "
-            "prior 15.3 min / 1.7 GiB in "
-            + CLOSED_LOOP_MEASURED_IN
+            CLOSED_LOOP_MEASURED_IN
             + CLOSE_PROTECTED_FINAL_RAISED_IN
+            + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
         ),
     ),
     "widgets-slice-loop-requests": Shard(
@@ -348,31 +348,27 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_loop_settle_evidence_",
         ),
         gate="scheduled",
-        ci_minutes=16.7,
+        ci_minutes=22.3,
         ci_peak_gib=1.7,
         measured_in=(
-            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
-            "16.61 min / 1.58 GiB (9 harnesses including 2 second-allocate harnesses); "
-            "prior 14.0 min / 1.7 GiB in "
-            + CLOSED_LOOP_MEASURED_IN
+            CLOSED_LOOP_MEASURED_IN
             + PROOF_STRENGTH_RAISED_IN
             + SETTLE_EVIDENCE_MEASURED_IN
             + CLOSE_PROTECTED_FINAL_RAISED_IN
+            + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
         ),
     ),
     "widgets-slice-loop-requests-two": Shard(
         "gtk-lush-widgets",
         ("kani_proofs::slice_loop_honours_a_request_with_two_bins",),
         gate="scheduled",
-        ci_minutes=15.3,
+        ci_minutes=18.7,
         ci_peak_gib=2.5,
         measured_in=(
-            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
-            "9.92 min verification / 2508 MiB envelope peak (with second-allocate); "
-            "prior 15.3 min / 1.7 GiB in "
-            + CLOSED_LOOP_MEASURED_IN
+            CLOSED_LOOP_MEASURED_IN
             + PROOF_STRENGTH_RAISED_IN
             + CLOSE_PROTECTED_FINAL_RAISED_IN
+            + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
         ),
     ),
     "widgets-slice-loop-pairs": Shard(
@@ -380,17 +376,26 @@ SHARDS: dict[str, Shard] = {
         (
             "kani_proofs::slice_loop_two_simultaneous_",
             "kani_proofs::slice_bin_allocation_",
-            "kani_proofs::slice_bin_decision_",
         ),
         gate="scheduled",
-        ci_minutes=18.6,
+        ci_minutes=14.0,
         ci_peak_gib=3.1,
         measured_in=(
             "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
-            "18.49 min verification / 3088 MiB envelope peak (3 harnesses with second-allocate); "
-            "prior 16.1 min / 2.0 GiB in "
-            + CLOSED_LOOP_MEASURED_IN
-            + PROOF_STRENGTH_RAISED_IN
+            "9.94 min verification (260.80s + 335.73s) / 3088 MiB envelope peak; split "
+            "after runs 46166266999 and 46166269918 exceeded 30 min before split"
+        ),
+    ),
+    "widgets-slice-loop-pairs-two": Shard(
+        "gtk-lush-widgets",
+        ("kani_proofs::slice_bin_decision_",),
+        gate="scheduled",
+        ci_minutes=12.0,
+        ci_peak_gib=3.1,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
+            "8.54 min verification (512.61s) / 3088 MiB envelope peak; split from "
+            "widgets-slice-loop-pairs after runs 46166266999 and 46166269918"
         ),
     ),
     "widgets-slice-loop-unbounded": Shard(
@@ -403,13 +408,10 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_loop_request_coinciding_",
         ),
         gate="scheduled",
-        ci_minutes=14.4,
+        ci_minutes=15.6,
         ci_peak_gib=2.1,
         measured_in=(
-            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
-            "8.68 min verification / 2080 MiB envelope peak (6 harnesses with second-allocate); "
-            "prior 14.4 min / 1.7 GiB in "
-            + CLOSED_LOOP_MEASURED_IN
+            CLOSED_LOOP_MEASURED_IN + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
         ),
     ),
     "core-journal-and-write": Shard(
