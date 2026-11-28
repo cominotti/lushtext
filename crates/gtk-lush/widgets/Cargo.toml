@@ -17,13 +17,25 @@ include = [
     "README.md",
     "examples/**",
     "src/**",
+    "tests/**",
 ]
 
 [package.metadata.lushtext-agent]
 performance-roots = ["src"]
+
+[features]
+property-tests = []
 
 [lints]
 workspace = true
 
 [dependencies]
 gtk4 = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[[test]]
+name = "properties"
+path = "tests/properties.rs"
+required-features = ["property-tests"]

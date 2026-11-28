@@ -269,4 +269,75 @@ mod tests {
         assert_eq!(slice.top, 0.0);
         assert!(slice.height.is_finite());
     }
+
+    #[cfg(feature = "property-tests")]
+    mod property_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #![proptest_config(crate::property_config())]
+
+            #[test]
+            fn prop_whole_pixel_band_stays_inside_widget_and_meets_floor(
+                slice_top in -10_000.0f64..10_000.0,
+                slice_height in -1_000.0f64..20_000.0,
+                height in -100i32..20_000,
+                min_band in -100i32..20_000,
+            ) {
+                let (top, band) = whole_pixel_band(
+                    ViewportSlice {
+                        top: slice_top,
+                        height: slice_height,
+                    },
+                    height,
+                    min_band,
+                );
+                let clamped_height = height.max(0);
+                prop_assert!(top >= 0 && band >= 0);
+                prop_assert!(i64::from(top) + i64::from(band) <= i64::from(clamped_height));
+                prop_assert!(band >= min_band.clamp(0, clamped_height));
+            }
+
+            #[test]
+            fn prop_whole_pixel_band_preserves_in_bounds_whole_pixel_slice(
+                height in 0i32..10_000,
+                top_frac in 0.0f64..=1.0,
+                band_frac in 0.0f64..=1.0,
+                floor_frac in 0.0f64..=1.0,
+            ) {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "bounded 0..10_000 test range"
+                )]
+                let top = (f64::from(height) * top_frac).round() as i32;
+                let max_band = height - top;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "bounded 0..10_000 test range"
+                )]
+                let band = (f64::from(max_band) * band_frac).round() as i32;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    reason = "bounded 0..10_000 test range"
+                )]
+                let min_band = (f64::from(band) * floor_frac).round() as i32;
+                let slice = ViewportSlice {
+                    top: f64::from(top),
+                    height: f64::from(band),
+                };
+                prop_assert_eq!(whole_pixel_band(slice, height, min_band), (top, band));
+            }
+
+            #[test]
+            fn prop_band_floor_returns_inset_plus_one_or_viewport(
+                viewport_height in -100i32..10_000,
+                inset in prop::option::of(any::<i32>()),
+            ) {
+                let expected = inset.map_or(viewport_height, |value| value.saturating_add(1));
+                prop_assert_eq!(band_floor(inset, viewport_height), expected);
+            }
+        }
+    }
 }

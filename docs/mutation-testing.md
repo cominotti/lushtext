@@ -15,6 +15,9 @@ decided by **convention, not by directory**. The `examine_globs` list covers:
 - Service code under `crates/lushtext-services/src/**`
 - Pure workflow policy modules matching
   `crates/lushtext-ui/src/ui/**/policy.rs`
+- Pure GTK Lush widget geometry/scroll-decision modules in
+  `crates/gtk-lush/widgets/src/slice_geometry.rs` and
+  `crates/gtk-lush/widgets/src/scroll_request.rs`
 
 The `policy.rs` glob is a naming convention: a workflow's pure decision logic
 lives in a `policy.rs` beside the workflow it serves, so that logic keeps
@@ -189,8 +192,9 @@ make proof-strength PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=0/4
   cover became unsatisfiable), timeout, unviable, and survived. Only killed
   counts as a kill.
 - **Tests arm.** cargo-mutants over the same module with
-  `lushtext-ui/property-tests` enabled (the default lane omits it, but the
-  property suites are the tests-side counterpart of the proofs), run
+  `lushtext-ui/property-tests` and `gtk-lush-widgets/property-tests` enabled
+  (the default lane omits them, but the property suites are the tests-side
+  counterpart of the proofs), run
   `--in-place` inside the clean worktree, serially and without `--jobs`
   (cargo-mutants refuses it with `--in-place`), with
   `target/tests-build`/`target/tests` pinned in the worktree (incremental, as
@@ -202,7 +206,11 @@ make proof-strength PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=0/4
 - **Resume.** One JSON result per mutant under
   `target/proof-strength/results/<rev>/`; a restart with the same revision and
   oracle entry skips finished mutants. A `ci`-tier survivor is re-opened by an
-  `all`-tier run, which runs only the harnesses it has not met.
+  `all`-tier run, which runs only the harnesses it has not met. `PROOF_STRENGTH_TIER=ci`
+  is the default in both `Makefile` and `scripts/proof-strength.py`; passing
+  `--tier all` over modules with `local`-tier harnesses in the Kani arm without
+  `--shard` is refused unless `PROOF_STRENGTH_ALLOW_UNSHARDED_LOCAL=1` is set
+  (for single-purpose unsharded runs).
 - **Cost.** The Kani arm runs one CBMC at a time and never overlaps the tests
   arm. The `local` tier (the slice-loop, shell-loop, editor-memory, and
   journal harnesses) can cost tens of minutes per surviving mutant and stays

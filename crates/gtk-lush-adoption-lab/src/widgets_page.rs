@@ -180,6 +180,9 @@ fn render_hold_capture_label(result: RenderHoldCapture) -> &'static str {
         RenderHoldCapture::NotReady(RenderHoldNotReady::EmptySnapshot) => {
             "Not ready: snapshot was empty."
         }
+        RenderHoldCapture::NotReady(RenderHoldNotReady::NotDirectChild) => {
+            "Not ready: live child is not a direct child of the overlay."
+        }
     }
 }
 
@@ -194,6 +197,7 @@ mod tests {
             RenderHoldCapture::NotReady(RenderHoldNotReady::EmptyAllocation),
             RenderHoldCapture::NotReady(RenderHoldNotReady::MissingRenderer),
             RenderHoldCapture::NotReady(RenderHoldNotReady::EmptySnapshot),
+            RenderHoldCapture::NotReady(RenderHoldNotReady::NotDirectChild),
         ];
 
         for reason in reasons {

@@ -34,12 +34,15 @@ pub struct ViewportSliceBin {
     explicit_outer: RefCell<Option<glib::WeakRef<gtk4::ScrolledWindow>>>,
     /// Outer scroller currently in use (explicit or discovered).
     outer: RefCell<Option<glib::WeakRef<gtk4::ScrolledWindow>>>,
-    /// Signal handlers connected to the outer scroller's vertical adjustment.
-    outer_handlers: RefCell<Option<(gtk4::Adjustment, Vec<glib::SignalHandlerId>)>>,
+    /// Signal handlers connected to the outer scroller and its vertical adjustment.
+    outer_handlers: RefCell<Option<OuterBinding>>,
     /// Extra content allocated above and below the viewport.
     pub overscan: Cell<f64>,
     /// True while this bin writes its own adjustment during allocation.
     allocating: Cell<bool>,
+    /// Monotonic epoch incremented on `unroot()`, child replacement, outer
+    /// rebinding, and `dispose()` so stale idle callbacks exit without acting.
+    sync_epoch: Cell<u64>,
     /// The adjustment value this bin last wrote for the child. Anything else
     /// the adjustment holds is a request the child made, and only that is
     /// forwarded to the outer scroller.
@@ -57,9 +60,10 @@ pub struct ViewportSliceBin {
     /// rows are still drawn where the old band put them, so the request is not
     /// yet at rest (see `outer_request_pending`).
     awaiting_reslice: Cell<bool>,
-    /// True while an idle re-slice for an outer page change is scheduled, so
-    /// several page notifications in one turn schedule one re-slice.
-    page_reslice_scheduled: Cell<bool>,
+    /// True while an idle re-slice is scheduled (for an outer page change or a
+    /// follow-up allocation queued from inside `size_allocate`), so several
+    /// requests in one frame schedule one re-slice outside layout.
+    idle_reslice_scheduled: Cell<bool>,
     /// A divergence the last allocation could not classify, as the offset the
     /// bin had published then and the value the child chose. The next
     /// allocation hands the child its own value back instead of the offset,
@@ -105,12 +109,13 @@ impl ObjectSubclass for ViewportSliceBin {
             outer_handlers: RefCell::new(None),
             overscan: Cell::new(0.0),
             allocating: Cell::new(false),
+            sync_epoch: Cell::new(0),
             published_offset: Cell::new(0.0),
             viewport_top: Cell::new(0.0),
             measured_outer_value: Cell::new(0.0),
             pending_outer: Cell::new(None),
             awaiting_reslice: Cell::new(false),
-            page_reslice_scheduled: Cell::new(false),
+            idle_reslice_scheduled: Cell::new(false),
             deferred: Cell::new(None),
             content_inset: Cell::new(0.0),
             child_anchor_published: Cell::new(false),
@@ -155,8 +160,12 @@ impl ObjectImpl for ViewportSliceBin {
             }
             "overscan" => {
                 let overscan = value.get::<f64>().expect("overscan must be a double");
-                if (self.overscan.get() - overscan).abs() > f64::EPSILON {
-                    self.overscan.set(overscan.max(0.0));
+                if !overscan.is_finite() {
+                    return;
+                }
+                let clamped = overscan.max(0.0);
+                if (self.overscan.get() - clamped).abs() > f64::EPSILON {
+                    self.overscan.set(clamped);
                     self.queue_reslice(None);
                     self.obj().notify("overscan");
                 }
@@ -165,6 +174,19 @@ impl ObjectImpl for ViewportSliceBin {
                 let scroller = value
                     .get::<Option<gtk4::ScrolledWindow>>()
                     .expect("outer-scrolled-window must be a GtkScrolledWindow");
+                let current = self
+                    .explicit_outer
+                    .borrow()
+                    .as_ref()
+                    .and_then(glib::WeakRef::upgrade);
+                let unchanged = match (&current, &scroller) {
+                    (Some(cur), Some(next)) => cur == next,
+                    (None, None) => self.explicit_outer.borrow().is_none(),
+                    _ => false,
+                };
+                if unchanged {
+                    return;
+                }
                 self.explicit_outer
                     .replace(scroller.as_ref().map(ObjectExt::downgrade));
                 self.rebind_outer();
@@ -194,8 +216,10 @@ impl ObjectImpl for ViewportSliceBin {
     }
 
     fn dispose(&self) {
+        self.discard_pending_sync();
         self.disconnect_outer();
         if let Some(child) = self.child.borrow_mut().take() {
+            detach_scrollable_adjustments(&child);
             child.unparent();
         }
     }
@@ -208,9 +232,10 @@ impl WidgetImpl for ViewportSliceBin {
     }
 
     fn unroot(&self) {
-        // Off the root nothing will re-slice this bin; a move it was waiting
-        // for no longer describes anything it draws.
-        self.awaiting_reslice.set(false);
+        // Off the root nothing will re-slice this bin; stale pending moves,
+        // deferred divergences, and cached anchor/offset geometry must not
+        // survive into a later re-rooting.
+        self.discard_pending_sync();
         self.disconnect_outer();
         self.outer.replace(None);
         // The theme may differ under the next root; relearn the inset there.
@@ -370,14 +395,14 @@ impl WidgetImpl for ViewportSliceBin {
             && (learned - self.content_inset.get()).abs() >= ADJUSTMENT_EPSILON;
         if inset_changed {
             self.content_inset.set(learned);
-            self.obj().queue_allocate();
+            self.schedule_idle_reslice();
         }
         // The first non-zero page reveals the inset; the band floor now
         // follows it, so lay out once more, as for a learned inset.
         if self.vadjustment.page_size() >= ADJUSTMENT_EPSILON
             && !self.content_inset_known.replace(true)
         {
-            self.obj().queue_allocate();
+            self.schedule_idle_reslice();
         }
 
         // Only a value that differs from the one just published is a request
@@ -396,38 +421,17 @@ impl WidgetImpl for ViewportSliceBin {
             anchor_published: self.child_anchor_published.get(),
             bin_reconfigured,
         };
-        let mut wrote_back = false;
-        match classify_child_scroll_in_frame(
+        let wrote_back = self.apply_child_scroll_decision(
             published,
             settled,
             viewport_top,
             reconfigure_shift,
             facts,
-        ) {
-            ChildScrollDecision::Request(delta) => self.follow_child_request(delta),
-            ChildScrollDecision::Settle if !inset_changed => {
-                self.correction_count.set(self.correction_count.get() + 1);
-                self.child_anchor_published.set(true);
-                self.vadjustment.set_value(published);
-                wrote_back = true;
-            }
-            ChildScrollDecision::Defer if !inset_changed => {
-                self.deferred.set(Some(DeferredDivergence {
-                    published,
-                    child_value: settled,
-                }));
-                // One re-allocation per divergence: a child whose geometry
-                // never stops moving keeps its value until the next
-                // allocation that happens anyway, instead of looping here.
-                if held_value.is_none() {
-                    self.obj().queue_allocate();
-                }
-            }
-            ChildScrollDecision::Rest
-            | ChildScrollDecision::Settle
-            | ChildScrollDecision::Defer => {}
-        }
-        self.allocating.set(false);
+            ScrollDecisionHandling {
+                allow_settle_or_defer: !inset_changed,
+                queue_on_defer: held_value.is_none(),
+            },
+        );
         // The re-announcement and the write-back reach the child after its
         // allocation, and a `GtkListView` realizes and rebinds rows for the
         // anchor they set, which leaves it (and every ancestor GTK only walked
@@ -435,12 +439,65 @@ impl WidgetImpl for ViewportSliceBin {
         // pass. A snapshot taken before that pass -- `AdwBreakpointBin` takes
         // one inside its own allocation -- then draws the list without a
         // current allocation. Allocate it again here, so this bin returns with
-        // its child allocated. `allocating` is already released, exactly as in
-        // the next pass that allocation used to wait for: a value the child
-        // moves to on its own is still a request (`child_adjustment_moved`).
+        // its child allocated. Keep `allocating` true across this second pass
+        // so any adjustment change it causes goes through
+        // `classify_child_scroll_in_frame` with its measured `reconfigure_shift`
+        // rather than bypassing deferral via `child_adjustment_moved`.
         if emitted || wrote_back {
+            let value_before_2 = self.vadjustment.value();
+            let page_before_2 = self.vadjustment.page_size();
+            let upper_before_2 = self.vadjustment.upper();
             child.allocate(width, slice_height, -1, Some(transform));
+            let settled_2 = self.vadjustment.value();
+            let page_shift_2 = (self.vadjustment.page_size() - page_before_2).abs();
+            let reconfigure_shift_2 = (self.vadjustment.upper() - upper_before_2)
+                .abs()
+                .max(page_shift_2);
+            let learned_2 = (f64::from(slice_height) - self.vadjustment.page_size()).max(0.0);
+            let inset_changed_2 = page_shift_2 >= ADJUSTMENT_EPSILON
+                && (learned_2 - self.content_inset.get()).abs() >= ADJUSTMENT_EPSILON;
+            if inset_changed_2 {
+                self.content_inset.set(learned_2);
+                self.schedule_idle_reslice();
+            }
+            if !inset_changed && !inset_changed_2 && moved(value_before_2, settled_2) {
+                let facts_2 = ChildAnchorFacts {
+                    emitted: false,
+                    anchor_published: self.child_anchor_published.get(),
+                    bin_reconfigured: false,
+                };
+                // `published` was chosen before Pass 1; `settled_2` reflects
+                // corrections made across both Pass 1 and Pass 2 inside this
+                // single `size_allocate` frame, so bound deferral by their sum.
+                self.apply_child_scroll_decision(
+                    published,
+                    settled_2,
+                    viewport_top,
+                    reconfigure_shift + reconfigure_shift_2,
+                    facts_2,
+                    ScrollDecisionHandling {
+                        allow_settle_or_defer: true,
+                        queue_on_defer: true,
+                    },
+                );
+            }
         }
+        self.allocating.set(false);
+    }
+}
+
+/// Signal registrations binding this bin to its active outer scroller.
+struct OuterBinding {
+    scroller: glib::WeakRef<gtk4::ScrolledWindow>,
+    vadjustment_notify: glib::SignalHandlerId,
+    adjustment: gtk4::Adjustment,
+    adjustment_handlers: Vec<glib::SignalHandlerId>,
+}
+
+fn detach_scrollable_adjustments(child: &gtk4::Widget) {
+    if let Some(scrollable) = child.dynamic_cast_ref::<gtk4::Scrollable>() {
+        scrollable.set_vadjustment(None::<&gtk4::Adjustment>);
+        scrollable.set_hadjustment(None::<&gtk4::Adjustment>);
     }
 }
 
@@ -485,24 +542,86 @@ fn pixel_coordinate(value: i32) -> f32 {
     value as f32
 }
 
+/// Per-pass options controlling how [`ViewportSliceBin`] applies a
+/// classified child scroll divergence.
+#[derive(Clone, Copy)]
+struct ScrollDecisionHandling {
+    allow_settle_or_defer: bool,
+    queue_on_defer: bool,
+}
+
 impl ViewportSliceBin {
+    fn apply_child_scroll_decision(
+        &self,
+        published: f64,
+        settled: f64,
+        viewport_top: f64,
+        reconfigure_shift: f64,
+        facts: ChildAnchorFacts,
+        handling: ScrollDecisionHandling,
+    ) -> bool {
+        match classify_child_scroll_in_frame(
+            published,
+            settled,
+            viewport_top,
+            reconfigure_shift,
+            facts,
+        ) {
+            ChildScrollDecision::Request(delta) => {
+                self.follow_child_request(delta);
+                false
+            }
+            ChildScrollDecision::Settle if handling.allow_settle_or_defer => {
+                self.correction_count.set(self.correction_count.get() + 1);
+                self.child_anchor_published.set(true);
+                self.vadjustment.set_value(published);
+                true
+            }
+            ChildScrollDecision::Defer if handling.allow_settle_or_defer => {
+                self.deferred.set(Some(DeferredDivergence {
+                    published,
+                    child_value: settled,
+                }));
+                if handling.queue_on_defer {
+                    self.schedule_idle_reslice();
+                }
+                false
+            }
+            ChildScrollDecision::Rest
+            | ChildScrollDecision::Settle
+            | ChildScrollDecision::Defer => false,
+        }
+    }
+
+    fn discard_pending_sync(&self) {
+        self.sync_epoch.set(self.sync_epoch.get().wrapping_add(1));
+        self.deferred.set(None);
+        self.pending_outer.set(None);
+        self.awaiting_reslice.set(false);
+        self.idle_reslice_scheduled.set(false);
+        self.child_anchor_published.set(false);
+        self.published_offset.set(0.0);
+        self.viewport_top.set(0.0);
+        self.measured_outer_value.set(0.0);
+    }
+
     pub(super) fn set_child(&self, child: Option<&gtk4::Widget>) {
         replace_child(
             &self.child,
             self.obj().upcast_ref(),
             child,
             |old_child| {
-                if let Some(scrollable) = old_child.dynamic_cast_ref::<gtk4::Scrollable>() {
-                    scrollable.set_vadjustment(None::<&gtk4::Adjustment>);
-                    scrollable.set_hadjustment(None::<&gtk4::Adjustment>);
-                }
+                // Clear pending sync before unparenting or notifying `child` so
+                // `notify::child` observers never read stale `outer_request_pending()`.
+                self.discard_pending_sync();
+                detach_scrollable_adjustments(old_child);
                 // A new child has its own inset; relearn from its first page.
-                // Its anchor is its own until the bin writes a value into it.
                 self.content_inset.set(0.0);
                 self.content_inset_known.set(false);
-                self.child_anchor_published.set(false);
             },
             |new_child| {
+                // Also clear when attaching from an empty slot (no `on_detach`).
+                self.discard_pending_sync();
                 if let Some(scrollable) = new_child.dynamic_cast_ref::<gtk4::Scrollable>() {
                     scrollable.set_vadjustment(Some(&self.vadjustment));
                     scrollable.set_hadjustment(Some(&self.hadjustment));
@@ -522,6 +641,7 @@ impl ViewportSliceBin {
     /// follow its vertical adjustment.
     fn rebind_outer(&self) {
         self.disconnect_outer();
+        self.discard_pending_sync();
         let explicit = self
             .explicit_outer
             .borrow()
@@ -540,6 +660,14 @@ impl ViewportSliceBin {
         let adjustment = outer.vadjustment();
         let bin = self.obj().downgrade();
         let scroller = outer.downgrade();
+        let on_vadjustment = outer.connect_vadjustment_notify({
+            let bin = bin.clone();
+            move |_| {
+                if let Some(bin) = bin.upgrade() {
+                    bin.imp().rebind_outer();
+                }
+            }
+        });
         let on_value = adjustment.connect_value_changed({
             let bin = bin.clone();
             move |_| {
@@ -563,23 +691,36 @@ impl ViewportSliceBin {
             // reports as a snapshot without a current allocation; re-slice
             // from an idle instead, after the frame. The idle runs outside
             // layout, so the whole ancestor chain may be marked.
-            let Some(strong) = bin.upgrade() else {
-                return;
-            };
-            if strong.imp().page_reslice_scheduled.replace(true) {
-                return;
+            if let Some(strong) = bin.upgrade() {
+                strong.imp().schedule_idle_reslice();
             }
-            let bin = bin.clone();
-            glib::idle_add_local_once(move || {
-                if let Some(bin) = bin.upgrade() {
-                    bin.imp().page_reslice_scheduled.set(false);
-                    bin.imp().queue_reslice(None);
-                }
-            });
         });
-        self.outer_handlers
-            .replace(Some((adjustment, vec![on_value, on_page])));
+        self.outer_handlers.replace(Some(OuterBinding {
+            scroller: outer.downgrade(),
+            vadjustment_notify: on_vadjustment,
+            adjustment,
+            adjustment_handlers: vec![on_value, on_page],
+        }));
         self.obj().queue_resize();
+    }
+
+    /// Schedule one re-slice on an idle outside layout (`sync_epoch`-guarded).
+    /// Calling `queue_allocate()` directly inside `size_allocate` is lost when
+    /// GTK clears `alloc_needed` on return (ledger A13).
+    fn schedule_idle_reslice(&self) {
+        if self.idle_reslice_scheduled.replace(true) {
+            return;
+        }
+        let epoch = self.sync_epoch.get();
+        let bin = self.obj().downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(bin) = bin.upgrade()
+                && bin.imp().sync_epoch.get() == epoch
+            {
+                bin.imp().idle_reslice_scheduled.set(false);
+                bin.imp().queue_reslice(None);
+            }
+        });
     }
 
     /// Queue a re-slice: an allocation of this bin that its own size did not
@@ -620,9 +761,12 @@ impl ViewportSliceBin {
     }
 
     fn disconnect_outer(&self) {
-        if let Some((adjustment, handlers)) = self.outer_handlers.borrow_mut().take() {
-            for handler in handlers {
-                adjustment.disconnect(handler);
+        if let Some(binding) = self.outer_handlers.borrow_mut().take() {
+            if let Some(scroller) = binding.scroller.upgrade() {
+                scroller.disconnect(binding.vadjustment_notify);
+            }
+            for handler in binding.adjustment_handlers {
+                binding.adjustment.disconnect(handler);
             }
         }
     }
@@ -763,12 +907,16 @@ impl ViewportSliceBin {
             anchor: self.measured_outer_value.get(),
             delta,
         }));
+        let epoch = self.sync_epoch.get();
         let bin = self.obj().downgrade();
         glib::idle_add_local_once(move || {
             let Some(bin) = bin.upgrade() else {
                 return;
             };
             let imp = bin.imp();
+            if imp.sync_epoch.get() != epoch {
+                return;
+            }
             let Some(batch) = imp.pending_outer.take() else {
                 return;
             };

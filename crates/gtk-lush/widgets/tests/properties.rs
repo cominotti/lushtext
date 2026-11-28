@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Property tests for the GTK Lush viewport-slice geometry.
 //!
@@ -21,13 +21,27 @@
 //! an ordinary decision once the geometry stops moving, so a genuine request
 //! made while the child reconfigured is not silently dropped.
 
+use std::env;
+
 use gtk_lush_widgets::{
     ADJUSTMENT_EPSILON, ChildScrollDecision, ViewportSlice, classify_child_scroll,
     outer_scroll_request, viewport_slice,
 };
 use proptest::prelude::*;
+use proptest::test_runner::{Config as ProptestConfig, FileFailurePersistence};
 
-use crate::support;
+/// Default case count for pull-request and local property runs.
+const DEFAULT_PROPERTY_CASES: u32 = 64;
+/// Upper bound for opt-in deep runs set through `LUSHTEXT_PROPTEST_CASES`.
+const MAX_PROPERTY_CASES: u32 = 4096;
+/// Environment variable used to raise the case count for manual/deep runs.
+const PROPERTY_CASES_ENV: &str = "LUSHTEXT_PROPTEST_CASES";
+/// Maximum number of shrink iterations per failing generated case.
+const PROPERTY_MAX_SHRINK_ITERS: u32 = 1024;
+/// Per-case timeout in milliseconds.
+const PROPERTY_TIMEOUT_MS: u32 = 10_000;
+/// Reviewable file where minimized failing cases are persisted.
+const PROPERTY_REGRESSION_FILE: &str = "proptest-regressions/properties.txt";
 
 /// Largest content height worth generating: far beyond any real sidebar.
 const MAX_CONTENT: f64 = 1_000_000.0;
@@ -35,6 +49,28 @@ const MAX_CONTENT: f64 = 1_000_000.0;
 const MAX_VIEWPORT: f64 = 10_000.0;
 /// Largest overscan worth generating: several viewports.
 const MAX_OVERSCAN: f64 = 50_000.0;
+
+fn property_config() -> ProptestConfig {
+    ProptestConfig {
+        cases: configured_case_count(),
+        max_shrink_iters: PROPERTY_MAX_SHRINK_ITERS,
+        timeout: PROPERTY_TIMEOUT_MS,
+        failure_persistence: Some(Box::new(FileFailurePersistence::Direct(
+            PROPERTY_REGRESSION_FILE,
+        ))),
+        ..ProptestConfig::default()
+    }
+}
+
+fn configured_case_count() -> u32 {
+    env::var(PROPERTY_CASES_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|cases| *cases > 0)
+        .map_or(DEFAULT_PROPERTY_CASES, |cases| {
+            cases.min(MAX_PROPERTY_CASES)
+        })
+}
 
 fn intersection(
     viewport_top: f64,
@@ -47,7 +83,7 @@ fn intersection(
 }
 
 proptest! {
-    #![proptest_config(support::property_config())]
+    #![proptest_config(property_config())]
 
     #[test]
     fn slice_always_lies_inside_the_content(
@@ -204,9 +240,7 @@ proptest! {
             prop_assert!(delta.abs() >= ADJUSTMENT_EPSILON);
         }
     }
-}
 
-proptest! {
     /// The invariant the wheel-scroll regression violated: a child settling
     /// inside the geometry correction it just made is never forwarded, so the
     /// publish/settle cycle has a fixed point and cannot creep.
@@ -266,10 +300,6 @@ proptest! {
             prop_assert_eq!(decided, expected);
         }
     }
-}
-
-proptest! {
-    #![proptest_config(support::property_config())]
 
     /// `outer_scroll_request` is exactly the request arm of the full decision,
     /// so the two can never disagree about whether to move the outer scroller.
