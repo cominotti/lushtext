@@ -717,19 +717,20 @@ are in [`testing.md`](./testing.md). This section covers the lane.
 
 ## GTK Axioms and Toolkit Updates
 
-The ledger's isolated probes live in the GTK Lush family crate
-`gtk-lush-axioms` (`crates/gtk-lush/axioms/`), one sample per probe under its
-`examples/`. The probe runner is the `axiom_probes` test of
-`gtk-lush-adoption-lab` (family crates may not depend on
-`gtk-lush-proof-harness`), so `.config/nextest.toml` excludes
-`binary(=axiom_probes)` and `make gtk-lush-adoption-lab` runs `--bins`.
+The ledger's isolated probes live in the workspace verification crate
+`gtk-lush-axioms` (`crates/gtk-axioms/`, `publish = false`, outside
+`crates/gtk-lush/`), with one unified sample binary `examples/sample.rs`
+(`--axiom <id>`) covering every probe via modular builders under
+`examples/sample/`. Its `tests/axiom_probes.rs` integration test (`harness = false`)
+runs every probe under `gtk-lush-proof-harness`, so `.config/nextest.toml`
+excludes `binary(=axiom_probes)` from nextest's default filter.
 
 ```
-make gtk-axioms                          # every probe + every sample --check, private headless Mutter (CI job `GTK Axioms`)
+make gtk-axioms                          # axiom_probes + representative sample --check smokes, private headless Mutter (CI job `GTK Axioms`)
 make gtk-axiom-sample AXIOM=A9           # interactive sample on the current desktop, for a person to watch
 make gtk-axiom-sample AXIOM=A9 CHECK=1   # that sample's headless verdict (exit 0 holds, 1 violated, 2 fixture invalid)
 make gtk-axioms-runtimes                 # LOCAL ONLY: sample checks inside each installed GNOME SDK (50 floor, 51 shipped, nightly); GTK_AXIOMS_ONLY=A28,A79 for a subset
-make check-gtk-axioms                    # (in check-policy) ledger, catalogue, probes, samples agree
+make check-gtk-axioms                    # (in check-policy) ledger, catalogue, probes, unified sample registry agree
 ```
 
 **Slow probes.** The runner and a sample's `--check` skip a probe marked `slow`
@@ -1123,8 +1124,8 @@ measurement and lint jobs run `fedora:45` (the shipped GNOME 51 toolkit); only
 floor's toolkit behaviour stays pinned by the axioms. The Snap change must run
 the widget suite on its platform first.
 
-- `.github/workflows/ci.yml` — `Scope` (`scripts/precommit-scope.py docs-only-range`
-  and `gtk-lush-changed-range`), `Lint (Docs-only)` (`make check-policy-docs`),
+- `.github/workflows/ci.yml` — `Scope` (`scripts/precommit-scope.py docs-only-range`,
+  `gtk-lush-changed-range`, and `axioms-changed-range`), `Lint (Docs-only)` (`make check-policy-docs`),
   `Lint` (rustfmt, all-targets/all-features
   Clippy, filesystem-boundary audit, workflow-timeout policy, Python hygiene,
   Blueprint drift and contract, the rustdoc gate, and the default-feature
@@ -1133,7 +1134,7 @@ the widget suite on its platform first.
   `GTK Lush API Advisory`, `GTK Axioms`
   and `GTK Axioms (GNOME 50 floor)` (two jobs rather than a matrix, so the
   shipped-runtime check keeps its name; both short-circuit heavy steps on
-  docs-only or non-`gtk-lush` PRs while still emitting green `Success` for Ruleset `23911547`),
+  docs-only or non-`axioms_changed` PRs while still emitting green `Success` for Ruleset `23911547`),
   `Widget Shard Table`, `Widget Tests (<shard>)`, `Property Tests` (keep it
   separate from the non-widget and mutation jobs), `Bench Compile`, and
   `Dependency Policy` (`cargo deny check advisories bans sources licenses`).

@@ -635,14 +635,15 @@ Cargo workspace:
   stable external dependencies. `gtk-lush-widgets::ViewportSliceBin` is what
   keeps the workspace sidebar's file tree virtualized inside the sidebar
   scroller, so directories of any size render every row instead of stopping
-  at `GtkListView`'s 200-widget realized cap. `gtk-lush-axioms` holds an
-  isolated probe and a runnable sample for each GTK behaviour those designs
-  rely on (the GTK axiom ledger), so each belief about GTK can be watched on a
-  desktop (`make gtk-axiom-sample AXIOM=<id>`) and checked headless
-  (`make gtk-axioms`) without building LushText.
+  at `GtkListView`'s 200-widget realized cap.
+- `crates/gtk-axioms` - workspace verification crate (`gtk-lush-axioms`) outside
+  the GTK Lush family that holds an isolated probe, the `axiom_probes` runner,
+  and a unified runnable sample (`sample --axiom <id>`) for each GTK behaviour
+  LushText designs rely on (the GTK axiom ledger), so each belief about GTK
+  can be watched on a desktop (`make gtk-axiom-sample AXIOM=<id>`) and checked
+  headless (`make gtk-axioms`) without building LushText.
 - `crates/gtk-lush-adoption-lab` - maintained second-consumer GTK app for GTK
-  Lush adoption validation; its `axiom_probes` test runs every
-  `gtk-lush-axioms` probe under a private headless compositor.
+  Lush adoption validation.
 - `crates/cargo-gtk-proof` - workspace visual proof tool outside the GTK Lush
   family.
 - `workspace-hack` - generated cargo-hakari crate for unified dependency

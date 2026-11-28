@@ -16,7 +16,6 @@ FAMILY_ROOT = REPO_ROOT / "crates" / "gtk-lush"
 LAB_MEMBER = "crates/gtk-lush-adoption-lab"
 MATRIX_PATH = REPO_ROOT / "docs" / "gtk-lush-adoption" / "matrix.toml"
 EXPECTED_PACKAGES = {
-    "gtk-lush-axioms",
     "gtk-lush-signals",
     "gtk-lush-settle",
     "gtk-lush-tasks",
@@ -94,6 +93,8 @@ def check_workspace(root_manifest: dict[str, Any], errors: list[str]) -> None:
         errors.append("adoption lab package name must be gtk-lush-adoption-lab")
     if package.get("publish") is not False:
         errors.append("adoption lab must set publish = false")
+    if (lab_path / "tests" / "axiom_probes.rs").exists():
+        errors.append("adoption lab must not host tests/axiom_probes.rs (relocated to crates/gtk-axioms/)")
     check_no_lushtext_dependencies(lab_path, lab_manifest, errors)
 
 
@@ -214,11 +215,11 @@ def check_no_lushtext_dependencies(
             package_name = dependency
             if isinstance(spec, dict):
                 package_name = spec.get("package", dependency)
-            if package_name in LUSHTEXT_PACKAGES:
+            if package_name in LUSHTEXT_PACKAGES or package_name == "gtk-lush-axioms":
                 forbidden.append(package_name)
     if forbidden:
         relative = crate_root.relative_to(REPO_ROOT)
-        errors.append(f"{relative} must not depend on LushText crates: {sorted(forbidden)}")
+        errors.append(f"{relative} must not depend on forbidden crates: {sorted(forbidden)}")
 
 
 def check_gitignore(errors: list[str]) -> None:

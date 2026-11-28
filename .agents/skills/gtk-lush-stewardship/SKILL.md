@@ -33,8 +33,9 @@ already owns the pattern:
 - widget harness and proof value objects -> `gtk-lush-proof-harness` and
   `gtk-lush-proof-spine`
 - an isolated probe or runnable sample of a GTK behaviour a design relies on
-  (a GTK axiom ledger entry) -> `gtk-lush-axioms`; its runner is the adoption
-  lab's `axiom_probes` test
+  (a GTK axiom ledger entry) -> `gtk-lush-axioms` (`crates/gtk-axioms/`, a
+  workspace verification crate outside `crates/gtk-lush/` with its own
+  `tests/axiom_probes.rs` runner)
 - visual proof schemas, corpus replay, policy, and same-session proof ->
   `cargo-gtk-proof`
 

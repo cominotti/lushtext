@@ -1,0 +1,31 @@
+[package]
+name = "gtk-lush-axioms"
+version = "0.0.0"
+edition = "2024"
+publish = false
+rust-version.workspace = true
+license = "MIT OR Apache-2.0"
+description = "Isolated probes and runnable samples for the GTK behaviours gtk-rs code relies on"
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[dependencies]
+glib = { workspace = true }
+gtk4 = { workspace = true }
+libadwaita = { workspace = true }
+pango = { workspace = true }
+sourceview5 = { workspace = true }
+
+[dev-dependencies]
+gtk-lush-proof-harness = { workspace = true }
+
+# The GTK axiom probe runner: one isolated child process per catalogued probe,
+# under a private `mutter --headless` session (`make gtk-axioms`). It needs a
+# compositor, so `.config/nextest.toml` excludes it from default workspace
+# nextest runs.
+[[test]]
+name = "axiom_probes"
+path = "tests/axiom_probes.rs"
+harness = false

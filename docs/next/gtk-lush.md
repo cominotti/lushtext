@@ -289,12 +289,13 @@ The headless verification toolchain, split into:
   are versioned and validated; a non-LushText harness example compiles without
   importing LushText.
 
-### 4.7 `gtk-lush-axioms`
+### 4.7 `gtk-lush-axioms` (now `crates/gtk-axioms/`)
 
-Added by `extract-gtk-lush-axiom-samples` (2026-09-24), a functional in-tree
-`0.0.0` leaf depending on `gtk4`, `glib`, and `libadwaita` only — the first
-family crate to use Libadwaita, so the MSRV and API-advisory CI jobs install
-`libadwaita-devel`. It makes the GTK axiom ledger
+Added by `extract-gtk-lush-axiom-samples` (2026-09-24) and relocated out of
+`crates/gtk-lush/` to `crates/gtk-axioms/` (`publish = false`) by
+`streamline-gtk-axioms-and-relocate`, a workspace verification crate depending on
+the toolkit crates (`gtk4`, `glib`, `libadwaita`, `pango`, `sourceview5`) only.
+It makes the GTK axiom ledger
 (`.agents/skills/gtk4-libadwaita-internals/references/gtk-axiom-ledger.md`)
 observable without building LushText:
 
@@ -303,19 +304,19 @@ observable without building LushText:
   probe" unrepresentable;
 - probes returning an `Observation` — a `Verdict` (`Holds`, `Violated`,
   `FixtureInvalid` for a failed control step), every measured value, and the
-  running toolkit versions, encoded as one JSON line — for A1, A2, A3, A4, A5,
-  A6, A7, A9, A11, and A13;
-- one sample per probe under `examples/`, interactive by default and a
-  headless verdict with `--check` (refused with exit 77 outside a private
-  headless session).
+  running toolkit versions, encoded as one JSON line;
+- a unified runnable sample binary (`examples/sample.rs --axiom <id>`),
+  interactive by default and a headless verdict with `--check` (refused with
+  exit 77 outside a private headless session).
 
-The probe runner is the adoption lab's `axiom_probes` test, on
-`gtk-lush-proof-harness`, because a family crate may not depend on the harness
-(maintainer decision: no GOVERNANCE exception). `make gtk-axioms` runs it and
-every sample in the CI `GTK Axioms` job; `make check-gtk-axioms` keeps the
-ledger and the crate in agreement; `make gtk-axioms-runtimes` (local only)
-reruns the samples inside installed GNOME SDKs. The toolkit-update procedure
-runs `make gtk-axioms` first on any GTK or Libadwaita change
+The probe runner is `crates/gtk-axioms/tests/axiom_probes.rs`, on
+`gtk-lush-proof-harness` (`[dev-dependencies]`), brought home when the crate
+moved outside `crates/gtk-lush/`. `make gtk-axioms` runs `axiom_probes` and
+representative `sample` CLI smoke checks in the CI `GTK Axioms` job;
+`make check-gtk-axioms` keeps the ledger and the crate in agreement;
+`make gtk-axioms-runtimes` (local only) reruns the unified `sample --axiom`
+checks inside installed GNOME SDKs. The toolkit-update procedure runs
+`make gtk-axioms` first on any GTK or Libadwaita change
 (`.agents/rules/build.md`, "GTK Axioms and Toolkit Updates").
 
 Runtime spike (2026-09-25, D6, time-boxed): building inside the GNOME 50 SDK

@@ -76,7 +76,7 @@
 #   make gtk-lush-examples - Compile standalone GTK Lush adoption examples
 #   make gtk-lush-msrv - Check GTK Lush family crates with the declared MSRV
 #   make gtk-lush-api-advisory - Run advisory semver/public-API checks for GTK Lush crates
-#   make gtk-axioms - Run every gtk-lush-axioms probe and sample --check under private headless Mutter (GTK_LUSH_AXIOMS_INCLUDE_SLOW=0 skips slow probes)
+#   make gtk-axioms - Run every gtk-lush-axioms probe plus representative unified sample CLI smokes under private headless Mutter (GTK_LUSH_AXIOMS_INCLUDE_SLOW=0 skips slow probes)
 #   make gtk-axiom-sample AXIOM=<id> [CHECK=1] - Open one axiom sample (CHECK=1: headless verdict)
 #   make gtk-axioms-runtimes - LOCAL ONLY: rerun sample checks inside installed GNOME SDKs (50, 51, nightly; GTK_AXIOMS_ONLY=A28,A79 for a subset)
 #   make check-gtk-axioms - Keep the GTK axiom ledger, catalogue, probes, and samples in agreement
@@ -170,8 +170,8 @@ FORMAT_UPGRADE_TEST_VERSION ?= 999
 COMMAND_PALETTE_NOTES_MANUAL_HOME ?=
 COMMAND_PALETTE_NOTES_QUERY ?= palette
 
-GTK_LUSH_PACKAGES := -p gtk-lush-axioms -p gtk-lush-signals -p gtk-lush-settle -p gtk-lush-tasks -p gtk-lush-viewport -p gtk-lush-widgets -p gtk-lush-proof-harness -p gtk-lush-proof-spine
-GTK_LUSH_CRATES := crates/gtk-lush/axioms crates/gtk-lush/signals crates/gtk-lush/settle crates/gtk-lush/tasks crates/gtk-lush/viewport crates/gtk-lush/widgets crates/gtk-lush/proof-harness crates/gtk-lush/proof-spine
+GTK_LUSH_PACKAGES := -p gtk-lush-signals -p gtk-lush-settle -p gtk-lush-tasks -p gtk-lush-viewport -p gtk-lush-widgets -p gtk-lush-proof-harness -p gtk-lush-proof-spine
+GTK_LUSH_CRATES := crates/gtk-lush/signals crates/gtk-lush/settle crates/gtk-lush/tasks crates/gtk-lush/viewport crates/gtk-lush/widgets crates/gtk-lush/proof-harness crates/gtk-lush/proof-spine
 GTK_LUSH_ADOPTION_LAB_PACKAGE := -p gtk-lush-adoption-lab
 GTK_LUSH_STOCK_FIXTURES := fixtures/gtk-lush-adoption/stock-settle
 GTK_LUSH_MSRV ?= 1.98.0
@@ -1140,8 +1140,7 @@ gtk-lush-adoption-matrix:
 	@echo "Checking GTK Lush adoption matrix and evidence..."
 	./scripts/check-gtk-lush-adoption.py
 
-# --bins, not --all-targets: the lab's axiom_probes test target needs a
-# private headless compositor, which `make gtk-axioms` provides.
+# Build and test the adoption lab's consumer library and binary directly.
 gtk-lush-adoption-lab:
 	@echo "Testing GTK Lush adoption lab..."
 	cargo test $(GTK_LUSH_ADOPTION_LAB_PACKAGE) --bins
@@ -1151,9 +1150,9 @@ gtk-lush-adoption-lab:
 # `skipped (slow): <id>`, and the nightly responsiveness workflow runs them.
 GTK_LUSH_AXIOMS_INCLUDE_SLOW ?= 1
 
-# The gtk-lush-axioms probe binary (one isolated test per probed axiom) and
-# every sample's --check, all under a private `mutter --headless` session;
-# never the live desktop.
+# The gtk-lush-axioms probe binary (one isolated test per probed axiom) plus
+# representative unified `sample` CLI smoke checks, all under a private
+# `mutter --headless` session; never the live desktop.
 gtk-axioms:
 	@echo "Running GTK axiom probes and sample checks headless..."
 	GTK_LUSH_AXIOMS_INCLUDE_SLOW=$(GTK_LUSH_AXIOMS_INCLUDE_SLOW) ./scripts/run-gtk-axioms.sh all
@@ -1365,6 +1364,9 @@ verify-local:
 	$(MAKE) fuzz-corpus-replay; \
 	if [ "$(VERIFY_ALL_GTK_LUSH)" = "1" ] || ./scripts/precommit-scope.py gtk-lush-changed-worktree "$$base_ref"; then \
 		$(MAKE) gtk-lush-doctests gtk-lush-examples gtk-lush-adoption-lab gtk-lush-stock-fixtures; \
+	fi; \
+	if [ "$(VERIFY_ALL_GTK_LUSH)" = "1" ] || ./scripts/precommit-scope.py axioms-changed-worktree "$$base_ref"; then \
+		$(MAKE) gtk-axioms GTK_LUSH_AXIOMS_INCLUDE_SLOW=0; \
 	fi; \
 	base_flag=""; \
 	if [ -n "$$base_ref" ]; then \

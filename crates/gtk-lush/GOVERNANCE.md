@@ -369,7 +369,14 @@ until a future approved publication track satisfies the dormant gates above.
 
 ### 2026-09-24 — Axiom Crate Audit (`extract-gtk-lush-axiom-samples`)
 
-Scope: a new functional in-tree `0.0.0` family crate, `gtk-lush-axioms`,
+Scope (superseded by relocation to `crates/gtk-axioms/`): originally added as
+an in-tree `0.0.0` family crate, `gtk-lush-axioms` was later moved outside
+`crates/gtk-lush/` to `crates/gtk-axioms/` (`publish = false`) alongside its own
+`tests/axiom_probes.rs` runner (`gtk-lush-proof-harness` in `[dev-dependencies]`),
+while keeping its pure-toolkit dependency discipline (`gtk4`, `glib`,
+`libadwaita`, `pango`, `sourceview5`). Original audit record:
+
+Originally scoped as a new functional in-tree `0.0.0` family crate, `gtk-lush-axioms`,
 holding a catalogue of every GTK axiom ledger id, isolated probes for A1, A2,
 A3, A4, A5, A6, A7, A9, A11, and A13 (four of them moved unchanged out of
 LushText's widget-test binary), and one interactive/`--check` sample per

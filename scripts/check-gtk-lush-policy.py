@@ -15,8 +15,8 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FAMILY_ROOT = REPO_ROOT / "crates" / "gtk-lush"
 CARGO_PROOF_TOOL_MEMBER = "crates/cargo-gtk-proof"
+GTK_AXIOMS_TOOL_MEMBER = "crates/gtk-axioms"
 EXPECTED_MEMBERS = {
-    "axioms": "gtk-lush-axioms",
     "proof-harness": "gtk-lush-proof-harness",
     "proof-spine": "gtk-lush-proof-spine",
     "signals": "gtk-lush-signals",
@@ -56,7 +56,7 @@ def main() -> int:
     workspace = root_manifest.get("workspace", {})
     workspace_members = set(workspace.get("members", []))
     workspace_deps = root_manifest.get("workspace", {}).get("dependencies", {})
-    check_workspace_tools(workspace_members, errors)
+    check_workspace_tools(workspace_members, workspace_deps, errors)
 
     for member, package_name in family_members(errors).items():
         crate_root = FAMILY_ROOT / member
@@ -79,22 +79,40 @@ def main() -> int:
     return report(errors)
 
 
-def check_workspace_tools(workspace_members: set[str], errors: list[str]) -> None:
-    if CARGO_PROOF_TOOL_MEMBER not in workspace_members:
-        errors.append(f"{CARGO_PROOF_TOOL_MEMBER} is missing from [workspace].members")
+def check_workspace_tools(
+    workspace_members: set[str],
+    workspace_deps: dict[str, object],
+    errors: list[str],
+) -> None:
+    tools = (
+        (CARGO_PROOF_TOOL_MEMBER, "cargo-gtk-proof", "cargo-gtk-proof", False, False),
+        (GTK_AXIOMS_TOOL_MEMBER, "gtk-lush-axioms", "axioms", True, True),
+    )
+    for member_path, package_name, family_dirname, require_unpublished, require_workspace_dep in tools:
+        if member_path not in workspace_members:
+            errors.append(f"{member_path} is missing from [workspace].members")
 
-    misplaced_tool = FAMILY_ROOT / "cargo-gtk-proof"
-    if misplaced_tool.exists():
-        errors.append(
-            "cargo-gtk-proof is a workspace tool and must not live under crates/gtk-lush/"
-        )
+        if require_workspace_dep:
+            workspace_dep = workspace_deps.get(package_name)
+            if not isinstance(workspace_dep, dict) or workspace_dep.get("path") != member_path:
+                errors.append(
+                    f"{package_name} must be listed in [workspace.dependencies] with path {member_path}"
+                )
 
-    manifest = load_toml(REPO_ROOT / CARGO_PROOF_TOOL_MEMBER / "Cargo.toml", errors)
-    if not isinstance(manifest, dict):
-        return
-    package = manifest.get("package", {})
-    if package.get("name") != "cargo-gtk-proof":
-        errors.append(f"{CARGO_PROOF_TOOL_MEMBER}/Cargo.toml package.name must be 'cargo-gtk-proof'")
+        misplaced_tool = FAMILY_ROOT / family_dirname
+        if misplaced_tool.exists():
+            errors.append(
+                f"{package_name} is a workspace tool and must not live under crates/gtk-lush/"
+            )
+
+        manifest = load_toml(REPO_ROOT / member_path / "Cargo.toml", errors)
+        if not isinstance(manifest, dict):
+            continue
+        package = manifest.get("package", {})
+        if package.get("name") != package_name:
+            errors.append(f"{member_path}/Cargo.toml package.name must be '{package_name}'")
+        if require_unpublished and package.get("publish") is not False:
+            errors.append(f"{member_path}/Cargo.toml must set publish = false")
 
 
 def family_members(errors: list[str]) -> dict[str, str]:

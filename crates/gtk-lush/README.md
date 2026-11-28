@@ -14,12 +14,12 @@ in-tree `0.0.0` APIs for LushText's stable internal platform:
 - `gtk-lush-widgets`
 - `gtk-lush-proof-harness`
 - `gtk-lush-proof-spine`
-- `gtk-lush-axioms`
 
-The companion `cargo-gtk-proof` binary is a workspace proof tool under
-`crates/cargo-gtk-proof`, not a GTK Lush family crate. It may consume proof
-family crates, schemas, and LushText smoke artifacts while leaving the family
-crates as independently adoptable leaves.
+The companion `cargo-gtk-proof` binary (`crates/cargo-gtk-proof`) and the GTK
+axiom probe/sample crate `gtk-lush-axioms` (`crates/gtk-axioms`, `publish = false`)
+are workspace verification tools outside the GTK Lush family. `cargo-gtk-proof`
+may consume proof family crates, schemas, and LushText smoke artifacts while
+leaving the family crates as independently adoptable leaves.
 
 They are workspace APIs, not stable external dependencies. Publication,
 `0.1.0` release preparation, repository graduation, or LushText migration to

@@ -4,13 +4,14 @@
 # Run the gtk-lush-axioms probes and samples.
 #
 #   scripts/run-gtk-axioms.sh all
-#       The probe binary (one isolated test per probed axiom, headless), then
-#       every sample's --check in one private headless session. This is
-#       `make gtk-axioms`, and the CI `gtk-axioms` job. Probes marked slow in
-#       the catalogue run only with GTK_LUSH_AXIOMS_INCLUDE_SLOW=1 (local
-#       `make gtk-axioms` and the nightly responsiveness workflow set it; the
-#       pull-request job does not); otherwise the probe runner and the sample
-#       print `skipped (slow): <id>`.
+#       The probe binary (one isolated test per probed axiom, headless), plus
+#       representative unified `sample` CLI smoke checks (--help, live-desktop
+#       exit 77, and --check on plain and custom-flag axioms) in one private
+#       headless session. This is `make gtk-axioms`, and the CI `gtk-axioms`
+#       job. Probes marked slow in the catalogue run only with
+#       GTK_LUSH_AXIOMS_INCLUDE_SLOW=1 (local `make gtk-axioms` and the nightly
+#       responsiveness workflow set it; the pull-request job does not);
+#       otherwise the probe runner and the sample print `skipped (slow): <id>`.
 #   scripts/run-gtk-axioms.sh sample <id> [--check]
 #       One sample. With --check it runs headless and exits with the verdict
 #       (0 holds, 1 violated, 2 fixture invalid). Without it the sample opens
@@ -56,7 +57,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # below parse, all on unlinked descriptors; no whole-output log.
 # shellcheck source=scripts/bounded-log-scan.sh
 source "$REPO_ROOT/scripts/bounded-log-scan.sh"
-EXAMPLES_DIR="$REPO_ROOT/crates/gtk-lush/axioms/examples"
+EXAMPLES_DIR="$REPO_ROOT/crates/gtk-axioms/examples"
+REGISTRY_FILE="$EXAMPLES_DIR/sample/registry.rs"
 UNSUPPORTED_HOST_EXIT_CODE=77
 HEADLESS_SESSION="$REPO_ROOT/scripts/headless-session"
 MONITOR="${GTK_AXIOMS_MONITOR:-1280x1024}"
@@ -116,45 +118,39 @@ export_headless_env() {
     unset DISPLAY WAYLAND_DISPLAY
 }
 
-# The example stem for an axiom id such as A9, a9, 9, or A09.
-example_for() {
+# Normalized axiom id (e.g. A9, A109) for an input such as A9, a9, 9, A09, or A109.
+axiom_id_for() {
     local raw="${1#[Aa]}"
     if ! [[ "$raw" =~ ^[0-9]+$ ]]; then
         echo "unknown axiom id: $1" >&2
         return 2
     fi
-    local padded
-    padded="$(printf 'a%02d_' "$((10#$raw))")"
-    local match
-    match="$(find "$EXAMPLES_DIR" -maxdepth 1 -name "${padded}*.rs" -printf '%f\n' | sed 's/\.rs$//')"
-    if [[ -z "$match" ]]; then
-        echo "axiom $1 has no sample in crates/gtk-lush/axioms/examples (see the ledger row)" >&2
+    local num="$((10#$raw))"
+    if ! grep -Eq "^[[:space:]]*id:[[:space:]]*${num}," "$REGISTRY_FILE"; then
+        echo "axiom $1 has no registered sample in crates/gtk-axioms/examples/sample/registry.rs (see the ledger row)" >&2
         return 2
     fi
-    printf '%s\n' "$match"
+    printf 'A%s\n' "$num"
 }
 
-# Every sample, whatever the number of digits in its id: the pattern once read
-# `a[0-9][0-9]_*`, which silently skipped every sample from A100 on (A100-A106
-# ran in no lane until `adopt-gnome-51`); the self-test checks the count.
-all_examples() {
-    find "$EXAMPLES_DIR" -maxdepth 1 -regextype posix-extended -regex '.*/a[0-9]+_[^/]*\.rs' \
-        -printf '%f\n' | sed 's/\.rs$//' | sort -V
+# Every registered sample id (A1, A2, ..., A135), in registry order.
+all_sample_ids() {
+    sed -nE 's/^[[:space:]]*id:[[:space:]]*([0-9]+),.*/A\1/p' "$REGISTRY_FILE"
 }
 
-# The example stems for a comma-separated id list (`runtimes --only`), in the
-# given order and once each. An unknown id fails the run, as `sample` does; so
-# does a list naming no id at all.
-selected_examples() {
-    local raw id example seen=" " count=0
+# The normalized axiom ids for a comma-separated id list (`runtimes --only`),
+# in the given order and once each. An unknown id fails the run, as `sample`
+# does; so does a list naming no id at all.
+selected_axioms() {
+    local raw id normalized seen=" " count=0
     IFS=',' read -r -a raw <<<"$1"
     for id in "${raw[@]}"; do
         id="${id//[[:space:]]/}"
         [[ -n "$id" ]] || continue
-        example="$(example_for "$id")" || return 2
-        if [[ "$seen" != *" $example "* ]]; then
-            seen+="$example "
-            printf '%s\n' "$example"
+        normalized="$(axiom_id_for "$id")" || return 2
+        if [[ "$seen" != *" $normalized "* ]]; then
+            seen+="$normalized "
+            printf '%s\n' "$normalized"
             count=$((count + 1))
         fi
     done
@@ -164,24 +160,36 @@ selected_examples() {
     fi
 }
 
-# Build the named example, or every example with no argument, and record the
-# target directory that example_binary reads.
-build_examples() {
-    local targets=(--examples)
-    if [[ $# -gt 0 ]]; then
-        targets=(--example "$1")
-    fi
-    cargo build -p gtk-lush-axioms "${targets[@]}" --quiet
+# Build the unified `sample` binary and record its path in SAMPLE_BINARY.
+build_sample() {
+    cargo build -p gtk-lush-axioms --example sample --quiet
     TARGET_DIR="$(target_dir)"
+    SAMPLE_BINARY="$TARGET_DIR/debug/examples/sample"
+}
+
+# Build the `axiom_probes` test binary outside any headless session and print
+# its executable path.
+build_probe_binary() {
+    cargo test -p gtk-lush-axioms --test axiom_probes --no-run --message-format=json-render-diagnostics --quiet \
+        | python3 -c '
+import json, sys
+exe = ""
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "axiom_probes":
+        exe = msg.get("executable") or ""
+if not exe:
+    sys.exit("axiom_probes executable not found in cargo output")
+print(exe)
+'
 }
 
 target_dir() {
     cargo metadata --format-version 1 --no-deps \
         | python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])'
-}
-
-example_binary() {
-    printf '%s/debug/examples/%s\n' "$TARGET_DIR" "$1"
 }
 
 # Run "$@" inside a private headless session. The temp scope provides a short
@@ -275,8 +283,8 @@ skipped (needs a session bus): A116 extra'
     kept_count="$(count_sample_results "$(bls_kept_path)")"
     full_slow="$(grep -cE "$SLOW_SKIP_REGEX" <<<"$full_log" || true)"
     kept_slow="$(grep -cE "$SLOW_SKIP_REGEX" "$(bls_kept_path)" || true)"
-    full_summary="$(runtime_summary self-test <(printf '%s\n' "$full_log") a01_x a29_x a59_x a60_x a115_x a116_x)"
-    kept_summary="$(runtime_summary self-test "$(bls_kept_path)" a01_x a29_x a59_x a60_x a115_x a116_x)"
+    full_summary="$(runtime_summary self-test <(printf '%s\n' "$full_log") A1 A29 A59 A60 A115 A116)"
+    kept_summary="$(runtime_summary self-test "$(bls_kept_path)" A1 A29 A59 A60 A115 A116)"
     if [[ "$kept_count" != "$full_count" || "$kept_slow" != "$full_slow" || "$kept_summary" != "$full_summary" ]]; then
         echo "Error: GTK axiom self-test: the kept lines disagree with the full log (results $kept_count/$full_count, slow skips $kept_slow/$full_slow, summary same: $([[ "$kept_summary" == "$full_summary" ]] && echo yes || echo no))." >&2
         failed=1
@@ -293,16 +301,16 @@ skipped (needs a session bus): A116 extra'
     # and once each, refuses an unknown or empty id, and the run then expects
     # one result per selected sample, not one per sample on disk.
     local selected
-    if ! selected="$(selected_examples 'A28, a79,29,A28')" \
-        || [[ "$(printf '%s\n' "$selected" | sed 's/_.*//' | paste -sd,)" != 'a28,a79,a29' ]]; then
+    if ! selected="$(selected_axioms 'A28, a79,29,A28')" \
+        || [[ "$(printf '%s\n' "$selected" | paste -sd,)" != 'A28,A79,A29' ]]; then
         echo "Error: GTK axiom self-test misparsed the --only list 'A28, a79,29,A28': $selected" >&2
         failed=1
     fi
-    if selected_examples 'A28,A9999' >/dev/null 2>&1; then
+    if selected_axioms 'A28,A9999' >/dev/null 2>&1; then
         echo "Error: GTK axiom self-test accepted the unknown --only id A9999." >&2
         failed=1
     fi
-    if selected_examples ',' >/dev/null 2>&1 || selected_examples '' >/dev/null 2>&1; then
+    if selected_axioms ',' >/dev/null 2>&1 || selected_axioms '' >/dev/null 2>&1; then
         echo "Error: GTK axiom self-test accepted an empty --only list." >&2
         failed=1
     fi
@@ -317,7 +325,7 @@ skipped (needs a session bus): A116 extra'
     # the next SDK instead of aborting on a summary of nothing.
     local no_scan_report
     if TMPDIR="${TMPDIR:-/tmp}/gtk-axioms-no-such-$$/base" scan_lines </dev/null 2>/dev/null \
-        || ! no_scan_report="$(sdk_report self-test a01_x 2>&1)" \
+        || ! no_scan_report="$(sdk_report self-test A1 2>&1)" \
         || [[ "$no_scan_report" != *"the output scan did not start"* ]]; then
         echo "Error: GTK axiom self-test: the SDK report of a scan that never started was: $no_scan_report" >&2
         failed=1
@@ -326,12 +334,21 @@ skipped (needs a session bus): A116 extra'
     if [[ "$failed" -ne 0 ]]; then
         return 1
     fi
-    local listed on_disk
-    listed="$(all_examples | wc -l)"
-    on_disk="$(find "$EXAMPLES_DIR" -maxdepth 1 -name 'a*.rs' | wc -l)"
-    if [[ "$listed" -ne "$on_disk" ]] || ! all_examples | grep -qx 'a1[0-9][0-9]_.*'; then
-        echo "Error: the sample list has $listed of the $on_disk samples on disk (three-digit ids included?)." >&2
-        exit 1
+    local listed registered
+    listed="$(all_sample_ids | wc -l)"
+    registered="$(grep -cE '^[[:space:]]*SampleEntry \{' "$REGISTRY_FILE")"
+    if [[ "$listed" -ne "$registered" ]] || ! all_sample_ids | grep -qx 'A1[0-9][0-9]'; then
+        echo "Error: the sample list has $listed of the $registered samples in registry (three-digit ids included?)." >&2
+        failed=1
+    fi
+    local self_exec_err
+    if self_exec_err="$(GTK_LUSH_SESSION_BIN="$REPO_ROOT/scripts/headless-session" "$REPO_ROOT/scripts/headless-session" check-tools 2>&1)" \
+        || [[ "$self_exec_err" != *"refusing recursive exec"* ]]; then
+        echo "Error: headless-session failed to reject GTK_LUSH_SESSION_BIN pointing to itself: $self_exec_err" >&2
+        failed=1
+    fi
+    if [[ "$failed" -ne 0 ]]; then
+        return 1
     fi
     echo "GTK axiom warning classification, slow-skip and sample-list self-test passed."
 }
@@ -364,17 +381,19 @@ run_logged() {
     fi
 }
 
-# Run every sample binary with --check, one after another, inside whatever
-# runs this script: the host session or an SDK sandbox. It expands inside
-# that shell, so it is single-quoted here.
+# Run the unified `sample --axiom <id> --check` for every axiom id in "$@",
+# inside whatever runs this script: the host session or an SDK sandbox.
+# $1 is the path to the `sample` binary; remaining args are axiom ids.
 # shellcheck disable=SC2016
 SAMPLE_CHECK_LOOP='
+    sample_bin="$1"
+    shift
     failed=0
-    for binary in "$@"; do
+    for id in "$@"; do
         code=0
-        "$binary" --check || code=$?
+        "$sample_bin" --axiom "$id" --check || code=$?
         if [ "$code" -ne 0 ]; then
-            echo "FAILED: $(basename "$binary") --check exited $code" >&2
+            echo "FAILED: sample --axiom $id --check exited $code" >&2
             failed=1
         fi
     done
@@ -399,14 +418,14 @@ count_sample_results() {
 
 # Run the sample checks through "$@" (a command that ends where the loop's
 # arguments begin), keeping their result lines (bls_kept_path), and require
-# one result per binary in SAMPLE_BINARIES.
+# one result per id in SAMPLE_IDS.
 check_samples() {
     if ! run_logged "$SAMPLE_KEEP_REGEX" run_headless "$@" -c "$SAMPLE_CHECK_LOOP" gtk-axiom-samples \
-        "${SAMPLE_BINARIES[@]}"; then
+        "$SAMPLE_BINARY" "${SAMPLE_IDS[@]}"; then
         echo "Error: at least one sample --check did not hold." >&2
         return 1
     fi
-    expect_sample_results "$(bls_kept_path)" "${#SAMPLE_BINARIES[@]}"
+    expect_sample_results "$(bls_kept_path)" "${#SAMPLE_IDS[@]}"
 }
 
 # Fail unless the lines at $1 hold exactly $2 sample results.
@@ -420,49 +439,55 @@ expect_sample_results() {
 }
 
 run_all() {
+    # Pre-build both binaries outside `run_headless` so Mutter is not held idle
+    # and compiler stderr is not scanned by WARNING_REGEX.
+    echo "==> Building probe runner (gtk-lush-axioms axiom_probes) and unified sample"
+    local probe_binary
+    probe_binary="$(build_probe_binary)"
+    build_sample
+
+    # CLI smoke checks that must work without starting GTK or a compositor:
+    # --help exits 0, and --check outside a private headless session exits 77.
+    "$SAMPLE_BINARY" --help >/dev/null
+    "$SAMPLE_BINARY" --axiom A69 --help | grep -q -- '--derive-s-bg-highlight'
+    local live_rc=0
+    env -u GTK_LUSH_AXIOMS_HEADLESS "$SAMPLE_BINARY" --axiom A1 --check >/dev/null 2>&1 || live_rc=$?
+    if [[ "$live_rc" -ne 77 ]]; then
+        echo "Error: expected live-desktop --check refusal exit 77, saw $live_rc." >&2
+        return 1
+    fi
+
     export_headless_env
 
-    # Build the samples first so a sample that does not compile fails before
-    # the probe run rather than after it.
-    build_examples
-    SAMPLE_BINARIES=()
-    local example
-    while IFS= read -r example; do
-        SAMPLE_BINARIES+=("$(example_binary "$example")")
-    done < <(all_examples)
-
-    echo "==> Probe binary (gtk-lush-adoption-lab axiom_probes)"
+    echo "==> Probe binary (gtk-lush-axioms axiom_probes)"
     # The probe runner runs inside the helper's session (its runner variable
     # set, so the harness does not relaunch through the library), because the
     # helper binary exports GTK_LUSH_SESSION_BIN, which the A115 and A116
     # controls need for their nested sessions.
     if ! run_logged '' run_headless \
         env GTK_LUSH_AXIOMS_PROBE_HEADLESS_RUNNER=1 \
-        cargo test -p gtk-lush-adoption-lab --test axiom_probes; then
+        "$probe_binary"; then
         echo "Error: the probe binary failed." >&2
         return 1
     fi
 
-    echo "==> Sample --check runs"
+    echo "==> Unified sample CLI smoke checks (plain + custom-flag --check)"
+    SAMPLE_IDS=(A1 A69)
     check_samples bash
-    local skipped
-    skipped="$(grep -cE "$SLOW_SKIP_REGEX" "$(bls_kept_path)" || true)"
     bls_release
-    echo "GTK axioms: probe binary passed; ${#SAMPLE_BINARIES[@]} sample checks held ($skipped slow skipped by design; $BLS_KEPT_COUNT kept lines, $BLS_KEPT_BYTES of the $BLS_KEEP_CAP-byte cap)."
+    echo "GTK axioms: probe binary passed; unified sample CLI smoke checks passed (2 headless --check + --help + live-desktop exit 77)."
 }
 
 run_sample() {
     local id="$1"
     local mode="${2:-}"
-    local example
-    example="$(example_for "$id")"
-    build_examples "$example"
-    local binary
-    binary="$(example_binary "$example")"
+    local axiom_id
+    axiom_id="$(axiom_id_for "$id")"
+    build_sample
     case "$mode" in
         --check)
             export_headless_env
-            run_headless "$binary" --check
+            run_headless "$SAMPLE_BINARY" --axiom "$axiom_id" --check
             ;;
         --screenshot)
             local output="${3:?--screenshot needs an output path}"
@@ -470,11 +495,11 @@ run_sample() {
             unset GTK_LUSH_AXIOMS_HEADLESS
             export GTK_LUSH_AXIOMS_SCREENSHOT="$output"
             mkdir -p "$(dirname "$output")"
-            run_headless "$binary"
+            run_headless "$SAMPLE_BINARY" --axiom "$axiom_id"
             ;;
         "")
             # Interactive: deliberately the current desktop session.
-            exec "$binary"
+            exec "$SAMPLE_BINARY" --axiom "$axiom_id"
             ;;
         *)
             usage >&2
@@ -485,7 +510,7 @@ run_sample() {
 
 run_runtimes() {
     require_command flatpak
-    local only="" examples=()
+    local only="" ids=()
     if [[ "${1:-}" == "--only" ]]; then
         only="${2:?--only needs a comma-separated list of axiom ids}"
         shift 2
@@ -495,10 +520,10 @@ run_runtimes() {
     fi
     if [[ -n "$only" ]]; then
         local selection
-        selection="$(selected_examples "$only")" || return 2
-        mapfile -t examples <<<"$selection"
+        selection="$(selected_axioms "$only")" || return 2
+        mapfile -t ids <<<"$selection"
     else
-        mapfile -t examples < <(all_examples)
+        mapfile -t ids < <(all_sample_ids)
     fi
     local refs=("$@")
     if [[ ${#refs[@]} -eq 0 ]]; then
@@ -516,25 +541,18 @@ run_runtimes() {
         fi
         local slug="${ref##*//}"
         local target="target/gtk-axioms-sdk-${slug}"
-        echo "==> $ref: building the samples inside the SDK ($target)"
-        local build_targets="--examples"
-        if [[ -n "$only" ]]; then
-            build_targets="$(printf -- '--example %s ' "${examples[@]}")"
-        fi
+        echo "==> $ref: building the unified sample inside the SDK ($target)"
         if ! flatpak run --command=bash --filesystem=home --share=network "${SANDBOX_FLAGS[@]}" "$ref" -c \
-            "source /usr/lib/sdk/rust-stable/enable.sh && cd '$REPO_ROOT' && CARGO_TARGET_DIR='$target' cargo build -p gtk-lush-axioms $build_targets --quiet"; then
-            echo "FAILED: $ref could not build the samples." >&2
+            "source /usr/lib/sdk/rust-stable/enable.sh && cd '$REPO_ROOT' && CARGO_TARGET_DIR='$target' cargo build -p gtk-lush-axioms --example sample --quiet"; then
+            echo "FAILED: $ref could not build the unified sample." >&2
             failed=1
             continue
         fi
-        SAMPLE_BINARIES=()
-        local example
-        for example in "${examples[@]}"; do
-            SAMPLE_BINARIES+=("$REPO_ROOT/$target/debug/examples/$example")
-        done
-        echo "==> $ref: ${#SAMPLE_BINARIES[@]} sample --check run(s) against the SDK's toolkit"
+        SAMPLE_BINARY="$REPO_ROOT/$target/debug/examples/sample"
+        SAMPLE_IDS=("${ids[@]}")
+        echo "==> $ref: ${#SAMPLE_IDS[@]} sample --check run(s) against the SDK's toolkit"
         unset DISPLAY WAYLAND_DISPLAY
-        # One sandbox per SDK runs every sample, each still its own process.
+        # One sandbox per SDK runs every sample check, each still its own process.
         if ! check_samples \
             flatpak run --command=bash --filesystem=home --socket=wayland --nosocket=x11 \
             "${SANDBOX_FLAGS[@]}" "${env_flags[@]}" "$ref"; then
@@ -542,7 +560,7 @@ run_runtimes() {
             failed=1
         fi
         # This SDK's kept lines stay open until its summary has read them.
-        sdk_report "$ref" "${examples[@]}"
+        sdk_report "$ref" "${ids[@]}"
         bls_release
         # The loop expands inside the SDK's shell, so it is single-quoted.
         # shellcheck disable=SC2016
@@ -605,7 +623,10 @@ with open(log_file, encoding="utf-8", errors="replace") as handle:
             )
 counts = {}
 for example in examples:
-    axiom = "A" + str(int(re.match(r"a([0-9]+)_", example).group(1)))
+    if example.startswith("A") and example[1:].isdigit():
+        axiom = example
+    else:
+        axiom = "A" + str(int(re.match(r"a([0-9]+)_", example).group(1)))
     verdict = results.get(axiom, "no result")
     counts[verdict] = counts.get(verdict, 0) + 1
     print(f"  {axiom:<5} {verdict}")

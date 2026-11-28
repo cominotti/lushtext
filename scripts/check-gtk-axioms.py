@@ -24,9 +24,13 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LEDGER = REPO_ROOT / ".agents/skills/gtk4-libadwaita-internals/references/gtk-axiom-ledger.md"
-CRATE = REPO_ROOT / "crates/gtk-lush/axioms"
+CRATE = REPO_ROOT / "crates/gtk-axioms"
 CATALOGUE = CRATE / "src/catalogue.rs"
 EXAMPLES = CRATE / "examples"
+SAMPLE_MAIN = EXAMPLES / "sample.rs"
+SAMPLE_DIR = EXAMPLES / "sample"
+SAMPLE_REGISTRY = SAMPLE_DIR / "registry.rs"
+SAMPLE_SUPPORT = EXAMPLES / "support/mod.rs"
 
 REQUIRED_COLUMNS = ("Id", "Axiom", "Dependent designs", "Pinned by", "Verified against", "Sample")
 RETIRED_PROBE_PREFIX = "gtk_axioms::"
@@ -54,6 +58,14 @@ class CatalogueEntry:
     slow: bool = False
     # (library, "major.minor") of a version-qualified entry, e.g. ("GTK", "4.24").
     bound: tuple[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class SampleRegistration:
+    number: int
+    name: str
+    flags: str
+    mode: str | None
 
 
 def parse_ledger(text: str, errors: list[str]) -> dict[int, LedgerRow]:
@@ -126,26 +138,66 @@ def parse_catalogue(text: str, errors: list[str]) -> dict[int, CatalogueEntry]:
         if re.search(r"version_bound:\s*Some", block) and not bound_match:
             errors.append(f"A{number}: version_bound must name VersionBound::gtk or ::sourceview(major, minor, micro)")
     if not entries:
-        errors.append("no catalogue entries found in crates/gtk-lush/axioms/src/catalogue.rs")
+        errors.append("no catalogue entries found in crates/gtk-axioms/src/catalogue.rs")
     return entries
 
 
-def check(ledger_text: str, catalogue_text: str, example_stems: set[str]) -> list[str]:
+def parse_sample_registry(text: str, errors: list[str]) -> dict[int, SampleRegistration]:
+    registrations: dict[int, SampleRegistration] = {}
+    for block in text.split("SampleEntry {")[1:]:
+        id_match = re.search(r"id:\s*(\d+)\s*,", block)
+        name_match = re.search(r'name:\s*"([a-z0-9_]+)"', block)
+        flags_match = re.search(r"flags:\s*&([^,\n]+)\s*,", block)
+        mode_match = re.search(r"mode:\s*(None|Some\(\s*([^)\s]+)\s*\))", block)
+        if not (id_match and name_match and flags_match and mode_match):
+            continue
+        number = int(id_match.group(1))
+        if number in registrations:
+            errors.append(f"A{number}: sample registry lists the id twice")
+        registrations[number] = SampleRegistration(
+            number=number,
+            name=name_match.group(1),
+            flags=flags_match.group(1).strip(),
+            mode=mode_match.group(2),
+        )
+    if not registrations:
+        errors.append("no sample registrations found in crates/gtk-axioms/examples/sample/registry.rs")
+    return registrations
+
+
+def check(
+    ledger_text: str,
+    catalogue_text: str,
+    registry_text: str,
+    loose_example_stems: set[str] | None = None,
+) -> list[str]:
     errors: list[str] = []
     rows = parse_ledger(ledger_text, errors)
     entries = parse_catalogue(catalogue_text, errors)
+    samples = parse_sample_registry(registry_text, errors)
     if not rows or not entries:
         return errors
+
+    for stem in sorted(loose_example_stems or ()):
+        if re.fullmatch(r"a\d+_[a-z0-9_]+", stem):
+            errors.append(f"standalone examples/{stem}.rs must be registered in examples/sample/ instead")
 
     for number in sorted(set(rows) - set(entries)):
         errors.append(f"A{number}: ledger id has no gtk-lush-axioms catalogue entry")
     for number in sorted(set(entries) - set(rows)):
         errors.append(f"A{number}: catalogue entry has no ledger row")
 
-    known_names = {entry.name for entry in entries.values()}
-    for stem in sorted(example_stems):
-        if re.fullmatch(r"a\d{2}_[a-z0-9_]+", stem) and stem not in known_names:
-            errors.append(f"examples/{stem}.rs names no catalogued axiom")
+    for number, reg in sorted(samples.items()):
+        entry = entries.get(number)
+        if entry is None:
+            errors.append(f"A{number}: sample registry entry {reg.name!r} names no catalogued axiom")
+            continue
+        if reg.name != entry.name:
+            errors.append(
+                f"A{number}: sample registry name {reg.name!r} does not match catalogue name {entry.name!r}"
+            )
+        if entry.probe is None:
+            errors.append(f"A{number}: sample registry entry {reg.name!r} has no probe in catalogue")
 
     for number, entry in sorted(entries.items()):
         prefix = f"a{number:02d}_"
@@ -157,8 +209,8 @@ def check(ledger_text: str, catalogue_text: str, example_stems: set[str]) -> lis
             expected_probe = f"probe_a{number:02d}"
             if entry.probe != expected_probe:
                 errors.append(f"A{number}: catalogue probe {entry.probe} must be {expected_probe}")
-            if entry.name not in example_stems:
-                errors.append(f"A{number}: probed entry has no sample examples/{entry.name}.rs")
+            if number not in samples:
+                errors.append(f"A{number}: probed entry has no sample registration in examples/sample/registry.rs")
         row = rows.get(number)
         if row is None:
             continue
@@ -191,42 +243,81 @@ def check(ledger_text: str, catalogue_text: str, example_stems: set[str]) -> lis
         if not row.verified_against:
             errors.append(f"A{number}: Verified against is empty")
         if entry.probe is not None:
-            if f"examples/{entry.name}.rs" not in row.sample:
-                errors.append(f"A{number}: Sample must name examples/{entry.name}.rs")
+            expected_sample = f"`sample --axiom A{number}`"
+            if expected_sample not in row.sample:
+                errors.append(f"A{number}: Sample must name {expected_sample}")
         elif not row.sample.startswith(NO_SAMPLE_MARKER) or len(row.sample) <= len(NO_SAMPLE_MARKER):
             errors.append(f"A{number}: an unprobed row's Sample must be `{NO_SAMPLE_MARKER}` with a reason")
     return errors
 
 
-GUARD_FIRST = re.compile(r"fn main\(\) -> (?:std::process::)?ExitCode \{\s*if let Some\(code\) = support::guard\(&FLAGS\)")
-RUN_GUARDED = re.compile(r"pub fn run\(axiom: AxiomId, build: fn\(&SampleUi\)\) -> ExitCode \{\s*if let Some\(code\) = guard\(&SampleFlags::NONE\)")
+DISPATCH_CALL = re.compile(r"support::dispatch\(\s*registry::SAMPLES\s*\)")
+DISPATCH_GUARDED = re.compile(
+    r"pub fn dispatch\(entries: &\[SampleEntry\]\) -> ExitCode \{\s*"
+    r"if let Some\(code\) = run_control_child_if_requested\(\)\s*\{\s*return code;\s*\}.*"
+    r"extract_axiom_arg\(&arguments\).*classify_sample_args\(&rest,\s*entry\.flags\)",
+    re.S,
+)
 
 
-def check_sample_guards(support: str, sources: dict[str, str]) -> list[str]:
-    """A sample never opens its window for `--help` or an unknown argument.
+def check_sample_guards(
+    support: str,
+    sample_main: str,
+    registry_text: str,
+    submodule_sources: dict[str, str],
+) -> list[str]:
+    """The unified sample never opens a window for `--help` or an unknown argument.
 
-    The shared `support::run` must classify the command line first, and a
-    sample that reads its own flags must call `support::guard(&FLAGS)` as
-    the first statement of `main`, before any mode dispatch (2026-11-04: a
-    sample run with `--help` opened its window on a live desktop).
+    `support::dispatch` must handle nested control children and classify the
+    command line before anything touches GTK, `examples/sample.rs` must only
+    delegate to `support::dispatch`, and every submodule reading custom mode
+    flags must declare `FLAGS: SampleFlags` and be registered with those flags
+    and `mode: Some(...)` in `examples/sample/registry.rs`.
     """
     errors: list[str] = []
-    if not RUN_GUARDED.search(support):
-        errors.append("examples/support/mod.rs: `run` must call `guard(&SampleFlags::NONE)` before anything else")
-    for stem, text in sorted(sources.items()):
-        if "support::run(" not in text:
-            errors.append(f"examples/{stem}.rs does not end in `support::run`")
-        reads_flags = "std::env::args" in text or "fn argument(" in text
-        if reads_flags and not GUARD_FIRST.search(text):
-            errors.append(f"examples/{stem}.rs reads its own flags but `main` does not start with `support::guard(&FLAGS)`")
+    if not DISPATCH_GUARDED.search(support):
+        errors.append(
+            "examples/support/mod.rs: `dispatch` must run `run_control_child_if_requested`, "
+            "`extract_axiom_arg`, and `classify_sample_args` before GTK starts"
+        )
+    if not DISPATCH_CALL.search(sample_main):
+        errors.append("examples/sample.rs must delegate to `support::dispatch(registry::SAMPLES)`")
+    if "std::env::args" in sample_main:
+        errors.append("examples/sample.rs must not read `std::env::args` directly")
+
+    registry_errors: list[str] = []
+    registrations = parse_sample_registry(registry_text, registry_errors)
+    errors.extend(registry_errors)
+    by_mod = {f"a{number}": reg for number, reg in registrations.items()}
+
+    for stem, text in sorted(submodule_sources.items()):
+        if stem == "registry":
+            continue
+        reads_flags = "FLAGS" in text or "run_mode" in text or "std::env::args" in text
+        if "std::env::args" in text:
+            errors.append(f"examples/sample/{stem}.rs must read passed `args`, not `std::env::args`")
+        if reads_flags:
+            if "pub(super) const FLAGS: SampleFlags" not in text:
+                errors.append(f"examples/sample/{stem}.rs must declare `pub(super) const FLAGS: SampleFlags`")
+            if "pub(crate) fn run_mode(" not in text and "pub(super) fn run_mode(" not in text:
+                errors.append(f"examples/sample/{stem}.rs must declare `run_mode`")
+            reg = by_mod.get(stem)
+            if reg is None:
+                errors.append(f"examples/sample/{stem}.rs has no entry in registry.rs")
+            else:
+                if reg.flags != f"{stem}::FLAGS":
+                    errors.append(f"A{reg.number}: registry entry must wire `flags: &{stem}::FLAGS`")
+                if reg.mode != f"{stem}::run_mode":
+                    errors.append(f"A{reg.number}: registry entry must wire `mode: Some({stem}::run_mode)`")
     return errors
 
 
-def load_tree() -> tuple[str, str, set[str]]:
+def load_tree() -> tuple[str, str, str, set[str]]:
     return (
         LEDGER.read_text(encoding="utf-8"),
         CATALOGUE.read_text(encoding="utf-8"),
-        {path.stem for path in EXAMPLES.glob("*.rs")},
+        SAMPLE_REGISTRY.read_text(encoding="utf-8"),
+        {path.stem for path in EXAMPLES.glob("*.rs") if path.name != "sample.rs"},
     )
 
 
@@ -235,8 +326,9 @@ def load_tree() -> tuple[str, str, set[str]]:
 GOOD_LEDGER = """
 | Id | Axiom | Dependent designs | Pinned by | Verified against | Sample |
 |---|---|---|---|---|---|
-| A1 | one | d | **probe**: `gtk_lush_axioms::probe_a01` | GTK 4.22.5 / Adw 1.9.3 (host) | `examples/a01_one.rs` |
+| A1 | one | d | **probe**: `gtk_lush_axioms::probe_a01` | GTK 4.22.5 / Adw 1.9.3 (host) | `sample --axiom A1` |
 | A2 | two | d | **not pinned**: approximate | GTK 4.22.5 / Adw 1.9.3 (host) | — only approximately true |
+| A109 | one-oh-nine | d | **probe**: `gtk_lush_axioms::probe_a109` | GTK 4.24.1 / Adw 1.10.0 (host) | `sample --axiom A109` |
 """
 
 GOOD_CATALOGUE = """
@@ -250,9 +342,29 @@ GOOD_CATALOGUE = """
         name: "a02_two",
         probe: None,
     },
+    Axiom {
+        id: AxiomId::new(109),
+        name: "a109_one_oh_nine",
+        probe: Some(probes::probe_a109),
+    },
 """
 
-GOOD_EXAMPLES = {"a01_one"}
+GOOD_REGISTRY = """
+    SampleEntry {
+        id: 1,
+        name: "a01_one",
+        flags: &SampleFlags::NONE,
+        build: a01_a11::a01::build,
+        mode: None,
+    },
+    SampleEntry {
+        id: 109,
+        name: "a109_one_oh_nine",
+        flags: &SampleFlags::NONE,
+        build: a87_a111::a109::build,
+        mode: None,
+    },
+"""
 
 
 def self_test() -> int:
@@ -260,15 +372,19 @@ def self_test() -> int:
         ("a ledger without the new columns", {"ledger": GOOD_LEDGER.replace(" Verified against | Sample |", "").replace("|---|---|---|---|---|---|", "|---|---|---|---|")}, "missing column"),
         ("a ledger id with no catalogue entry", {"ledger": GOOD_LEDGER + "| A3 | three | d | **evidence** | GTK 4.22.5 | — none |\n"}, "A3: ledger id has no gtk-lush-axioms catalogue entry"),
         ("a catalogue entry with no ledger row", {"catalogue": GOOD_CATALOGUE + '    Axiom {\n        id: AxiomId::new(3),\n        name: "a03_three",\n        probe: None,\n    },\n'}, "A3: catalogue entry has no ledger row"),
-        ("a probed entry with no sample", {"examples": set()}, "A1: probed entry has no sample"),
-        ("a sample naming an unknown axiom", {"examples": GOOD_EXAMPLES | {"a09_ghost"}}, "examples/a09_ghost.rs names no catalogued axiom"),
+        ("a probed entry with no sample registration", {"registry": GOOD_REGISTRY.replace('id: 1,\n        name: "a01_one",', 'id: 999,\n        name: "a999_other",')}, "A1: probed entry has no sample registration"),
+        ("a 3-digit probed entry with no sample registration", {"registry": GOOD_REGISTRY.split("SampleEntry {")[0] + "SampleEntry {" + GOOD_REGISTRY.split("SampleEntry {")[1]}, "A109: probed entry has no sample registration"),
+        ("a sample registration naming an unknown 2-digit axiom", {"registry": GOOD_REGISTRY + '    SampleEntry {\n        id: 9,\n        name: "a09_ghost",\n        flags: &SampleFlags::NONE,\n        build: x,\n        mode: None,\n    },\n'}, "A9: sample registry entry 'a09_ghost' names no catalogued axiom"),
+        ("a sample registration naming an unknown 3-digit axiom", {"registry": GOOD_REGISTRY + '    SampleEntry {\n        id: 119,\n        name: "a119_ghost",\n        flags: &SampleFlags::NONE,\n        build: x,\n        mode: None,\n    },\n'}, "A119: sample registry entry 'a119_ghost' names no catalogued axiom"),
+        ("an orphaned standalone 3-digit example file", {"loose": {"a109_ghost"}}, "standalone examples/a109_ghost.rs"),
         ("a ledger probe the catalogue lacks", {"catalogue": GOOD_CATALOGUE.replace("Some(probes::probe_a01)", "None")}, "A1: ledger row is pinned by a probe the catalogue does not have"),
         ("a catalogue probe the ledger omits", {"ledger": GOOD_LEDGER.replace("**probe**: `gtk_lush_axioms::probe_a01`", "indirectly")}, "does not say **probe**"),
         ("a Pinned by cell naming the retired probes", {"ledger": GOOD_LEDGER.replace("`gtk_lush_axioms::probe_a01`", "`gtk_axioms::test_axiom_a1`")}, "retired `gtk_axioms::` probes"),
         ("a Pinned by cell naming another axiom's probe", {"ledger": GOOD_LEDGER.replace("**probe**: `gtk_lush_axioms::probe_a01`", "**probe**: `gtk_lush_axioms::probe_a02`")}, "A1: Pinned by names gtk_lush_axioms::probe_a02, not this row's probe_a01"),
         ("a probe named for another axiom", {"catalogue": GOOD_CATALOGUE.replace("Some(probes::probe_a01)", "Some(probes::probe_a02)")}, "catalogue probe probe_a02 must be probe_a01"),
-        ("an empty Verified against cell", {"ledger": GOOD_LEDGER.replace("GTK 4.22.5 / Adw 1.9.3 (host) | `examples", " | `examples")}, "A1: Verified against is empty"),
-        ("a probed row whose Sample is wrong", {"ledger": GOOD_LEDGER.replace("`examples/a01_one.rs`", "`examples/a01_other.rs`")}, "A1: Sample must name examples/a01_one.rs"),
+        ("an empty Verified against cell", {"ledger": GOOD_LEDGER.replace("GTK 4.22.5 / Adw 1.9.3 (host) | `sample", " | `sample")}, "A1: Verified against is empty"),
+        ("a probed row whose Sample is wrong", {"ledger": GOOD_LEDGER.replace("`sample --axiom A1`", "`sample --axiom A99`")}, "A1: Sample must name `sample --axiom A1`"),
+        ("a 3-digit probed row whose Sample is wrong", {"ledger": GOOD_LEDGER.replace("`sample --axiom A109`", "`sample --axiom A110`")}, "A109: Sample must name `sample --axiom A109`"),
         ("an unprobed row without a reason", {"ledger": GOOD_LEDGER.replace("— only approximately true", "—")}, "A2: an unprobed row's Sample must be"),
         ("a slow entry whose row does not say where it runs", {"catalogue": GOOD_CATALOGUE.replace('name: "a01_one",', 'name: "a01_one",\n        slow: true,')}, "A1: a slow entry's Pinned by must say **slow**"),
         ("a version-qualified row missing a range", {"catalogue": GOOD_CATALOGUE.replace('name: "a01_one",', 'name: "a01_one",\n        version_bound: Some(VersionBound::gtk(4, 24, 0)),'), "ledger": GOOD_LEDGER.replace("| A1 | one |", "| A1 | GTK ≥ 4.24: one |")}, "A1: a version-qualified row's Axiom must state both ranges, missing `GTK < 4.24`"),
@@ -280,39 +396,53 @@ def self_test() -> int:
         "**probe**: `gtk_lush_axioms::probe_a01`, **slow**: runs in local `make gtk-axioms` and the nightly workflow",
     )
     slow_catalogue = GOOD_CATALOGUE.replace('name: "a01_one",', 'name: "a01_one",\n        slow: true,')
-    baseline = check(GOOD_LEDGER, GOOD_CATALOGUE, GOOD_EXAMPLES)
+    baseline = check(GOOD_LEDGER, GOOD_CATALOGUE, GOOD_REGISTRY)
     failures: list[str] = []
     if baseline:
         failures.append(f"the good fixture must pass, saw: {baseline}")
     bounded_baseline = check(
         GOOD_LEDGER.replace("| A1 | one |", "| A1 | GTK < 4.24: one; GTK ≥ 4.24: two |"),
         GOOD_CATALOGUE.replace('name: "a01_one",', 'name: "a01_one",\n        version_bound: Some(crate::version::VersionBound::gtk(4, 24, 0)),'),
-        GOOD_EXAMPLES,
+        GOOD_REGISTRY,
     )
     if bounded_baseline:
         failures.append(f"a version-qualified row stating both ranges must pass, saw: {bounded_baseline}")
-    slow_baseline = check(slow_ledger, slow_catalogue, GOOD_EXAMPLES)
+    slow_baseline = check(slow_ledger, slow_catalogue, GOOD_REGISTRY)
     if slow_baseline:
         failures.append(f"a slow entry whose row says where it runs must pass, saw: {slow_baseline}")
     for label, overrides, expected in cases:
         errors = check(
             str(overrides.get("ledger", GOOD_LEDGER)),
             str(overrides.get("catalogue", GOOD_CATALOGUE)),
-            overrides.get("examples", GOOD_EXAMPLES),  # type: ignore[arg-type]
+            str(overrides.get("registry", GOOD_REGISTRY)),
+            overrides.get("loose"),  # type: ignore[arg-type]
         )
         if not any(expected in error for error in errors):
             failures.append(f"{label}: expected an error containing {expected!r}, saw {errors}")
-    guarded_support = "pub fn run(axiom: AxiomId, build: fn(&SampleUi)) -> ExitCode {\n    if let Some(code) = guard(&SampleFlags::NONE) {"
-    guarded = "fn main() -> ExitCode {\n    if let Some(code) = support::guard(&FLAGS) {\n        return code;\n    }\n    if argument(\"x\").is_some() {}\n    support::run(AxiomId::new(1), build)\n}\nfn argument() {}"
-    if check_sample_guards(guarded_support, {"a01_one": guarded, "a02_two": "fn main() -> ExitCode { support::run(AxiomId::new(2), build) }"}):
-        failures.append("guarded samples must pass")
+    guarded_support = (
+        "pub fn dispatch(entries: &[SampleEntry]) -> ExitCode {\n"
+        "    if let Some(code) = run_control_child_if_requested() { return code; }\n"
+        "    let _ = extract_axiom_arg(&arguments);\n"
+        "    match classify_sample_args(&rest, entry.flags) { _ => ExitCode::SUCCESS }\n"
+        "}"
+    )
+    guarded_main = "fn main() -> ExitCode { support::dispatch(registry::SAMPLES) }"
+    guarded_registry = 'SampleEntry {\n    id: 69,\n    name: "a69_x",\n    flags: &a69::FLAGS,\n    build: a69::build,\n    mode: Some(a69::run_mode),\n},'
+    guarded_submodules = {
+        "a01_a11": "pub(crate) fn build() {}",
+        "a69": "pub(super) const FLAGS: SampleFlags = SampleFlags { modes: &[], options: &[] };\npub(crate) fn run_mode(_args: &[String]) -> ExitCode { ExitCode::SUCCESS }",
+    }
+    if check_sample_guards(guarded_support, guarded_main, guarded_registry, guarded_submodules):
+        failures.append("guarded unified samples must pass")
     guard_cases = [
-        ("an unguarded runner", "pub fn run(axiom: AxiomId, build: fn(&SampleUi)) -> ExitCode {\n    check(axiom)", {}, "`run` must call `guard"),
-        ("a flag-reading sample without the guard", guarded_support, {"a01_one": "fn main() -> ExitCode {\n    if argument(\"x\").is_some() {}\n    support::run(AxiomId::new(1), build)\n}\nfn argument() {}"}, "does not start with `support::guard"),
-        ("a sample that never calls run", guarded_support, {"a01_one": "fn main() -> ExitCode { ExitCode::SUCCESS }"}, "does not end in `support::run`"),
+        ("an unguarded dispatcher", "pub fn dispatch(entries: &[SampleEntry]) -> ExitCode { ExitCode::SUCCESS }", guarded_main, guarded_registry, guarded_submodules, "`dispatch` must run"),
+        ("sample.rs reading env args directly", guarded_support, "fn main() -> ExitCode { let _ = std::env::args(); support::dispatch(registry::SAMPLES) }", guarded_registry, guarded_submodules, "must not read `std::env::args`"),
+        ("sample.rs not calling dispatch", guarded_support, "fn main() -> ExitCode { ExitCode::SUCCESS }", guarded_registry, guarded_submodules, "must delegate to `support::dispatch"),
+        ("custom submodule reading env::args directly", guarded_support, guarded_main, guarded_registry, {"a69": "pub(super) const FLAGS: SampleFlags = ...;\npub(crate) fn run_mode() { let _ = std::env::args(); }"}, "must read passed `args`, not `std::env::args`"),
+        ("custom submodule missing FLAGS", guarded_support, guarded_main, guarded_registry, {"a69": "pub(crate) fn run_mode() {}"}, "must declare `pub(super) const FLAGS: SampleFlags`"),
     ]
-    for label, support, sources, expected in guard_cases:
-        errors = check_sample_guards(support, sources)
+    for label, support, smain, reg, subs, expected in guard_cases:
+        errors = check_sample_guards(support, smain, reg, subs)
         if not any(expected in error for error in errors):
             failures.append(f"{label}: expected an error containing {expected!r}, saw {errors}")
     if failures:
@@ -332,8 +462,10 @@ def main() -> int:
         return self_test()
     errors = check(*load_tree())
     errors += check_sample_guards(
-        (EXAMPLES / "support" / "mod.rs").read_text(encoding="utf-8"),
-        {path.stem: path.read_text(encoding="utf-8") for path in EXAMPLES.glob("*.rs")},
+        SAMPLE_SUPPORT.read_text(encoding="utf-8"),
+        SAMPLE_MAIN.read_text(encoding="utf-8"),
+        SAMPLE_REGISTRY.read_text(encoding="utf-8"),
+        {path.stem: path.read_text(encoding="utf-8") for path in SAMPLE_DIR.glob("*.rs")},
     )
     if errors:
         print("GTK axiom ledger check failed:", file=sys.stderr)

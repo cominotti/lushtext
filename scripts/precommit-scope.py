@@ -7,6 +7,11 @@ Design D8 of openspec/changes/archive/2026-11-15-reduce-build-disk-writes.
 Usage:
   scripts/precommit-scope.py docs-only                 # exit 0 only for a staged docs-only commit
   scripts/precommit-scope.py docs-only-range BASE HEAD # exit 0 only when BASE...HEAD is non-empty and all docs
+  scripts/precommit-scope.py gtk-lush-changed          # exit 0 when staged diff touches GTK Lush family crates
+  scripts/precommit-scope.py gtk-lush-changed-range B H
+  scripts/precommit-scope.py axioms-changed            # exit 0 when staged diff touches GTK axioms or headless runner
+  scripts/precommit-scope.py axioms-changed-range B H
+  scripts/precommit-scope.py axioms-changed-worktree   # exit 0 when branch/worktree touches GTK axioms vs merge-base
   scripts/precommit-scope.py stamp-write               # record clean git write-tree stamp after make check
   scripts/precommit-scope.py stamp-valid               # exit 0 only when clean tree matches recent stamp
   scripts/precommit-scope.py check-includes            # fail when a Rust build input is allowlisted
@@ -17,7 +22,8 @@ the index differs from HEAD in at least one path (`git diff --cached
 --name-only --no-renames`, which lists both sides of a rename and deletions),
 and every such path is on the documentation allowlist:
 
-  docs/**, openspec/**, .claude/**, .agents/**, and *.md at the repository root.
+  docs/**, openspec/**, .claude/**, .agents/** (excluding gtk-axiom-ledger.md
+  and gtk-agentic-debugging/SKILL.md), and *.md at the repository root.
 
 Any other commit, an empty one, and any git error exit 1, so the hook falls
 back to the full `make pre-commit`. It reads the index git hands the hook
@@ -48,30 +54,46 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ALLOWED_DIRS = ("docs", "openspec", ".claude", ".agents")
 SOURCE_ROOTS = ("crates", "fuzz", "workspace-hack")
-GTK_LUSH_PREFIXES = (
-    "crates/gtk-lush/",
-    "crates/gtk-lush-adoption-lab/",
-    "fixtures/gtk-lush-adoption/",
+AXIOM_LEDGER_PATH = ".agents/skills/gtk4-libadwaita-internals/references/gtk-axiom-ledger.md"
+SHARED_BUILD_PREFIXES = (
     ".cargo/",
     "workspace-hack/",
 )
-GTK_LUSH_EXACT = frozenset(
+SHARED_BUILD_EXACT = frozenset(
     {
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
         "Makefile",
         ".github/workflows/ci.yml",
-        "scripts/run-gtk-axioms.sh",
-        "scripts/check-gtk-axioms.py",
-        "scripts/check-gtk-lush-policy.py",
-        "scripts/check-gtk-lush-adoption.py",
-        "scripts/install-cargo-public-api.sh",
         "scripts/headless-session",
         "scripts/bounded-log-scan.sh",
         "scripts/smoke_warning_classifiers.py",
         "scripts/with-temp-scope.sh",
         "scripts/precommit-scope.py",
+    }
+)
+GTK_LUSH_PREFIXES = (
+    "crates/gtk-lush/",
+    "crates/gtk-lush-adoption-lab/",
+    "fixtures/gtk-lush-adoption/",
+) + SHARED_BUILD_PREFIXES
+GTK_LUSH_EXACT = SHARED_BUILD_EXACT | frozenset(
+    {
+        "scripts/check-gtk-lush-policy.py",
+        "scripts/check-gtk-lush-adoption.py",
+        "scripts/install-cargo-public-api.sh",
+    }
+)
+AXIOMS_PREFIXES = (
+    "crates/gtk-axioms/",
+    "crates/gtk-lush/proof-harness/",
+) + SHARED_BUILD_PREFIXES
+AXIOMS_EXACT = SHARED_BUILD_EXACT | frozenset(
+    {
+        AXIOM_LEDGER_PATH,
+        "scripts/run-gtk-axioms.sh",
+        "scripts/check-gtk-axioms.py",
     }
 )
 INCLUDE_MACROS = ("include_str", "include_bytes", "include")
@@ -80,11 +102,19 @@ STAMP_TTL_SECONDS = 1800
 
 
 def is_gtk_lush_path(rel: str) -> bool:
-    """Whether a path can affect GTK Lush crates, axioms, MSRV, or API surface."""
+    """Whether a path can affect GTK Lush family crates, MSRV, or API surface."""
     norm = rel.replace("\\", "/")
     if norm in GTK_LUSH_EXACT:
         return True
     return norm.startswith(GTK_LUSH_PREFIXES)
+
+
+def is_axioms_path(rel: str) -> bool:
+    """Whether a path can affect GTK axioms, the ledger, or the headless probe runner."""
+    norm = rel.replace("\\", "/")
+    if norm in AXIOMS_EXACT:
+        return True
+    return norm.startswith(AXIOMS_PREFIXES)
 
 
 def allowlisted(rel: str) -> bool:
@@ -96,6 +126,9 @@ def allowlisted(rel: str) -> bool:
     # run-visual-smoke.sh must stay off the docs-only allowlist so verify-local
     # and pre-commit cannot short-circuit them.
     if rel.startswith(".agents/skills/gtk-agentic-debugging/scripts/"):
+        return False
+    # Normative GTK axiom ledger changes drive GTK Axioms CI and verify-local.
+    if rel == AXIOM_LEDGER_PATH:
         return False
     first = rel.split("/", 1)[0]
     if first in ALLOWED_DIRS and "/" in rel:
@@ -166,8 +199,14 @@ def docs_only_range(repo: Path, base_ref: str, head_ref: str) -> tuple[bool, str
     return True, f"{len(paths)} changed path(s) in range, all documentation"
 
 
-def gtk_lush_changed_range(repo: Path, base_ref: str, head_ref: str) -> tuple[bool, str]:
-    """Fail-closed: return True on any gtk-lush path, empty diff, or git error."""
+def _range_matches(
+    repo: Path,
+    base_ref: str,
+    head_ref: str,
+    predicate: object,
+    label: str,
+) -> tuple[bool, str]:
+    """Fail-closed range match: return True on predicate hit, empty diff, or git error."""
     if not base_ref or not head_ref:
         return True, "base and head refs are required"
     if git(repo, "rev-parse", "--is-inside-work-tree").returncode != 0:
@@ -185,10 +224,20 @@ def gtk_lush_changed_range(repo: Path, base_ref: str, head_ref: str) -> tuple[bo
     paths = [os.fsdecode(p) for p in diff.stdout.split(b"\0") if p]
     if not paths:
         return True, "range is empty"
-    matched = [p for p in paths if is_gtk_lush_path(p)]
+    matched = [p for p in paths if predicate(p)]  # type: ignore[operator]
     if matched:
-        return True, f"{matched[0]} affects gtk-lush"
-    return False, f"{len(paths)} changed path(s) in range, none affect gtk-lush"
+        return True, f"{matched[0]} affects {label}"
+    return False, f"{len(paths)} changed path(s) in range, none affect {label}"
+
+
+def gtk_lush_changed_range(repo: Path, base_ref: str, head_ref: str) -> tuple[bool, str]:
+    """Fail-closed: return True on any gtk-lush path, empty diff, or git error."""
+    return _range_matches(repo, base_ref, head_ref, is_gtk_lush_path, "gtk-lush")
+
+
+def axioms_changed_range(repo: Path, base_ref: str, head_ref: str) -> tuple[bool, str]:
+    """Fail-closed: return True on any GTK axiom path, empty diff, or git error."""
+    return _range_matches(repo, base_ref, head_ref, is_axioms_path, "axioms")
 
 
 def _porcelain_paths(repo: Path) -> tuple[bool, list[str]]:
@@ -215,8 +264,13 @@ def _porcelain_paths(repo: Path) -> tuple[bool, list[str]]:
     return True, out
 
 
-def gtk_lush_changed_worktree(repo: Path, base_ref: str | None = None) -> tuple[bool, str]:
-    """Fail-closed worktree + optional branch diff query for GTK Lush scope."""
+def _worktree_matches(
+    repo: Path,
+    base_ref: str | None,
+    predicate: object,
+    label: str,
+) -> tuple[bool, str]:
+    """Fail-closed worktree + optional branch diff query."""
     if git(repo, "rev-parse", "--is-inside-work-tree").returncode != 0:
         return True, "not inside a git work tree"
     ok_wt, paths = _porcelain_paths(repo)
@@ -232,10 +286,20 @@ def gtk_lush_changed_worktree(repo: Path, base_ref: str | None = None) -> tuple[
         if diff.returncode != 0:
             return True, "git diff failed"
         all_paths.extend(os.fsdecode(p) for p in diff.stdout.split(b"\0") if p)
-    matched = [p for p in all_paths if is_gtk_lush_path(p)]
+    matched = [p for p in all_paths if predicate(p)]  # type: ignore[operator]
     if matched:
-        return True, f"{matched[0]} affects gtk-lush"
-    return False, f"{len(all_paths)} changed path(s), none affect gtk-lush"
+        return True, f"{matched[0]} affects {label}"
+    return False, f"{len(all_paths)} changed path(s), none affect {label}"
+
+
+def gtk_lush_changed_worktree(repo: Path, base_ref: str | None = None) -> tuple[bool, str]:
+    """Fail-closed worktree + optional branch diff query for GTK Lush scope."""
+    return _worktree_matches(repo, base_ref, is_gtk_lush_path, "gtk-lush")
+
+
+def axioms_changed_worktree(repo: Path, base_ref: str | None = None) -> tuple[bool, str]:
+    """Fail-closed worktree + optional branch diff query for GTK axioms scope."""
+    return _worktree_matches(repo, base_ref, is_axioms_path, "axioms")
 
 
 def stamp_path(repo: Path) -> Path:
@@ -752,6 +816,42 @@ def self_test() -> None:
             capture_output=True, text=True, check=True,
         ).stdout.strip()
         assert gtk_lush_changed_range(stamp_repo, head_after_ui, head_after_gl)[0]
+        assert not axioms_changed_range(stamp_repo, head_after_ui, head_after_gl)[0]
+
+        # gtk-axiom-ledger.md is excluded from docs-only and sets axioms_changed (not gtk_lush_changed).
+        ledger_rel = Path(AXIOM_LEDGER_PATH)
+        (stamp_repo / ledger_rel).parent.mkdir(parents=True, exist_ok=True)
+        (stamp_repo / ledger_rel).write_text("| A1 | x |\n")
+        run(stamp_repo, "add", str(ledger_rel))
+        assert not docs_only(stamp_repo)[0], "gtk-axiom-ledger.md must not be docs-only"
+        run(stamp_repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "ledger")
+        head_after_ledger = subprocess.run(
+            ["git", "-C", str(stamp_repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert not docs_only_range(stamp_repo, head_after_gl, head_after_ledger)[0]
+        assert axioms_changed_range(stamp_repo, head_after_gl, head_after_ledger)[0]
+        assert not gtk_lush_changed_range(stamp_repo, head_after_gl, head_after_ledger)[0]
+
+        # crates/gtk-axioms/ sets axioms_changed without triggering family-only gtk_lush_changed.
+        (stamp_repo / "crates/gtk-axioms/src").mkdir(parents=True, exist_ok=True)
+        (stamp_repo / "crates/gtk-axioms/src/lib.rs").write_text("pub fn a() {}\n")
+        assert axioms_changed_worktree(stamp_repo, head_after_ledger)[0]
+        assert not gtk_lush_changed_worktree(stamp_repo, head_after_ledger)[0]
+        run(stamp_repo, "add", "crates/gtk-axioms/src/lib.rs")
+        run(stamp_repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "axioms")
+        head_after_ax = subprocess.run(
+            ["git", "-C", str(stamp_repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert axioms_changed_range(stamp_repo, head_after_ledger, head_after_ax)[0]
+        assert not gtk_lush_changed_range(stamp_repo, head_after_ledger, head_after_ax)[0]
+
+        # proof-harness affects both gtk_lush_changed and axioms_changed.
+        (stamp_repo / "crates/gtk-lush/proof-harness/src").mkdir(parents=True, exist_ok=True)
+        (stamp_repo / "crates/gtk-lush/proof-harness/src/lib.rs").write_text("pub fn h() {}\n")
+        assert axioms_changed_worktree(stamp_repo, head_after_ax)[0]
+        assert gtk_lush_changed_worktree(stamp_repo, head_after_ax)[0]
 
     print("precommit-scope self-test: ok")
 
@@ -776,6 +876,15 @@ def main(argv: list[str]) -> int:
         base = argv[1] if len(argv) == 2 and argv[1] else None
         changed, why = gtk_lush_changed_worktree(Path.cwd(), base)
         print(f"precommit-scope: gtk-lush {'changed' if changed else 'unchanged'}: {why}", file=sys.stderr)
+        return 0 if changed else 1
+    if len(argv) == 3 and argv[0] == "axioms-changed-range":
+        changed, why = axioms_changed_range(Path.cwd(), argv[1], argv[2])
+        print(f"precommit-scope: axioms {'changed' if changed else 'unchanged'}: {why}", file=sys.stderr)
+        return 0 if changed else 1
+    if argv and argv[0] == "axioms-changed-worktree" and len(argv) in (1, 2):
+        base = argv[1] if len(argv) == 2 and argv[1] else None
+        changed, why = axioms_changed_worktree(Path.cwd(), base)
+        print(f"precommit-scope: axioms {'changed' if changed else 'unchanged'}: {why}", file=sys.stderr)
         return 0 if changed else 1
     if argv == ["stamp-write"]:
         ok, why = stamp_write(Path.cwd())
