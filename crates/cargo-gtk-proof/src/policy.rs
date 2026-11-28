@@ -1189,28 +1189,41 @@ fn status_changed_files(root: &Path) -> Result<Vec<String>, String> {
     if !root.join(".git").exists() {
         return Ok(Vec::new());
     }
+    let stdout = run_git_raw(
+        &["status", "--porcelain=v1", "--untracked-files=all", "-z"],
+        root,
+    )?;
+    Ok(parse_git_status_z(&stdout))
+}
+
+fn parse_git_status_z(stdout: &[u8]) -> Vec<String> {
     let mut files = Vec::new();
-    for line in run_git_checked(&["status", "--porcelain=v1", "--untracked-files=all"], root)? {
-        let Some(path) = line.get(3..) else {
+    let mut entries = stdout.split(|&byte| byte == 0);
+    while let Some(entry) = entries.next() {
+        if entry.len() < 4 || entry[2] != b' ' {
             continue;
-        };
-        if let Some((old, new)) = path.split_once(" -> ") {
-            if !old.is_empty() {
-                files.push(old.to_string());
+        }
+        let status_x = entry[0];
+        let status_y = entry[1];
+        let path = String::from_utf8_lossy(&entry[3..]).into_owned();
+        if !path.is_empty() {
+            files.push(path);
+        }
+        if (matches!(status_x, b'R' | b'C') || matches!(status_y, b'R' | b'C'))
+            && let Some(orig) = entries.next()
+        {
+            let orig_path = String::from_utf8_lossy(orig).into_owned();
+            if !orig_path.is_empty() {
+                files.push(orig_path);
             }
-            if !new.is_empty() {
-                files.push(new.to_string());
-            }
-        } else if !path.is_empty() {
-            files.push(path.to_string());
         }
     }
     files.sort();
     files.dedup();
-    Ok(files)
+    files
 }
 
-fn run_git_checked(args: &[&str], root: &Path) -> Result<Vec<String>, String> {
+fn run_git_raw(args: &[&str], root: &Path) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new("git");
     cmd.args(args).current_dir(root);
     for var in [
@@ -1233,7 +1246,12 @@ fn run_git_checked(args: &[&str], root: &Path) -> Result<Vec<String>, String> {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(format!("git {args:?} failed: {}", stderr.trim()));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
+    Ok(output.stdout)
+}
+
+fn run_git_checked(args: &[&str], root: &Path) -> Result<Vec<String>, String> {
+    let stdout = run_git_raw(args, root)?;
+    Ok(String::from_utf8_lossy(&stdout)
         .lines()
         .map(str::trim_end)
         .filter(|line| !line.is_empty())
@@ -1548,6 +1566,61 @@ mod tests {
         assert!(
             changed_files(Some("origin/main"), dir.path()).is_err(),
             "explicit --base-ref on gitless directory must fail closed"
+        );
+    }
+
+    #[test]
+    fn status_changed_files_handles_quoted_and_spaced_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let git = |args: &[&str]| {
+            let mut cmd = Command::new("git");
+            cmd.args(args).current_dir(root);
+            for (key, _) in std::env::vars() {
+                if key.starts_with("GIT_") {
+                    cmd.env_remove(&key);
+                }
+            }
+            cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            let status = cmd.status().expect("git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@example.invalid"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        fs::create_dir_all(root.join("resources/ui")).expect("mkdir");
+        fs::write(root.join("resources/ui/old name.blp"), "base\n").expect("write");
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "base",
+        ]);
+
+        git(&[
+            "mv",
+            "resources/ui/old name.blp",
+            "resources/ui/new \"quoted\".blp",
+        ]);
+        fs::write(root.join("resources/ui/extra \"untracked\".blp"), "x\n").expect("write");
+
+        let changed = status_changed_files(root).expect("status_changed_files");
+        assert!(
+            changed.contains(&"resources/ui/old name.blp".to_string()),
+            "missing unquoted old path: {changed:?}"
+        );
+        assert!(
+            changed.contains(&"resources/ui/new \"quoted\".blp".to_string()),
+            "missing unquoted new path: {changed:?}"
+        );
+        assert!(
+            changed.contains(&"resources/ui/extra \"untracked\".blp".to_string()),
+            "missing unquoted untracked path: {changed:?}"
         );
     }
 }

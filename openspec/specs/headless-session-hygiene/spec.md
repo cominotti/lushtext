@@ -23,7 +23,7 @@ Every private headless test session SHALL be started through the session helper 
 - **THEN** it exits nonzero with a bounded diagnostic and starts nothing
 
 ### Requirement: Media daemons run quiet
-With media on, the helper SHALL run WirePlumber with the `policy` profile, which has no hardware monitors. PipeWire, WirePlumber and every PipeWire client in the session SHALL load no `libpipewire-module-rt`. The daemons SHALL use helper-private config, state and data homes, and SHALL never read or write the user's WirePlumber state.
+With media on, the helper SHALL run WirePlumber with `policy`, load no `libpipewire-module-rt`, and use helper-private config, state, and data homes without touching user WirePlumber state. Any temporary client config fragments written during session setup MUST be removed on teardown, and crashed media daemons MUST fail hygiene rather than reading empty `/proc/<pid>/maps`.
 
 #### Scenario: Screen capture still works
 - **WHEN** a lane captures a frame through mutter's ScreenCast and `pipewiresrc` in a `screencast` session
@@ -39,6 +39,10 @@ With media on, the helper SHALL run WirePlumber with the `policy` profile, which
 - **WHEN** media are on and the session's `XDG_CONFIG_HOME` is unset or inside the real home's XDG trees
 - **THEN** the helper refuses to start and prints a bounded diagnostic
 
+#### Scenario: Session teardown cleans fragments and detects crashed daemons
+- **WHEN** a session with media finishes normally
+- **THEN** `50-gtk-lush-session-quiet.conf` written by `write_fragments` is removed and any unexpectedly exited PipeWire/WirePlumber child fails the session
+
 ### Requirement: Sessions reach no host system service
 The helper SHALL give every session a private, monitored system bus that is exported as `DBUS_SYSTEM_BUS_ADDRESS` to every process in the session. A profile may use the host system bus only when it is marked for that with a recorded reason. Such a profile SHALL NOT start media.
 
@@ -52,7 +56,7 @@ The helper SHALL give every session a private, monitored system bus that is expo
 - **THEN** it gets `ServiceUnknown`, and its two resulting warnings are classified as benign by exact text, defined once in the shared smoke classifier module, which the widget and axiom runners read instead of keeping copies
 
 ### Requirement: No accessibility bus or portals unless the profile asks
-In a profile with a11y off, the helper SHALL set `GTK_A11Y=test` and `NO_AT_BRIDGE=1` before the session bus starts. A caller may set `GTK_A11Y=none` instead; any other value is refused with a `config` verdict. A profile with portals off SHALL also set `ADW_DISABLE_PORTAL=1`. The `accessibility` profile sets neither.
+In a profile with a11y off, the helper SHALL set `GTK_A11Y=test` and `NO_AT_BRIDGE=1` (allowing caller `GTK_A11Y=none`) before the session bus starts; with portals off it SHALL set `ADW_DISABLE_PORTAL=1`. Overriding a recommended-environment profile with `--portals on` MUST clear any `GDK_DEBUG=no-portals` injected by the base profile.
 
 #### Scenario: A widget session runs the suite
 - **WHEN** the widget suite runs in a `widget` session
@@ -63,8 +67,12 @@ In a profile with a11y off, the helper SHALL set `GTK_A11Y=test` and `NO_AT_BRID
 - **WHEN** `make accessibility-smoke` runs in an `accessibility` session
 - **THEN** AT-SPI is available to the app and the lane's assertions pass as before
 
+#### Scenario: Enabling portals overrides base GDK_DEBUG=no-portals
+- **WHEN** a session starts with `--profile widget --portals on`
+- **THEN** `GDK_DEBUG=no-portals` is removed from the launched session environment unless explicitly supplied by the caller
+
 ### Requirement: Runtime guard fails a dirty session
-At teardown, before stopping services, the helper SHALL evaluate the session's observations. Any violation fails the run. The helper prints `SESSION-HYGIENE: <class>: <detail>` and exits with a dedicated status, or keeps a failed child's status. The classes are `rtkit`, `bluez`, `hardware-device`, `module-rt`, `accessibility-bus`, `portal` and `config`.
+At teardown, before stopping services, the helper SHALL evaluate observations without holding `Mutex<Collected>` across synchronous `gdbus` subprocesses, and SHALL stop monitors before stopping the private system bus. Violations MUST fail with `SESSION-HYGIENE: <class>: <detail>`, and `Plan` encoding MUST preserve empty `""` target arguments.
 
 #### Scenario: The bare configuration is caught
 - **WHEN** the helper runs a `screencast` session with the previous configuration: no profile and no fragments, so module-rt loads, with a scratch state home that is never the user's
@@ -78,6 +86,10 @@ At teardown, before stopping services, the helper SHALL evaluate the session's o
 #### Scenario: Lanes report the class
 - **WHEN** a lane's session fails the guard
 - **THEN** the lane's manifest records `failure_status: session-hygiene`, and its runner prints the `SESSION-HYGIENE:` line
+
+#### Scenario: Empty target arguments survive inner-stage Plan encoding
+- **WHEN** a caller passes an empty string `""` argument to `gtk-lush-session`
+- **THEN** `Plan::encode` / `Plan::decode` preserves the empty argument and stops monitors before stopping the system bus
 
 ### Requirement: Static gate forbids session spawns outside the helper
 `make check-policy` SHALL run `make check-session-hygiene`. It needs no build and fails on any tracked file outside the helper and the gate itself that names a session command in a shell, Makefile, workflow, container-build, Python or Rust context, whatever its path, in any position except the explicit benign contexts. It also fails when the helper's quiet configuration drifts. The gate SHALL be self-tested failing-first, and SHALL fail if it finds no sanctioned spawn in the helper.

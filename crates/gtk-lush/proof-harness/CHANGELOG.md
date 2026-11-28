@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Breaking (`0.0.0` cleanup):** removed unused `apply_headless_child_environment`
+  and `present_window` exports from `gtk_lush_proof_harness` (`crates/lushtext/tests/widget/common.rs`
+  owns the single LushText window presentation helper).
+- **Fix (`wait_until`, CLI selection, subprocess diagnostics):** `wait_until` now
+  evaluates `predicate` on entry (handling `Duration::ZERO`) and after the final
+  `flush_events()` drain before timing out; `TestSelection::from_args` parses
+  value flags (`--test-threads`, `--format=terse`, literal `terse`/`pretty`
+  filter names) and `--exact` with `--skip` accurately; `run_selected_tests`
+  and `run_under_headless_compositor` use `own_executable()` and abort retries
+  immediately on spawn error, signal death, `77` (`UNSUPPORTED_HOST_EXIT_CODE`),
+  and `93` (`SESSION_HYGIENE_EXIT_CODE`) with distinct diagnostics.
+- **Fix (`session/` & `scratch`):** `Plan::encode`/`decode` now preserves empty
+  `""` target arguments; `--profile widget --portals on` clears `GDK_DEBUG=no-portals`
+  from the base profile; `read_monitor` releases `Mutex<Collected>` before
+  spawning `gdbus`; teardown stops `monitors` before `system-bus` and removes
+  the temporary `$XDG_CONFIG_HOME/pipewire/client.conf.d/50-gtk-lush-session-quiet.conf`
+  fragment; crashed media daemons are detected via `try_wait()` instead of
+  reading empty `/proc/<pid>/maps`; and `scratch::{release_session_runtime_path,
+  sweep_stale_scratch, PidlessEntries, owner_uid}` plus `session::is_executable_file`
+  are exposed as documented `pub` helpers for `cargo-gtk-proof`.
 - **Behaviour (quiet media readiness):** with media on, the session helper
   now starts the command once WirePlumber's client object lists
   `policy.linking.standard` in its `session.services` property, which

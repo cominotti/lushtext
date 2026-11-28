@@ -200,7 +200,7 @@ def _cli_entry_point(argv: list[str]) -> int:
     return delegate_cli_to_rust(argv)
 
 
-def run_git_checked(args: list[str], repo_root: Path = REPO_ROOT) -> tuple[list[str], str | None]:
+def run_git_raw(args: list[str], repo_root: Path = REPO_ROOT) -> tuple[bytes, str | None]:
     env = dict(os.environ)
     for var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX"):
         env.pop(var, None)
@@ -212,12 +212,19 @@ def run_git_checked(args: list[str], repo_root: Path = REPO_ROOT) -> tuple[list[
         env=env,
         check=False,
         capture_output=True,
-        text=True,
     )
     if result.returncode != 0:
-        detail = result.stderr.strip() or f"exit {result.returncode}"
-        return [], f"git {args!r} failed: {detail}"
-    return [line.rstrip() for line in result.stdout.splitlines() if line.strip()], None
+        detail = result.stderr.decode("utf-8", errors="replace").strip() or f"exit {result.returncode}"
+        return b"", f"git {args!r} failed: {detail}"
+    return result.stdout, None
+
+
+def run_git_checked(args: list[str], repo_root: Path = REPO_ROOT) -> tuple[list[str], str | None]:
+    raw, error = run_git_raw(args, repo_root)
+    if error:
+        return [], error
+    text = raw.decode("utf-8", errors="replace")
+    return [line.rstrip() for line in text.splitlines() if line.strip()], None
 
 
 def run_git(args: list[str], repo_root: Path = REPO_ROOT) -> list[str]:
@@ -228,22 +235,30 @@ def run_git(args: list[str], repo_root: Path = REPO_ROOT) -> list[str]:
 def status_changed_files(repo_root: Path = REPO_ROOT) -> list[str]:
     if not (repo_root / ".git").exists():
         return []
-    lines, error = run_git_checked(
-        ["status", "--porcelain=v1", "--untracked-files=all"], repo_root
+    raw, error = run_git_raw(
+        ["status", "--porcelain=v1", "--untracked-files=all", "-z"], repo_root
     )
     if error:
         raise RuntimeError(error)
+    entries = raw.split(b"\0")
     files: list[str] = []
-    for line in lines:
-        path = line[3:]
-        if " -> " in path:
-            old, new = path.split(" -> ", 1)
-            if old:
-                files.append(old)
-            if new:
-                files.append(new)
-        elif path:
+    index = 0
+    while index < len(entries):
+        entry = entries[index]
+        index += 1
+        if len(entry) < 4 or entry[2:3] != b" ":
+            continue
+        status_x = chr(entry[0])
+        status_y = chr(entry[1])
+        path = entry[3:].decode("utf-8", errors="replace")
+        if path:
             files.append(path)
+        if status_x in ("R", "C") or status_y in ("R", "C"):
+            if index < len(entries):
+                orig = entries[index].decode("utf-8", errors="replace")
+                index += 1
+                if orig:
+                    files.append(orig)
     return sorted(set(files))
 
 
@@ -1286,6 +1301,11 @@ def _self_test_workspace_tree_row_anchor_paths() -> None:
             (no_git / "crates/cargo-gtk-proof/src/policy.rs").write_text("// x\n", encoding="utf-8")
             needed_proof, _ = visual_proof_needed(None, no_git)
             assert needed_proof, "crates/cargo-gtk-proof edits must require Rust delegation"
+
+            quoted = no_git / 'resources/ui/quoted "name".blp'
+            quoted.parent.mkdir(parents=True, exist_ok=True)
+            quoted.write_text("x\n", encoding="utf-8")
+            assert 'resources/ui/quoted "name".blp' in status_changed_files(no_git)
         finally:
             for k in list(os.environ):
                 if k.startswith("GIT_"):

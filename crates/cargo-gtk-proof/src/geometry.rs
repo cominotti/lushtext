@@ -257,3 +257,135 @@ fn app_anchor_summary(row: &Value) -> Value {
         "absence_reason": row.get("absence_reason"),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_snapshot() -> Value {
+        json!({
+            "window": {
+                "visual_geometry": {
+                    "surfaces": [
+                        {
+                            "name": "workspace-sidebar",
+                            "visible": true,
+                            "rect": { "x": 0, "y": 48, "width": 320, "height": 720 },
+                            "allocation": { "width": 320, "height": 720 }
+                        },
+                        {
+                            "name": "hidden-pane",
+                            "visible": false,
+                            "rect": { "x": 0, "y": 0, "width": 100, "height": 100 },
+                            "absence_reason": "collapsed"
+                        }
+                    ],
+                    "pixel_anchors": [
+                        {
+                            "name": "minimap-top",
+                            "surface": "minimap-shell",
+                            "visible": true,
+                            "rect": { "x": 900, "y": 120, "width": 80, "height": 2 }
+                        }
+                    ],
+                    "scroll_anchors": [
+                        {
+                            "name": "editor-scroll",
+                            "value": 42
+                        }
+                    ]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn surface_and_anchor_box_validate_visibility_and_rect() {
+        let snapshot = sample_snapshot();
+        let sidebar = surface_box(&snapshot, "workspace-sidebar").expect("visible surface");
+        assert_eq!(
+            sidebar,
+            VisualBox {
+                x: 0,
+                y: 48,
+                width: 320,
+                height: 720
+            }
+        );
+        assert!(
+            surface_box(&snapshot, "hidden-pane")
+                .expect_err("hidden surface rejected")
+                .contains("not visible")
+        );
+        assert!(
+            surface_box(&snapshot, "missing")
+                .expect_err("missing surface rejected")
+                .contains("not found")
+        );
+        let anchor = pixel_anchor_box(&snapshot, "minimap-top").expect("visible anchor");
+        assert_eq!(anchor.y, 120);
+        assert_eq!(
+            scroll_anchor(&snapshot, "editor-scroll")
+                .and_then(|v| v.get("value"))
+                .and_then(Value::as_i64),
+            Some(42)
+        );
+    }
+
+    #[test]
+    fn inset_box_and_png_rect_reject_empty_or_negative_bounds() {
+        let rect = VisualBox {
+            x: 10,
+            y: 20,
+            width: 100,
+            height: 50,
+        };
+        let insets = Insets::from_value(&json!({ "left": 5, "top": 10, "right": 15 }));
+        let cropped = inset_box(rect, insets, "empty").expect("valid inset");
+        assert_eq!(
+            cropped,
+            VisualBox {
+                x: 15,
+                y: 30,
+                width: 80,
+                height: 40
+            }
+        );
+        let png = png_rect(cropped).expect("png rect");
+        assert_eq!(png, png::Rect::new(15, 30, 80, 40));
+        assert_eq!(row_offset(Some(35), png), Some(5));
+        assert_eq!(row_offset(None, png), None);
+
+        let too_small = Insets::from_value(&json!({ "left": 60, "right": 40 }));
+        assert_eq!(
+            inset_box(rect, too_small, "custom-empty").expect_err("empty after inset"),
+            "custom-empty"
+        );
+        assert!(png_rect_from_value(&json!({ "x": 0, "y": 0, "width": 0, "height": 10 })).is_err());
+    }
+
+    #[test]
+    fn selected_surface_rows_and_app_pixel_anchor_geometry_track_absences_and_deltas() {
+        let before = sample_snapshot();
+        let mut after = sample_snapshot();
+        after["window"]["visual_geometry"]["pixel_anchors"][0]["rect"]["y"] = json!(124);
+
+        let rows = selected_surface_rows(&before, &["workspace-sidebar", "absent-surface"]);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["visible"], true);
+        assert_eq!(rows[1]["absence_reason"], "missing-from-snapshot");
+
+        let delta = app_pixel_anchor_geometry(&before, &after, "minimap-top")
+            .expect("anchor geometry present");
+        assert_eq!(delta["before_row_y"], 120);
+        assert_eq!(delta["after_row_y"], 124);
+        assert_eq!(delta["screen_y_delta"], 4);
+        assert!(app_pixel_anchor_geometry(&before, &after, "unknown").is_none());
+    }
+
+    #[test]
+    fn safe_name_normalizes_separators_and_trims_dashes() {
+        assert_eq!(safe_name("--foo/bar:baz (1)--"), "foo-bar-baz-1");
+        assert_eq!(safe_name("a_b.c-1"), "a_b.c-1");
+    }
+}

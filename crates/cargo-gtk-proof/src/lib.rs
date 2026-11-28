@@ -380,7 +380,7 @@ fn handle_corpus(args: &[String], stdout: &mut impl Write) -> io::Result<i32> {
         )
     }
     .with_data(serde_json::json!({
-        "corpus_root": safe_display_path(&root),
+        "corpus_root": artifacts::safe_display_path(&root),
         "mode": if config.parity { "parity-replay" } else { "replay" },
         "schema_version": model::SUPPORTED_SCHEMA_VERSION,
         "rust_engine": {
@@ -529,17 +529,6 @@ fn read_bounded_text(path: &Path, label: &str) -> Result<String, String> {
     }
     fs::read_to_string(path)
         .map_err(|error| format!("cannot read {label} {}: {error}", path.display()))
-}
-
-fn safe_display_path(path: &Path) -> String {
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let canonical_path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let canonical_root = repo_root.canonicalize().unwrap_or(repo_root);
-    canonical_path
-        .strip_prefix(&canonical_root)
-        .unwrap_or(&canonical_path)
-        .to_string_lossy()
-        .replace('\\', "/")
 }
 
 fn handle_policy(args: &[String], stdout: &mut impl Write) -> io::Result<i32> {

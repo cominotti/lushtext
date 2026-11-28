@@ -347,6 +347,24 @@ pub(crate) fn safe_display_path(path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Truncate `text` to at most `limit` bytes on a UTF-8 character boundary.
+pub(crate) fn bounded_text(text: impl AsRef<str>, limit: usize) -> String {
+    let text = text.as_ref();
+    if text.len() <= limit {
+        text.to_string()
+    } else {
+        let suffix = " [truncated]";
+        let target_len = limit.saturating_sub(suffix.len());
+        let end = text
+            .char_indices()
+            .map(|(index, _)| index)
+            .take_while(|index| *index <= target_len)
+            .last()
+            .unwrap_or(0);
+        format!("{}{}", &text[..end], suffix)
+    }
+}
+
 fn resolve_for_guard(path: &Path) -> Result<PathBuf, String> {
     if path.as_os_str().is_empty() {
         return Err("artifact directory path is empty".to_string());

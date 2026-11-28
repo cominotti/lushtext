@@ -61,7 +61,9 @@ and widget scale lanes, where the exact boundary is deterministic.
   `unsupported-host` when host tooling is missing, otherwise writes
   schema-valid per-case manifests, comparison reports, optional animation
   reports, warning scans, and a root `summary.json` with
-  `engine.authoritative=true`. A case whose first private session fails only
+  `engine.authoritative=true` (`--oracle python` remains an explicit diagnostic
+  mode; `/usr/bin/python3` is optional unless `--oracle python` is requested). A
+  case whose first private session fails only
   because the AT-SPI registry service could not start is retried once in a
   fresh session; the preserved first-attempt logs and `session-retry.json` keep
   that recovery auditable.

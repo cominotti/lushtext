@@ -334,8 +334,6 @@ fn run_mutter_child_with_programs(
     prepare_tab_strip_overflow_session(&case, &case_dir, &app_data_dir)?;
     prepare_replace_preview_workspace(&case, Path::new(fixture), &app_data_dir)?;
     prepare_workspace_tree_reveal_fixture(&case, &case_dir, &app_data_dir)?;
-    fs::write(case_dir.join("lushtext.stdout"), b"")
-        .map_err(|error| format!("cannot create lushtext stdout log: {error}"))?;
     let mut app_env = lushtext_process_environment(&app_data_dir);
     // A first-frame-shell case opens no file, so the window has no tab and
     // draws no tab strip, and its title stays the same between the first and
@@ -377,7 +375,6 @@ fn run_mutter_child_with_programs(
         exit_code: None,
         timed_out: false,
         logs: vec![
-            artifacts::safe_display_path(&case_dir.join("lushtext.stdout")),
             artifacts::safe_display_path(&log_path),
             artifacts::safe_display_path(&case_dir.join("before-gst.log")),
             artifacts::safe_display_path(&case_dir.join("after-gst.log")),
@@ -585,9 +582,27 @@ fn capture_after_rest_snapshot(
         return Ok(());
     }
     thread::sleep(REVEAL_REST_SNAPSHOT_DELAY);
-    let wait = client.wait_for_ready("visual-geometry-settled", 5_000)?;
+    capture_after_rest_snapshot_with(
+        case_dir,
+        || client.wait_for_ready("visual-geometry-settled", 5_000),
+        || client.snapshot(),
+    )
+}
+
+fn capture_after_rest_snapshot_with(
+    case_dir: &Path,
+    wait_for_ready: impl FnOnce() -> Result<automation::ReadinessWait, String>,
+    read_snapshot: impl FnOnce() -> Result<Value, String>,
+) -> Result<(), String> {
+    let wait = wait_for_ready()?;
     append_automation_wait(case_dir, &wait)?;
-    let snapshot = client.snapshot()?;
+    if !wait.ok {
+        return Err(format!(
+            "Automation1 visual-geometry-settled before after-rest snapshot failed: {}: {}",
+            wait.status, wait.detail
+        ));
+    }
+    let snapshot = read_snapshot()?;
     artifacts::write_json(&case_dir.join(AFTER_REST_SNAPSHOT_FILE), &snapshot)
 }
 
@@ -3100,6 +3115,26 @@ mod tests {
             report["frames"][0]["anchors"][0]["diagnostics"][0]["status"],
             "animation-app-vs-rendered-anchor-disagreement"
         );
+    }
+
+    #[test]
+    fn capture_after_rest_snapshot_fails_when_readiness_wait_is_not_ok() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let error = capture_after_rest_snapshot_with(
+            tempdir.path(),
+            || {
+                Ok(automation::ReadinessWait {
+                    predicate: "visual-geometry-settled".to_string(),
+                    ok: false,
+                    status: "predicate-timeout".to_string(),
+                    detail: "timed out waiting to settle".to_string(),
+                })
+            },
+            || panic!("snapshot must not be read when readiness failed"),
+        )
+        .expect_err("unready after-rest wait must fail");
+        assert!(error.contains("predicate-timeout"), "{error}");
+        assert!(!tempdir.path().join(AFTER_REST_SNAPSHOT_FILE).exists());
     }
 
     fn geometry_snapshot(sidebar_x: i64, editor_x: i64) -> Value {

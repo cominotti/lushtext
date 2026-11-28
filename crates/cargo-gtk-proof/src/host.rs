@@ -70,13 +70,10 @@ const TEMP_RUNTIME_PREFIX: &str = "lt-proof-";
 /// `SHORT_RUNTIME_BASE`).
 const SHORT_RUNTIME_BASE: &str = "/tmp";
 
-/// Minimum idle age before a dead process's short runtime directory is swept.
-const STALE_TEMP_RUNTIME_MIN_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
-
 impl Drop for RuntimeLayout {
     fn drop(&mut self) {
         if self.owns_temp_runtime_dir {
-            let _ = fs::remove_dir_all(&self.runtime_dir);
+            let _ = gtk_lush_proof_harness::release_session_runtime_path(&self.runtime_dir);
         }
     }
 }
@@ -166,9 +163,8 @@ impl RuntimeLayout {
 
     /// Remove volatile session sockets after the supervised child exits.
     pub(crate) fn cleanup_runtime_dir(&self) -> String {
-        match fs::remove_dir_all(&self.runtime_dir) {
+        match gtk_lush_proof_harness::release_session_runtime_path(&self.runtime_dir) {
             Ok(()) => "removed".to_string(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "removed".to_string(),
             Err(error) => format!("remove_failed: {error}"),
         }
     }
@@ -241,14 +237,19 @@ const LIVE_RUNNER_COMMANDS: [&str; 2] = ["gsettings", "gst-launch-1.0"];
 ///
 /// The session's own commands come from the session helper
 /// (`required_commands`, the list `check-tools` reports), so this probe
-/// never names them.
-pub(crate) fn probe_host(binary: &Path) -> HostProbeReport {
+/// never names them. `/usr/bin/python3` is probed as optional unless
+/// `require_python_oracle` is set (`--oracle python`).
+pub(crate) fn probe_host(binary: &Path, require_python_oracle: bool) -> HostProbeReport {
     let mut capabilities = Vec::new();
     let session_commands = session::required_commands(&live_session_options(Path::new(".")), true);
     for command in session_commands.into_iter().chain(LIVE_RUNNER_COMMANDS) {
         capabilities.push(probe_command(command));
     }
-    capabilities.push(probe_file("/usr/bin/python3", "python-oracle", true));
+    capabilities.push(probe_file(
+        "/usr/bin/python3",
+        "python-oracle",
+        require_python_oracle,
+    ));
     capabilities.push(probe_binary(binary));
     capabilities.push(CapabilityReport {
         name: "rust-png-decoder".to_string(),
@@ -365,7 +366,7 @@ fn probe_file(path: impl AsRef<Path>, name: &str, required: bool) -> CapabilityR
 }
 
 fn probe_binary(binary: &Path) -> CapabilityReport {
-    let available = binary.is_file() && is_executable(binary);
+    let available = session::is_executable_file(binary);
     CapabilityReport {
         name: "lushtext-binary".to_string(),
         kind: "binary".to_string(),
@@ -385,22 +386,7 @@ fn probe_binary(binary: &Path) -> CapabilityReport {
 
 fn find_command(command: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(command))
-        .find(|candidate| candidate.is_file() && is_executable(candidate))
-}
-
-#[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-
-    path.metadata()
-        .is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &Path) -> bool {
-    path.is_file()
+    session::find_in_path(command, &path)
 }
 
 fn restrict_runtime_dir(runtime_dir: &Path) -> Result<(), String> {
@@ -452,69 +438,19 @@ fn runtime_dir_for_artifact(
 
 /// Remove `lt-proof-<pid>-<hash>` directories left by processes that died.
 ///
-/// Only real directories owned by the current user, whose PID no longer exists
-/// and which have been idle for [`STALE_TEMP_RUNTIME_MIN_AGE`], are removed;
-/// without procfs nothing is.
+/// Delegates to `gtk_lush_proof_harness::sweep_stale_scratch` so PID/age/owner
+/// safeguards live in one place.
 fn sweep_stale_temp_runtime_dirs(temp_dir: &Path) {
-    if !Path::new("/proc/self").exists() {
-        return;
-    }
-    let Some(owner) = current_uid() else {
+    let self_proc = PathBuf::from(format!("/proc/{}", std::process::id()));
+    let Some(owner) = gtk_lush_proof_harness::owner_uid(&self_proc) else {
         return;
     };
-    let Ok(entries) = fs::read_dir(temp_dir) else {
-        return;
-    };
-    let now = std::time::SystemTime::now();
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix(TEMP_RUNTIME_PREFIX))
-            .and_then(|rest| rest.split_once('-'))
-            .map(|(pid, _)| pid)
-            .filter(|pid| !pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|pid| pid.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if pid == std::process::id() || Path::new("/proc").join(pid.to_string()).exists() {
-            continue;
-        }
-        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
-            continue;
-        };
-        let idle = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| now.duration_since(modified).ok())
-            .unwrap_or_default();
-        if metadata.is_dir()
-            && uid_of(&metadata) == Some(owner)
-            && idle >= STALE_TEMP_RUNTIME_MIN_AGE
-        {
-            let _ = fs::remove_dir_all(entry.path());
-        }
-    }
-}
-
-#[cfg(unix)]
-fn uid_of(metadata: &fs::Metadata) -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-
-    Some(metadata.uid())
-}
-
-#[cfg(not(unix))]
-fn uid_of(_metadata: &fs::Metadata) -> Option<u32> {
-    None
-}
-
-/// The current user's uid, read from the owner of this process's procfs entry.
-fn current_uid() -> Option<u32> {
-    fs::metadata("/proc/self")
-        .ok()
-        .and_then(|metadata| uid_of(&metadata))
+    let _ = gtk_lush_proof_harness::sweep_stale_scratch(
+        temp_dir,
+        TEMP_RUNTIME_PREFIX,
+        gtk_lush_proof_harness::PidlessEntries::Keep,
+        owner,
+    );
 }
 
 fn absolute_for_hash(path: &Path) -> Result<PathBuf, String> {
@@ -580,7 +516,7 @@ mod tests {
         let binary = tempdir.path().join("lushtext");
         fs::write(&binary, b"not executable").expect("binary fixture");
 
-        let probe = probe_host(&binary);
+        let probe = probe_host(&binary, false);
 
         assert!(
             probe
@@ -588,6 +524,19 @@ mod tests {
                 .iter()
                 .any(|detail| detail.contains("not executable"))
         );
+        let python_oracle = probe
+            .capabilities
+            .iter()
+            .find(|cap| cap.name == "python-oracle")
+            .expect("python-oracle entry");
+        assert!(!python_oracle.required);
+        let oracle_probe = probe_host(&binary, true);
+        let python_oracle_required = oracle_probe
+            .capabilities
+            .iter()
+            .find(|cap| cap.name == "python-oracle")
+            .expect("python-oracle entry");
+        assert!(python_oracle_required.required);
     }
 
     #[test]
@@ -705,7 +654,7 @@ mod tests {
                 .expect("open dir")
                 .set_modified(
                     std::time::SystemTime::now()
-                        .checked_sub(2 * STALE_TEMP_RUNTIME_MIN_AGE)
+                        .checked_sub(2 * gtk_lush_proof_harness::scratch::STALE_SCRATCH_MIN_AGE)
                         .expect("past time"),
                 )
                 .expect("backdate");
@@ -802,7 +751,7 @@ mod tests {
 
     #[test]
     fn host_probe_takes_the_session_commands_from_the_helper() {
-        let probe = probe_host(Path::new("/definitely/missing/lushtext"));
+        let probe = probe_host(Path::new("/definitely/missing/lushtext"), false);
         let names = probe
             .capabilities
             .iter()
@@ -818,7 +767,7 @@ mod tests {
     fn environment_report_is_schema_valid() {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let layout = RuntimeLayout::prepare(tempdir.path()).expect("runtime layout");
-        let probe = probe_host(Path::new("/definitely/missing/lushtext"));
+        let probe = probe_host(Path::new("/definitely/missing/lushtext"), false);
 
         let path =
             write_environment_report(tempdir.path(), &probe, &layout).expect("environment report");

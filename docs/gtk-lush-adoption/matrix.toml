@@ -54,10 +54,10 @@ follow_up = "Visual proof policy now requires native minimap highlight + animati
 
 [[crates]]
 package = "gtk-lush-proof-harness"
-lab_workflow = "Proof Harness page: HarnessConfig, RegisteredTest, recommended pre-GTK environment, non-LushText test identity."
-standalone_example = "crates/gtk-lush/proof-harness/examples/harness.rs"
+lab_workflow = "Proof Harness page: HarnessConfig, RegisteredTest, recommended pre-GTK environment, non-LushText test identity, session/ private headless session lifecycle (and gtk-lush-session binary), and scratch.rs run/runtime directory hygiene."
+standalone_example = "crates/gtk-lush/proof-harness/examples/proof_harness_basic.rs"
 stock_fixture_status = "Not selected for timed stock fixture; intended as dev/test dependency."
-tests_proof_evidence = "cargo test -p gtk-lush-adoption-lab --bins; make gtk-lush-examples; make gtk-lush-doctests."
+tests_proof_evidence = "cargo test -p gtk-lush-proof-harness; cargo test -p gtk-lush-adoption-lab --bins; make gtk-lush-examples; make gtk-lush-doctests; make check-session-hygiene."
 friction_status = "No blocking friction. Harness intentionally returns environment recommendations instead of mutating process env."
 api_decision = "Keep caller-owned environment and registry contract."
 follow_up = "None for this phase."

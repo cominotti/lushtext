@@ -6,11 +6,6 @@
 //! module keeps the GStreamer side small: given a node id, it captures either a
 //! single PNG or a bounded frame stream with supervised logs.
 
-#![allow(
-    dead_code,
-    reason = "capture primitives land before ScreenCast D-Bus wiring calls them from the live runner"
-)]
-
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -22,8 +17,6 @@ use crate::{artifacts, model, process};
 
 /// Timeout for one still-frame GStreamer capture; longer values hide broken PipeWire sessions.
 const GST_CAPTURE_TIMEOUT: Duration = Duration::from_secs(15);
-/// Timeout for bounded frame streams so animation proof artifacts cannot run forever.
-const GST_FRAME_STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// Mutter ScreenCast bus name used by GNOME's private screenshot pipeline.
 const SCREENCAST_BUS_NAME: &str = "org.gnome.Mutter.ScreenCast";
 /// Root object path for creating Mutter ScreenCast sessions.
@@ -63,10 +56,12 @@ pub(crate) struct CaptureHelperReport {
 /// Active Mutter ScreenCast session for one monitor stream.
 #[derive(Debug)]
 pub(crate) struct MonitorScreenCast {
-    connection: gio::DBusConnection,
+    connection: Option<gio::DBusConnection>,
     session_path: String,
-    stream_path: String,
     node_id: u32,
+    stopped: bool,
+    #[cfg(test)]
+    stop_count: Option<Rc<Cell<usize>>>,
 }
 
 /// Active GStreamer frame recording tied to a Mutter ScreenCast session.
@@ -91,6 +86,13 @@ impl FrameRecording {
     }
 }
 
+impl Drop for FrameRecording {
+    fn drop(&mut self) {
+        let _ = self.child.terminate(Duration::from_millis(200));
+        let _ = self.screencast.stop();
+    }
+}
+
 impl MonitorScreenCast {
     /// PipeWire node id emitted by Mutter for this monitor stream.
     pub(crate) const fn node_id(&self) -> u32 {
@@ -98,8 +100,19 @@ impl MonitorScreenCast {
     }
 
     /// Stop the Mutter ScreenCast session.
-    pub(crate) fn stop(&self) -> Result<(), String> {
-        self.connection
+    pub(crate) fn stop(&mut self) -> Result<(), String> {
+        if self.stopped {
+            return Ok(());
+        }
+        self.stopped = true;
+        #[cfg(test)]
+        if let Some(count) = &self.stop_count {
+            count.set(count.get() + 1);
+        }
+        let Some(connection) = &self.connection else {
+            return Ok(());
+        };
+        connection
             .call_sync(
                 Some(SCREENCAST_BUS_NAME),
                 &self.session_path,
@@ -116,13 +129,19 @@ impl MonitorScreenCast {
     }
 }
 
+impl Drop for MonitorScreenCast {
+    fn drop(&mut self) {
+        let _ = self.stop();
+    }
+}
+
 /// Capture the current Mutter monitor to one PNG and write a helper report.
 pub(crate) fn capture_monitor_png(
     output: &Path,
     log_path: &Path,
     report_path: &Path,
 ) -> Result<PathBuf, String> {
-    let screencast = start_monitor_screencast(PIPEWIRE_SIGNAL_TIMEOUT)?;
+    let mut screencast = start_monitor_screencast(PIPEWIRE_SIGNAL_TIMEOUT)?;
     let report = capture_node_png(screencast.node_id(), output, log_path);
     let stop_result = screencast.stop();
     let report = report?;
@@ -147,10 +166,12 @@ pub(crate) fn start_monitor_screencast(timeout: Duration) -> Result<MonitorScree
     let stream_path = record_monitor(&connection, &session_path)?;
     let node_id = wait_for_pipewire_node(&connection, &session_path, &stream_path, timeout)?;
     Ok(MonitorScreenCast {
-        connection,
+        connection: Some(connection),
         session_path,
-        stream_path,
         node_id,
+        stopped: false,
+        #[cfg(test)]
+        stop_count: None,
     })
 }
 
@@ -181,40 +202,6 @@ pub(crate) fn capture_node_png(
         mode: "single-png",
         node_id,
         output: artifacts::safe_display_path(output),
-        log: artifacts::safe_display_path(log_path),
-        timed_out: result.timed_out,
-        exit_code: result.exit_code,
-    })
-}
-
-/// Capture a bounded PipeWire monitor frame stream to numbered PNG files.
-pub(crate) fn capture_node_frames(
-    node_id: u32,
-    frame_count: u32,
-    frame_pattern: &Path,
-    log_path: &Path,
-) -> Result<CaptureHelperReport, String> {
-    let pattern_arg = frame_pattern.to_string_lossy().into_owned();
-    let args = gst_frame_stream_args(node_id, frame_count, &pattern_arg);
-    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let result = process::run_logged_command(
-        "gst-launch-1.0",
-        &arg_refs,
-        &[],
-        log_path,
-        GST_FRAME_STREAM_TIMEOUT,
-    )?;
-    let status = if !result.timed_out && result.exit_code == Some(0) {
-        "captured"
-    } else {
-        "failed"
-    };
-    Ok(CaptureHelperReport {
-        schema_version: model::SUPPORTED_SCHEMA_VERSION,
-        status,
-        mode: "frame-stream",
-        node_id,
-        output: artifacts::safe_display_path(frame_pattern),
         log: artifacts::safe_display_path(log_path),
         timed_out: result.timed_out,
         exit_code: result.exit_code,
@@ -304,16 +291,33 @@ fn wait_for_pipewire_node(
         )
         .map_err(|error| format!("Mutter ScreenCast Start failed: {error}"))?;
 
-    let deadline = Instant::now() + timeout;
     let context = glib::MainContext::default();
-    while Instant::now() < deadline {
-        if let Some(value) = node_id.get() {
-            return Ok(value);
-        }
+    poll_pipewire_node(timeout, &node_id, || {
         while context.pending() {
             context.iteration(false);
         }
+    })
+}
+
+fn poll_pipewire_node(
+    timeout: Duration,
+    node_id: &Cell<Option<u32>>,
+    mut drain: impl FnMut(),
+) -> Result<u32, String> {
+    if let Some(value) = node_id.get() {
+        return Ok(value);
+    }
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
+        drain();
+        if let Some(value) = node_id.get() {
+            return Ok(value);
+        }
+    }
+    drain();
+    if let Some(value) = node_id.get() {
+        return Ok(value);
     }
     Err("Mutter did not emit PipeWireStreamAdded for Meta-0".to_string())
 }
@@ -323,7 +327,10 @@ fn empty_options_variant() -> Result<glib::Variant, String> {
 }
 
 fn record_monitor_variant() -> Result<glib::Variant, String> {
-    parse_variant("(sa{sv})", "('Meta-0', {'is-recording': <true>})")
+    parse_variant(
+        "(sa{sv})",
+        &format!("('{SCREENCAST_MONITOR_NAME}', {{'is-recording': <true>}})"),
+    )
 }
 
 fn parse_variant(variant_type: &str, text: &str) -> Result<glib::Variant, String> {
@@ -461,5 +468,74 @@ mod tests {
         assert_eq!(create.type_().as_str(), "(a{sv})");
         assert_eq!(record.type_().as_str(), "(sa{sv})");
         assert!(format!("{record}").contains(SCREENCAST_MONITOR_NAME));
+    }
+
+    #[test]
+    fn poll_pipewire_node_checks_zero_timeout_and_post_drain_signal() {
+        let ready = Cell::new(Some(42));
+        assert_eq!(poll_pipewire_node(Duration::ZERO, &ready, || {}), Ok(42));
+
+        let delayed = Cell::new(None);
+        let value = poll_pipewire_node(Duration::from_millis(1), &delayed, || {
+            delayed.set(Some(77));
+        });
+        assert_eq!(value, Ok(77));
+    }
+
+    #[test]
+    fn monitor_screencast_and_frame_recording_drop_cleanly_in_order() {
+        let stop_count = Rc::new(Cell::new(0usize));
+        {
+            let mut screencast = MonitorScreenCast {
+                connection: None,
+                session_path: "/test/session".to_string(),
+                node_id: 1,
+                stopped: false,
+                stop_count: Some(Rc::clone(&stop_count)),
+            };
+            assert!(screencast.stop().is_ok());
+        }
+        assert_eq!(
+            stop_count.get(),
+            1,
+            "drop after explicit stop must be idempotent"
+        );
+
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let log_path = tempdir.path().join("recording.log");
+        let child = process::start_logged_child(
+            "/bin/sh",
+            &["-c", "echo recording; exec sleep 60"],
+            &[],
+            &log_path,
+        )
+        .expect("logged child");
+        let pid = child.id();
+        let screencast_stop_count = Rc::new(Cell::new(0usize));
+        let recording = FrameRecording {
+            screencast: MonitorScreenCast {
+                connection: None,
+                session_path: "/test/session".to_string(),
+                node_id: 2,
+                stopped: false,
+                stop_count: Some(Rc::clone(&screencast_stop_count)),
+            },
+            child,
+        };
+        drop(recording);
+
+        assert_eq!(
+            screencast_stop_count.get(),
+            1,
+            "dropping FrameRecording must stop MonitorScreenCast"
+        );
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        let still_running = proc_dir.exists()
+            && !std::fs::read_to_string(proc_dir.join("stat"))
+                .is_ok_and(|stat| stat.contains(") Z "));
+        assert!(
+            !still_running,
+            "dropping FrameRecording must terminate child pid {pid}"
+        );
     }
 }

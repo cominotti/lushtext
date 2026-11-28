@@ -78,11 +78,11 @@ kills the test process by SIGSEGV (GTK axiom ledger A117). Announce through one
 helper that skips a `GtkTestATContext` (nothing listens through it), and do
 not ask for the context under `GTK_A11Y=none`.
 
-`apply_headless_child_environment()` applies the outer relaunch side of the
-contract before Mutter starts: `GDK_BACKEND=wayland`, the caller-owned headless
-marker, and removal of inherited live `DISPLAY` and `WAYLAND_DISPLAY`.
-Per-test children spawned inside the private Mutter session should inherit that
-session's private Wayland display from the environment.
+The launcher starts the outer relaunch with `GDK_BACKEND=wayland`, the
+caller-owned headless marker, and inherited live `DISPLAY` and `WAYLAND_DISPLAY`
+removed before Mutter starts. Per-test children spawned inside the private
+Mutter session inherit that session's private Wayland display from the
+environment.
 
 ## Session Hygiene
 
