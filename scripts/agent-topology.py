@@ -254,10 +254,27 @@ def input_paths(arguments: list[str]) -> list[str]:
     return sorted({normalized(value) for value in values})
 
 
+_GIT_REPO_ENV_VARS = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_PREFIX",
+)
+
+
+def _clean_git_env() -> dict[str, str]:
+    """Strip inherited repository hook vars so git inspects `repo_root`, not an outer commit index."""
+    return {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV_VARS}
+
+
 def discover_metainfo(repo_root: Path) -> list[str]:
     result = subprocess.run(
         ["git", "ls-files", "*metainfo*.xml*"],
         cwd=repo_root,
+        env=_clean_git_env(),
         check=True,
         text=True,
         capture_output=True,

@@ -55,44 +55,32 @@ test failure.
   documented debug override is enabled
 
 ### Requirement: Harness runs each widget test in a subprocess
-The proof harness SHALL run each selected widget test in a fresh child process
-inside the headless session. It MUST support list mode, name filters,
-`--exact`, `--skip`, stable display names, bounded retry attempts, and loud
-flake reporting for tests that pass only after retry.
+The proof harness SHALL run each selected widget test in a fresh child process inside the headless session using `own_executable()` (resilient to ` (deleted)` rebuilds). It MUST support list mode, `--exact`, accurate flag-value `--skip`/filter parsing, bounded retries, explicit failure/signal/`77`/`93` diagnostics, and loud bounded flake reporting.
 
 #### Scenario: Selected test failure is isolated
-- **WHEN** one selected widget test panics or exits unsuccessfully
-- **THEN** later selected tests still run in their own child processes
-- **AND** the final harness result lists the failed test names and exits with a
-  stable failure code
+- **WHEN** one selected widget test panics, dies by signal, or exits with `77`/`93`/failure
+- **THEN** spawn error, signal death, `77`, and `93` abort retries immediately with distinct diagnostics while ordinary test failures obey bounded retries and remaining tests still run
 
 #### Scenario: Retry pass is reported as flaky
-- **WHEN** a child test fails on the first attempt and passes on a later
-  allowed attempt
+- **WHEN** a child test fails on the first attempt and passes on a later allowed attempt
 - **THEN** the overall run may succeed
-- **AND** stderr includes a bounded flake summary that names the affected tests
-  without using GTK warning keywords that would trip warning scans
+- **AND** stderr includes a bounded flake summary produced by `run_selected_tests` that names affected tests without GTK warning keywords
+
+#### Scenario: Filter and value flags parse unambiguously
+- **WHEN** callers pass `--test-threads 1`, `--format=terse`, test names such as `terse`, or `--skip` with `--exact`
+- **THEN** option values are not misclassified as positional name filters and `--exact` applies cleanly
 
 ### Requirement: Harness wait helpers preserve GTK main-loop semantics
-The proof harness SHALL provide documented wait helpers for GTK tests,
-including immediate event draining, delay-then-drain, presentation/realization
-settling, and `wait_until` polling. `wait_until` MUST drain ready main-loop
-sources to exhaustion after each poll so low-priority `glib::idle_add_once`
-callbacks from background completions cannot be starved by the wait loop.
+`gtk-lush-proof-harness` SHALL provide documented wait helpers for immediate drain, delay-then-drain, and `wait_until` polling. `wait_until` MUST evaluate its predicate initially (including `Duration::ZERO`), drain ready sources on each poll (`completion_priority()` and lower idles), and re-evaluate its predicate after the final drain before timing out.
 
 #### Scenario: Background idle completion is observed
-- **WHEN** a test schedules a low-priority GLib idle completion and then calls
-  the harness `wait_until`
-- **THEN** the wait helper dispatches the idle source before the timeout when
-  no higher-priority sources remain
-- **AND** the test does not need a fixed sleep to observe the completion
+- **WHEN** a test schedules a GLib idle or `gtk-lush-tasks` completion and calls `wait_until`
+- **THEN** the wait helper dispatches ready sources and re-checks the predicate after the final flush before panicking
+- **AND** `Duration::ZERO` succeeds when the predicate already holds
 
 #### Scenario: Wait timeout is actionable
-- **WHEN** a `wait_until` predicate remains false through the configured
-  timeout
-- **THEN** the helper panics or returns the documented timeout result with the
-  configured duration
-- **AND** it does not block the GTK main loop indefinitely
+- **WHEN** a `wait_until` predicate remains false after the final post-deadline flush
+- **THEN** the helper panics at the caller location naming the configured duration without blocking indefinitely
 
 ### Requirement: Harness exposes warning and artifact hooks
 The proof harness SHALL provide hooks for callers or wrappers to capture stdout
@@ -135,33 +123,21 @@ filtering, and custom app setup.
 - **AND** `gtk-lush-proof-harness` does not import `lushtext-ui`, `lushtext-services`, or `lushtext-model`
 
 ### Requirement: Widget-test window presentation is a single shared helper
-Widget tests SHALL present test windows through one shared presentation
-helper that presents the window, waits for realization/allocation with an
-async-scale budget, and drains pending main-loop work. Per-module private
-copies of the presentation helper MUST NOT exist, and the widget-wiring
-documentation MUST name the helper's real home so the shared-helper claim
-stays true. The helper MAY live in the proof-harness crate or in the
-LushText widget-test common module; wherever it lives, all widget-test
-modules import it from that one place.
+Widget tests SHALL present test windows through one shared presentation helper that waits for allocation/realization and drains main-loop work. LushText's widget suite SHALL own that helper in `crates/lushtext/tests/widget/common.rs`; `gtk-lush-proof-harness` SHALL NOT keep duplicate dead helpers (`present_window`, `apply_headless_child_environment`) with zero callers.
 
 #### Scenario: All widget-test modules share one presentation path
 - **WHEN** a widget-test module needs a presented, realized window
-- **THEN** it calls the shared presentation helper
-- **AND** no module-local `present_window` (or equivalent divergent copy)
-  remains in the widget-test tree
+- **THEN** it calls `crate::common::present_window`
+- **AND** no divergent `present_window` remains in `gtk-lush-proof-harness`
 
 #### Scenario: Presentation waits on realization, not on luck
 - **WHEN** the shared helper presents a window under the headless harness
-- **THEN** it waits on an allocation/realization predicate with a generous
-  async budget before returning
+- **THEN** it waits on an allocation/realization predicate with a generous async budget before returning
 - **AND** a loaded machine delays completion without flaking the caller
 
 #### Scenario: Documentation matches the helper's real home
-- **WHEN** the widget-wiring rules describe shared widget-test wait and
-  presentation helpers
-- **THEN** the named module actually exports the presentation helper
-- **AND** a future divergent copy is caught by review against the documented
-  single-home contract
+- **WHEN** widget-wiring rules and `gtk-lush-proof-harness` docs describe test helpers
+- **THEN** the named module actually exports the helper and dead unused exports are absent
 
 ### Requirement: Harness owns the session hygiene helper
 `gtk-lush-proof-harness` SHALL contain the only implementation of the private headless session: bus, private system bus, compositor, quiet media, environment and runtime guard. It exposes that implementation as a library module and as a `gtk-lush-session` binary. The crate SHALL stay a leaf: its data files are compiled in, and it depends on no LushText script.

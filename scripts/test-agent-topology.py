@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT = Path(__file__).with_name("agent-topology.py")
@@ -130,15 +132,32 @@ class AgentTopologyTests(unittest.TestCase):
         )
 
     def test_metainfo_discovery_accepts_an_alternate_name_and_location(self) -> None:
-        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        clean_env = {
+            **TOPOLOGY._clean_git_env(),
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+        }
+        subprocess.run(["git", "init", "-q"], cwd=self.root, env=clean_env, check=True)
         metainfo = self.root / "packaging" / "org.example.Editor.metainfo.xml.in"
         metainfo.parent.mkdir()
         metainfo.write_text("<component/>\n", encoding="utf-8")
-        subprocess.run(["git", "add", str(metainfo.relative_to(self.root))], cwd=self.root, check=True)
-        self.assertEqual(
-            TOPOLOGY.discover_metainfo(self.root),
-            ["packaging/org.example.Editor.metainfo.xml.in"],
+        subprocess.run(
+            ["git", "add", str(metainfo.relative_to(self.root))],
+            cwd=self.root,
+            env=clean_env,
+            check=True,
         )
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GIT_DIR": str(TOPOLOGY.DEFAULT_REPO_ROOT / ".git"),
+                "GIT_INDEX_FILE": str(TOPOLOGY.DEFAULT_REPO_ROOT / ".git" / "index"),
+            },
+        ):
+            self.assertEqual(
+                TOPOLOGY.discover_metainfo(self.root),
+                ["packaging/org.example.Editor.metainfo.xml.in"],
+            )
 
     def test_metadata_fixture_round_trips_through_loader(self) -> None:
         metadata_path = self.root / "metadata.json"

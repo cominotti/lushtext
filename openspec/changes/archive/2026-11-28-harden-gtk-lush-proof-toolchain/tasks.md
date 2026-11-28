@@ -18,7 +18,7 @@
 
 ## 3. Review-Before-Smoke, Archive, Final Verification & Commit
 
-- [ ] 3.1 Run 3-lens code review (data-safety/privacy, headless/live GTK runtime, architecture/comments) across all modified harness and proof-tool code and resolve any findings before running live smokes.
-- [ ] 3.2 Archive-Before-Final-Gate: sync delta specs into `openspec/specs/` and archive `harden-gtk-lush-proof-toolchain` on the branch.
+- [x] 3.1 Run 3-lens code review (data-safety/privacy, headless/live GTK runtime, architecture/comments) across all modified harness and proof-tool code and resolve any findings before running live smokes.
+- [x] 3.2 Archive-Before-Final-Gate: sync delta specs into `openspec/specs/` and archive `harden-gtk-lush-proof-toolchain` on the branch.
 - [ ] 3.3 Run `scripts/heavy.sh --envelope 16G -- make verify-local GATE_TREES_CHANGE=harden-gtk-lush-proof-toolchain` (including `make test-widget-headless` and `make visual-geometry-smoke`).
 - [ ] 3.4 Sign commits with `git commit -S -F <msgfile>` and push once `.githooks/pre-push` (`make check-smoke-proof`) passes.
