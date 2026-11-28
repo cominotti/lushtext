@@ -8,11 +8,6 @@
 //! small and independently testable so runner code can record bounded evidence
 //! without learning GVariant details.
 
-#![allow(
-    dead_code,
-    reason = "Automation1 client lands before live-runner orchestration starts using every call path"
-)]
-
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -133,11 +128,6 @@ impl AutomationClient {
         })
     }
 
-    /// Read and parse the Automation1 action catalog.
-    pub(crate) fn action_catalog(&self) -> Result<Value, String> {
-        self.call_json_method("GetActionCatalog")
-    }
-
     /// Read and parse the Automation1 introspection XML.
     pub(crate) fn introspect(&self) -> Result<String, String> {
         let result = self
@@ -152,11 +142,6 @@ impl AutomationClient {
             .map_err(|error| format!("Automation1 Introspect failed: {error}"))?;
         parse_single_string_result(&result)
             .ok_or_else(|| "Introspect returned an unexpected D-Bus tuple".to_string())
-    }
-
-    /// Read and parse the Automation1 readiness predicate metadata.
-    pub(crate) fn readiness_predicates(&self) -> Result<Value, String> {
-        self.call_json_method("GetReadinessPredicates")
     }
 
     /// Read and parse a bounded Automation1 snapshot.
@@ -340,7 +325,7 @@ fn validate_snapshot_privacy_at(value: &Value, path: &str) -> Result<(), String>
 }
 
 fn private_field_name(key: &str) -> bool {
-    let normalized = key.replace(['-', '_'], "");
+    let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
     [
         "documenttext",
         "notebody",
@@ -355,20 +340,7 @@ fn private_field_name(key: &str) -> bool {
 }
 
 fn bounded(text: impl AsRef<str>) -> String {
-    let text = text.as_ref();
-    if text.len() <= ARTIFACT_TEXT_LIMIT {
-        text.to_string()
-    } else {
-        let suffix = " [truncated]";
-        let target_len = ARTIFACT_TEXT_LIMIT.saturating_sub(suffix.len());
-        let end = text
-            .char_indices()
-            .map(|(index, _)| index)
-            .take_while(|index| *index <= target_len)
-            .last()
-            .unwrap_or(0);
-        format!("{}{}", &text[..end], suffix)
-    }
+    crate::artifacts::bounded_text(text, ARTIFACT_TEXT_LIMIT)
 }
 
 #[cfg(test)]
@@ -436,6 +408,25 @@ mod tests {
                 .expect_err("unbounded snapshot text should fail")
                 .contains("status_message")
         );
+
+        for key in [
+            "noteBody",
+            "documentText",
+            "DRAFT_BODY",
+            "LocalHistoryContents",
+        ] {
+            let mixed_case = serde_json::json!({
+                "window": {
+                    key: "secret"
+                }
+            });
+            assert!(
+                validate_snapshot_privacy(&mixed_case)
+                    .expect_err("mixed-case private field should fail")
+                    .contains(key),
+                "expected {key} to be rejected"
+            );
+        }
     }
 
     #[test]

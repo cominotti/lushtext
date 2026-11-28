@@ -7,11 +7,6 @@
 //! from scenario expansion so tests can prove timeout cleanup and log caps
 //! without requiring a compositor.
 
-#![allow(
-    dead_code,
-    reason = "process supervision lands before live-runner wiring so timeout and log-cap tests can anchor the contract"
-)]
-
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -36,8 +31,6 @@ pub(crate) struct LoggedCommandResult {
     pub(crate) exit_code: Option<i32>,
     /// Whether the command exceeded its timeout and was killed.
     pub(crate) timed_out: bool,
-    /// Log artifact written for this command.
-    pub(crate) log_path: PathBuf,
     /// Bytes intentionally omitted after `MAX_LOG_BYTES`.
     pub(crate) truncated_bytes: usize,
 }
@@ -57,11 +50,6 @@ impl LoggedChild {
     /// Return the child process id.
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
-    }
-
-    /// Return the log artifact path.
-    pub(crate) fn log_path(&self) -> &Path {
-        &self.log_path
     }
 
     /// Return whether the child has already exited.
@@ -156,6 +144,12 @@ impl LoggedChild {
         drop(log);
         self.logging_finished = true;
         Ok(())
+    }
+}
+
+impl Drop for LoggedChild {
+    fn drop(&mut self) {
+        let _ = self.terminate(Duration::from_millis(200));
     }
 }
 
@@ -260,7 +254,6 @@ pub(crate) fn run_logged(
     Ok(LoggedCommandResult {
         exit_code,
         timed_out,
-        log_path: log_path.to_path_buf(),
         truncated_bytes,
     })
 }
@@ -396,9 +389,8 @@ mod tests {
 
         assert_eq!(result.exit_code, Some(42));
         assert!(!result.timed_out);
-        assert_eq!(result.log_path, log_path);
         assert!(
-            fs::read_to_string(&result.log_path)
+            fs::read_to_string(&log_path)
                 .expect("log text")
                 .contains("proof-log")
         );
@@ -417,9 +409,9 @@ mod tests {
             Duration::from_secs(1),
         )
         .expect("logged command");
-        let log_size = usize::try_from(fs::metadata(&result.log_path).expect("log metadata").len())
+        let log_size = usize::try_from(fs::metadata(&log_path).expect("log metadata").len())
             .expect("test log size fits usize");
-        let log_text = fs::read_to_string(&result.log_path).expect("log text");
+        let log_text = fs::read_to_string(&log_path).expect("log text");
 
         assert_eq!(result.exit_code, Some(0));
         assert!(result.truncated_bytes > 0);
@@ -444,7 +436,7 @@ mod tests {
         assert!(result.timed_out);
         assert_ne!(result.exit_code, Some(0));
         assert!(
-            fs::read_to_string(&result.log_path)
+            fs::read_to_string(&log_path)
                 .expect("log text")
                 .contains("started")
         );
@@ -467,7 +459,6 @@ mod tests {
             .expect("wait for child");
 
         assert_eq!(exit_code, Some(7));
-        assert_eq!(child.log_path(), log_path);
         assert!(
             fs::read_to_string(&log_path)
                 .expect("log text")
@@ -522,5 +513,34 @@ mod tests {
         assert_eq!(exit_code, Some(0));
         assert!(fs::metadata(&log_path).expect("log metadata").len() < 70_000);
         assert!(log_text.contains("[truncated "));
+    }
+
+    #[test]
+    fn logged_child_drop_terminates_running_process() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let log_path = tempdir.path().join("drop-child.log");
+
+        let child = start_logged_child(
+            "/bin/sh",
+            &["-c", "echo started; exec sleep 60"],
+            &[],
+            &log_path,
+        )
+        .expect("logged child");
+        let pid = child.id();
+        drop(child);
+
+        let proc_dir = PathBuf::from(format!("/proc/{pid}"));
+        let still_running = proc_dir.exists()
+            && !fs::read_to_string(proc_dir.join("stat")).is_ok_and(|stat| stat.contains(") Z "));
+        if still_running {
+            let _ = Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+        }
+        assert!(
+            !still_running,
+            "dropping LoggedChild must terminate and reap child pid {pid}"
+        );
     }
 }

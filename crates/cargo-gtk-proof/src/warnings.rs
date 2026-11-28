@@ -101,7 +101,8 @@ fn known_headless_warning(line: &str) -> bool {
     [
         "unable to acquire session bus",
         "failed to connect to session bus",
-        "portal",
+        "xdg-desktop-portal",
+        "portal helper",
         "accessibility bus",
         "at-spi: couldn't connect",
         "at-spi: could not obtain desktop path or name",
@@ -114,18 +115,7 @@ fn known_headless_warning(line: &str) -> bool {
 }
 
 fn bounded(line: &str) -> String {
-    if line.len() <= WARNING_TEXT_LIMIT {
-        return line.to_string();
-    }
-    let suffix = " [truncated]";
-    let target_len = WARNING_TEXT_LIMIT.saturating_sub(suffix.len());
-    let end = line
-        .char_indices()
-        .map(|(index, _)| index)
-        .take_while(|index| *index <= target_len)
-        .last()
-        .unwrap_or(0);
-    format!("{}{}", &line[..end], suffix)
+    artifacts::bounded_text(line, WARNING_TEXT_LIMIT)
 }
 
 #[derive(Debug, Serialize)]
@@ -195,13 +185,11 @@ mod tests {
     }
 
     /// The shared "headless session services" family of
-    /// `scripts/smoke_warning_classifiers.py` needs no copy here: the lines
-    /// the helper's private system bus makes mutter and the portal frontend
-    /// print name no toolkit source (the portal's is also a `portal` line), so
-    /// the toolkit-warning predicate never matches them, as in the Python
-    /// scanner. This guards that against a broadened predicate. The last line
-    /// does name a toolkit source and is exempt only by the PipeWire
-    /// remote-error needle.
+    /// `scripts/smoke_warning_classifiers.py` needs no copy here: the plain
+    /// mutter and portal lines name no toolkit source, while the
+    /// `xdg-desktop-portal-gtk` and PipeWire lines do name a toolkit source
+    /// (`Gtk-WARNING` / `Gdk-WARNING`) and are exempt via `xdg-desktop-portal`
+    /// and the PipeWire remote-error needle.
     #[test]
     fn private_system_bus_session_service_lines_are_not_toolkit_warnings() {
         let tempdir = tempfile::tempdir().expect("tempdir");
@@ -211,6 +199,7 @@ mod tests {
                 "(mutter:3709): mutter-WARNING **: 23:40:12.502: Failed to retrieve locale properties: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.locale1 was not provided by any .service files",
                 "(mutter:3709): libmutter-WARNING **: 23:40:12.498: There is no colord server available",
                 "(/usr/libexec/xdg-desktop-portal:3742): xdg-desktop-portal-WARNING **: 23:40:13.010: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files",
+                "(xdg-desktop-portal-gtk:3761): Gtk-WARNING **: 23:40:13.100: Failed to initialize portal settings backend in headless session",
                 "(lushtext:4242): Gdk-WARNING **: 23:40:13.500: pipewire remote error: connection closed",
             ]
             .join("\n"),
@@ -256,5 +245,20 @@ mod tests {
 
         assert_eq!(outcome.kind, model::DocumentKind::WarningScan);
         assert_eq!(payload["status"], "failed");
+    }
+
+    #[test]
+    fn warning_scan_does_not_suppress_arbitrary_portal_warnings() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        fs::write(
+            tempdir.path().join("lushtext.stderr"),
+            "Gtk-WARNING **: unexpected portal widget failure\n",
+        )
+        .expect("write log");
+
+        let report = scan_logs(tempdir.path()).expect("scan");
+
+        assert_eq!(report.status, "failed");
+        assert_eq!(report.warning_count, 1);
     }
 }

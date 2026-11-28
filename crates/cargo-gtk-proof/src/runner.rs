@@ -212,7 +212,7 @@ fn run_rust_live(config: &RunConfig) -> Result<RunOutcome, String> {
         loaded.scenarios,
         config.case_filter.clone(),
     );
-    let probe = host::probe_host(&config.binary);
+    let probe = host::probe_host(&config.binary, false);
     let environment_report =
         host::write_environment_report(&config.artifact_dir, &probe, &runtime)?;
     let missing_capabilities = probe.missing_capabilities().to_vec();
@@ -2201,7 +2201,30 @@ where
 }
 
 fn run_python_oracle(config: &RunConfig) -> Result<RunOutcome, String> {
+    run_python_oracle_with(config, host::probe_host)
+}
+
+fn run_python_oracle_with(
+    config: &RunConfig,
+    probe_fn: impl FnOnce(&Path, bool) -> host::HostProbeReport,
+) -> Result<RunOutcome, String> {
     artifacts::reset_artifact_dir(&config.artifact_dir)?;
+    let probe = probe_fn(&config.binary, true);
+    let missing_capabilities = probe.missing_capabilities().to_vec();
+    if !missing_capabilities.is_empty() {
+        let detail = format!(
+            "unsupported host tooling: {}",
+            missing_capabilities.join(", ")
+        );
+        return Ok(RunOutcome {
+            envelope: ArtifactEnvelope::failure("run", ProofStatus::UnsupportedHost, detail)
+                .with_data(json!({
+                    "artifact_dir": artifacts::safe_display_path(&config.artifact_dir),
+                    "missing_capabilities": missing_capabilities,
+                })),
+            exit_code: 3,
+        });
+    }
     let log_path = python_oracle_log_path(&config.artifact_dir);
     let args = python_oracle_args(config);
     let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
@@ -2707,6 +2730,35 @@ mod tests {
             .expect_err("compositor child without case json should fail");
 
         assert!(error.contains("--mutter-child requires --case-json"));
+    }
+
+    #[test]
+    fn python_oracle_run_requires_python_and_reports_unsupported_host() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let config = RunConfig {
+            artifact_dir: tempdir.path().join("oracle-artifacts"),
+            scenario_dir: Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../scripts/visual-geometry-scenarios"),
+            binary: PathBuf::from("/definitely/missing/lushtext"),
+            composition_hold_binary: None,
+            case_filter: None,
+            base_ref: None,
+            mode: RunMode::PythonOracle,
+        };
+
+        let outcome = run_python_oracle(&config).expect("python oracle probe");
+        assert_eq!(outcome.exit_code, 3);
+        assert_eq!(outcome.envelope.status, ProofStatus::UnsupportedHost);
+
+        let mut saw_require_python = false;
+        let oracle_outcome = run_python_oracle_with(&config, |binary, require_python_oracle| {
+            saw_require_python = require_python_oracle;
+            host::probe_host(binary, require_python_oracle)
+        })
+        .expect("python oracle probe with check");
+        assert!(saw_require_python, "oracle run must require python oracle");
+        assert_eq!(oracle_outcome.exit_code, 3);
+        assert_eq!(oracle_outcome.envelope.status, ProofStatus::UnsupportedHost);
     }
 
     #[test]

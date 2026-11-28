@@ -20,14 +20,13 @@
 use std::fmt;
 use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, ExitStatus};
 use std::time::{Duration, Instant};
 
-use glib::prelude::IsA;
-use gtk4::prelude::GtkWindowExt;
-
-mod scratch;
+pub mod scratch;
 pub mod session;
+
+pub use scratch::{PidlessEntries, owner_uid, release_session_runtime_path, sweep_stale_scratch};
 
 /// Exit code used when the harness itself or a child test fails.
 ///
@@ -305,15 +304,6 @@ pub const fn recommended_pre_gtk_environment() -> [RecommendedEnvironment; 7] {
     ]
 }
 
-/// Apply safe child-process environment defaults to a command.
-pub fn apply_headless_child_environment(command: &mut Command, config: &HarnessConfig) {
-    command
-        .env("GDK_BACKEND", "wayland")
-        .env(config.headless_runner_env(), "1")
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY");
-}
-
 /// Run a custom GTK widget-test harness over registered tests.
 ///
 /// The parent process relaunches into a private headless compositor unless the
@@ -365,7 +355,7 @@ pub fn run_registered_tests(
 fn run_under_headless_compositor(config: &HarnessConfig, args: &[String]) -> ExitCode {
     let monitor = std::env::var(config.headless_monitor_env())
         .unwrap_or_else(|_| config.default_headless_monitor.to_string());
-    let Ok(current_exe) = std::env::current_exe() else {
+    let Ok(current_exe) = session::own_executable() else {
         eprintln!("failed to find current test executable for headless relaunch");
         return ExitCode::from(TEST_FAILURE_EXIT_CODE);
     };
@@ -453,14 +443,77 @@ fn list_tests(selected: &[RegisteredTest], terse_list: bool) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum AttemptOutcome {
+    Passed,
+    Failed(i32),
+    UnsupportedHost,
+    SessionHygiene,
+    Signal(Option<i32>),
+    SpawnError(String),
+}
+
+impl AttemptOutcome {
+    fn from_io_result(result: io::Result<ExitStatus>) -> Self {
+        match result {
+            Ok(status) if status.success() => Self::Passed,
+            Ok(status) => {
+                if let Some(code) = status.code() {
+                    if code == i32::from(UNSUPPORTED_HOST_EXIT_CODE) {
+                        Self::UnsupportedHost
+                    } else if code == i32::from(session::SESSION_HYGIENE_EXIT_CODE) {
+                        Self::SessionHygiene
+                    } else {
+                        Self::Failed(code)
+                    }
+                } else {
+                    #[cfg(unix)]
+                    let signal = {
+                        use std::os::unix::process::ExitStatusExt;
+                        status.signal()
+                    };
+                    #[cfg(not(unix))]
+                    let signal = None;
+                    Self::Signal(signal)
+                }
+            }
+            Err(error) => Self::SpawnError(error.to_string()),
+        }
+    }
+
+    const fn should_abort_retries(&self) -> bool {
+        matches!(
+            self,
+            Self::UnsupportedHost | Self::SessionHygiene | Self::Signal(_) | Self::SpawnError(_)
+        )
+    }
+
+    fn failure_label(&self) -> String {
+        match self {
+            Self::UnsupportedHost => {
+                format!("FAILED (unsupported host, exit {UNSUPPORTED_HOST_EXIT_CODE})")
+            }
+            Self::SessionHygiene => {
+                format!(
+                    "FAILED (session hygiene violation, exit {})",
+                    session::SESSION_HYGIENE_EXIT_CODE
+                )
+            }
+            Self::Signal(Some(sig)) => format!("FAILED (killed by signal {sig})"),
+            Self::Signal(None) => "FAILED (killed by signal)".to_string(),
+            Self::SpawnError(error) => format!("FAILED (spawn error: {error})"),
+            Self::Failed(code) => format!("FAILED (exit {code})"),
+            Self::Passed => "ok".to_string(),
+        }
+    }
+}
+
 fn run_selected_tests(
     selected: &[RegisteredTest],
     config: &HarnessConfig,
     args: &[String],
 ) -> ExitCode {
-    println!("running {} tests", selected.len());
-
-    let Ok(current_exe) = std::env::current_exe() else {
+    let Ok(current_exe) = session::own_executable() else {
         eprintln!("failed to find current test executable for child test run");
         return ExitCode::from(TEST_FAILURE_EXIT_CODE);
     };
@@ -472,81 +525,140 @@ fn run_selected_tests(
             return ExitCode::from(TEST_FAILURE_EXIT_CODE);
         }
     };
-    let mut failed = Vec::new();
-    let mut flaky = Vec::new();
-
-    for test in selected {
-        print!("test {} ... ", test.name());
-        let _ = io::stdout().flush();
-
-        let mut passed_on = None;
-        for attempt in 1..=config.attempts() {
+    let mut stdout = io::stdout();
+    let mut stderr = io::stderr();
+    run_selected_tests_with(
+        selected,
+        config,
+        &mut |test_name, _attempt| {
             let attempt_dir = match run_scratch.attempt_dir() {
                 Ok(dir) => dir,
                 Err(error) => {
-                    eprintln!("failed to create a widget-test scratch directory: {error}");
-                    return ExitCode::from(TEST_FAILURE_EXIT_CODE);
+                    return AttemptOutcome::SpawnError(format!(
+                        "failed to create a widget-test scratch directory: {error}"
+                    ));
                 }
             };
             let status = Command::new(&current_exe)
-                .env(config.child_test_env(), test.name())
+                .env(config.child_test_env(), test_name)
                 .env(config.headless_runner_env(), "1")
                 .env("TMPDIR", &attempt_dir)
                 .args(args)
                 .status();
             scratch::RunScratch::release_attempt(&attempt_dir);
-            if status.is_ok_and(|status| status.success()) {
-                passed_on = Some(attempt);
-                break;
+            AttemptOutcome::from_io_result(status)
+        },
+        &mut stdout,
+        &mut stderr,
+    )
+}
+
+fn run_selected_tests_with(
+    selected: &[RegisteredTest],
+    config: &HarnessConfig,
+    run_attempt: &mut impl FnMut(&'static str, usize) -> AttemptOutcome,
+    stdout: &mut impl Write,
+    stderr: &mut impl Write,
+) -> ExitCode {
+    let _ = writeln!(stdout, "running {} tests", selected.len());
+
+    let mut failed = Vec::new();
+    let mut flaky = Vec::new();
+    let mut saw_session_hygiene = false;
+    let mut saw_unsupported_host = false;
+    let mut saw_other_failure = false;
+
+    for test in selected {
+        let _ = write!(stdout, "test {} ... ", test.name());
+        let _ = stdout.flush();
+
+        let mut passed_on = None;
+        let mut last_outcome = AttemptOutcome::Failed(i32::from(TEST_FAILURE_EXIT_CODE));
+        for attempt in 1..=config.attempts() {
+            let outcome = run_attempt(test.name(), attempt);
+            match outcome {
+                AttemptOutcome::Passed => {
+                    passed_on = Some(attempt);
+                    break;
+                }
+                ref abort if abort.should_abort_retries() => {
+                    last_outcome = outcome;
+                    break;
+                }
+                other => {
+                    last_outcome = other;
+                }
             }
         }
 
         match passed_on {
-            Some(1) => println!("ok"),
+            Some(1) => {
+                let _ = writeln!(stdout, "ok");
+            }
             Some(attempt) => {
-                println!("ok (FLAKY: passed on attempt {attempt})");
+                let _ = writeln!(stdout, "ok (FLAKY: passed on attempt {attempt})");
                 flaky.push(test.name());
             }
             None => {
-                println!("FAILED");
+                match last_outcome {
+                    AttemptOutcome::SessionHygiene => saw_session_hygiene = true,
+                    AttemptOutcome::UnsupportedHost => saw_unsupported_host = true,
+                    _ => saw_other_failure = true,
+                }
+                let _ = writeln!(stdout, "{}", last_outcome.failure_label());
                 failed.push(test.name());
             }
         }
     }
 
-    report_flakes(&flaky);
-    report_result(&failed, flaky.len())
+    report_flakes_to(&flaky, stderr);
+    let summary_exit = report_result_to(&failed, flaky.len(), stdout);
+    if saw_session_hygiene {
+        ExitCode::from(session::SESSION_HYGIENE_EXIT_CODE)
+    } else if saw_unsupported_host && !saw_other_failure {
+        ExitCode::from(UNSUPPORTED_HOST_EXIT_CODE)
+    } else {
+        summary_exit
+    }
 }
 
-fn report_flakes(flaky: &[&'static str]) {
+fn report_flakes_to(flaky: &[&'static str], stderr: &mut impl Write) {
     if flaky.is_empty() {
         return;
     }
 
-    eprintln!(
+    let _ = writeln!(
+        stderr,
         "\nFLAKY SUMMARY: {} widget test(s) passed only on retry - investigate and fix the root cause:",
         flaky.len()
     );
     for name in flaky {
-        eprintln!("    FLAKY: {name}");
+        let _ = writeln!(stderr, "    FLAKY: {name}");
     }
 }
 
-fn report_result(failed: &[&'static str], flaky_count: usize) -> ExitCode {
+fn report_result_to(
+    failed: &[&'static str],
+    flaky_count: usize,
+    stdout: &mut impl Write,
+) -> ExitCode {
     if failed.is_empty() {
         if flaky_count == 0 {
-            println!("\ntest result: ok. all tests passed");
+            let _ = writeln!(stdout, "\ntest result: ok. all tests passed");
         } else {
-            println!("\ntest result: ok. all tests passed ({flaky_count} flaky on retry)");
+            let _ = writeln!(
+                stdout,
+                "\ntest result: ok. all tests passed ({flaky_count} flaky on retry)"
+            );
         }
         return ExitCode::SUCCESS;
     }
 
-    println!("\nfailures:");
+    let _ = writeln!(stdout, "\nfailures:");
     for name in failed {
-        println!("    {name}");
+        let _ = writeln!(stdout, "    {name}");
     }
-    println!("\ntest result: FAILED. {} failed", failed.len());
+    let _ = writeln!(stdout, "\ntest result: FAILED. {} failed", failed.len());
     ExitCode::from(TEST_FAILURE_EXIT_CODE)
 }
 
@@ -575,26 +687,73 @@ struct TestSelection {
 
 impl TestSelection {
     fn from_args(args: &[String]) -> Self {
-        let list_mode = args.iter().any(|arg| arg == "--list");
-        let terse_list = args
-            .array_windows::<2>()
-            .any(|[flag, value]| flag == "--format" && value == "terse");
-        let exact = args.iter().any(|arg| arg == "--exact");
-        let skip_filters: Vec<String> = args
-            .array_windows::<2>()
-            .filter(|&[flag, _value]| flag == "--skip")
-            .map(|[_flag, value]| value.clone())
-            .collect();
-        let name_filters: Vec<String> = args
-            .iter()
-            .filter(|arg| {
-                !arg.starts_with('-')
-                    && *arg != "terse"
-                    && *arg != "pretty"
-                    && !skip_filters.contains(arg)
-            })
-            .cloned()
-            .collect();
+        let mut list_mode = false;
+        let mut terse_list = false;
+        let mut exact = false;
+        let mut skip_filters = Vec::new();
+        let mut name_filters = Vec::new();
+        let mut positional_only = false;
+        let mut index = 0;
+
+        while index < args.len() {
+            let arg = &args[index];
+            if positional_only {
+                name_filters.push(arg.clone());
+                index += 1;
+                continue;
+            }
+            if arg == "--" {
+                positional_only = true;
+                index += 1;
+                continue;
+            }
+            match arg.as_str() {
+                "--list" => {
+                    list_mode = true;
+                    index += 1;
+                }
+                "--exact" => {
+                    exact = true;
+                    index += 1;
+                }
+                "--format" => {
+                    if let Some(value) = args.get(index + 1) {
+                        terse_list = value == "terse";
+                        index += 2;
+                    } else {
+                        index += 1;
+                    }
+                }
+                "--skip" => {
+                    if let Some(value) = args.get(index + 1) {
+                        skip_filters.push(value.clone());
+                        index += 2;
+                    } else {
+                        index += 1;
+                    }
+                }
+                "--test-threads" | "--color" | "--logfile" | "-Z" => {
+                    index += if index + 1 < args.len() { 2 } else { 1 };
+                }
+                _ if arg.starts_with("--format=") => {
+                    terse_list = arg.strip_prefix("--format=") == Some("terse");
+                    index += 1;
+                }
+                _ if arg.starts_with("--skip=") => {
+                    if let Some(value) = arg.strip_prefix("--skip=") {
+                        skip_filters.push(value.to_string());
+                    }
+                    index += 1;
+                }
+                _ if arg.starts_with('-') => {
+                    index += 1;
+                }
+                _ => {
+                    name_filters.push(arg.clone());
+                    index += 1;
+                }
+            }
+        }
 
         Self {
             list_mode,
@@ -626,11 +785,16 @@ fn matches_filters(name: &str, selection: &TestSelection) -> bool {
             .any(|filter| name.contains(filter))
     };
 
-    included
-        && !selection
+    let skipped = if selection.exact {
+        selection.skip_filters.iter().any(|skip| name == skip)
+    } else {
+        selection
             .skip_filters
             .iter()
             .any(|skip| name.contains(skip))
+    };
+
+    included && !skipped
 }
 
 /// Run the GTK main loop until no immediate events remain.
@@ -646,33 +810,39 @@ pub fn flush_after_delay(delay: Duration) {
 
 /// Poll until a predicate becomes true or the timeout expires.
 ///
-/// Each poll sleeps briefly and then drains all ready main-loop sources. That
-/// drain-to-exhaustion behavior is load-bearing for helpers such as
-/// `gtk-lush-tasks`, whose worker completions arrive through low-priority GLib
-/// idle callbacks.
+/// Evaluates `predicate` immediately (handling `Duration::ZERO`), then on each
+/// poll sleeps briefly and drains all ready main-loop sources before
+/// re-evaluating `predicate`. That drain-to-exhaustion behavior is load-bearing
+/// for helpers such as `gtk-lush-tasks`, whose worker completions arrive at
+/// `completion_priority()` ahead of lower-priority GLib idle callbacks.
 ///
 /// # Panics
 ///
-/// Panics when the predicate does not become true before `timeout`. The
-/// panic names the caller's location, so a test with several waits reports
-/// the one that timed out.
+/// Panics when the predicate does not become true before `timeout` (after the
+/// final drain). The panic names the caller's location, so a test with several
+/// waits reports the one that timed out.
 #[track_caller]
 pub fn wait_until(timeout: Duration, mut predicate: impl FnMut() -> bool) {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
+    if predicate() {
+        return;
+    }
+    if !timeout.is_zero() {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            std::thread::sleep(DEFAULT_POLL_INTERVAL);
+            flush_events();
+            if predicate() {
+                return;
+            }
+        }
+        // Guarantee at least one flush+check for nonzero timeouts even if the
+        // thread was preempted past `deadline` before entering the loop.
+        flush_events();
         if predicate() {
             return;
         }
-        std::thread::sleep(DEFAULT_POLL_INTERVAL);
-        flush_events();
     }
     panic!("condition was not met within {timeout:?}");
-}
-
-/// Present a GTK window and flush the initial realization work.
-pub fn present_window(window: &impl IsA<gtk4::Window>) {
-    window.present();
-    flush_events();
 }
 
 #[cfg(test)]
@@ -811,41 +981,109 @@ mod tests {
     }
 
     #[test]
-    fn child_environment_sets_markers_and_removes_live_display() {
+    fn harness_config_clamps_zero_attempts_to_one() {
         let config = HarnessConfig::new("APP_CHILD", "APP_HEADLESS", "APP_MONITOR");
-        let mut command = Command::new("true");
-
-        apply_headless_child_environment(&mut command, &config);
-
-        let envs: Vec<_> = command.get_envs().collect();
-        assert!(envs.iter().any(|(key, value)| {
-            *key == std::ffi::OsStr::new("GDK_BACKEND")
-                && value.is_some_and(|value| value == std::ffi::OsStr::new("wayland"))
-        }));
-        assert!(envs.iter().any(|(key, value)| {
-            *key == std::ffi::OsStr::new("APP_HEADLESS")
-                && value.is_some_and(|value| value == std::ffi::OsStr::new("1"))
-        }));
-        assert!(
-            envs.iter()
-                .any(|(key, value)| *key == std::ffi::OsStr::new("DISPLAY") && value.is_none())
-        );
-        assert!(envs.iter().any(|(key, value)| {
-            *key == std::ffi::OsStr::new("WAYLAND_DISPLAY") && value.is_none()
-        }));
         assert_eq!(config.with_test_attempts(0).attempts(), 1);
     }
 
     #[test]
-    fn flake_report_text_avoids_warning_terms() {
-        let text = "FLAKY SUMMARY: 1 widget test(s) passed only on retry - investigate and fix the root cause:";
-        assert!(!text.contains("warning"));
-        assert!(!text.contains("WARNING"));
-        assert!(!text.contains("CRITICAL"));
+    fn run_selected_tests_reports_flakes_without_warning_terms() {
+        let tests = [
+            RegisteredTest::new("alpha::flaky", passing_test),
+            RegisteredTest::new("beta::clean", passing_test),
+        ];
+        let config =
+            HarnessConfig::new("APP_CHILD", "APP_HEADLESS", "APP_MONITOR").with_test_attempts(2);
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit = run_selected_tests_with(
+            &tests,
+            &config,
+            &mut |name, attempt| {
+                if name == "alpha::flaky" && attempt == 1 {
+                    AttemptOutcome::Failed(101)
+                } else {
+                    AttemptOutcome::Passed
+                }
+            },
+            &mut stdout,
+            &mut stderr,
+        );
+        assert_eq!(exit, ExitCode::SUCCESS);
+        let stdout_text = String::from_utf8(stdout).expect("utf8 stdout");
+        let stderr_text = String::from_utf8(stderr).expect("utf8 stderr");
+        assert!(stdout_text.contains("ok (FLAKY: passed on attempt 2)"));
+        assert!(stderr_text.contains("FLAKY SUMMARY: 1 widget test(s)"));
+        assert!(stderr_text.contains("FLAKY: alpha::flaky"));
+        assert!(!stderr_text.contains("warning"));
+        assert!(!stderr_text.contains("WARNING"));
+        assert!(!stderr_text.contains("CRITICAL"));
     }
 
     #[test]
+    fn run_selected_tests_aborts_retries_immediately_on_spawn_signal_77_and_93() {
+        for (outcome, expected_exit, expected_label) in [
+            (
+                AttemptOutcome::SpawnError("enoent".to_string()),
+                ExitCode::from(TEST_FAILURE_EXIT_CODE),
+                "FAILED (spawn error: enoent)",
+            ),
+            (
+                AttemptOutcome::Signal(Some(11)),
+                ExitCode::from(TEST_FAILURE_EXIT_CODE),
+                "FAILED (killed by signal 11)",
+            ),
+            (
+                AttemptOutcome::UnsupportedHost,
+                ExitCode::from(UNSUPPORTED_HOST_EXIT_CODE),
+                "FAILED (unsupported host, exit 77)",
+            ),
+            (
+                AttemptOutcome::SessionHygiene,
+                ExitCode::from(session::SESSION_HYGIENE_EXIT_CODE),
+                "FAILED (session hygiene violation, exit 93)",
+            ),
+        ] {
+            let tests = [
+                RegisteredTest::new("first::aborts", passing_test),
+                RegisteredTest::new("second::still_runs", passing_test),
+            ];
+            let config = HarnessConfig::new("APP_CHILD", "APP_HEADLESS", "APP_MONITOR")
+                .with_test_attempts(3);
+            let mut first_attempts = 0usize;
+            let mut second_ran = false;
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let exit = run_selected_tests_with(
+                &tests,
+                &config,
+                &mut |name, _attempt| {
+                    if name == "first::aborts" {
+                        first_attempts += 1;
+                        outcome.clone()
+                    } else {
+                        second_ran = true;
+                        AttemptOutcome::Passed
+                    }
+                },
+                &mut stdout,
+                &mut stderr,
+            );
+            assert_eq!(first_attempts, 1, "{expected_label} must not retry");
+            assert!(second_ran, "remaining tests must still run");
+            assert_eq!(exit, expected_exit);
+            let stdout_text = String::from_utf8(stdout).expect("utf8 stdout");
+            assert!(stdout_text.contains(expected_label), "{stdout_text}");
+        }
+    }
+
+    static MAIN_CONTEXT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
     fn wait_until_dispatches_local_idle_completion() {
+        let _lock = MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let done = Rc::new(Cell::new(false));
         glib::idle_add_local_once({
             let done = Rc::clone(&done);
@@ -853,5 +1091,67 @@ mod tests {
         });
 
         wait_until(Duration::from_secs(1), || done.get());
+    }
+
+    #[test]
+    fn wait_until_checks_zero_timeout_and_post_flush_completion() {
+        let _lock = MAIN_CONTEXT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        wait_until(Duration::ZERO, || true);
+
+        let done = Rc::new(Cell::new(false));
+        glib::idle_add_local_once({
+            let done = Rc::clone(&done);
+            move || done.set(true)
+        });
+        wait_until(Duration::from_millis(50), || done.get());
+        assert!(done.get());
+
+        // Even a 1ns timeout that expires before entering the polling loop must
+        // flush queued events and check the predicate once before timing out.
+        let preempted = Rc::new(Cell::new(false));
+        glib::idle_add_local_once({
+            let preempted = Rc::clone(&preempted);
+            move || preempted.set(true)
+        });
+        wait_until(Duration::from_nanos(1), || preempted.get());
+        assert!(preempted.get());
+    }
+
+    #[test]
+    fn selection_parses_value_flags_literal_format_names_and_exact_skip() {
+        let args = vec![
+            "--test-threads".to_string(),
+            "1".to_string(),
+            "--format=terse".to_string(),
+            "--exact".to_string(),
+            "--skip".to_string(),
+            "module::fast".to_string(),
+            "terse".to_string(),
+        ];
+
+        let selection = TestSelection::from_args(&args);
+        assert!(selection.terse_list);
+        assert!(selection.exact);
+        assert_eq!(selection.skip_filters, ["module::fast"]);
+        assert_eq!(selection.name_filters, ["terse"]);
+
+        let tests = [
+            RegisteredTest::new("module::fast", passing_test),
+            RegisteredTest::new("module::fast_two", passing_test),
+        ];
+        let exact_skip_selection = TestSelection {
+            list_mode: false,
+            terse_list: false,
+            exact: true,
+            skip_filters: vec!["module::fast".to_string()],
+            name_filters: Vec::new(),
+        };
+        let selected: Vec<_> = select_tests(&tests, &exact_skip_selection)
+            .into_iter()
+            .map(RegisteredTest::name)
+            .collect();
+        assert_eq!(selected, ["module::fast_two"]);
     }
 }

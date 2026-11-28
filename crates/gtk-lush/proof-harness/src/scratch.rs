@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 /// Minimum idle age before a dead run's scratch root may be swept.
-pub(crate) const STALE_SCRATCH_MIN_AGE: Duration = Duration::from_secs(60 * 60);
+pub const STALE_SCRATCH_MIN_AGE: Duration = Duration::from_secs(60 * 60);
 
 /// Minimum idle age for legacy entries whose name carries no PID.
 ///
@@ -51,10 +51,10 @@ pub(crate) const RUNTIME_DIR_PREFIX: &str = "gtk-lush-proof-runtime-";
 
 /// How a sweep treats an entry whose name has no PID after the prefix.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PidlessEntries {
+pub enum PidlessEntries {
     /// Never touch it: the prefix alone does not prove the entry is ours.
     Keep,
-    /// Reclaim it once idle for [`LEGACY_PIDLESS_MIN_AGE`].
+    /// Reclaim it once idle for `LEGACY_PIDLESS_MIN_AGE` (24 hours).
     ReclaimWhenIdle,
 }
 
@@ -108,27 +108,61 @@ const SESSION_RELEASE_POLL: Duration = Duration::from_millis(50);
 /// the private bus activated — `xdg-document-portal` above all, which FUSE
 /// mounts `doc/` inside the runtime directory — are still shutting down. An
 /// immediate `remove_dir_all` then fails on the busy mount and leaves the whole
-/// directory behind, which is how a single interrupted-free widget run used to
-/// leak one `gtk-lush-proof-runtime-*` directory. Waiting until no process
-/// carries this directory as its `XDG_RUNTIME_DIR` makes the removal
-/// deterministic; the timeout keeps a wedged service from hanging the run.
-pub(crate) fn release_session_runtime_dir(runtime_dir: tempfile::TempDir) {
-    let path = runtime_dir.keep();
-    let marker = session_marker(&path);
+/// directory behind. Waiting until no process carries this directory as its
+/// `XDG_RUNTIME_DIR` makes the removal deterministic; the timeout keeps a
+/// wedged service from hanging the run.
+///
+/// # Errors
+///
+/// Returns the last I/O error if `path` still exists and could not be removed
+/// after the bounded teardown wait and retries.
+pub fn release_session_runtime_path(path: &Path) -> io::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let markers = session_markers(path);
     let deadline = std::time::Instant::now() + SESSION_RELEASE_TIMEOUT;
-    while std::time::Instant::now() < deadline && any_process_uses(&marker) {
+    while std::time::Instant::now() < deadline && any_process_uses(&markers) {
         std::thread::sleep(SESSION_RELEASE_POLL);
     }
-    for _ in 0..5 {
-        if fs::remove_dir_all(&path).is_ok() || !path.exists() {
-            return;
+    let mut last_error = None;
+    for attempt in 0..5 {
+        match fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => {
+                if !path.exists() {
+                    return Ok(());
+                }
+                last_error = Some(error);
+                if attempt < 4 {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
         }
-        std::thread::sleep(Duration::from_millis(200));
     }
-    eprintln!(
-        "gtk-lush-proof-harness: could not remove session runtime directory {}",
-        path.display()
-    );
+    Err(last_error.unwrap_or_else(|| io::Error::other("could not remove runtime directory")))
+}
+
+/// Remove an owned temporary `XDG_RUNTIME_DIR` once nothing uses it.
+pub(crate) fn release_session_runtime_dir(runtime_dir: tempfile::TempDir) {
+    let path = runtime_dir.keep();
+    if let Err(error) = release_session_runtime_path(&path) {
+        eprintln!(
+            "gtk-lush-proof-harness: could not remove session runtime directory {}: {error}",
+            path.display()
+        );
+    }
+}
+
+fn session_markers(path: &Path) -> Vec<Vec<u8>> {
+    let mut markers = vec![session_marker(path)];
+    if let Ok(canonical) = fs::canonicalize(path)
+        && canonical != path
+    {
+        markers.push(session_marker(&canonical));
+    }
+    markers
 }
 
 fn session_marker(path: &Path) -> Vec<u8> {
@@ -137,8 +171,8 @@ fn session_marker(path: &Path) -> Vec<u8> {
     marker
 }
 
-/// Whether any readable process environment has exactly `marker` as an entry.
-fn any_process_uses(marker: &[u8]) -> bool {
+/// Whether any readable process environment has any entry in `markers`.
+fn any_process_uses(markers: &[Vec<u8>]) -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         return false;
     };
@@ -148,8 +182,11 @@ fn any_process_uses(marker: &[u8]) -> bool {
             .to_str()
             .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
         is_pid
-            && fs::read(entry.path().join("environ"))
-                .is_ok_and(|environ| environ.split(|byte| *byte == 0).any(|var| var == marker))
+            && fs::read(entry.path().join("environ")).is_ok_and(|environ| {
+                environ
+                    .split(|byte| *byte == 0)
+                    .any(|var| markers.iter().any(|marker| var == marker.as_slice()))
+            })
     })
 }
 
@@ -158,7 +195,7 @@ fn any_process_uses(marker: &[u8]) -> bool {
 /// Returns the number of entries removed. Unreadable directories, foreign
 /// owners, symlinks, live PIDs, and recently touched entries are all left
 /// alone; the sweep never fails the run.
-pub(crate) fn sweep_stale_scratch(
+pub fn sweep_stale_scratch(
     temp_dir: &Path,
     prefix: &str,
     pidless: PidlessEntries,
@@ -236,7 +273,9 @@ fn owner_of(_metadata: &fs::Metadata) -> Option<u32> {
     None
 }
 
-pub(crate) fn owner_uid(path: &Path) -> Option<u32> {
+/// Return the Unix owner user ID of `path` without following symlinks.
+#[must_use]
+pub fn owner_uid(path: &Path) -> Option<u32> {
     fs::symlink_metadata(path)
         .ok()
         .and_then(|metadata| owner_of(&metadata))
@@ -379,9 +418,9 @@ mod tests {
     fn session_release_sees_its_own_process_environment() {
         let own = std::env::var_os("XDG_RUNTIME_DIR");
         if let Some(own) = own {
-            assert!(any_process_uses(&session_marker(Path::new(&own))));
+            assert!(any_process_uses(&session_markers(Path::new(&own))));
         }
-        assert!(!any_process_uses(&session_marker(Path::new(
+        assert!(!any_process_uses(&session_markers(Path::new(
             "/nonexistent/gtk-lush-session-release-test"
         ))));
 
@@ -390,6 +429,44 @@ mod tests {
         fs::create_dir(path.join("doc")).expect("doc dir");
         release_session_runtime_dir(runtime);
         assert!(!path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_release_matches_canonical_marker_for_symlinked_runtime_dir() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let real_parent = root.path().join("real");
+        let real_runtime = real_parent.join("runtime");
+        fs::create_dir_all(&real_runtime).expect("create real runtime dir");
+        let link_parent = root.path().join("link");
+        std::os::unix::fs::symlink(&real_parent, &link_parent).expect("symlink parent");
+        let link_runtime = link_parent.join("runtime");
+
+        let canonical_runtime = fs::canonicalize(&real_runtime).expect("canonicalize runtime");
+        let markers = session_markers(&link_runtime);
+        assert_eq!(markers.len(), 2);
+        assert_eq!(markers[0], session_marker(&link_runtime));
+        assert_eq!(markers[1], session_marker(&canonical_runtime));
+
+        // Simulate `session_command` canonicalizing `XDG_RUNTIME_DIR` while the
+        // caller passes the un-canonicalized path under the symlink.
+        let mut child = std::process::Command::new("/bin/cat")
+            .env("XDG_RUNTIME_DIR", &canonical_runtime)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn cat child");
+        assert!(
+            any_process_uses(&markers),
+            "symlinked runtime dir must match process using canonical XDG_RUNTIME_DIR"
+        );
+        drop(child.stdin.take());
+        let _ = child.wait();
+
+        release_session_runtime_path(&link_runtime).expect("release symlinked runtime dir");
+        assert!(!link_runtime.exists());
+        assert!(!real_runtime.exists());
     }
 
     #[test]

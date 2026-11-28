@@ -6,6 +6,7 @@
 //! proof runner needs deterministic byte-level crop, mask, and anchor behavior
 //! that can be compared against the existing Python oracle.
 
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
@@ -436,21 +437,41 @@ fn read_chunks(data: &[u8]) -> PngResult<(Ihdr, Vec<u8>)> {
     let mut ihdr = None;
     let mut idat = Vec::new();
     while offset < data.len() {
-        if offset + 8 > data.len() {
+        let header_end = offset
+            .checked_add(8)
+            .ok_or_else(|| "PNG chunk header offset overflow".to_string())?;
+        if header_end > data.len() {
             return Err("truncated PNG chunk header".to_string());
         }
         let length = read_be_u32(data, offset)? as usize;
+        let type_start = offset
+            .checked_add(4)
+            .ok_or_else(|| "PNG chunk type offset overflow".to_string())?;
         let chunk_type = data
-            .get(offset + 4..offset + 8)
+            .get(type_start..header_end)
             .ok_or_else(|| "truncated PNG chunk type".to_string())?;
-        offset += 8;
-        let chunk_data = data
-            .get(offset..offset + length)
-            .ok_or_else(|| "truncated PNG chunk data".to_string())?;
-        offset = offset
+        let data_start = header_end;
+        let data_end = data_start
             .checked_add(length)
-            .and_then(|value| value.checked_add(4))
             .ok_or_else(|| "PNG chunk offset overflow".to_string())?;
+        let crc_end = data_end
+            .checked_add(4)
+            .ok_or_else(|| "PNG chunk CRC offset overflow".to_string())?;
+        let chunk_data = data
+            .get(data_start..data_end)
+            .ok_or_else(|| "truncated PNG chunk data".to_string())?;
+        let expected_crc = read_be_u32(data, data_end)?;
+        let mut hasher = Hasher::new();
+        hasher.update(chunk_type);
+        hasher.update(chunk_data);
+        let actual_crc = hasher.finalize();
+        if actual_crc != expected_crc {
+            return Err(format!(
+                "PNG chunk {} CRC mismatch (expected {expected_crc:#010x}, got {actual_crc:#010x})",
+                String::from_utf8_lossy(chunk_type)
+            ));
+        }
+        offset = crc_end;
 
         match chunk_type {
             b"IHDR" => ihdr = Some(parse_ihdr(chunk_data)?),
@@ -473,6 +494,15 @@ fn parse_ihdr(data: &[u8]) -> PngResult<Ihdr> {
     if data.len() != 13 {
         return Err("invalid IHDR length".to_string());
     }
+    if data[10] != 0 {
+        return Err(format!("unsupported PNG compression method {}", data[10]));
+    }
+    if data[11] != 0 {
+        return Err(format!("unsupported PNG filter method {}", data[11]));
+    }
+    if data[12] != 0 {
+        return Err(format!("unsupported PNG interlace method {}", data[12]));
+    }
     Ok(Ihdr {
         width: read_be_u32(data, 0)? as usize,
         height: read_be_u32(data, 4)? as usize,
@@ -482,8 +512,11 @@ fn parse_ihdr(data: &[u8]) -> PngResult<Ihdr> {
 }
 
 fn read_be_u32(data: &[u8], offset: usize) -> PngResult<u32> {
+    let end = offset
+        .checked_add(4)
+        .ok_or_else(|| "PNG integer offset overflow".to_string())?;
     let bytes = data
-        .get(offset..offset + 4)
+        .get(offset..end)
         .ok_or_else(|| "truncated big-endian integer".to_string())?;
     let array: [u8; 4] = bytes
         .try_into()
@@ -618,7 +651,13 @@ fn validate_rect(image: &PngImage, rect: Rect) -> PngResult<()> {
     }
     let x = usize::try_from(rect.x).map_err(|error| error.to_string())?;
     let y = usize::try_from(rect.y).map_err(|error| error.to_string())?;
-    if x + rect.width > image.width || y + rect.height > image.height {
+    let x_end = x
+        .checked_add(rect.width)
+        .ok_or_else(|| format!("crop width overflows image bounds: {rect:?}"))?;
+    let y_end = y
+        .checked_add(rect.height)
+        .ok_or_else(|| format!("crop height overflows image bounds: {rect:?}"))?;
+    if x_end > image.width || y_end > image.height {
         return Err(format!(
             "crop exceeds image bounds {}x{}: {rect:?}",
             image.width, image.height
@@ -630,16 +669,31 @@ fn validate_rect(image: &PngImage, rect: Rect) -> PngResult<()> {
 fn clamp_rect(image: &PngImage, rect: Rect) -> PngResult<Rect> {
     let x0 = rect.x.max(0);
     let y0 = rect.y.max(0);
-    let x1 = (rect.x + i32::try_from(rect.width).map_err(|error| error.to_string())?)
-        .min(i32::try_from(image.width).map_err(|error| error.to_string())?);
-    let y1 = (rect.y + i32::try_from(rect.height).map_err(|error| error.to_string())?)
-        .min(i32::try_from(image.height).map_err(|error| error.to_string())?);
-    let clamped = Rect::new(
-        x0,
-        y0,
-        usize::try_from(x1 - x0).map_err(|error| error.to_string())?,
-        usize::try_from(y1 - y0).map_err(|error| error.to_string())?,
-    );
+    let rect_width = i32::try_from(rect.width).map_err(|error| error.to_string())?;
+    let rect_height = i32::try_from(rect.height).map_err(|error| error.to_string())?;
+    let img_width = i32::try_from(image.width).map_err(|error| error.to_string())?;
+    let img_height = i32::try_from(image.height).map_err(|error| error.to_string())?;
+    let x1 = rect
+        .x
+        .checked_add(rect_width)
+        .unwrap_or(img_width)
+        .min(img_width);
+    let y1 = rect
+        .y
+        .checked_add(rect_height)
+        .unwrap_or(img_height)
+        .min(img_height);
+    let width = if x1 > x0 {
+        usize::try_from(x1 - x0).map_err(|error| error.to_string())?
+    } else {
+        0
+    };
+    let height = if y1 > y0 {
+        usize::try_from(y1 - y0).map_err(|error| error.to_string())?
+    } else {
+        0
+    };
+    let clamped = Rect::new(x0, y0, width, height);
     validate_rect(image, clamped)?;
     Ok(clamped)
 }
@@ -824,9 +878,9 @@ pub(crate) fn compare_crops_in_files(
     let after_rect = after_rect
         .map(|rect| clamp_rect(&after_image, rect))
         .transpose()?;
-    let report = compare_crops(
-        before_path,
-        after_path,
+    let report = compare_loaded_crops(
+        &before_image,
+        &after_image,
         before_rect,
         after_rect,
         masks,
@@ -886,13 +940,17 @@ fn minimap_content_count(
 }
 
 fn most_common_pixel(pixels: &[(u8, u8, u8, u8)]) -> (u8, u8, u8, u8) {
+    let mut counts: HashMap<(u8, u8, u8, u8), usize> = HashMap::new();
+    for &pixel in pixels {
+        *counts.entry(pixel).or_insert(0) += 1;
+    }
     let mut best_pixel = pixels[0];
     let mut best_count = 0;
-    for candidate in pixels {
-        let count = pixels.iter().filter(|pixel| *pixel == candidate).count();
+    for &pixel in pixels {
+        let count = counts[&pixel];
         if count > best_count {
             best_count = count;
-            best_pixel = *candidate;
+            best_pixel = pixel;
         }
     }
     best_pixel
@@ -1075,6 +1133,24 @@ fn compare_crops(
 ) -> PngResult<CropComparison> {
     let before = read_png(before_path)?;
     let after = read_png(after_path)?;
+    compare_loaded_crops(
+        &before,
+        &after,
+        before_rect,
+        after_rect,
+        masks,
+        artifact_prefix,
+    )
+}
+
+fn compare_loaded_crops(
+    before: &PngImage,
+    after: &PngImage,
+    before_rect: Rect,
+    after_rect: Option<Rect>,
+    masks: &[Rect],
+    artifact_prefix: Option<&Path>,
+) -> PngResult<CropComparison> {
     let after_rect = after_rect.unwrap_or(before_rect);
     if before.bpp != after.bpp || before.color_type != after.color_type {
         return Err("PNG color formats differ".to_string());
@@ -1083,8 +1159,8 @@ fn compare_crops(
         return Err("crop sizes differ".to_string());
     }
 
-    let before_rows = crop_rows(&before, before_rect)?;
-    let after_rows = crop_rows(&after, after_rect)?;
+    let before_rows = crop_rows(before, before_rect)?;
+    let after_rows = crop_rows(after, after_rect)?;
     let mut diff_pixels = 0;
     let mut compared_pixels = 0;
     let mut first_difference = None;
@@ -1112,8 +1188,8 @@ fn compare_crops(
             "{}-after.png",
             prefix.file_name().and_then(OsStr::to_str).unwrap_or("crop")
         ));
-        write_png(&before_artifact, &before, &before_rows)?;
-        write_png(&after_artifact, &after, &after_rows)?;
+        write_png(&before_artifact, before, &before_rows)?;
+        write_png(&after_artifact, after, &after_rows)?;
     }
 
     Ok(CropComparison {
@@ -1610,5 +1686,125 @@ mod tests {
 
         assert!(malformed_error.contains("not a PNG file"));
         assert!(oversized_error.contains("exceeds compressed byte limit"));
+    }
+
+    #[test]
+    fn corrupt_chunk_crc_and_nonzero_ihdr_methods_are_rejected() {
+        let root = tempfile::Builder::new()
+            .prefix("cargo-gtk-proof-png-crc-")
+            .tempdir()
+            .expect("test dir");
+        let valid_path = root.path().join("valid.png");
+        write_rgba(&valid_path, &[vec![(1, 2, 3, 255)]]).expect("write valid png");
+        let valid_bytes = fs::read(&valid_path).expect("read valid png");
+
+        // Corrupt the IHDR CRC (offset: 8 sig + 4 len + 4 type + 13 data = 29..33).
+        let mut bad_crc = valid_bytes.clone();
+        bad_crc[29] ^= 0xff;
+        let bad_crc_path = root.path().join("bad-crc.png");
+        fs::write(&bad_crc_path, &bad_crc).expect("write bad crc");
+        let crc_err = read_png(&bad_crc_path).expect_err("corrupt CRC must be rejected");
+        assert!(crc_err.contains("CRC"), "{crc_err}");
+
+        // Valid CRC, but interlace = 1 (byte 12 of IHDR data) on 1x1 image.
+        let mut ihdr = valid_bytes[16..29].to_vec();
+        ihdr[12] = 1;
+        let mut interlaced = Vec::new();
+        interlaced.extend_from_slice(PNG_SIGNATURE);
+        interlaced.extend_from_slice(&png_chunk(*b"IHDR", &ihdr).expect("ihdr chunk"));
+        interlaced.extend_from_slice(&valid_bytes[33..]);
+        let interlaced_path = root.path().join("interlaced.png");
+        fs::write(&interlaced_path, &interlaced).expect("write interlaced");
+        let interlace_err =
+            read_png(&interlaced_path).expect_err("interlaced PNG must be rejected");
+        assert!(interlace_err.contains("interlace"), "{interlace_err}");
+
+        // Non-zero compression method (byte 10) and filter method (byte 11).
+        for (byte_index, label, expected) in [
+            (10usize, "compression", "compression"),
+            (11usize, "filter", "filter"),
+        ] {
+            let mut bad_ihdr = valid_bytes[16..29].to_vec();
+            bad_ihdr[byte_index] = 1;
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(PNG_SIGNATURE);
+            bytes.extend_from_slice(&png_chunk(*b"IHDR", &bad_ihdr).expect("ihdr chunk"));
+            bytes.extend_from_slice(&valid_bytes[33..]);
+            let path = root.path().join(format!("bad-{label}.png"));
+            fs::write(&path, &bytes).expect("write bad ihdr");
+            let err = read_png(&path).expect_err("nonzero IHDR method rejected");
+            assert!(err.contains(expected), "{err}");
+        }
+
+        // Truncated chunk header and u32::MAX chunk-length overflow.
+        let mut truncated_header = PNG_SIGNATURE.to_vec();
+        truncated_header.extend_from_slice(&[0, 0]);
+        let truncated_path = root.path().join("truncated-header.png");
+        fs::write(&truncated_path, &truncated_header).expect("write truncated");
+        let trunc_err = read_png(&truncated_path).expect_err("truncated header rejected");
+        assert!(trunc_err.contains("truncated"), "{trunc_err}");
+
+        let mut max_len_chunk = PNG_SIGNATURE.to_vec();
+        max_len_chunk.extend_from_slice(&u32::MAX.to_be_bytes());
+        max_len_chunk.extend_from_slice(b"tEXt");
+        let overflow_path = root.path().join("max-len-chunk.png");
+        fs::write(&overflow_path, &max_len_chunk).expect("write overflow chunk");
+        let overflow_err = read_png(&overflow_path).expect_err("u32::MAX chunk length rejected");
+        assert!(
+            overflow_err.contains("truncated") || overflow_err.contains("overflow"),
+            "{overflow_err}"
+        );
+    }
+
+    #[test]
+    fn rect_bounds_and_crop_comparison_edges_and_tie_breaking() {
+        let root = tempfile::Builder::new()
+            .prefix("cargo-gtk-proof-png-edges-")
+            .tempdir()
+            .expect("test dir");
+        let black = (0, 0, 0, 255);
+        let red = (255, 0, 0, 255);
+        let blue = (0, 0, 255, 255);
+        let img_a = root.path().join("a.png");
+        let img_b = root.path().join("b.png");
+        write_rgba(&img_a, &[vec![black, red], vec![blue, black]]).expect("write a");
+        write_rgba(&img_b, &[vec![black, red], vec![blue, black]]).expect("write b");
+
+        let parsed = read_png(&img_a).expect("read a");
+        let overflow_err = validate_rect(&parsed, Rect::new(1, 0, usize::MAX, 1))
+            .expect_err("validate_rect overflow rejected");
+        assert!(overflow_err.contains("overflow"), "{overflow_err}");
+
+        let clamp_overflow_err = clamp_rect(&parsed, Rect::new(i32::MAX - 1, 0, 10, 1))
+            .expect_err("clamp_rect out-of-bounds overflow rejected");
+        assert!(
+            clamp_overflow_err.contains("empty crop"),
+            "{clamp_overflow_err}"
+        );
+
+        let clamp_left_err = clamp_rect(&parsed, Rect::new(-10, 0, 5, 1))
+            .expect_err("clamp_rect completely left of image rejected");
+        assert!(clamp_left_err.contains("empty crop"), "{clamp_left_err}");
+
+        let empty_crop_err =
+            compare_crops_in_files(&img_a, &img_b, Rect::new(0, 0, 0, 1), None, &[], None)
+                .expect_err("empty crop rejected");
+        assert!(empty_crop_err.contains("empty crop"), "{empty_crop_err}");
+
+        let mismatch_err = compare_crops_in_files(
+            &img_a,
+            &img_b,
+            Rect::new(0, 0, 2, 2),
+            Some(Rect::new(0, 0, 1, 1)),
+            &[],
+            None,
+        )
+        .expect_err("mismatched crop sizes rejected");
+        assert!(mismatch_err.contains("crop sizes differ"), "{mismatch_err}");
+
+        assert_eq!(most_common_pixel(&[red, blue, blue]), blue);
+        // Tie-breaking must deterministically pick the first tied pixel in slice order.
+        assert_eq!(most_common_pixel(&[red, blue, blue, red]), red);
+        assert_eq!(most_common_pixel(&[blue, red, red, blue]), blue);
     }
 }

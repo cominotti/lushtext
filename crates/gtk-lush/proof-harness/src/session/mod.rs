@@ -126,10 +126,10 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const DRAIN_DELAY: Duration = Duration::from_millis(300);
 /// Log topic that makes a loaded module-rt visible in the daemons' logs.
 const MEDIA_DEBUG: &str = "2,mod.rt:4";
-/// Field and argument separators of the plan (control characters, so no
-/// argument or path a lane passes can contain them).
+/// Field separator of the plan (control character, so no path, profile,
+/// monitor, bus reason, or command argument a lane passes can contain it;
+/// arguments are length-prefixed inside the `command=` field).
 const FIELD_SEPARATOR: char = '\u{1f}';
-const ARG_SEPARATOR: char = '\u{1e}';
 
 /// Which stage the session runs its command in.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -309,7 +309,7 @@ pub fn find_in_path(command: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
 /// `dbus-run-session` then failed to exec the inner stage. `/proc/<pid>/exe`
 /// keeps referring to the running inode, and this process outlives the exec
 /// (it waits for the session it starts).
-fn own_executable() -> std::io::Result<PathBuf> {
+pub(crate) fn own_executable() -> std::io::Result<PathBuf> {
     let link = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
     if link.exists() {
         Ok(link)
@@ -342,7 +342,9 @@ fn exported_session_bin(current: PathBuf, exists: impl Fn(&Path) -> bool) -> Pat
     }
 }
 
-fn is_executable_file(path: &Path) -> bool {
+/// Return whether `path` is an existing regular file with any executable bit set.
+#[must_use]
+pub fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.is_file()
         && path
@@ -461,7 +463,7 @@ fn json_string(value: &str) -> String {
 // ---------------------------------------------------------------------------
 // The plan handed from the outer to the inner stage
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct Plan {
     stage: Stage,
     profile: &'static str,
@@ -477,7 +479,30 @@ struct Plan {
 }
 
 impl Plan {
-    fn encode(&self) -> String {
+    fn encode(&self) -> Result<String, String> {
+        let log_dir_text = self
+            .log_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        for field in [self.profile, &log_dir_text]
+            .into_iter()
+            .chain(self.monitors.iter().map(String::as_str))
+            .chain(self.command.iter().map(String::as_str))
+        {
+            if field.contains(FIELD_SEPARATOR) {
+                return Err("plan field contains a reserved control separator".to_string());
+            }
+        }
+        if self.monitors.iter().any(|monitor| monitor.contains(',')) {
+            return Err("monitor geometry cannot contain ','".to_string());
+        }
+        if let SystemBus::Host { reason } = self.system_bus
+            && reason.contains(FIELD_SEPARATOR)
+        {
+            return Err("system bus reason contains a reserved control separator".to_string());
+        }
+        let encoded_command = encode_command_args(&self.command);
         let fields = [
             "v1".to_string(),
             format!(
@@ -500,18 +525,12 @@ impl Plan {
                 }
             ),
             format!("monitors={}", self.monitors.join(",")),
-            format!(
-                "log_dir={}",
-                self.log_dir
-                    .as_ref()
-                    .map(|dir| dir.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            ),
+            format!("log_dir={log_dir_text}"),
             format!("expect_dirty={}", u8::from(self.expect_dirty)),
             format!("export_bin={}", u8::from(self.export_bin)),
-            format!("command={}", self.command.join(&ARG_SEPARATOR.to_string())),
+            format!("command={encoded_command}"),
         ];
-        fields.join(&FIELD_SEPARATOR.to_string())
+        Ok(fields.join(&FIELD_SEPARATOR.to_string()))
     }
 
     fn decode(text: &str) -> Result<Self, String> {
@@ -572,11 +591,7 @@ impl Plan {
                 "expect_dirty" => plan.expect_dirty = value == "1",
                 "export_bin" => plan.export_bin = value == "1",
                 "command" => {
-                    plan.command = value
-                        .split(ARG_SEPARATOR)
-                        .filter(|a| !a.is_empty())
-                        .map(str::to_string)
-                        .collect();
+                    plan.command = decode_command_args(value)?;
                 }
                 _ => return Err(format!("unknown plan field {key}")),
             }
@@ -586,6 +601,32 @@ impl Plan {
         }
         Ok(plan)
     }
+}
+
+fn encode_command_args(args: &[String]) -> String {
+    let mut out = String::new();
+    for arg in args {
+        let _ = write!(out, "{}:{arg}", arg.len());
+    }
+    out
+}
+
+fn decode_command_args(mut encoded: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    while !encoded.is_empty() {
+        let (len_text, rest) = encoded
+            .split_once(':')
+            .ok_or("malformed command argument length")?;
+        let len: usize = len_text
+            .parse()
+            .map_err(|_| "invalid command argument length".to_string())?;
+        let arg = rest
+            .get(..len)
+            .ok_or("truncated command argument in plan")?;
+        args.push(arg.to_string());
+        encoded = &rest[len..];
+    }
+    Ok(args)
 }
 
 fn parse_a11y(value: &str) -> Result<A11y, String> {
@@ -884,10 +925,11 @@ fn build_outer(
         export_bin,
         command,
     };
+    let encoded_plan = plan.encode().map_err(SessionLaunchError::failure)?;
     session
         .arg("--")
         .arg(&current_exe)
-        .env(PLAN_ENV, plan.encode());
+        .env(PLAN_ENV, encoded_plan);
     Ok(session)
 }
 
@@ -951,20 +993,19 @@ fn apply_profile_environment(
     options: &SessionOptions,
     extra_env: &[(&str, &str)],
 ) -> Result<(), Violation> {
-    let caller = |key: &str| {
+    let explicit_caller = |key: &str| {
         extra_env
             .iter()
             .find(|(k, _)| *k == key)
             .map(|(_, v)| (*v).to_string())
-            .or_else(|| std::env::var(key).ok())
     };
+    let caller = |key: &str| explicit_caller(key).or_else(|| std::env::var(key).ok());
     if options.recommended_environment {
         for setting in crate::recommended_pre_gtk_environment() {
             // A caller's renderer wins, so a renderer-specific bug can be chased.
-            if setting.key == "GSK_RENDERER" && caller(setting.key).is_some() {
-                continue;
-            }
-            if setting.key == "GTK_A11Y" && caller(setting.key).is_some() {
+            if matches!(setting.key, "GSK_RENDERER" | "GTK_A11Y" | "GDK_DEBUG")
+                && caller(setting.key).is_some()
+            {
                 continue;
             }
             command.env(setting.key, setting.value);
@@ -1000,7 +1041,10 @@ fn apply_profile_environment(
             command
                 .env_remove("ADW_DISABLE_PORTAL")
                 .env_remove("GTK_USE_PORTAL");
-            if caller("GDK_DEBUG").as_deref() == Some("no-portals") {
+            if explicit_caller("GDK_DEBUG").is_none()
+                && (options.recommended_environment
+                    || std::env::var("GDK_DEBUG").ok().as_deref() == Some("no-portals"))
+            {
                 command.env_remove("GDK_DEBUG");
             }
         }
@@ -1057,6 +1101,7 @@ fn run_inner(plan: &Plan) -> ExitCode {
     }
     let mut daemons: Vec<Daemon> = Vec::new();
     let mut monitors: Vec<Monitor> = Vec::new();
+    let mut client_fragment: Option<PathBuf> = None;
     let collected = Arc::new(Mutex::new(Collected::default()));
     let result = run_inner_body(
         plan,
@@ -1064,23 +1109,47 @@ fn run_inner(plan: &Plan) -> ExitCode {
         &log_dir,
         &mut daemons,
         &mut monitors,
+        &mut client_fragment,
         &collected,
     );
+    teardown_session(
+        daemons,
+        monitors,
+        &helper_dir,
+        plan.log_dir.is_none(),
+        client_fragment.as_deref(),
+    );
+    result
+}
+
+fn teardown_session(
+    mut daemons: Vec<Daemon>,
+    monitors: Vec<Monitor>,
+    helper_dir: &Path,
+    remove_helper_dir: bool,
+    client_fragment: Option<&Path>,
+) {
     // Reverse-order teardown: media, then monitors, then the system bus.
     for daemon in daemons.iter_mut().rev() {
-        stop_child(&mut daemon.child);
-        let _ = daemon.name;
+        if daemon.name != "system-bus" {
+            stop_child(&mut daemon.child);
+        }
     }
     for monitor in monitors {
         let mut child = monitor.child;
         stop_child(&mut child);
         let _ = monitor.reader.join();
     }
-    let _ = std::fs::remove_dir_all(helper_dir.join("homes"));
-    if plan.log_dir.is_none() {
-        let _ = std::fs::remove_dir_all(&helper_dir);
+    for daemon in daemons.iter_mut().rev() {
+        if daemon.name == "system-bus" {
+            stop_child(&mut daemon.child);
+        }
     }
-    result
+    remove_client_fragment(client_fragment);
+    let _ = std::fs::remove_dir_all(helper_dir.join("homes"));
+    if remove_helper_dir {
+        let _ = std::fs::remove_dir_all(helper_dir);
+    }
 }
 
 #[expect(
@@ -1093,6 +1162,7 @@ fn run_inner_body(
     log_dir: &Path,
     daemons: &mut Vec<Daemon>,
     monitors: &mut Vec<Monitor>,
+    client_fragment: &mut Option<PathBuf>,
     collected: &Arc<Mutex<Collected>>,
 ) -> ExitCode {
     let homes = helper_dir.join("homes");
@@ -1183,7 +1253,13 @@ fn run_inner_body(
             return ExitCode::from(SESSION_HYGIENE_EXIT_CODE);
         }
         if !plan.expect_dirty {
-            fragments_present = write_fragments(&homes).is_ok();
+            match write_fragments(&homes) {
+                Ok(fragment) => {
+                    fragments_present = true;
+                    *client_fragment = fragment;
+                }
+                Err(_) => fragments_present = false,
+            }
         }
         let media_env = |command: &mut Command| {
             for (key, sub) in DAEMON_PRIVATE_HOMES.iter().zip(["config", "state", "data"]) {
@@ -1216,8 +1292,22 @@ fn run_inner_body(
                 return ExitCode::from(UNSUPPORTED_HOST_EXIT_CODE);
             }
         }
-        if !wait_until(pipewire_ready) {
-            eprintln!("gtk-lush-session: PipeWire did not become ready");
+        let mut pipewire_exited = None;
+        let pw_ready = wait_until(|| {
+            if let Some(pw) = daemons.last_mut()
+                && let Ok(Some(status)) = pw.child.try_wait()
+            {
+                pipewire_exited = Some(status);
+                return true;
+            }
+            pipewire_ready()
+        });
+        if !pw_ready || pipewire_exited.is_some() {
+            if let Some(status) = pipewire_exited {
+                eprintln!("gtk-lush-session: PipeWire exited before becoming ready ({status})");
+            } else {
+                eprintln!("gtk-lush-session: PipeWire did not become ready");
+            }
             return ExitCode::from(TEST_FAILURE_EXIT_CODE);
         }
         let mut wireplumber = Command::new(WIREPLUMBER_COMMAND);
@@ -1313,13 +1403,12 @@ fn run_inner_body(
             device_apis = observe::device_apis(&dump);
             let _ = std::fs::write(log_dir.join("pw-dump.json"), dump);
         }
-        for daemon in daemons.iter().filter(|d| d.name != "system-bus") {
-            let maps = std::fs::read_to_string(format!("/proc/{}/maps", daemon.child.id()))
-                .unwrap_or_default();
-            module_rt.extend(observe::module_rt_evidence(daemon.name, &maps));
+        for daemon in daemons.iter_mut().filter(|d| d.name != "system-bus") {
+            let exited = daemon.child.try_wait();
+            let maps = std::fs::read_to_string(format!("/proc/{}/maps", daemon.child.id()));
             let log = std::fs::read_to_string(log_dir.join(format!("{}.log", daemon.name)))
                 .unwrap_or_default();
-            module_rt.extend(observe::module_rt_evidence(daemon.name, &log));
+            module_rt.extend(collect_daemon_hygiene(daemon.name, exited, maps, &log));
         }
     }
     let gtk_a11y = std::env::var("GTK_A11Y").ok();
@@ -1580,7 +1669,7 @@ fn client_config_home_is_private() -> Result<(), String> {
     Ok(())
 }
 
-fn write_fragments(homes: &Path) -> std::io::Result<()> {
+fn write_fragments(homes: &Path) -> std::io::Result<Option<PathBuf>> {
     let config = homes.join("config");
     let targets = [
         (config.join("pipewire/pipewire.conf.d"), PIPEWIRE_FRAGMENT),
@@ -1596,12 +1685,57 @@ fn write_fragments(homes: &Path) -> std::io::Result<()> {
     }
     // Every PipeWire client of the session (mutter's ScreenCast, pipewiresrc)
     // reads client.conf.d from the session's own config home.
+    let mut client_fragment = None;
     if let Some(session_config) = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from) {
         let dir = session_config.join("pipewire/client.conf.d");
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(FRAGMENT_FILE_NAME), PIPEWIRE_FRAGMENT)?;
+        let path = dir.join(FRAGMENT_FILE_NAME);
+        std::fs::write(&path, PIPEWIRE_FRAGMENT)?;
+        client_fragment = Some(path);
     }
-    Ok(())
+    Ok(client_fragment)
+}
+
+fn remove_client_fragment(fragment: Option<&Path>) {
+    let Some(path) = fragment else {
+        return;
+    };
+    let _ = std::fs::remove_file(path);
+    if let Some(client_conf_d) = path.parent() {
+        let _ = std::fs::remove_dir(client_conf_d);
+        if let Some(pipewire_dir) = client_conf_d.parent() {
+            let _ = std::fs::remove_dir(pipewire_dir);
+        }
+    }
+}
+
+fn collect_daemon_hygiene(
+    name: &str,
+    exited: std::io::Result<Option<ExitStatus>>,
+    maps: std::io::Result<String>,
+    log: &str,
+) -> Vec<String> {
+    let mut evidence = Vec::new();
+    match exited {
+        Ok(Some(status)) => {
+            evidence.push(format!(
+                "{name}: exited unexpectedly before hygiene inspection ({status})"
+            ));
+        }
+        Err(error) => {
+            evidence.push(format!(
+                "{name}: cannot inspect daemon status before hygiene check ({error})"
+            ));
+        }
+        Ok(None) => match maps {
+            Ok(maps) => evidence.extend(observe::module_rt_evidence(name, &maps)),
+            Err(error) => {
+                evidence.push(format!("{name}: cannot inspect /proc/<pid>/maps ({error})"));
+            }
+        },
+    }
+    evidence.extend(observe::module_rt_evidence(name, log));
+    evidence
 }
 
 fn stop_child(child: &mut Child) {
@@ -1732,9 +1866,6 @@ fn read_monitor(
             ready.store(true, Ordering::Release);
             return;
         }
-        let mut guard = collected
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if is_system {
             if record
                 .args
@@ -1748,13 +1879,27 @@ fn read_monitor(
                     record.sender_pid = connection_pid(gdbus_args, &record.sender);
                     record.sender_exe = record.sender_pid.and_then(executable_name);
                 }
+                let mut guard = collected
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 guard.system_records.push(record);
             }
-        } else if let Some((name, owner)) = observe::name_acquisition(&record)
-            && !guard.names_acquired.iter().any(|known| known.name == name)
-        {
-            let owner_exe = connection_pid(gdbus_args, &owner).and_then(executable_name);
-            guard.names_acquired.push(AcquiredName { name, owner_exe });
+        } else if let Some((name, owner)) = observe::name_acquisition(&record) {
+            let already_known = {
+                let guard = collected
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.names_acquired.iter().any(|known| known.name == name)
+            };
+            if !already_known {
+                let owner_exe = connection_pid(gdbus_args, &owner).and_then(executable_name);
+                let mut guard = collected
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !guard.names_acquired.iter().any(|known| known.name == name) {
+                    guard.names_acquired.push(AcquiredName { name, owner_exe });
+                }
+            }
         }
     };
     for line in BufReader::new(stdout).lines() {
@@ -2095,7 +2240,39 @@ mod tests {
             export_bin: true,
             command: vec!["python3".into(), "a b".into(), "--x=1".into()],
         };
-        assert_eq!(Plan::decode(&plan.encode()), Ok(plan));
+        assert_eq!(
+            Plan::decode(&plan.encode().expect("encode")),
+            Ok(plan.clone())
+        );
+        let plan_with_empty = Plan {
+            command: vec!["echo".into(), String::new(), "x".into()],
+            ..plan.clone()
+        };
+        assert_eq!(
+            Plan::decode(&plan_with_empty.encode().expect("encode empty arg")),
+            Ok(plan_with_empty)
+        );
+        let single_empty = Plan {
+            command: vec![String::new()],
+            ..plan.clone()
+        };
+        assert_eq!(
+            Plan::decode(&single_empty.encode().expect("encode single empty")),
+            Ok(single_empty)
+        );
+        let with_former_arg_sep = Plan {
+            command: vec!["a\u{1e}b:c".into(), String::new()],
+            ..plan.clone()
+        };
+        assert_eq!(
+            Plan::decode(&with_former_arg_sep.encode().expect("encode U+001E arg")),
+            Ok(with_former_arg_sep)
+        );
+        let bad_control = Plan {
+            command: vec![format!("bad{FIELD_SEPARATOR}arg")],
+            ..plan
+        };
+        assert!(bad_control.encode().is_err());
         assert!(Plan::decode("v0").is_err());
     }
 
@@ -2219,6 +2396,26 @@ mod tests {
             .collect();
         assert!(removed.iter().any(|k| k == "GTK_A11Y"));
         assert!(removed.iter().any(|k| k == "ADW_DISABLE_PORTAL"));
+    }
+
+    #[test]
+    fn widget_profile_with_portals_on_clears_base_gdk_debug_no_portals() {
+        let mut command = Command::new("true");
+        apply_profile_environment(
+            &mut command,
+            &SessionOptions::from_profile(profiles::WIDGET).with_portals(Portals::On),
+            &[],
+        )
+        .expect("clean");
+        let gdk_debug = command
+            .get_envs()
+            .find(|(key, _)| *key == std::ffi::OsStr::new("GDK_DEBUG"))
+            .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()));
+        assert_ne!(
+            gdk_debug.as_deref(),
+            Some("no-portals"),
+            "GDK_DEBUG=no-portals must be cleared when --portals on overrides widget"
+        );
     }
 
     #[test]
@@ -2358,5 +2555,32 @@ mod tests {
         assert_eq!(SESSION_HYGIENE_EXIT_CODE, 93);
         assert_ne!(SESSION_HYGIENE_EXIT_CODE, UNSUPPORTED_HOST_EXIT_CODE);
         assert_ne!(SESSION_HYGIENE_EXIT_CODE, TEST_FAILURE_EXIT_CODE);
+    }
+
+    #[test]
+    fn crashed_media_daemon_fails_hygiene_even_with_missing_maps() {
+        let exited = Command::new("false").status().expect("false status");
+        let evidence = collect_daemon_hygiene(
+            "pipewire",
+            Ok(Some(exited)),
+            Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+            "",
+        );
+        assert_eq!(evidence.len(), 1);
+        assert!(evidence[0].contains("exited unexpectedly"), "{evidence:?}");
+    }
+
+    #[test]
+    fn remove_client_fragment_cleans_temporary_pipewire_conf_only() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let client_dir = tempdir.path().join("pipewire/client.conf.d");
+        std::fs::create_dir_all(&client_dir).expect("mkdir");
+        let fragment = client_dir.join(FRAGMENT_FILE_NAME);
+        std::fs::write(&fragment, PIPEWIRE_FRAGMENT).expect("write fragment");
+
+        remove_client_fragment(Some(&fragment));
+
+        assert!(!fragment.exists());
+        assert!(!client_dir.exists());
     }
 }
