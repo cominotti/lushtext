@@ -962,7 +962,6 @@ version = "0.0.0"
 dependencies = [
  "gio",
  "glib",
- "gtk-lush-axioms",
  "gtk-lush-proof-harness",
  "gtk-lush-proof-spine",
  "gtk-lush-settle",
@@ -980,6 +979,7 @@ name = "gtk-lush-axioms"
 version = "0.0.0"
 dependencies = [
  "glib",
+ "gtk-lush-proof-harness",
  "gtk4",
  "libadwaita",
  "pango",

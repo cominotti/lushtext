@@ -332,9 +332,11 @@ Verification (Kani)".
 The lane and the toolkit-update procedure are in build.md, "GTK Axioms and
 Toolkit Updates".
 
-- A sample with its own measurement modes declares them in a `SampleFlags` and
-  calls `support::guard(&FLAGS)` as the first statement of `main`;
-  `make check-gtk-axioms` fails a sample that reads flags without it.
+- A custom sample submodule with its own measurement modes declares
+  `pub(super) const FLAGS: SampleFlags` and `pub(super) fn run_mode(args: &[String]) -> ExitCode`,
+  wires them into `examples/sample/registry.rs`, and routes CLI checks through
+  `support::dispatch(registry::SAMPLES)` so flags are checked before GTK starts;
+  `make check-gtk-axioms` fails an unguarded or unwired entry.
 - **Never run a sample without `--check` (or a measurement mode) outside a
   private headless session**: with no argument it opens its interactive window
   on whatever desktop it was started from.

@@ -296,7 +296,7 @@ def production_files(root: Path) -> list[Path]:
     files: list[Path] = []
     for src in sorted(root.glob("crates/**/src")):
         rel = src.relative_to(root).as_posix()
-        if rel.startswith("crates/gtk-lush/axioms") or "/tests/" in rel + "/":
+        if rel.startswith("crates/gtk-axioms") or "/tests/" in rel + "/":
             continue
         files.extend(sorted(p for p in src.rglob("*.rs")))
     return files

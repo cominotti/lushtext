@@ -53,11 +53,14 @@ spikes for `gtk4-rs` and Kooha.
   knob is `HarnessConfig::with_run_scratch_prefix`.
 - `gtk-lush-proof-spine`: keep GTK-free provider traits and bounded value
   objects. No transport, D-Bus, command, or app-state ownership is added.
-- `gtk-lush-axioms` (2026-09-24): keep the static catalogue, the
+- `gtk-lush-axioms` (2026-09-24; relocated outside `crates/gtk-lush/` to
+  `crates/gtk-axioms/` as a workspace verification crate in
+  `streamline-gtk-axioms-and-relocate`): keep the static catalogue, the
   `Observation` / `Verdict` value, and one `probe_aNN()` per pinnable axiom.
-  Fixtures are public only because the samples share them; the crate's bounded
-  main-context wait stays private test tooling, and the probe runner stays in
-  the adoption lab rather than behind a harness dev-dependency.
+  Fixtures are public only because the unified `sample` binary shares them;
+  the crate's bounded main-context wait stays self-contained, and the
+  `axiom_probes` runner now lives in `crates/gtk-axioms/tests/axiom_probes.rs`
+  with `gtk-lush-proof-harness` in `[dev-dependencies]`.
   `probe-long-line-toolkit-costs` (2026-10-11) added the toolkit-crate
   dependencies `pango` and `sourceview5` (never a GTK Lush or LushText crate),
   the text fixtures (`TextViewFixture`, `SourceViewFixture`, `LogCapture`,

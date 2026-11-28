@@ -149,7 +149,7 @@ their `_id` forms) and the `emit_by_name` family are banned in
 `crates/lushtext-ui/src` outside `ui/signal_connect.rs`
 (`make check-signal-connections`, in `make check-policy`). Widget tests under
 `crates/lushtext/tests/**` and the GTK axiom probes under
-`crates/gtk-lush/axioms/**` are outside that gate: they connect and emit by
+`crates/gtk-axioms/**` are outside that gate: they connect and emit by
 name on purpose to drive the toolkit, and own their answers.
 
 Keep ordinary untracked `connect_*` calls when the source and target share the

@@ -56,6 +56,18 @@ exec_helper() {
 }
 
 if [[ -n "${GTK_LUSH_SESSION_BIN:-}" ]]; then
+    # Guard against accidental self-recursion (e.g. setting GTK_LUSH_SESSION_BIN
+    # to scripts/headless-session itself, directly or through a symlink/PATH).
+    self_path=$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null || realpath -- "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s/%s' "$here" "$(basename -- "${BASH_SOURCE[0]}")")
+    bin_path=$GTK_LUSH_SESSION_BIN
+    if [[ "$bin_path" != */* ]] && resolved_cmd=$(command -v -- "$bin_path" 2>/dev/null); then
+        bin_path=$resolved_cmd
+    fi
+    resolved_bin=$(readlink -f -- "$bin_path" 2>/dev/null || realpath -- "$bin_path" 2>/dev/null || printf '%s' "$bin_path")
+    if [[ "$resolved_bin" == "$self_path" ]]; then
+        echo "gtk-lush-session: GTK_LUSH_SESSION_BIN=$GTK_LUSH_SESSION_BIN resolves to scripts/headless-session itself; refusing recursive exec" >&2
+        exit 1
+    fi
     # Inside a session the helper exports its own target/debug path, which a
     # rebuild in the same worktree replaces at any moment.
     exec_helper "$GTK_LUSH_SESSION_BIN" "$@"

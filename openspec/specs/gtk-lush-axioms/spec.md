@@ -2,17 +2,11 @@
 
 ## Purpose
 Keep every pinnable GTK axiom observable in isolation: a governed GTK Lush leaf crate with a catalogue, typed observations, one interactive and headless sample per axiom, a headless probe runner, CI, and a toolkit-update procedure that runs the probes first.
+
 ## Requirements
+
 ### Requirement: Axioms are catalogued in a governed GTK Lush family crate
-The workspace SHALL contain a GTK Lush family crate `gtk-lush-axioms` at
-`crates/gtk-lush/axioms/`, versioned `0.0.0` and governed by the GTK Lush
-family policy. It SHALL expose a catalogue of every ledger axiom, with its
-stable id, its statement and its dependent designs. Every pinnable entry SHALL
-carry a probe function. A probe SHALL return an `Observation` that records a
-verdict (the axiom held, was violated, or the fixture never reached the state
-the axiom describes), each value the probe measured, and the running GTK and
-Libadwaita versions. The crate MUST NOT depend, in any dependency section, on
-another GTK Lush crate or on a LushText crate.
+`gtk-lush-axioms` SHALL live outside `crates/gtk-lush/` as a top-level workspace verification crate at `crates/gtk-axioms/`. It SHALL expose the catalogue of every ledger axiom (`AxiomId`, statement, dependents, optional probe returning `Observation` with verdict, measured values, and toolkit versions) and MAY depend on `gtk-lush-proof-harness` in `[dev-dependencies]` rather than conforming to family leaf-crate rules.
 
 #### Scenario: A stock gtk-rs application runs a probe
 - **WHEN** an application with GTK and Libadwaita initialized calls a probe function
@@ -24,20 +18,14 @@ another GTK Lush crate or on a LushText crate.
 
 #### Scenario: The family policy accepts the crate
 - **WHEN** `make check-gtk-lush-policy` and `make gtk-lush-adoption-matrix` run
-- **THEN** `gtk-lush-axioms` passes the same checks as every other family crate
+- **THEN** `gtk-lush-axioms` is treated as a top-level workspace verification crate like `cargo-gtk-proof` and excluded from `crates/gtk-lush/` family checks
 
 ### Requirement: Every pinnable axiom has one sample with an interactive and a headless mode
-Each pinnable axiom SHALL have one runnable example in the crate that uses the
-same fixture builder as that axiom's probe. By default it SHALL open a window
-that shows the fixture, the axiom's statement, controls that trigger the
-behaviour, and the measured values. With `--check` it SHALL run the probe,
-print the `Observation` as one JSON line, and exit 0 when the axiom holds, 1
-when it is violated and 2 when the fixture is invalid. `--check` SHALL refuse
-to run outside a private headless session.
+Each pinnable axiom SHALL register an interactive fixture UI and `--check` handler in one unified `sample` binary (`examples/sample.rs --axiom <id>`). By default it SHALL open an interactive window; with `--check` it SHALL refuse live desktops with exit `77`, run the probe, print one JSON `Observation`, and exit `0`/`1`/`2` (`Holds`/`Violated`/`FixtureInvalid`).
 
 #### Scenario: A person watches an axiom
 - **WHEN** a developer runs `make gtk-axiom-sample AXIOM=A9` on a desktop session
-- **THEN** a window shows the list, a control that nudges its adjustment before `scroll_to`, and the resulting position
+- **THEN** the unified sample binary opens the A9 interactive window with controls and measured values
 
 #### Scenario: A machine checks an axiom
 - **WHEN** a sample runs with `--check` under `make gtk-axiom-sample AXIOM=<id> CHECK=1`
@@ -48,7 +36,7 @@ to run outside a private headless session.
 - **THEN** it opens no window and exits 77
 
 ### Requirement: Probes run headless as one test binary and in CI
-A probe test binary built on `gtk-lush-proof-harness`, outside the family (in `gtk-lush-adoption-lab`), SHALL run every catalogued probe as a separately isolated test, print each observation, and fail unless the verdict is holds. For a version-qualified axiom, holds means it holds for the running toolkit's version range. `make gtk-axioms` SHALL run that binary and every sample's `--check` headless, never against the developer's live desktop session. CI SHALL run `make gtk-axioms` on every pull request within the 30-minute job cap, once on the toolkit the shipped Flatpak runtime carries and once on the GNOME source floor's toolkit. The binary SHALL NOT run in lanes that have no headless compositor.
+`crates/gtk-axioms/tests/axiom_probes.rs` (built on `gtk-lush-proof-harness`) SHALL run every catalogued probe in an isolated child process, print each observation, and fail unless the verdict is holds. For a version-qualified axiom, holds means it holds for the running toolkit's version range. `make gtk-axioms` SHALL pre-build `axiom_probes` outside `run_headless`, run `axiom_probes`, and smoke representative unified `sample` CLI modes (`--check`, custom flags, exit `77`) headless without executing all 115 probes twice, never against the developer's live desktop session. CI SHALL run `make gtk-axioms` on every pull request within the 30-minute job cap, once on the toolkit the shipped Flatpak runtime carries and once on the GNOME source floor's toolkit. The binary SHALL NOT run in lanes that have no headless compositor.
 
 #### Scenario: A probe fails
 - **WHEN** a probe's axiom does not hold
@@ -63,6 +51,10 @@ A probe test binary built on `gtk-lush-proof-harness`, outside the family (in `g
 - **THEN** the `GTK Axioms` job runs `make gtk-axioms` in a `fedora:45` container (GTK 4.24), and the `GTK Axioms (GNOME 50 floor)` job runs it in a `fedora:44` container (GTK 4.22)
 - **AND** the existing `GTK Axioms` check name keeps reporting, so branch protection needs no change
 
+#### Scenario: Local verify-local scopes axiom execution
+- **WHEN** `make verify-local` runs on a branch touching `crates/gtk-axioms/`, `gtk-axiom-ledger.md`, or `scripts/run-gtk-axioms.sh`
+- **THEN** it runs `make gtk-axioms GTK_LUSH_AXIOMS_INCLUDE_SLOW=0` without forcing that lane on unrelated LushText edits
+
 ### Requirement: A toolkit update runs the probes first
 The documented procedure for any GTK or Libadwaita version change SHALL run `make gtk-axioms` before other work. A failing probe SHALL be handled as an axiom change under the ledger's rule, before any probe is edited. The procedure SHALL cover a change of the Flatpak manifest's runtime, of the development toolbox or CI container toolkit, and of the GNOME source floor. Before a new runtime is shipped, `make gtk-axioms-runtimes` SHALL check the samples against that runtime's SDK; its default SDK list SHALL include the floor's SDK, the shipped runtime's SDK and the nightly SDK.
 
@@ -75,9 +67,9 @@ The documented procedure for any GTK or Libadwaita version change SHALL run `mak
 - **THEN** `make gtk-axioms` runs on the GNOME 51 toolkit and on the GNOME 50 floor, and `make gtk-axioms-runtimes` checks `org.gnome.Sdk//51`, before the manifest change is accepted
 
 ### Requirement: Text, Pango and GtkSourceView probes keep structural verdicts
-The `gtk-lush-axioms` crate SHALL be able to build GtkTextView, GtkTextBuffer, Pango and GtkSourceView fixtures. It MAY depend on the `pango` and `sourceview5` workspace crates, and still SHALL NOT depend on any GTK Lush or LushText crate.
+`gtk-lush-axioms` SHALL build `GtkTextView`, `GtkTextBuffer`, `Pango`, and `GtkSourceView` fixtures using custom in-process IM contexts and restored warning captures. It MAY depend on the `pango` and `sourceview5` workspace crates, and still SHALL NOT depend on any GTK Lush or LushText crate.
 
-A probe's verdict SHALL be decided only by structural observations: positions, geometry, tag membership, signal and call counts, captured log messages, and buffer state. Durations SHALL be recorded as observation values and SHALL NOT decide a verdict. A geometric comparison SHALL allow only the rounding that the observed fractional line positions explain, and SHALL record the values it compared.
+Structural axioms MUST decide their verdicts only from structural observations (positions, geometry, tag membership, signal and call counts, captured log messages, and buffer state), recording durations only as observation values. Explicitly designated empirical-cost axioms MAY assert documented ratio/bound checks in `recorder.axiom`, while non-Cairo runs of `probe_a111` MUST report `FixtureInvalid` naming the active renderer rather than vacuous `Holds`. A geometric comparison SHALL allow only the rounding that the observed fractional line positions explain, and SHALL record the values it compared.
 
 A probe that needs an input method SHALL register its own probe `GtkIMContext` on the `gtk-im-module` extension point inside the probe's process, and SHALL select it only for its own view, through the view's `im-module` property, leaving the runner's `GTK_IM_MODULE` environment and the display's `gtk-im-module` setting unchanged. A probe that captures toolkit warnings SHALL restore the previous log handling before it returns.
 
@@ -111,6 +103,10 @@ A structural verdict whose fixture only reaches its state after a toolkit time l
 - **WHEN** the A23 probe runs with a font whose display lines start at fractional positions, and the last character's bottom edge rounds one pixel past the paragraph height
 - **THEN** the verdict holds when the last character's display line is the paragraph's last one and the overshoot is within the recorded rounding, and is violated otherwise
 
+#### Scenario: Non-Cairo renderer does not return vacuous Holds in A111
+- **WHEN** `probe_a111` runs under a renderer other than `GskCairoRenderer`
+- **THEN** it reports `FixtureInvalid` naming the active renderer rather than `Verdict::Holds`
+
 ### Requirement: Long-line probes stay inside the pull-request probe budget
 The added long-line probes SHALL use the smallest fixture sizes that exhibit their structure. The change that adds them SHALL record the added runtime of `make gtk-axioms`. A probe whose fixture must run for seconds, such as the context-engine cut-off, SHALL be marked slow in its catalogue entry if the pull-request `GTK Axioms` job would otherwise approach its `timeout-minutes`; the timeout SHALL NOT be raised instead. The runner SHALL skip slow probes unless an explicit include switch is set, and SHALL report each skipped probe by id. A slow probe SHALL still run in `make gtk-axioms` locally and in a nightly CI job. `make check-gtk-axioms` SHALL reject a slow entry whose ledger row does not say where it runs.
 
@@ -123,11 +119,11 @@ The added long-line probes SHALL use the smallest fixture sizes that exhibit the
 - **THEN** the pull-request job reports it as skipped by design, and the nightly lane runs it and records its observation
 
 ### Requirement: The SDK runtimes lane runs a chosen subset and reports what a sandbox cannot run
-`scripts/run-gtk-axioms.sh runtimes` SHALL accept `--only <ids>` and then build and check only the named samples in each SDK. An unknown id SHALL fail the run. Inside an SDK sandbox, the runtimes mode SHALL set `GTK_LUSH_AXIOMS_SANDBOX=1`. A sample whose fixture needs the compositor's RemoteDesktop SHALL read that variable before connecting, print `skipped (needs RemoteDesktop): <id>` and exit 0. The lane SHALL count that line as a result, as it counts a slow skip. The host lane and CI SHALL NOT set the variable, so a missing RemoteDesktop there still reports `fixture-invalid`. After each SDK, the lane SHALL print one summary line per sample, with its id, its verdict or skip reason, and the toolkit versions the sample printed. The lane SHALL exit non-zero if any sample in any SDK neither holds nor is skipped by one of these two rules.
+`scripts/run-gtk-axioms.sh runtimes` SHALL accept `--only <ids>` and invoke the unified `sample` binary (`--axiom <id> --check`) for only the named samples in each SDK. An unknown id SHALL fail the run. Inside an SDK sandbox, the runtimes mode SHALL set `GTK_LUSH_AXIOMS_SANDBOX=1`. A sample whose fixture needs the compositor's RemoteDesktop or the session bus SHALL read that variable before connecting, print its skip line (`skipped (needs RemoteDesktop): <id>` or `skipped (needs a session bus): <id>`) and exit 0. The lane SHALL count those skip lines as results, as it counts slow skips. The host lane and CI SHALL NOT set `GTK_LUSH_AXIOMS_SANDBOX`, so missing RemoteDesktop/bus still reports `fixture-invalid` there. After each SDK, the lane SHALL print one summary line per sample, with its id, its verdict or skip reason, and the toolkit versions the sample printed. The lane SHALL exit non-zero if any sample in any SDK neither holds nor is skipped by one of these rules.
 
 #### Scenario: Re-testing only the affected samples
 - **WHEN** `scripts/run-gtk-axioms.sh runtimes --only A28,A79 org.gnome.Sdk//master` runs
-- **THEN** only the A28 and A79 samples are built and checked in that SDK, and the run expects exactly two results
+- **THEN** only A28 and A79 are checked through the unified `sample` binary in that SDK, and the run expects exactly two results
 
 #### Scenario: A RemoteDesktop sample inside an SDK sandbox
 - **WHEN** the runtimes mode runs the A59 sample in `org.gnome.Sdk//51`
@@ -140,4 +136,3 @@ The added long-line probes SHALL use the smallest fixture sizes that exhibit the
 #### Scenario: The shipped runtime's SDK passes
 - **WHEN** `make gtk-axioms-runtimes` runs against `org.gnome.Sdk//51` on a host where every sample holds on the GNOME 51 toolkit
 - **THEN** that SDK's summary has no violated or fixture-invalid sample
-

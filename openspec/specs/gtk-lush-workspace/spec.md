@@ -7,6 +7,7 @@ reservation, path-dependency integration, and the governance document that
 keeps the family independently adoptable.
 
 ## Requirements
+
 ### Requirement: Family workspace layout
 The repository SHALL host family crates at `crates/gtk-lush/<member>` (`gtk-lush-<member>`), wired into the workspace, `workspace-hack`, nextest, workspace lints, and cargo-deny. Family crates MUST NOT depend on LushText crates or each other; LushText consumes them via workspace path dependencies.
 
@@ -144,23 +145,17 @@ documentation policy before LushText consumes them.
   app
 
 ### Requirement: Cargo proof tool is a workspace tool outside the family
-The workspace SHALL host `cargo-gtk-proof` as a Rust workspace tool outside
-`crates/gtk-lush/`. The tool MAY depend on GTK Lush family crates as a normal
-workspace consumer, but it MUST NOT be treated as a family leaf crate and MUST
-NOT require an exception to the `gtk-lush-<member>` package-name policy.
+The workspace SHALL host verification and proof tools (`cargo-gtk-proof` at `crates/cargo-gtk-proof/` and `gtk-lush-axioms` at `crates/gtk-axioms/`) outside `crates/gtk-lush/`. Both tools MAY depend on `gtk-lush-*` crates as normal consumers and SHALL NOT be checked as family leaf crates or pull `libadwaita-devel`/`gtksourceview5-devel` into family-only CI lanes.
 
 #### Scenario: Tool package is not checked as a family member
 - **WHEN** `make check-gtk-lush-policy` scans `crates/gtk-lush/`
-- **THEN** it does not require a `crates/gtk-lush/cargo-gtk-proof` directory
-- **AND** it does not apply family README, license, leaf-crate, or
-  package-name checks to `cargo-gtk-proof`
+- **THEN** it does not require `cargo-gtk-proof` or `axioms` inside `crates/gtk-lush/`
+- **AND** it does not apply family README, license, leaf-crate, `GTK_LUSH_PACKAGES`, or package-name checks to them
 
 #### Scenario: Tool still participates in workspace checks
-- **WHEN** `make check`, `cargo clippy --workspace --all-targets`, and
-  `cargo doc --workspace --no-deps` run
-- **THEN** `cargo-gtk-proof` builds, lints, tests, and documents as a workspace
-  member
-- **AND** dependency policy gates cover any new crates introduced by the tool
+- **WHEN** `make check`, `cargo clippy --workspace --all-targets`, and `cargo doc --workspace --no-deps` run
+- **THEN** `cargo-gtk-proof` and `gtk-lush-axioms` build, lint, test, and document as workspace members
+- **AND** dependency policy gates cover any new crates they use
 
 ### Requirement: GTK Lush package lists include proof crates
 The workspace SHALL update all curated GTK Lush package and crate lists to

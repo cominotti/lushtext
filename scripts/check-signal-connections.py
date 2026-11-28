@@ -23,7 +23,7 @@ included), except inside `crates/lushtext-ui/src/ui/signal_connect.rs`:
 Typed `connect_*` methods (`connect_changed`, `connect_notify_local`, ...)
 carry their return type in their closure signature and are allowed. Tests
 under `crates/lushtext/tests/**` and the GTK axiom probes under
-`crates/gtk-lush/axioms/**` are outside the scope: they emit and connect by
+`crates/gtk-axioms/**` are outside the scope: they emit and connect by
 name on purpose, to drive the toolkit directly.
 
 Each finding names the file and line. `--self-test` proves the check red on
