@@ -147,7 +147,7 @@ def parse_sample_registry(text: str, errors: list[str]) -> dict[int, SampleRegis
     for block in text.split("SampleEntry {")[1:]:
         id_match = re.search(r"id:\s*(\d+)\s*,", block)
         name_match = re.search(r'name:\s*"([a-z0-9_]+)"', block)
-        flags_match = re.search(r"flags:\s*&([^,\n]+)\s*,", block)
+        flags_match = re.search(r"flags:\s*&([^,\n]+),", block)
         mode_match = re.search(r"mode:\s*(None|Some\(\s*([^)\s]+)\s*\))", block)
         if not (id_match and name_match and flags_match and mode_match):
             continue

@@ -43,6 +43,7 @@ string literals elsewhere, are not build inputs and stay allowed.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import os
 import re
 import subprocess
@@ -203,7 +204,7 @@ def _range_matches(
     repo: Path,
     base_ref: str,
     head_ref: str,
-    predicate: object,
+    predicate: Callable[[str], bool],
     label: str,
 ) -> tuple[bool, str]:
     """Fail-closed range match: return True on predicate hit, empty diff, or git error."""
@@ -224,7 +225,7 @@ def _range_matches(
     paths = [os.fsdecode(p) for p in diff.stdout.split(b"\0") if p]
     if not paths:
         return True, "range is empty"
-    matched = [p for p in paths if predicate(p)]  # type: ignore[operator]
+    matched = [p for p in paths if predicate(p)]
     if matched:
         return True, f"{matched[0]} affects {label}"
     return False, f"{len(paths)} changed path(s) in range, none affect {label}"
@@ -267,7 +268,7 @@ def _porcelain_paths(repo: Path) -> tuple[bool, list[str]]:
 def _worktree_matches(
     repo: Path,
     base_ref: str | None,
-    predicate: object,
+    predicate: Callable[[str], bool],
     label: str,
 ) -> tuple[bool, str]:
     """Fail-closed worktree + optional branch diff query."""
@@ -286,7 +287,7 @@ def _worktree_matches(
         if diff.returncode != 0:
             return True, "git diff failed"
         all_paths.extend(os.fsdecode(p) for p in diff.stdout.split(b"\0") if p)
-    matched = [p for p in all_paths if predicate(p)]  # type: ignore[operator]
+    matched = [p for p in all_paths if predicate(p)]
     if matched:
         return True, f"{matched[0]} affects {label}"
     return False, f"{len(all_paths)} changed path(s), none affect {label}"
