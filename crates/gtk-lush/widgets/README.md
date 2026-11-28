@@ -16,7 +16,8 @@ evidence for this crate is tracked in `docs/gtk-lush-adoption/`.
 ## Scope
 
 `ClipBin` is a single-child widget that reports zero minimum size while still
-delegating natural size to its child and clipping snapshots to its allocation.
+delegating `request_mode`, natural size, and clipped snapshots to its child,
+rejecting already-parented replacements without detaching the existing child.
 
 `ViewportSliceBin` hosts a `GtkScrollable` child, typically a `GtkListView`,
 inside an outer `GtkScrolledWindow` without giving up virtualization. It
@@ -106,11 +107,18 @@ evidence: it is true while a forwarded request waits for the idle that moves
 the outer scroller (or while a divergence is held for the next allocation), so a
 caller can wait for a `scroll_to` to land without counting frames.
 
-`RenderHoldOverlay` captures already-rendered child pixels into a non-targetable
-cover picture, hides the live child, lets callers warm the live child beneath
-the cover, and clears the cover with paired opacity restoration. It refers to
-the live child weakly, so a caller that retires the child (unparents and drops
-it) gets it finalized; `live_child()` returns `None` after that.
+`RenderHoldOverlay` captures already-rendered child pixels scaled by the overlay's
+`scale_factor` into a non-targetable cover picture, hides the live child, lets
+callers warm the live child beneath the cover, and clears the cover with paired
+opacity restoration. It checks that the live child is still a direct child of
+the overlay (`RenderHoldNotReady::NotDirectChild`) before snapshotting and
+refers to the live child weakly, so a caller that retires the child (unparents
+and drops it) gets it finalized; `live_child()` returns `None` after that.
+
+**Visual proof limits:** `RenderHoldOverlay` only preserves already-rendered
+native pixels temporarily across a transition. Screenshot/pixel proof (`make
+visual-geometry-smoke` / `make smoke-ui`) is still required for toolkit-rendered
+effects, HiDPI capture fidelity, and `ClipBin` first-frame shell chrome.
 
 The crate does not schedule reflow timing, own readiness predicates, or encode
 application-specific minimap behavior.

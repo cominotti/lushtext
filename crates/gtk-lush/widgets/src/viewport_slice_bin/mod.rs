@@ -85,7 +85,13 @@ impl ViewportSliceBin {
     /// correctly. Positive values reduce row churn while scrolling at the cost
     /// of that precision.
     pub fn set_overscan(&self, overscan: f64) {
-        self.set_property("overscan", overscan);
+        if !overscan.is_finite() {
+            return;
+        }
+        let clamped = overscan.max(0.0);
+        if (self.overscan() - clamped).abs() > f64::EPSILON {
+            self.set_property("overscan", clamped);
+        }
     }
 
     /// How many times this bin has allocated its child.

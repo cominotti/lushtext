@@ -73,6 +73,13 @@ impl ObjectImpl for ClipBin {
 }
 
 impl WidgetImpl for ClipBin {
+    fn request_mode(&self) -> gtk4::SizeRequestMode {
+        self.child
+            .borrow()
+            .as_ref()
+            .map_or(gtk4::SizeRequestMode::ConstantSize, WidgetExt::request_mode)
+    }
+
     fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
         let Some(child) = self.child.borrow().as_ref().cloned() else {
             return (0, 0, -1, -1);

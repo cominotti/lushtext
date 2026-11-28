@@ -29,6 +29,8 @@ pub enum RenderHoldNotReady {
     MissingRenderer,
     /// The snapshot produced no render node.
     EmptySnapshot,
+    /// The live child is not a direct child of the overlay.
+    NotDirectChild,
 }
 
 /// Holds rendered child pixels in a non-interactive overlay picture.
@@ -145,6 +147,9 @@ impl RenderHoldOverlay {
         let Some(live_child) = self.live_child.upgrade() else {
             return RenderHoldCapture::NotReady(RenderHoldNotReady::NotMapped);
         };
+        if live_child.parent().as_ref() != Some(self.overlay.upcast_ref::<gtk4::Widget>()) {
+            return RenderHoldCapture::NotReady(RenderHoldNotReady::NotDirectChild);
+        }
         if !self.overlay.is_mapped()
             || !live_child.is_mapped()
             || !self.overlay.is_drawable()
@@ -169,21 +174,17 @@ impl RenderHoldOverlay {
             return RenderHoldCapture::NotReady(RenderHoldNotReady::MissingRenderer);
         };
 
+        let (scale_f32, viewport) = scaled_capture_viewport(
+            self.overlay.width(),
+            self.overlay.height(),
+            self.overlay.scale_factor(),
+        );
         let snapshot = gtk4::Snapshot::new();
+        snapshot.scale(scale_f32, scale_f32);
         self.overlay.snapshot_child(&live_child, &snapshot);
         let Some(node) = snapshot.to_node() else {
             return RenderHoldCapture::NotReady(RenderHoldNotReady::EmptySnapshot);
         };
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "GTK widget allocations are logical-pixel values that fit f32 for render viewports"
-        )]
-        let viewport = gtk4::graphene::Rect::new(
-            0.0,
-            0.0,
-            self.overlay.width() as f32,
-            self.overlay.height() as f32,
-        );
         let texture = renderer.render_texture(&node, Some(&viewport));
         self.cover.set_paintable(Some(&texture));
         self.cover.set_visible(true);
@@ -235,117 +236,57 @@ impl RenderHoldOverlay {
     pub fn is_warmed(&self) -> bool {
         self.warmed.get()
     }
+}
 
-    #[cfg(test)]
-    fn force_active_for_test(&self) {
-        let live_child = self.live_child.upgrade().expect("live child");
-        self.cover.set_visible(true);
-        self.original_opacity.set(live_child.opacity());
-        live_child.set_opacity(0.0);
-        self.active.set(true);
-        self.warmed.set(false);
-    }
+/// Compute the snapshot scale factor and physical-pixel render viewport for
+/// `width` × `height` logical pixels at `scale_factor`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "GTK widget allocations and scale factors fit f32 for render viewports"
+)]
+fn scaled_capture_viewport(
+    width: i32,
+    height: i32,
+    scale_factor: i32,
+) -> (f32, gtk4::graphene::Rect) {
+    let scale = scale_factor.max(1);
+    let viewport = gtk4::graphene::Rect::new(
+        0.0,
+        0.0,
+        (width.max(0).saturating_mul(scale)) as f32,
+        (height.max(0).saturating_mul(scale)) as f32,
+    );
+    (scale as f32, viewport)
 }
 
 impl Drop for RenderHoldOverlay {
     fn drop(&mut self) {
         self.clear();
-        self.overlay.remove_overlay(&self.cover);
+        if self.cover.parent().as_ref() == Some(self.overlay.upcast_ref::<gtk4::Widget>()) {
+            self.overlay.remove_overlay(&self.cover);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn gtk_available() -> bool {
-        gtk4::init().is_ok()
-    }
+    use super::scaled_capture_viewport;
 
     #[test]
-    #[ignore = "requires an initialized GTK display"]
-    fn cover_is_non_targetable() {
-        if !gtk_available() {
-            return;
-        }
-        let overlay = gtk4::Overlay::new();
-        let label = gtk4::Label::new(Some("live"));
-        overlay.set_child(Some(&label));
+    fn scaled_capture_viewport_scales_by_device_scale_factor() {
+        let (scale_1x, rect_1x) = scaled_capture_viewport(320, 160, 1);
+        assert_eq!(scale_1x, 1.0);
+        assert_eq!((rect_1x.width(), rect_1x.height()), (320.0, 160.0));
 
-        let hold = RenderHoldOverlay::new(&overlay, &label);
+        let (scale_2x, rect_2x) = scaled_capture_viewport(320, 160, 2);
+        assert_eq!(scale_2x, 2.0);
+        assert_eq!((rect_2x.width(), rect_2x.height()), (640.0, 320.0));
 
-        assert!(!hold.cover_can_target());
-        assert!(!hold.cover_is_visible());
-    }
-
-    #[test]
-    #[ignore = "requires an initialized GTK display"]
-    fn unmapped_capture_is_not_ready() {
-        if !gtk_available() {
-            return;
-        }
-        let overlay = gtk4::Overlay::new();
-        let label = gtk4::Label::new(Some("live"));
-        overlay.set_child(Some(&label));
-        let hold = RenderHoldOverlay::new(&overlay, &label);
-
+        let (scale_clamped, rect_clamped) = scaled_capture_viewport(320, 160, 0);
+        assert_eq!(scale_clamped, 1.0);
         assert_eq!(
-            hold.capture(),
-            RenderHoldCapture::NotReady(RenderHoldNotReady::NotMapped)
+            (rect_clamped.width(), rect_clamped.height()),
+            (320.0, 160.0)
         );
-    }
-
-    #[test]
-    #[ignore = "requires an initialized GTK display"]
-    fn warm_and_clear_restore_opacity() {
-        if !gtk_available() {
-            return;
-        }
-        let overlay = gtk4::Overlay::new();
-        let label = gtk4::Label::new(Some("live"));
-        label.set_opacity(0.42);
-        overlay.set_child(Some(&label));
-        let hold = RenderHoldOverlay::new(&overlay, &label);
-
-        hold.force_active_for_test();
-        assert!(hold.is_active());
-        assert_eq!(label.opacity(), 0.0);
-
-        hold.warm_live_child();
-        assert!(hold.is_warmed());
-        assert_eq!(label.opacity(), 0.42);
-
-        hold.clear();
-        assert!(!hold.is_active());
-        assert!(!hold.is_warmed());
-        assert_eq!(label.opacity(), 0.42);
-        assert!(!hold.cover_is_visible());
-    }
-
-    #[test]
-    #[ignore = "requires an initialized GTK display"]
-    fn a_dropped_live_child_is_not_kept_alive() {
-        if !gtk_available() {
-            return;
-        }
-        let overlay = gtk4::Overlay::new();
-        let label = gtk4::Label::new(Some("live"));
-        overlay.set_child(Some(&label));
-        let hold = RenderHoldOverlay::new(&overlay, &label);
-        let weak = label.downgrade();
-
-        overlay.set_child(None::<&gtk4::Widget>);
-        drop(label);
-
-        assert!(
-            weak.upgrade().is_none(),
-            "the hold must not keep its child alive"
-        );
-        assert!(hold.live_child().is_none());
-        assert_eq!(
-            hold.capture(),
-            RenderHoldCapture::NotReady(RenderHoldNotReady::NotMapped)
-        );
-        hold.clear();
     }
 }

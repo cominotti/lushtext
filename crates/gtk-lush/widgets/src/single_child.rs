@@ -32,6 +32,11 @@ pub(crate) fn replace_child(
     if current == child.map(gtk4::prelude::ObjectType::as_ptr) {
         return false;
     }
+    if let Some(child) = child
+        && (child.parent().is_some() || child.as_ptr() == host.as_ptr() || host.is_ancestor(child))
+    {
+        return false;
+    }
 
     if let Some(old_child) = slot.borrow_mut().take() {
         on_detach(&old_child);
@@ -39,8 +44,10 @@ pub(crate) fn replace_child(
     }
     if let Some(child) = child {
         on_attach(child);
-        child.set_parent(host);
+        // Update `slot` before `set_parent` so `notify::parent` and `root`
+        // observers on the child never observe `host.child() == None`.
         slot.replace(Some(child.clone()));
+        child.set_parent(host);
     }
     host.queue_resize();
     host.notify("child");

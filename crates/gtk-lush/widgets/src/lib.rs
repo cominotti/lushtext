@@ -35,3 +35,19 @@ pub use scroll_request::{
 };
 pub use slice_geometry::{ViewportSlice, viewport_slice};
 pub use viewport_slice_bin::ViewportSliceBin;
+
+#[cfg(all(test, feature = "property-tests"))]
+pub(crate) fn property_config() -> proptest::test_runner::Config {
+    let cases = std::env::var("LUSHTEXT_PROPTEST_CASES")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .filter(|cases| *cases > 0)
+        .map_or(64, |cases| cases.min(4096));
+    proptest::test_runner::Config {
+        cases,
+        max_shrink_iters: 1024,
+        timeout: 10_000,
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::Off)),
+        ..proptest::test_runner::Config::default()
+    }
+}

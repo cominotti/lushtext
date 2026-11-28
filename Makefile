@@ -161,7 +161,8 @@ WIDGET_PREFLIGHT = ./scripts/with-memory-cap.sh --preflight "$${WIDGET_BUILD_MEM
 endif
 CARGO_TEST_SEARCH_RETIREMENT_RELEASE = CARGO_PROFILE_TEST_DEBUG_ASSERTIONS=false ./scripts/run-widget-tests.sh --headless -- --exact search_panel::test_search_retirement_categories_release_actual_ownership_over_bounded_turns
 CARGO_TEST_WORKSPACE_ROW_STATES = ./scripts/run-widget-tests.sh --headless --retries 1 -- workspace_row_state
-CARGO_TEST_PROP           = $(TEMP_SCOPE) property -- cargo nextest run -p lushtext-model -p lushtext-services -p lushtext-ui --features property-tests --test properties --profile property
+CARGO_TEST_PROP           = $(TEMP_SCOPE) property -- cargo nextest run -p lushtext-model -p lushtext-services -p lushtext-ui -p gtk-lush-widgets --features property-tests --test properties --profile property && $(TEMP_SCOPE) property-widgets-lib -- cargo nextest run -p gtk-lush-widgets --features property-tests --lib --profile property
+CARGO_TEST_PROP_SETTLE    = $(TEMP_SCOPE) property-settle -- cargo nextest run -p gtk-lush-settle --features property-tests --lib --profile property
 CARGO_TEST_FUZZ_CORPUS_REPLAY = $(TEMP_SCOPE) fuzz-replay -- cargo test -p lushtext-ui --features fuzzing --test fuzz_corpus_replay
 PROPTEST_DEEP_CASES ?= 512
 FORMAT_UPGRADE_TEST_HOME ?=
@@ -214,14 +215,16 @@ KANI_BUILD_JOBS ?= 4
 # Proof-strength lane (scripts/proof-strength.py): Kani harnesses as a mutation
 # oracle, beside cargo-mutants' tests arm. LOCAL by default; see
 # docs/mutation-testing.md. MODULE is an ORACLES path of scripts/kani-shards.py
-# or `all`; TIER `ci` runs only the cheap harnesses; SHARD is k/n; ARM is
-# tests, kani, or both.
+# or `all`; TIER `ci` (default) runs only the cheap harnesses; `all` opts into
+# slow `local`-tier harnesses and requires sharding (or
+# `PROOF_STRENGTH_ALLOW_UNSHARDED_LOCAL=1`); SHARD is k/n; ARM is tests, kani,
+# or both.
 PROOF_STRENGTH_MODULE ?= all
 # The whole run (Kani arm, each CBMC held to 12 GiB of address space, and the
 # cargo-mutants tests arm) executes inside one capped scope. Agents run it as
 # `scripts/heavy.sh --envelope 16G -- make proof-strength ...`.
 PROOF_STRENGTH_MEMORY_MAX ?= 16G
-PROOF_STRENGTH_TIER ?= all
+PROOF_STRENGTH_TIER ?= ci
 PROOF_STRENGTH_SHARD ?=
 PROOF_STRENGTH_ARM ?= both
 
@@ -436,11 +439,13 @@ test-int:
 test-prop:
 	@echo "Running bounded property tests..."
 	$(CARGO_TEST_PROP)
+	$(CARGO_TEST_PROP_SETTLE)
 
 # Deeper opt-in property pass for local investigation or scheduled checks.
 test-prop-deep:
 	@echo "Running deep property tests with $(PROPTEST_DEEP_CASES) generated cases per property..."
-	LUSHTEXT_PROPTEST_CASES=$(PROPTEST_DEEP_CASES) $(CARGO_TEST_PROP)
+	export LUSHTEXT_PROPTEST_CASES=$(PROPTEST_DEEP_CASES); $(CARGO_TEST_PROP)
+	LUSHTEXT_PROPTEST_CASES=$(PROPTEST_DEEP_CASES) $(CARGO_TEST_PROP_SETTLE)
 
 # List configured cargo-fuzz targets without running them.
 fuzz-list:
