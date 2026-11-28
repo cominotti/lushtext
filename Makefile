@@ -215,14 +215,16 @@ KANI_BUILD_JOBS ?= 4
 # Proof-strength lane (scripts/proof-strength.py): Kani harnesses as a mutation
 # oracle, beside cargo-mutants' tests arm. LOCAL by default; see
 # docs/mutation-testing.md. MODULE is an ORACLES path of scripts/kani-shards.py
-# or `all`; TIER `ci` runs only the cheap harnesses; SHARD is k/n; ARM is
-# tests, kani, or both.
+# or `all`; TIER `ci` (default) runs only the cheap harnesses; `all` opts into
+# slow `local`-tier harnesses and requires sharding (or
+# `PROOF_STRENGTH_ALLOW_UNSHARDED_LOCAL=1`); SHARD is k/n; ARM is tests, kani,
+# or both.
 PROOF_STRENGTH_MODULE ?= all
 # The whole run (Kani arm, each CBMC held to 12 GiB of address space, and the
 # cargo-mutants tests arm) executes inside one capped scope. Agents run it as
 # `scripts/heavy.sh --envelope 16G -- make proof-strength ...`.
 PROOF_STRENGTH_MEMORY_MAX ?= 16G
-PROOF_STRENGTH_TIER ?= all
+PROOF_STRENGTH_TIER ?= ci
 PROOF_STRENGTH_SHARD ?=
 PROOF_STRENGTH_ARM ?= both
 

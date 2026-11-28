@@ -72,9 +72,21 @@ Then:
 ## Proof strength
 
 `make proof-strength` runs only when a change adds or changes harnesses (or
-the properties they assert), or when a programme record asks for it. Shard its
-Kani arm (`PROOF_STRENGTH_SHARD=k/n`) when the measured peak per CBMC fits the
-memory budget, and run it detached.
+the properties they assert), or when a programme record asks for it:
+
+- When only tests, property suites, or `scripts/proof-strength.py`'s test scope
+  changed (and Kani harnesses were already verified via `make kani KANI_SHARD=...`),
+  run `PROOF_STRENGTH_ARM=tests` only.
+- When the Kani arm is owed, use `PROOF_STRENGTH_TIER=ci` (the default in both
+  `Makefile` and `scripts/proof-strength.py`).
+- Reserve `PROOF_STRENGTH_TIER=all` for explicit `local`-tier harness audits,
+  always sharded (`PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=k/n
+  PROOF_STRENGTH_WORKTREE="$(scripts/build-cache.sh checkout-path)/proof-strength/wt$k"`)
+  with the `tests` arm run once unsharded; unsharded `--tier all` over
+  `local`-tier modules is refused unless `PROOF_STRENGTH_ALLOW_UNSHARDED_LOCAL=1`
+  is explicitly set.
+- Never start `sccache --start-server` inside a transient `scripts/heavy.sh`
+  cgroup scope: let the host daemon outlive the scope.
 
 ## GTK axioms
 

@@ -268,6 +268,7 @@ def ensure_worktree(rev: str, worktree: Path = WORKTREE) -> Path:
             # Records the checkout path and CACHEDIR.TAG, for `build-cache.sh prune`.
             subprocess.run([str(BUILD_CACHE), "checkout", str(REPO_ROOT)], check=True, capture_output=True)
         worktree.parent.mkdir(parents=True, exist_ok=True)
+        git("worktree", "prune")
         git("worktree", "add", "--detach", str(worktree), rev)
         owner_marker(worktree).touch()
     git("checkout", "--force", "--detach", rev, cwd=worktree)
@@ -1263,6 +1264,15 @@ def self_test() -> None:
     assert join_problems(kani, [{**good[0], "rev": "r2"}], "r1")
     assert join_problems(kani, [{**good[0], "cargo_mutants_version": "cargo-mutants 28.0.0"}], "r1")
     assert join_problems(kani, [{**good[0], "finished": False}], "r1")
+
+    # Unsharded --tier all over local-tier modules is refused unless allowed.
+    widget_mod = "crates/gtk-lush/widgets/src/slice_geometry.rs"
+    assert unsharded_local_tier_problem([widget_mod], "all", "both", None, False) is not None
+    assert unsharded_local_tier_problem([widget_mod], "all", "kani", None, False) is not None
+    assert unsharded_local_tier_problem([widget_mod], "ci", "both", None, False) is None
+    assert unsharded_local_tier_problem([widget_mod], "all", "tests", None, False) is None
+    assert unsharded_local_tier_problem([widget_mod], "all", "kani", "1/3", False) is None
+    assert unsharded_local_tier_problem([widget_mod], "all", "both", None, True) is None
     print("proof-strength self-test passed")
 
 
@@ -1277,11 +1287,31 @@ def selected_modules(module: str) -> list[str]:
     return [module]
 
 
+def unsharded_local_tier_problem(
+    modules: list[str], tier: str, arm: str, shard: str | None, allow_unsharded: bool
+) -> str | None:
+    if tier != "all" or arm not in ("kani", "both") or shard or allow_unsharded:
+        return None
+    local_mods = [m for m in modules if any(h.tier == "local" for h in KS.ORACLES[m].ordered("all"))]
+    if not local_mods:
+        return None
+    sample = ", ".join(local_mods[:3])
+    more = f" (+{len(local_mods) - 3} more)" if len(local_mods) > 3 else ""
+    return (
+        f"proof-strength: refusing unsharded --tier all with Kani arm over local-tier module(s) "
+        f"[{sample}{more}]; slow local-tier harnesses run serially per mutant and can stall for hours.\n"
+        f"Use PROOF_STRENGTH_TIER=ci (default), PROOF_STRENGTH_ARM=tests (when Kani shards already passed), "
+        f"sharded Kani (PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=k/n "
+        f'PROOF_STRENGTH_WORKTREE="$(scripts/build-cache.sh checkout-path)/proof-strength/wt$k"), '
+        f"or set PROOF_STRENGTH_ALLOW_UNSHARDED_LOCAL=1 if intentional."
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", nargs="?", choices=["list", "baseline", "run", "tests", "report", "measure", "clean"])
     parser.add_argument("--module", default="all")
-    parser.add_argument("--tier", choices=["ci", "all"], default="all")
+    parser.add_argument("--tier", choices=["ci", "all"], default="ci")
     parser.add_argument("--shard")
     parser.add_argument("--arm", choices=["tests", "kani", "both"], default="both")
     parser.add_argument("--rev", default="HEAD")
@@ -1301,6 +1331,15 @@ def main() -> int:
         return 0
     rev = resolve_rev(args.rev)
     modules = selected_modules(args.module)
+    if args.command in ("run", "measure"):
+        if problem := unsharded_local_tier_problem(
+            modules,
+            args.tier,
+            args.arm,
+            args.shard,
+            os.environ.get("PROOF_STRENGTH_ALLOW_UNSHARDED_LOCAL") == "1",
+        ):
+            raise SystemExit(problem)
     worktree = ensure_worktree(rev)
     if args.command == "list":
         for module in modules:

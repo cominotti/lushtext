@@ -206,7 +206,11 @@ make proof-strength PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=0/4
 - **Resume.** One JSON result per mutant under
   `target/proof-strength/results/<rev>/`; a restart with the same revision and
   oracle entry skips finished mutants. A `ci`-tier survivor is re-opened by an
-  `all`-tier run, which runs only the harnesses it has not met.
+  `all`-tier run, which runs only the harnesses it has not met. `PROOF_STRENGTH_TIER=ci`
+  is the default in both `Makefile` and `scripts/proof-strength.py`; passing
+  `--tier all` over modules with `local`-tier harnesses in the Kani arm without
+  `--shard` is refused unless `PROOF_STRENGTH_ALLOW_UNSHARDED_LOCAL=1` is set
+  (for single-purpose unsharded runs).
 - **Cost.** The Kani arm runs one CBMC at a time and never overlaps the tests
   arm. The `local` tier (the slice-loop, shell-loop, editor-memory, and
   journal harnesses) can cost tens of minutes per surviving mutant and stays
