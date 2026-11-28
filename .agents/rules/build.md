@@ -528,9 +528,9 @@ Governance and publication gates are in `crates/gtk-lush/GOVERNANCE.md`.
 
 ## Property Testing
 
-- Framework: `proptest`, wired for the property-test targets across `lushtext-model`, `lushtext-services`, and `lushtext-ui`
+- Framework: `proptest`, wired for the property-test targets across `lushtext-model`, `lushtext-services`, `lushtext-ui`, and `gtk-lush-widgets` (`tests/properties.rs` plus crate-internal `--lib` properties in `slice_geometry.rs` and `scroll_request.rs`)
 - Feature: `property-tests` per crate (implies `test-utils` in `lushtext-services` and `lushtext-ui`, because the suite seeds bodies through the test-only fixture modules)
-- Target: `cargo nextest run -p lushtext-model -p lushtext-services -p lushtext-ui --features property-tests --test properties --profile property`
+- Target: `cargo nextest run -p lushtext-model -p lushtext-services -p lushtext-ui -p gtk-lush-widgets --features property-tests --test properties --profile property` and `cargo nextest run -p gtk-lush-widgets --features property-tests --lib --profile property`
 - Makefile targets: `test-prop` (64 cases per property, the CI-safe default), `test-prop-deep` (`PROPTEST_DEEP_CASES=1024` for a manual or scheduled pass)
 - Regression files: `crates/lushtext-services/proptest-regressions/properties.txt`, plus module-scoped `.txt`/`.proptest-regressions` files in `crates/lushtext-model` and `crates/lushtext-ui`
 - Docs: `docs/property-testing.md`
@@ -858,8 +858,10 @@ a re-enable template whose jobs are gated by the repository variable
 `LUSHTEXT_ENABLE_MUTATION_CI=true`; leave it unset for normal CI.
 
 The default scope is deterministic and decided by **convention, not
-directory**: `examine_globs` covers `model/**`, `services/**`, and
-`crates/lushtext-ui/src/ui/**/policy.rs`. A `policy.rs` module must contain no
+directory**: `examine_globs` covers `model/**`, `services/**`,
+`crates/lushtext-ui/src/ui/**/policy.rs`, and the pure geometry/scroll
+classification modules in `gtk-lush-widgets`
+(`crates/gtk-lush/widgets/src/{slice_geometry,scroll_request}.rs`). A `policy.rs` module must contain no
 `gtk4`, `glib`, `gio`, `libadwaita`, or `sourceview5` import; that purity is
 what makes it eligible. Do not add GTK widget construction, live signal wiring,
 file dialogs, or display-server-dependent code to the scope. The remaining

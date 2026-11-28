@@ -17,6 +17,7 @@ The property-test target currently covers:
 - Encoding, line-ending, and sidecar hash helpers
 - EditorConfig save-time formatting idempotence
 - Session and draft JSON round trips
+- GTK Lush `ViewportSliceBin` band geometry and child scroll classification invariants (`crates/gtk-lush/widgets/tests/properties.rs` and crate-internal `slice_geometry.rs` / `scroll_request.rs` properties under `--lib --features property-tests`)
 - Shell conformance of the durable-write primitives
   (`shell_conformance_write.rs`, `verify-shell-conformance-against-proven-cores`):
   generated modes, payload sizes (up to 8 KiB) and up to two injected backend
@@ -60,7 +61,7 @@ make test-prop
 That expands to:
 
 ```sh
-cargo nextest run -p lushtext-model -p lushtext-services -p lushtext-ui --features property-tests --test properties --profile property
+cargo nextest run -p lushtext-model -p lushtext-services -p lushtext-ui -p gtk-lush-widgets --features property-tests --test properties --profile property && cargo nextest run -p gtk-lush-widgets --features property-tests --lib --profile property
 ```
 
 Run a deeper opt-in pass:

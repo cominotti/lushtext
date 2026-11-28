@@ -369,6 +369,13 @@ mod slice_loop {
         /// make (the re-announcement after an emitting publish, then a
         /// write-back).
         pub view_anchors: [i32; 2],
+        /// Reaction of the child to the post-publish/post-write-back second
+        /// `child.allocate` (`imp.rs:441-443`) when `emitted || wrote_back`:
+        /// `(request, upper_correction, settle)`.
+        pub second_request: Option<i32>,
+        pub second_upper_correction: i32,
+        pub second_settle: i32,
+        pub second_view_anchor: i32,
     }
 
     impl Reaction {
@@ -382,6 +389,10 @@ mod slice_loop {
                 stray_anchor: kani::any(),
                 stray_value: kani::any(),
                 view_anchors: [kani::any(), kani::any()],
+                second_request: None,
+                second_upper_correction: 0,
+                second_settle: 0,
+                second_view_anchor: kani::any(),
             }
         }
     }
@@ -402,6 +413,12 @@ mod slice_loop {
         /// `spawn-completion-priority`'s review fix (pending ended with the
         /// idle), for the pinned counterexample.
         pub reslice_ack: bool,
+        /// Whether the post-publish/post-write-back second `child.allocate`
+        /// runs inside `allocating == true` with `classify_child_scroll_in_frame`
+        /// (true) or releases `allocating == false` beforehand and routes
+        /// adjustments through `child_adjustment_moved` with
+        /// `reconfigure_shift = 0.0` (false, pre-fix `imp.rs:430-443`).
+        pub second_alloc_guarded: bool,
         /// Content above the first bin's header and below the last bin (the
         /// bin-independence harnesses place one bin at any origin in any
         /// outer range; zero everywhere else).
@@ -473,6 +490,7 @@ mod slice_loop {
                 bins,
                 anchor_facts: true,
                 reslice_ack: true,
+                second_alloc_guarded: true,
                 above: 0,
                 below: 0,
                 outer_writes: 0,
@@ -674,6 +692,7 @@ mod slice_loop {
                 )
             };
             bin.child = child_value;
+            let mut wrote_back = false;
             match decision {
                 ChildScrollDecision::Request(delta) => {
                     // The child moved itself: its anchor is its own.
@@ -695,13 +714,15 @@ mod slice_loop {
                 }
                 ChildScrollDecision::Settle if !inset_changed => {
                     // The write-back emits `value-changed` after the child's
-                    // allocation: it re-anchors on the published offset, at
-                    // the row at the view's edge (A20), and the bin records a
-                    // published anchor.
-                    bin.child = bin.published;
-                    let published = bin.published;
-                    reanchor_in_view(bin, published, child_page, reaction.view_anchors[1]);
+                    // allocation (`GtkAdjustment::set_value` clamps to
+                    // `[0, upper - page]`): it re-anchors on the written
+                    // value, at the row at the view's edge (A20), and the bin
+                    // records a published anchor.
+                    let written = clamp(bin.published, 0, child_upper - child_page);
+                    bin.child = written;
+                    reanchor_in_view(bin, written, child_page, reaction.view_anchors[1]);
                     bin.anchor_published = true;
+                    wrote_back = true;
                 }
                 ChildScrollDecision::Defer if !inset_changed => {
                     bin.deferred = Some((bin.published, child_value));
@@ -718,6 +739,109 @@ mod slice_loop {
                 ChildScrollDecision::Rest
                 | ChildScrollDecision::Settle
                 | ChildScrollDecision::Defer => {}
+            }
+            if emitted || wrote_back {
+                // Second `child.allocate` (`imp.rs:441-443`): child runs again
+                // with `child_page` and may reconfigure `upper` (A12) and
+                // settle (A8) or issue a `scroll_to` (A4).
+                let upper_before_2 = bin.upper;
+                let value_before_2 = bin.child;
+                let child_upper_2 =
+                    (upper_before_2 + reaction.second_upper_correction).max(child_page);
+                let reconfigure_shift_2 = (child_upper_2 - upper_before_2).abs();
+                kani::assume(reaction.second_settle.abs() <= reconfigure_shift_2);
+                let child_value_2 = match reaction.second_request {
+                    Some(target) => {
+                        let target = clamp(target, 0, child_upper_2 - child_page);
+                        reanchor_in_view(bin, target, child_page, reaction.second_view_anchor);
+                        target
+                    }
+                    None => {
+                        let value = clamp(
+                            bin.anchor_value + reaction.second_settle,
+                            0,
+                            child_upper_2 - child_page,
+                        );
+                        let offset = bin.anchor_pos - bin.anchor_value;
+                        bin.anchor_value = value;
+                        bin.anchor_pos = value + offset;
+                        bin.anchor_page = child_page;
+                        value
+                    }
+                };
+                bin.upper = child_upper_2;
+                let value_changed_2 = child_value_2 != value_before_2;
+                bin.child = child_value_2;
+                if value_changed_2 {
+                    if self.second_alloc_guarded {
+                        let facts_2 = ChildAnchorFacts {
+                            emitted: false,
+                            anchor_published: bin.anchor_published,
+                            bin_reconfigured: false,
+                        };
+                        match classify_child_scroll_in_frame(
+                            f64::from(bin.published),
+                            f64::from(child_value_2),
+                            f64::from(viewport_top),
+                            f64::from(reconfigure_shift + reconfigure_shift_2),
+                            facts_2,
+                        ) {
+                            ChildScrollDecision::Request(delta) if !inset_changed => {
+                                bin.anchor_published = false;
+                                #[expect(
+                                    clippy::cast_possible_truncation,
+                                    reason = "a whole-pixel difference of i32 values"
+                                )]
+                                let delta = delta as i32;
+                                if !bin.idle_scheduled {
+                                    bin.request_anchor = outer;
+                                }
+                                bin.pending += delta;
+                                bin.idle_scheduled = true;
+                            }
+                            ChildScrollDecision::Settle if !inset_changed => {
+                                let written = clamp(bin.published, 0, child_upper_2 - child_page);
+                                bin.child = written;
+                                reanchor_in_view(
+                                    bin,
+                                    written,
+                                    child_page,
+                                    reaction.second_view_anchor,
+                                );
+                                bin.anchor_published = true;
+                            }
+                            ChildScrollDecision::Defer if !inset_changed => {
+                                bin.deferred = Some((bin.published, child_value_2));
+                                bin.deferred_settle = reaction.second_request.is_none();
+                                bin.needs_allocation = true;
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        // Pre-fix `imp.rs:430-443`: `allocating` is already
+                        // false, so `value-changed` runs `child_adjustment_moved`
+                        // with `reconfigure_shift = 0.0`.
+                        bin.deferred = None;
+                        if let Some(delta) = crate::scroll_request::outer_scroll_request(
+                            f64::from(bin.published),
+                            f64::from(child_value_2),
+                            f64::from(viewport_top),
+                            0.0,
+                        ) {
+                            bin.anchor_published = false;
+                            #[expect(
+                                clippy::cast_possible_truncation,
+                                reason = "a whole-pixel difference of i32 values"
+                            )]
+                            let delta = delta as i32;
+                            if !bin.idle_scheduled {
+                                bin.request_anchor = outer;
+                            }
+                            bin.pending += delta;
+                            bin.idle_scheduled = true;
+                        }
+                    }
+                }
             }
             decision
         }
@@ -781,13 +905,22 @@ mod slice_loop {
     }
 
     /// A child with no input whose geometry may be corrected in any
-    /// allocation (A7, A12), settling within that correction (A8).
+    /// allocation (A7, A12), settling within that correction (A8), including
+    /// in the second `child.allocate` pass (`imp.rs:441-443`).
     pub fn reconfiguring_child(_: usize) -> Reaction {
         let upper_correction: i32 = kani::any();
         let settle: i32 = kani::any();
         kani::assume((-MAX_CORRECTION..=MAX_CORRECTION).contains(&upper_correction));
         kani::assume((-MAX_CORRECTION..=MAX_CORRECTION).contains(&settle));
-        Reaction::with(None, upper_correction, settle)
+        let second_upper_correction: i32 = kani::any();
+        let second_settle: i32 = kani::any();
+        kani::assume((-MAX_CORRECTION..=MAX_CORRECTION).contains(&second_upper_correction));
+        kani::assume((-MAX_CORRECTION..=MAX_CORRECTION).contains(&second_settle));
+        Reaction {
+            second_upper_correction,
+            second_settle,
+            ..Reaction::with(None, upper_correction, settle)
+        }
     }
 }
 
@@ -1028,6 +1161,72 @@ fn reconfiguring_child_leaves_the_outer_alone(reconfiguring: usize) -> bool {
 #[kani::unwind(4)]
 fn slice_loop_one_reconfiguring_allocation_leaves_the_outer_alone() {
     assert!(reconfiguring_child_leaves_the_outer_alone(1));
+}
+
+/// Pinned counterexample for the pre-fix `imp.rs:430-443` bug: releasing
+/// `allocating = false` before the second `child.allocate` routes a settle
+/// inside the second pass through `child_adjustment_moved` with
+/// `reconfigure_shift = 0.0` and moves the outer scroller in one allocation.
+#[kani::proof]
+#[kani::should_panic]
+#[kani::unwind(4)]
+fn slice_loop_one_reconfiguring_second_alloc_unguarded_moves_outer() {
+    let mut model = slice_loop::Loop::<1>::any();
+    model.second_alloc_guarded = false;
+    let outer = model.outer;
+    model.frame(slice_loop::reconfiguring_child);
+    model.frame(slice_loop::resting_child);
+    model.frame(slice_loop::resting_child);
+    let quiet = model
+        .bins
+        .iter()
+        .all(|bin| !bin.needs_allocation && !bin.idle_scheduled);
+    assert!(model.outer == outer && quiet);
+}
+
+/// A genuine `scroll_to` request issued during the second `child.allocate`
+/// (with `allocating == true` and `classify_child_scroll_in_frame`) is still
+/// honoured once allocations settle.
+#[kani::proof]
+#[kani::unwind(4)]
+fn slice_loop_one_reconfiguring_second_alloc_request_is_honoured() {
+    let mut model = slice_loop::Loop::<1>::any();
+    model.frame(slice_loop::resting_child);
+    model.frame(slice_loop::resting_child);
+    // Jump the outer scroller so the next allocation emits `value-changed`
+    // (`emitted == true`) and invokes the second `child.allocate`.
+    let jumped: i32 = kani::any();
+    kani::assume((0..=model.outer_max()).contains(&jumped));
+    let next_slice = crate::slice_geometry::viewport_slice(
+        f64::from(jumped - model.origin(0)),
+        f64::from(model.viewport),
+        f64::from(model.bins[0].content),
+        0.0,
+    );
+    let min_band = crate::slice_geometry::band_floor(
+        model.bins[0].inset_known.then_some(model.bins[0].inset),
+        model.viewport,
+    );
+    let (next_top, _) =
+        crate::slice_geometry::whole_pixel_band(next_slice, model.bins[0].content, min_band);
+    kani::assume(next_top != model.bins[0].child);
+    model.outer = jumped;
+    model.bins[0].needs_allocation = true;
+
+    let bin = model.bins[0];
+    kani::assume(bin.page > 0);
+    let target: i32 = kani::any();
+    kani::assume((0..=bin.upper - bin.page).contains(&target));
+    kani::assume((target - next_top).abs() >= 1);
+    model.frame(|_| {
+        let mut r = slice_loop::Reaction::with(None, 0, 0);
+        r.second_request = Some(target);
+        r
+    });
+    model.frame(slice_loop::resting_child);
+    model.frame(slice_loop::resting_child);
+    assert!(request_is_honoured(&model, 0, target));
+    assert!(model.at_rest());
 }
 
 /// Counterexample kept on purpose: **two consecutive** reconfiguring

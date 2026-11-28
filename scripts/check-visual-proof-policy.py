@@ -30,6 +30,7 @@ VISUAL_SENSITIVE_PREFIXES = (
 # Every path the workspace-tree rendered-row invariant keys on is visual-sensitive
 # as well, through `is_visual_sensitive`, so those paths are not repeated here.
 VISUAL_SENSITIVE_EXACT = (
+    "crates/gtk-lush/widgets/src/render_hold.rs",
     "crates/lushtext-model/src/automation/mod.rs",
     "scripts/check-visual-proof-policy.py",
     "scripts/lushtext-automation.py",
@@ -82,8 +83,13 @@ WORKSPACE_TREE_ROW_ANCHOR_EXACT = (
 # exactly; both self-tests assert the same required and not-required paths.
 FIRST_FRAME_SHELL_INVARIANT = "first-frame-shell-chrome"
 WINDOW_COMPOSITION_ROLE_HOME_PREFIX = "crates/lushtext-ui/src/ui/window/composition/"
+CLIP_BIN_PREFIX = "crates/gtk-lush/widgets/src/clip_bin/"
 FIRST_FRAME_SHELL_SCENARIO_PREFIX = "scripts/visual-geometry-scenarios/first-frame-shell"
-FIRST_FRAME_SHELL_EXACT = ("resources/ui/window.blp", "resources/ui/window.ui")
+FIRST_FRAME_SHELL_EXACT = (
+    "crates/gtk-lush/widgets/src/single_child.rs",
+    "resources/ui/window.blp",
+    "resources/ui/window.ui",
+)
 NATIVE_MINIMAP_HIGHLIGHT_INVARIANT = "native-minimap-highlight-anchors"
 NATIVE_MINIMAP_ANIMATION_INVARIANT = "native-minimap-animation-highlight-anchors"
 WORKSPACE_SIDEBAR_ANIMATION_CASE_IDS = (
@@ -302,6 +308,7 @@ def required_invariants_for_changes(paths: list[str]) -> list[str]:
     for path in (item.replace("\\", "/") for item in paths):
         if (
             path.startswith(NATIVE_MINIMAP_ROLE_HOME_PREFIX)
+            or path == "crates/gtk-lush/widgets/src/render_hold.rs"
             or path == "crates/lushtext-ui/src/ui/window/actions.rs"
             or path.startswith(SHELL_GEOMETRY_ROLE_HOME_PREFIX)
             or path == "crates/lushtext-ui/src/ui/window/imp.rs"
@@ -329,6 +336,7 @@ def first_frame_shell_path(path: str) -> bool:
 
     return (
         path.startswith(WINDOW_COMPOSITION_ROLE_HOME_PREFIX)
+        or path.startswith(CLIP_BIN_PREFIX)
         or path.startswith(FIRST_FRAME_SHELL_SCENARIO_PREFIX)
         or path in FIRST_FRAME_SHELL_EXACT
     )
@@ -353,6 +361,7 @@ def required_animation_invariants_for_changes(paths: list[str]) -> list[str]:
         if (
             path == "crates/lushtext-ui/src/ui/editor_page/imp.rs"
             or path.startswith(NATIVE_MINIMAP_ROLE_HOME_PREFIX)
+            or path == "crates/gtk-lush/widgets/src/render_hold.rs"
             or path == "crates/lushtext-ui/src/ui/editor_page/overscroll.rs"
             or path == "crates/lushtext-ui/src/ui/window/actions.rs"
             or path.startswith(SHELL_GEOMETRY_ROLE_HOME_PREFIX)
@@ -857,6 +866,26 @@ def run_self_tests() -> None:
     assert required_invariants_for_changes(["resources/ui/window.blp"]) == [
         FIRST_FRAME_SHELL_INVARIANT
     ]
+
+    # RenderHoldOverlay and ClipBin/single_child triggers.
+    render_hold = "crates/gtk-lush/widgets/src/render_hold.rs"
+    assert is_visual_sensitive(render_hold), f"{render_hold} must be visual-sensitive"
+    assert NATIVE_MINIMAP_HIGHLIGHT_INVARIANT in required_invariants_for_changes([render_hold]), (
+        f"{render_hold} must require {NATIVE_MINIMAP_HIGHLIGHT_INVARIANT}"
+    )
+    assert required_animation_invariants_for_changes([render_hold]) == [
+        NATIVE_MINIMAP_ANIMATION_INVARIANT
+    ], f"{render_hold} must require {NATIVE_MINIMAP_ANIMATION_INVARIANT}"
+
+    for clip_path in (
+        "crates/gtk-lush/widgets/src/clip_bin/mod.rs",
+        "crates/gtk-lush/widgets/src/clip_bin/imp.rs",
+        "crates/gtk-lush/widgets/src/single_child.rs",
+    ):
+        assert is_visual_sensitive(clip_path), f"{clip_path} must be visual-sensitive"
+        assert FIRST_FRAME_SHELL_INVARIANT in required_invariants_for_changes([clip_path]), (
+            f"{clip_path} must require {FIRST_FRAME_SHELL_INVARIANT}"
+        )
 
     # Path-keyed-gate parity. `crates/cargo-gtk-proof/src/policy.rs` implements
     # this same predicate; nothing links the two, so each side asserts the

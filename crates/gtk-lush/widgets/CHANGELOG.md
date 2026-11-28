@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Changed:** `RenderHoldOverlay::capture()` now scales the snapshot CTM and
+  render viewport by `scale_factor().max(1)` for crisp HiDPI covers, validates
+  that the live child is still a direct child of the overlay (returning
+  `RenderHoldNotReady::NotDirectChild` rather than emitting `Gtk-CRITICAL`),
+  and `Drop` checks `cover.parent()` before calling `remove_overlay`.
+- **Changed:** `ViewportSliceBin` now clears all stale synchronization state
+  (`deferred`, `pending_outer`, `awaiting_reslice`, `page_reslice_scheduled`,
+  `child_anchor_published`, `published_offset`, `viewport_top`,
+  `measured_outer_value`) across `unroot()`, `set_child()`, `rebind_outer()`,
+  and `dispose()`, detaches `GtkScrollable` adjustments in `dispose()`, watches
+  `outer.connect_vadjustment_notify`, clamps/rejects non-finite and negative
+  `overscan` without spurious `notify`, short-circuits identical
+  `outer-scrolled-window` assignments, and keeps `allocating` guarded across
+  the post-publish/write-back second `child.allocate` pass so child
+  reconfiguration settles inside it go through `classify_child_scroll_in_frame`.
+- **Changed:** `ClipBin` now delegates `WidgetImpl::request_mode()` to its
+  child, and `single_child::replace_child` guards `child.parent().is_none()`
+  before unparenting the old child and updates `slot` before `set_parent`.
+- **Changed:** Migrated the 6 `#[ignore]` widget tests into headless
+  `gtk_lush_adoption`, relocated `viewport_slice` property tests into
+  `gtk-lush-widgets` (`tests/properties.rs` and `--lib --features
+  property-tests`), added `slice_geometry.rs` and `scroll_request.rs` to
+  `.cargo/mutants.toml`, and added `render_hold.rs` and `clip_bin/` /
+  `single_child.rs` triggers to visual proof policy.
+
 - **Changed:** `ViewportSliceBin::outer_request_pending()` stays true after the
   forwarding idle has moved the outer scroller, until the bin's next allocation
   has re-sliced from that value. It used to turn false as the idle ran, a frame

@@ -914,6 +914,12 @@ mod synthetic_scrollable {
             /// A reveal applied in the next allocation, with how many more
             /// rows that same allocation discovers.
             pub pending: Cell<Option<(u32, u32)>>,
+            /// Armed before an outer scroll: pass 1 moves it into
+            /// `second_alloc_settle`, and pass 2 (the post-publish second
+            /// `child.allocate`) discovers `discovered` rows and settles `value`
+            /// by `settle_delta`.
+            pub arm_second_alloc_settle: Cell<Option<(u32, f64)>>,
+            pub second_alloc_settle: Cell<Option<(u32, f64)>>,
         }
 
         #[glib::object_subclass]
@@ -1009,13 +1015,27 @@ mod synthetic_scrollable {
                         }
                     });
                 }
+                let mut emitted_settle = false;
+                if let Some((discovered, settle_delta)) = self.second_alloc_settle.take() {
+                    let total = u32::try_from(self.rows.borrow().len()).expect("few rows");
+                    self.known_rows
+                        .set((self.known_rows.get() + discovered).min(total));
+                    value += settle_delta;
+                    emitted_settle = true;
+                } else if let Some(armed) = self.arm_second_alloc_settle.take() {
+                    self.second_alloc_settle.set(Some(armed));
+                }
                 let upper = f64::from(self.content_height()).max(page);
                 value = value.clamp(0.0, upper - page);
                 self.anchor.set(value);
                 if let Some((adjustment, handler)) = self.vadjustment.borrow().as_ref() {
-                    adjustment.block_signal(handler);
-                    adjustment.configure(value, 0.0, upper, f64::from(ROW_HEIGHT), page, page);
-                    adjustment.unblock_signal(handler);
+                    if emitted_settle {
+                        adjustment.configure(value, 0.0, upper, f64::from(ROW_HEIGHT), page, page);
+                    } else {
+                        adjustment.block_signal(handler);
+                        adjustment.configure(value, 0.0, upper, f64::from(ROW_HEIGHT), page, page);
+                        adjustment.unblock_signal(handler);
+                    }
                 }
                 let known = self.known_rows.get();
                 for (index, row) in (0u32..).zip(self.rows.borrow().iter()) {
@@ -1098,6 +1118,14 @@ mod synthetic_scrollable {
         pub fn scroll_to_discovering(&self, row: u32, discovered: u32) {
             self.imp().pending.set(Some((row, discovered)));
             self.queue_resize();
+        }
+
+        /// Arm a reconfigure + settle (`settle_delta` within `discovered * ROW_HEIGHT`)
+        /// to run inside the second `child.allocate` after the next pass-1 allocation.
+        pub fn arm_second_allocate_settle(&self, discovered: u32, settle_delta: f64) {
+            self.imp()
+                .arm_second_alloc_settle
+                .set(Some((discovered, settle_delta)));
         }
 
         pub fn known_rows(&self) -> u32 {
@@ -1290,4 +1318,560 @@ fn test_adoption_slice_bin_honours_a_request_in_a_bin_scrolled_past() {
         "{label} must still be on screen at rest"
     );
     drop(fixture.window);
+}
+
+// --- Migrated ClipBin & RenderHoldOverlay tests + hardening checks -----------
+
+#[test]
+fn test_adoption_clipbin_starts_empty() {
+    ensure_gtk_init();
+    let bin = ClipBin::new();
+    assert!(bin.child().is_none());
+}
+
+#[test]
+fn test_adoption_clipbin_sets_replaces_and_clears_child() {
+    ensure_gtk_init();
+    let bin = ClipBin::new();
+    let first = gtk4::Label::new(Some("first"));
+    let second = gtk4::Label::new(Some("second"));
+
+    bin.set_child(Some(&first));
+    assert!(bin.child().is_some());
+
+    bin.set_child(Some(&first));
+    assert!(bin.child().is_some());
+
+    bin.set_child(Some(&second));
+    assert!(bin.child().is_some());
+    assert!(first.parent().is_none());
+
+    bin.set_child(None::<&gtk4::Widget>);
+    assert!(bin.child().is_none());
+    assert!(second.parent().is_none());
+}
+
+#[test]
+fn test_adoption_clipbin_delegates_request_mode_and_guards_parented_child() {
+    ensure_gtk_init();
+    let wrapped = gtk4::Label::new(Some("wrapped height-for-width label"));
+    wrapped.set_wrap(true);
+    assert_eq!(
+        wrapped.request_mode(),
+        gtk4::SizeRequestMode::HeightForWidth
+    );
+
+    let bin = ClipBin::with_child(&wrapped);
+    assert_eq!(
+        bin.request_mode(),
+        gtk4::SizeRequestMode::HeightForWidth,
+        "ClipBin must delegate request_mode to its child"
+    );
+
+    let other_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let foreign = gtk4::Label::new(Some("already parented"));
+    other_box.append(&foreign);
+
+    let capture = LogCapture::start();
+    bin.set_child(Some(&foreign));
+    let criticals: Vec<_> = capture
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.message.contains("CRITICAL") || entry.message.contains("WARNING"))
+        .collect();
+    assert!(
+        criticals.is_empty(),
+        "rejecting an already-parented child must emit no GTK warnings: {criticals:?}"
+    );
+    assert_eq!(
+        bin.child().as_ref(),
+        Some(wrapped.upcast_ref()),
+        "old child must remain attached when an already-parented new child is rejected"
+    );
+    assert_eq!(wrapped.parent().as_ref(), Some(bin.upcast_ref()));
+    assert_eq!(foreign.parent().as_ref(), Some(other_box.upcast_ref()));
+
+    // Reject an unparented ancestor of `bin` cleanly without unparenting `wrapped`.
+    let ancestor_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    ancestor_box.append(&bin);
+    let ancestor_capture = LogCapture::start();
+    bin.set_child(Some(&ancestor_box));
+    let ancestor_criticals: Vec<_> = ancestor_capture
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.message.contains("CRITICAL") || entry.message.contains("WARNING"))
+        .collect();
+    assert!(
+        ancestor_criticals.is_empty(),
+        "rejecting an unparented ancestor child must emit no GTK warnings: {ancestor_criticals:?}"
+    );
+    assert_eq!(
+        bin.child().as_ref(),
+        Some(wrapped.upcast_ref()),
+        "old child must remain attached when an ancestor is rejected"
+    );
+    assert_eq!(wrapped.parent().as_ref(), Some(bin.upcast_ref()));
+    ancestor_box.remove(&bin);
+
+    // Verify `child()` is already updated when `notify::parent` fires on attach.
+    let fresh = gtk4::Label::new(Some("fresh"));
+    let observed_child_during_parent_notify = Rc::new(Cell::new(false));
+    fresh.connect_parent_notify({
+        let bin = bin.clone();
+        let observed = Rc::clone(&observed_child_during_parent_notify);
+        move |child| {
+            if child.parent().is_some() {
+                observed.set(bin.child().as_ref() == Some(child.upcast_ref()));
+            }
+        }
+    });
+    bin.set_child(Some(&fresh));
+    assert!(
+        observed_child_during_parent_notify.get(),
+        "ClipBin::child() must already point to the new child during notify::parent"
+    );
+}
+
+#[test]
+fn test_adoption_render_hold_cover_is_non_targetable() {
+    ensure_gtk_init();
+    let overlay = gtk4::Overlay::new();
+    let label = gtk4::Label::new(Some("live"));
+    overlay.set_child(Some(&label));
+
+    let hold = RenderHoldOverlay::new(&overlay, &label);
+
+    assert!(!hold.cover_can_target());
+    assert!(!hold.cover_is_visible());
+}
+
+#[test]
+fn test_adoption_render_hold_unmapped_capture_is_not_ready() {
+    ensure_gtk_init();
+    let overlay = gtk4::Overlay::new();
+    let label = gtk4::Label::new(Some("live"));
+    overlay.set_child(Some(&label));
+    let hold = RenderHoldOverlay::new(&overlay, &label);
+
+    assert_eq!(
+        hold.capture(),
+        RenderHoldCapture::NotReady(gtk_lush_widgets::RenderHoldNotReady::NotMapped)
+    );
+}
+
+#[test]
+fn test_adoption_render_hold_warm_and_clear_restore_opacity() {
+    ensure_gtk_init();
+    let app = test_application();
+    let overlay = gtk4::Overlay::new();
+    overlay.set_size_request(240, 120);
+    let label = gtk4::Label::new(Some("live"));
+    label.set_opacity(0.42);
+    let expected_opacity = label.opacity();
+    overlay.set_child(Some(&label));
+
+    let hold = RenderHoldOverlay::new(&overlay, &label);
+    let window = libadwaita::ApplicationWindow::builder()
+        .application(&app)
+        .default_width(320)
+        .default_height(180)
+        .content(&overlay)
+        .build();
+    present_window(&window);
+    wait_until(Duration::from_secs(5), || {
+        overlay.is_mapped()
+            && label.is_mapped()
+            && overlay.width() > 0
+            && overlay.height() > 0
+            && label.width() > 0
+            && label.height() > 0
+    });
+
+    assert_eq!(hold.capture(), RenderHoldCapture::Captured);
+    assert!(hold.is_active());
+    assert_eq!(label.opacity(), 0.0);
+
+    let paintable = hold
+        .cover()
+        .paintable()
+        .expect("capture must populate cover paintable");
+    let scale = overlay.scale_factor().max(1);
+    assert_eq!(paintable.intrinsic_width(), overlay.width() * scale);
+    assert_eq!(paintable.intrinsic_height(), overlay.height() * scale);
+
+    hold.warm_live_child();
+    assert!(hold.is_warmed());
+    assert_eq!(label.opacity(), expected_opacity);
+
+    hold.clear();
+    assert!(!hold.is_active());
+    assert!(!hold.is_warmed());
+    assert_eq!(label.opacity(), expected_opacity);
+    assert!(!hold.cover_is_visible());
+
+    assert_eq!(hold.capture(), RenderHoldCapture::Captured);
+    assert!(hold.is_active());
+    assert_eq!(label.opacity(), 0.0);
+    hold.reveal();
+    assert!(!hold.is_active());
+    assert!(!hold.is_warmed());
+    assert_eq!(label.opacity(), expected_opacity);
+    assert!(!hold.cover_is_visible());
+
+    // Dropping an active RenderHoldOverlay must clear the hold, remove its cover,
+    // and restore default child opacity (1.0).
+    drop(hold);
+    label.set_opacity(1.0);
+    let drop_hold = RenderHoldOverlay::new(&overlay, &label);
+    let drop_cover = drop_hold.cover().clone();
+    assert_eq!(drop_hold.capture(), RenderHoldCapture::Captured);
+    assert!(drop_hold.is_active());
+    assert_eq!(label.opacity(), 0.0);
+    drop(drop_hold);
+    assert_eq!(label.opacity(), 1.0);
+    assert!(drop_cover.parent().is_none());
+    drop(window);
+}
+
+#[test]
+fn test_adoption_render_hold_dropped_live_child_is_not_kept_alive() {
+    ensure_gtk_init();
+    let overlay = gtk4::Overlay::new();
+    let label = gtk4::Label::new(Some("live"));
+    overlay.set_child(Some(&label));
+    let hold = RenderHoldOverlay::new(&overlay, &label);
+    let weak = label.downgrade();
+
+    overlay.set_child(None::<&gtk4::Widget>);
+    drop(label);
+
+    assert!(
+        weak.upgrade().is_none(),
+        "the hold must not keep its child alive"
+    );
+    assert!(hold.live_child().is_none());
+    assert_eq!(
+        hold.capture(),
+        RenderHoldCapture::NotReady(gtk_lush_widgets::RenderHoldNotReady::NotMapped)
+    );
+    hold.clear();
+}
+
+#[test]
+fn test_adoption_render_hold_non_direct_child_and_preremoved_cover_drop() {
+    ensure_gtk_init();
+    let app = test_application();
+    let root_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    let overlay = gtk4::Overlay::new();
+    overlay.set_size_request(180, 90);
+    let placeholder = gtk4::Label::new(Some("overlay child"));
+    overlay.set_child(Some(&placeholder));
+    let non_child = gtk4::Label::new(Some("sibling outside overlay"));
+    root_box.append(&overlay);
+    root_box.append(&non_child);
+
+    let hold = RenderHoldOverlay::new(&overlay, &non_child);
+    let window = libadwaita::ApplicationWindow::builder()
+        .application(&app)
+        .default_width(300)
+        .default_height(200)
+        .content(&root_box)
+        .build();
+    present_window(&window);
+    wait_until(Duration::from_secs(5), || {
+        overlay.is_mapped() && non_child.is_mapped() && overlay.width() > 0 && non_child.width() > 0
+    });
+
+    let capture = LogCapture::start();
+    assert_eq!(
+        hold.capture(),
+        RenderHoldCapture::NotReady(gtk_lush_widgets::RenderHoldNotReady::NotDirectChild)
+    );
+    overlay.remove_overlay(hold.cover());
+    drop(hold);
+    let criticals: Vec<_> = capture
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.message.contains("CRITICAL") || entry.message.contains("WARNING"))
+        .collect();
+    assert!(
+        criticals.is_empty(),
+        "non-direct-child capture and pre-removed cover drop must emit no GTK warnings: {criticals:?}"
+    );
+    drop(window);
+}
+
+#[test]
+fn test_adoption_slice_bin_unroot_and_reroot_clears_stale_pending_requests() {
+    let fixture = SliceAdoptionFixture::present(1);
+    let outer = fixture.adjustment();
+    let bin = fixture.bins[0].clone();
+    let initial_value = outer.value();
+
+    fixture.lists[0].scroll_to(SLICE_ADOPTION_ROWS - 1, gtk4::ListScrollFlags::NONE, None);
+    let saw_pending =
+        observed_between_dispatches(Duration::from_secs(5), || bin.outer_request_pending());
+    assert!(saw_pending, "scroll_to must queue a pending outer request");
+
+    // Unroot the bin before the pending idle fires; stale pending state must clear
+    // and must not move the old outer scroller once events flush.
+    let parent_box = bin
+        .parent()
+        .and_downcast::<gtk4::Box>()
+        .expect("bin parent is the content box");
+    parent_box.remove(&bin);
+    assert!(
+        !bin.outer_request_pending(),
+        "unroot must clear pending outer request state immediately"
+    );
+    flush_after_delay(Duration::from_millis(200));
+    assert!(
+        (outer.value() - initial_value).abs() < SCROLL_TOLERANCE,
+        "an unrooted bin's stale request must not move the old outer scroller"
+    );
+
+    // Re-root the bin under a fresh scroller and confirm it works cleanly again.
+    let new_scroller = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .child(&bin)
+        .build();
+    let app = test_application();
+    let new_window = libadwaita::ApplicationWindow::builder()
+        .application(&app)
+        .default_width(420)
+        .default_height(600)
+        .content(&new_scroller)
+        .build();
+    present_window(&new_window);
+    let new_outer = new_scroller.vadjustment();
+    wait_until(Duration::from_secs(10), || {
+        new_outer.upper() > f64::from(new_scroller.height())
+    });
+    flush_after_delay(Duration::from_millis(300));
+    assert!(!bin.outer_request_pending());
+    let target = SLICE_ADOPTION_ROWS - 1;
+    fixture.lists[0].scroll_to(target, gtk4::ListScrollFlags::NONE, None);
+    wait_until(Duration::from_secs(5), || new_outer.value() > 0.0);
+    drop(new_window);
+    drop(fixture.window);
+}
+
+#[test]
+fn test_adoption_slice_bin_mid_frame_set_child_and_dispose_detach_adjustments() {
+    let fixture = SliceAdoptionFixture::present(1);
+    let outer = fixture.adjustment();
+    let bin = fixture.bins[0].clone();
+    let old_list = fixture.lists[0].clone();
+    let old_vadj = old_list.vadjustment().expect("list has bin vadjustment");
+    let initial_value = outer.value();
+
+    old_list.scroll_to(SLICE_ADOPTION_ROWS - 1, gtk4::ListScrollFlags::NONE, None);
+    let saw_pending =
+        observed_between_dispatches(Duration::from_secs(5), || bin.outer_request_pending());
+    assert!(saw_pending, "scroll_to must queue a pending outer request");
+
+    let replacement = adoption_list(SLICE_ADOPTION_ROWS);
+    bin.set_child(Some(&replacement));
+    assert!(
+        !bin.outer_request_pending(),
+        "set_child must clear pending outer request state immediately"
+    );
+    assert_ne!(
+        old_list.vadjustment().as_ref(),
+        Some(&old_vadj),
+        "old child's vadjustment must be detached on set_child"
+    );
+    flush_after_delay(Duration::from_millis(200));
+    assert!(
+        (outer.value() - initial_value).abs() < SCROLL_TOLERANCE,
+        "stale request from replaced child must not scroll the outer scroller"
+    );
+
+    let rep_vadj = replacement
+        .vadjustment()
+        .expect("replacement list has bin vadjustment");
+    let parent_box = bin
+        .parent()
+        .and_downcast::<gtk4::Box>()
+        .expect("bin parent is content box");
+    parent_box.remove(&bin);
+    let SliceAdoptionFixture { window, .. } = fixture;
+    drop(parent_box);
+    // Explicitly dispose `bin` deterministically (GtkWidget disposal on
+    // unparented widgets in tests uses `run_dispose()`).
+    // SAFETY: `bin` is unparented and disposed once for this test assertion.
+    unsafe { bin.run_dispose() };
+    drop(bin);
+    window.destroy();
+    drop(window);
+    flush_events();
+    assert_ne!(
+        replacement.vadjustment().as_ref(),
+        Some(&rep_vadj),
+        "dispose must detach bin adjustments from GtkScrollable child"
+    );
+
+    // Also confirm a standalone ViewportSliceBin has no reference cycles.
+    let standalone_list = adoption_list(10);
+    let standalone_bin = ViewportSliceBin::with_child(&standalone_list);
+    let weak_standalone = standalone_bin.downgrade();
+    drop(standalone_bin);
+    assert!(
+        weak_standalone.upgrade().is_none(),
+        "ViewportSliceBin must finalize without reference cycles"
+    );
+}
+
+#[test]
+fn test_adoption_slice_bin_follows_outer_vadjustment_replacement() {
+    let fixture = SliceAdoptionFixture::present(1);
+    let bin = &fixture.bins[0];
+    let replacement = gtk4::Adjustment::new(0.0, 0.0, 100.0, 1.0, 10.0, 100.0);
+    fixture.scroller.set_vadjustment(Some(&replacement));
+    flush_after_delay(Duration::from_millis(200));
+
+    let bottom = (replacement.upper() - replacement.page_size()).max(0.0);
+    assert!(bottom > 0.0, "replacement adjustment must inherit range");
+    let target_label = format!("row {:04}", SLICE_ADOPTION_ROWS - 5);
+    let allocs_before = bin.allocation_count();
+    replacement.set_value(bottom);
+    let reached_bottom = wait_until_or_false(Duration::from_secs(5), || {
+        mapped_row_with_label(&fixture.lists[0], &target_label)
+            .is_some_and(|row| fixture.fully_visible(&row))
+    });
+    assert!(
+        reached_bottom,
+        "ViewportSliceBin must watch outer notify::vadjustment and re-slice on the new adjustment"
+    );
+    assert!(
+        bin.allocation_count() > allocs_before,
+        "replacing outer vadjustment and scrolling must allocate the slice bin"
+    );
+    drop(fixture.window);
+}
+
+#[test]
+fn test_adoption_slice_bin_overscan_and_outer_property_validation() {
+    let fixture = SliceAdoptionFixture::present(1);
+    let bin = &fixture.bins[0];
+    let overscan_notifies = Rc::new(Cell::new(0u32));
+    bin.connect_notify_local(Some("overscan"), {
+        let count = Rc::clone(&overscan_notifies);
+        move |_, _| count.set(count.get() + 1)
+    });
+
+    let capture = LogCapture::start();
+    bin.set_overscan(-12.0);
+    bin.set_overscan(f64::NAN);
+    bin.set_overscan(f64::INFINITY);
+    bin.set_overscan(f64::NEG_INFINITY);
+    assert_eq!(bin.overscan(), 0.0);
+    assert_eq!(
+        overscan_notifies.get(),
+        0,
+        "clamping negative or rejecting non-finite overscan at 0.0 must not emit spurious notify"
+    );
+
+    bin.set_overscan(64.0);
+    assert_eq!(bin.overscan(), 64.0);
+    assert_eq!(overscan_notifies.get(), 1);
+    flush_after_delay(Duration::from_millis(150));
+
+    bin.set_overscan(-3.0);
+    assert_eq!(bin.overscan(), 0.0);
+    assert_eq!(overscan_notifies.get(), 2);
+
+    let outer_notifies = Rc::new(Cell::new(0u32));
+    bin.connect_notify_local(Some("outer-scrolled-window"), {
+        let count = Rc::clone(&outer_notifies);
+        move |_, _| count.set(count.get() + 1)
+    });
+    bin.set_outer_scrolled_window(Some(&fixture.scroller));
+    assert_eq!(outer_notifies.get(), 1);
+    bin.set_outer_scrolled_window(Some(&fixture.scroller));
+    assert_eq!(
+        outer_notifies.get(),
+        1,
+        "setting identical outer-scrolled-window must short-circuit without notify"
+    );
+
+    let warnings: Vec<_> = capture
+        .entries()
+        .into_iter()
+        .filter(|entry| entry.message.contains("CRITICAL") || entry.message.contains("WARNING"))
+        .collect();
+    assert!(
+        warnings.is_empty(),
+        "overscan validation and outer property checks must emit no warnings: {warnings:?}"
+    );
+    drop(fixture.window);
+}
+
+#[test]
+fn test_adoption_slice_bin_second_allocate_reconfigure_settle_does_not_scroll_outer() {
+    use synthetic_scrollable::SyntheticScrollable;
+
+    ensure_gtk_init();
+    let app = test_application();
+    let header = gtk4::Label::new(Some("section"));
+    header.set_height_request(SLICE_ADOPTION_HEADER_HEIGHT);
+    let child = SyntheticScrollable::new(400, 200);
+    let bin = ViewportSliceBin::with_child(&child);
+    let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    content.append(&header);
+    content.append(&bin);
+    let scroller = gtk4::ScrolledWindow::builder()
+        .vexpand(true)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .child(&content)
+        .build();
+    let window = libadwaita::ApplicationWindow::builder()
+        .application(&app)
+        .default_width(420)
+        .default_height(600)
+        .content(&scroller)
+        .build();
+    present_window(&window);
+    let outer = scroller.vadjustment();
+    wait_until(Duration::from_secs(10), || {
+        outer.upper() > f64::from(scroller.height())
+    });
+    outer.set_value(1_000.0);
+    flush_after_delay(Duration::from_millis(300));
+
+    // Arm a 2px settle within a 400px (10-row) geometry correction for the
+    // second `child.allocate` triggered by an outer scroll (`emitted == true`).
+    let corrections_before = bin.correction_count();
+    child.arm_second_allocate_settle(10, 2.0);
+    outer.set_value(1_200.0);
+    let landed = wait_until_or_false(Duration::from_secs(5), || {
+        child.known_rows() == 210 && !bin.outer_request_pending()
+    });
+    assert!(
+        landed,
+        "second child.allocate reconfigure settle did not settle: known_rows={}, outer_request_pending={}, corrections={}, outer={}",
+        child.known_rows(),
+        bin.outer_request_pending(),
+        bin.correction_count(),
+        outer.value()
+    );
+    assert_eq!(child.known_rows(), 210);
+    assert!(
+        bin.correction_count() > corrections_before,
+        "second child.allocate reconfigure settle must actually run and be written back/deferred"
+    );
+    let settled: Vec<f64> = (0..6)
+        .map(|_| {
+            flush_after_delay(Duration::from_millis(80));
+            outer.value()
+        })
+        .collect();
+    assert!(
+        settled
+            .iter()
+            .all(|value| (*value - 1_200.0).abs() < SCROLL_TOLERANCE),
+        "a reconfigure settle inside the second child.allocate must not scroll the outer scroller away from 1200.0; saw {settled:?}"
+    );
+    drop(window);
 }

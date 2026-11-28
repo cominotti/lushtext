@@ -1086,6 +1086,43 @@ while a bin is still settling (L4 jumps from rest; the bounded two- and
 three-bin harnesses cover interleavings only at their own size). The claim is
 "any number of bins within the per-bin bounds", not "any geometry".
 
+**Second `child.allocate` pass (`harden-gtk-lush-widgets-geometry`).** Auditing
+`ViewportSliceBin::size_allocate`'s second `child.allocate` pass (`Loop::allocate`
+with `second_alloc_guarded`, verified against `second_alloc_guarded = false` via
+`slice_loop_one_reconfiguring_second_alloc_unguarded_moves_outer` and
+`slice_loop_one_reconfiguring_second_alloc_request_is_honoured`) caught two
+bugs in the second pass:
+
+1. **Pre-fix missing frame guard:** releasing `self.allocating` before the second
+   `child.allocate` routed a child reconfigure settle (`reaction.second_settle`)
+   through `child_adjustment_moved` with `reconfigure_shift = 0.0`, letting
+   one reconfiguring allocation move the outer scroller (Kani counterexample in
+   18.54 s; failing-first GTK widget test
+   `gtk_lush_adoption::test_adoption_slice_bin_second_allocate_reconfigure_settle_does_not_scroll_outer`).
+   Keeping `self.allocating` true across the second pass and routing any
+   `!inset_changed && !inset_changed_2` change through
+   `classify_child_scroll_in_frame` fixes it.
+2. **Combined pass-1 + pass-2 shrink bound (`slice_loop_one_reconfiguring_allocation_leaves_the_outer_alone`):**
+   after adding Pass 2 to the model, Kani found a second counterexample in
+   35.59 s (`viewport = 62`, `content = 139`, `outer = 93`, `published = 69`,
+   Pass 1 `upper_correction = -10`, Pass 2 `second_upper_correction = -10`,
+   `second_settle = -10`, `settled_2 = 57`): Pass 1's `Settle` write-back
+   clamped `vadjustment.value` to `upper_1 - page = 67`, Pass 2 shifted `57`,
+   and comparing `|57 - 69| = 12` against `reconfigure_shift_2 = 10` alone
+   forwarded `-12` as a request because `published` (`69`) predated Pass 1's
+   shrink. Passing `reconfigure_shift + reconfigure_shift_2` into Pass 2's
+   `classify_child_scroll_in_frame` and modelling GTK `Adjustment::set_value`
+   clamping on `Settle` write-backs verified `widgets-geometry` (11/11, 4.57 min,
+   1.34 GiB peak RSS) and all six `widgets-slice-loop-*` shards locally:
+   `widgets-slice-loop-requests` (9/9, 16.61 min, 1.58 GiB peak RSS),
+   `widgets-slice-loop-rest` (2/2, 6.67 min verification, 1711 MiB envelope peak),
+   `widgets-slice-loop-rest-three` (1/1, 9.05 min verification, 1720 MiB envelope peak),
+   `widgets-slice-loop-requests-two` (1/1, 9.92 min verification, 2508 MiB envelope peak),
+   `widgets-slice-loop-pairs` (3/3, 18.49 min verification, 3088 MiB envelope peak),
+   and `widgets-slice-loop-unbounded` (6/6, 8.68 min verification, 2080 MiB envelope peak);
+   all six `widgets-slice-loop-*` shards carry `PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry)`
+   in `scripts/kani-shards.py` for CI re-measurement.
+
 
 #### The adaptive-shell breakpoint loop (N3)
 

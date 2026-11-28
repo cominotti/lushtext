@@ -314,8 +314,13 @@ SHARDS: dict[str, Shard] = {
         ),
         gate="scheduled",
         ci_minutes=11.8,
-        ci_peak_gib=1.7,
-        measured_in=CLOSED_LOOP_MEASURED_IN,
+        ci_peak_gib=1.8,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
+            "6.67 min verification / 1711 MiB envelope peak (2 harnesses with second-allocate); "
+            "prior 11.8 min / 1.7 GiB in "
+            + CLOSED_LOOP_MEASURED_IN
+        ),
     ),
     # The anchor model of extend-closed-loop-geometry-verification made the
     # three-bin rest and two-bin request harnesses too slow to share a job.
@@ -324,8 +329,14 @@ SHARDS: dict[str, Shard] = {
         ("kani_proofs::slice_loop_rests_with_three_bins",),
         gate="scheduled",
         ci_minutes=15.3,
-        ci_peak_gib=1.7,
-        measured_in=CLOSED_LOOP_MEASURED_IN + CLOSE_PROTECTED_FINAL_RAISED_IN,
+        ci_peak_gib=1.8,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
+            "9.05 min verification / 1720 MiB envelope peak (with second-allocate); "
+            "prior 15.3 min / 1.7 GiB in "
+            + CLOSED_LOOP_MEASURED_IN
+            + CLOSE_PROTECTED_FINAL_RAISED_IN
+        ),
     ),
     "widgets-slice-loop-requests": Shard(
         "gtk-lush-widgets",
@@ -337,17 +348,32 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_loop_settle_evidence_",
         ),
         gate="scheduled",
-        ci_minutes=14.0,
+        ci_minutes=16.7,
         ci_peak_gib=1.7,
-        measured_in=CLOSED_LOOP_MEASURED_IN + PROOF_STRENGTH_RAISED_IN + SETTLE_EVIDENCE_MEASURED_IN + CLOSE_PROTECTED_FINAL_RAISED_IN,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
+            "16.61 min / 1.58 GiB (9 harnesses including 2 second-allocate harnesses); "
+            "prior 14.0 min / 1.7 GiB in "
+            + CLOSED_LOOP_MEASURED_IN
+            + PROOF_STRENGTH_RAISED_IN
+            + SETTLE_EVIDENCE_MEASURED_IN
+            + CLOSE_PROTECTED_FINAL_RAISED_IN
+        ),
     ),
     "widgets-slice-loop-requests-two": Shard(
         "gtk-lush-widgets",
         ("kani_proofs::slice_loop_honours_a_request_with_two_bins",),
         gate="scheduled",
         ci_minutes=15.3,
-        ci_peak_gib=1.7,
-        measured_in=CLOSED_LOOP_MEASURED_IN + PROOF_STRENGTH_RAISED_IN + CLOSE_PROTECTED_FINAL_RAISED_IN,
+        ci_peak_gib=2.5,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
+            "9.92 min verification / 2508 MiB envelope peak (with second-allocate); "
+            "prior 15.3 min / 1.7 GiB in "
+            + CLOSED_LOOP_MEASURED_IN
+            + PROOF_STRENGTH_RAISED_IN
+            + CLOSE_PROTECTED_FINAL_RAISED_IN
+        ),
     ),
     "widgets-slice-loop-pairs": Shard(
         "gtk-lush-widgets",
@@ -357,9 +383,15 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_bin_decision_",
         ),
         gate="scheduled",
-        ci_minutes=16.1,
-        ci_peak_gib=2.0,
-        measured_in=CLOSED_LOOP_MEASURED_IN + PROOF_STRENGTH_RAISED_IN,
+        ci_minutes=18.6,
+        ci_peak_gib=3.1,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
+            "18.49 min verification / 3088 MiB envelope peak (3 harnesses with second-allocate); "
+            "prior 16.1 min / 2.0 GiB in "
+            + CLOSED_LOOP_MEASURED_IN
+            + PROOF_STRENGTH_RAISED_IN
+        ),
     ),
     "widgets-slice-loop-unbounded": Shard(
         "gtk-lush-widgets",
@@ -372,8 +404,13 @@ SHARDS: dict[str, Shard] = {
         ),
         gate="scheduled",
         ci_minutes=14.4,
-        ci_peak_gib=1.7,
-        measured_in=CLOSED_LOOP_MEASURED_IN,
+        ci_peak_gib=2.1,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry): local run "
+            "8.68 min verification / 2080 MiB envelope peak (6 harnesses with second-allocate); "
+            "prior 14.4 min / 1.7 GiB in "
+            + CLOSED_LOOP_MEASURED_IN
+        ),
     ),
     "core-journal-and-write": Shard(
         "lushtext-services",
@@ -768,26 +805,28 @@ _SERVICES = "lushtext-services"
 _CORE = "lushtext-ui"
 _W = "kani_proofs::"
 _SLICE_LOOP = (
-    _h(_W + "slice_loop_rests_with_one_bin", 86.57, "local"),
-    _h(_W + "slice_loop_rests_with_two_bins", 455.1, "local"),
-    _h(_W + "slice_loop_rests_with_three_bins", 605.99, "local"),
-    _h(_W + "slice_loop_honours_a_request_with_one_bin", 191.56, "local"),
-    _h(_W + "slice_loop_honours_a_request_with_two_bins", 642.97, "local"),
-    _h(_W + "slice_loop_learning_frame_request_beyond_the_inset_is_honoured", 55.55, "local"),
-    _h(_W + "slice_loop_learning_frame_request_within_the_inset_is_erased", 22.82, "local"),
-    _h(_W + "slice_loop_one_reconfiguring_allocation_leaves_the_outer_alone", 20.97, "local"),
-    _h(_W + "slice_loop_two_reconfiguring_allocations_can_move_the_outer", 40.16, "local"),
-    _h(_W + "slice_loop_two_simultaneous_requests_do_not_add_up", 539.45, "local"),
-    _h(_W + "slice_loop_viewport_resize_leaves_the_outer_alone", 74.74, "local"),
-    _h(_W + "slice_loop_forwarding_a_published_anchor_settle_moves_the_outer", 95.6, "local"),
-    _h(_W + "slice_loop_request_coinciding_with_a_resize_is_erased", 57.38, "local"),
-    _h(_W + "slice_bin_allocation_touches_only_its_own_bin", 43.54, "local"),
-    _h(_W + "slice_bin_decision_depends_only_on_its_own_inputs", 119.15, "local"),
-    _h(_W + "slice_bin_rests_from_any_origin", 48.02, "local"),
-    _h(_W + "slice_bin_rests_after_any_outer_jump", 80.36, "local"),
-    _h(_W + "slice_bin_honours_a_request_from_any_origin", 341.54, "local"),
-    _h(_W + "slice_loop_settle_evidence_waits_for_the_reslice", 190.38, "local"),
-    _h(_W + "slice_loop_settle_evidence_without_the_reslice_is_stale", 88.4, "local"),
+    _h(_W + "slice_loop_rests_with_one_bin", 67.86, "local"),
+    _h(_W + "slice_loop_rests_with_two_bins", 332.22, "local"),
+    _h(_W + "slice_loop_rests_with_three_bins", 543.27, "local"),
+    _h(_W + "slice_loop_honours_a_request_with_one_bin", 170.72, "local"),
+    _h(_W + "slice_loop_honours_a_request_with_two_bins", 595.05, "local"),
+    _h(_W + "slice_loop_learning_frame_request_beyond_the_inset_is_honoured", 46.53, "local"),
+    _h(_W + "slice_loop_learning_frame_request_within_the_inset_is_erased", 16.96, "local"),
+    _h(_W + "slice_loop_one_reconfiguring_allocation_leaves_the_outer_alone", 26.56, "local"),
+    _h(_W + "slice_loop_one_reconfiguring_second_alloc_unguarded_moves_outer", 29.58, "local"),
+    _h(_W + "slice_loop_one_reconfiguring_second_alloc_request_is_honoured", 172.85, "local"),
+    _h(_W + "slice_loop_two_reconfiguring_allocations_can_move_the_outer", 153.84, "local"),
+    _h(_W + "slice_loop_two_simultaneous_requests_do_not_add_up", 512.61, "local"),
+    _h(_W + "slice_loop_viewport_resize_leaves_the_outer_alone", 67.94, "local"),
+    _h(_W + "slice_loop_forwarding_a_published_anchor_settle_moves_the_outer", 82.98, "local"),
+    _h(_W + "slice_loop_request_coinciding_with_a_resize_is_erased", 49.71, "local"),
+    _h(_W + "slice_bin_allocation_touches_only_its_own_bin", 335.73, "local"),
+    _h(_W + "slice_bin_decision_depends_only_on_its_own_inputs", 260.80, "local"),
+    _h(_W + "slice_bin_rests_from_any_origin", 42.46, "local"),
+    _h(_W + "slice_bin_rests_after_any_outer_jump", 59.75, "local"),
+    _h(_W + "slice_bin_honours_a_request_from_any_origin", 218.25, "local"),
+    _h(_W + "slice_loop_settle_evidence_waits_for_the_reslice", 188.69, "local"),
+    _h(_W + "slice_loop_settle_evidence_without_the_reslice_is_stale", 163.09, "local"),
 )
 _JOURNAL = "persistence::draft_service::kani_proofs::"
 _RETENTION = "persistence::draft_service::set_aside_retention::kani_proofs::"

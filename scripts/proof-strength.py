@@ -91,7 +91,7 @@ WORKTREE = Path(os.environ["PROOF_STRENGTH_WORKTREE"]).resolve() if os.environ.g
 RESULTS = STATE / "results"
 # `touch target/proof-strength/STOP` stops a run cleanly between mutants.
 STOP_FILE = STATE / "STOP"
-FEATURES = "lushtext-ui/property-tests"
+FEATURES = "lushtext-ui/property-tests,gtk-lush-widgets/property-tests"
 # Harnesses whose recorded seconds sum to at most this share one `cargo kani`
 # invocation (one compile) with `--fail-fast`; each costlier harness runs alone,
 # so the list stays cheapest first where it matters.
@@ -836,10 +836,9 @@ def run_module(worktree: Path, rev: str, module: str, tier: str, shard: str | No
 def test_scope(package: str) -> list[str]:
     """cargo-mutants builds the mutated package alone before testing, and cargo
     rejects `--features pkg/feature` for a build that does not select `pkg`.
-    Every package `FEATURES` names other than the mutated one (lushtext-ui,
-    whose property suites hold the viewport-slice tests-side evidence, for a
-    gtk-lush-widgets module) is therefore added to every cargo invocation; the
-    test phase still runs the whole workspace."""
+    Every package `FEATURES` names other than the mutated one is therefore
+    added to every cargo invocation; the test phase still runs the whole
+    workspace."""
     feature_packages = dict.fromkeys(feature.split("/")[0] for feature in FEATURES.split(","))
     return ["--test-workspace=true"] + [
         f"--cargo-arg=--package={name}" for name in feature_packages if name != package
@@ -1250,7 +1249,7 @@ def self_test() -> None:
         assert current_result(path, "h") is None
 
     # The tests arm selects every feature package other than the mutated one.
-    assert test_scope("lushtext-ui") == ["--test-workspace=true"]
+    assert test_scope("lushtext-ui") == ["--test-workspace=true", "--cargo-arg=--package=gtk-lush-widgets"]
     assert test_scope("gtk-lush-widgets") == ["--test-workspace=true", "--cargo-arg=--package=lushtext-ui"]
 
     # The join refuses mismatched revisions and tool versions.

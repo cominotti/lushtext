@@ -30,6 +30,7 @@ const VISUAL_SENSITIVE_PREFIXES: &[&str] = &[
 /// visual-sensitive as well, through [`is_visual_sensitive`], so those paths
 /// are not repeated here.
 const VISUAL_SENSITIVE_EXACT: &[&str] = &[
+    "crates/gtk-lush/widgets/src/render_hold.rs",
     "crates/lushtext-model/src/automation/mod.rs",
     "scripts/check-visual-proof-policy.py",
     "scripts/lushtext-automation.py",
@@ -94,12 +95,19 @@ const FIRST_FRAME_SHELL_INVARIANT: &str = "first-frame-shell-chrome";
 /// The window-composition role home, keyed as a prefix so a later split inside
 /// it cannot disarm the gate.
 const WINDOW_COMPOSITION_ROLE_HOME_PREFIX: &str = "crates/lushtext-ui/src/ui/window/composition/";
+/// The `ClipBin` widget directory, keyed as a prefix so a later split cannot
+/// disarm the first-frame shell gate.
+const CLIP_BIN_PREFIX: &str = "crates/gtk-lush/widgets/src/clip_bin/";
 /// Prefix of the first-frame-shell manifest.
 const FIRST_FRAME_SHELL_SCENARIO_PREFIX: &str =
     "scripts/visual-geometry-scenarios/first-frame-shell";
-/// The window template, which marks the staged content invisible.
+/// The window template and single-child parenting contract for `ClipBin`.
 /// `scripts/check-visual-proof-policy.py` mirrors this set exactly.
-const FIRST_FRAME_SHELL_EXACT: &[&str] = &["resources/ui/window.blp", "resources/ui/window.ui"];
+const FIRST_FRAME_SHELL_EXACT: &[&str] = &[
+    "crates/gtk-lush/widgets/src/single_child.rs",
+    "resources/ui/window.blp",
+    "resources/ui/window.ui",
+];
 /// Invariant id shared with the Python visual runner and generated summaries.
 const NATIVE_MINIMAP_HIGHLIGHT_INVARIANT: &str = "native-minimap-highlight-anchors";
 /// Animation invariant id shared with existing smoke evidence.
@@ -176,6 +184,48 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
         &[NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string()],
         "Rust proof engine animation invariant mapping failed",
     )?;
+    for (path, expected_invariants, expected_animations, label) in [
+        (
+            "crates/gtk-lush/widgets/src/render_hold.rs",
+            &[NATIVE_MINIMAP_HIGHLIGHT_INVARIANT][..],
+            &[NATIVE_MINIMAP_ANIMATION_INVARIANT][..],
+            "render_hold",
+        ),
+        (
+            "crates/gtk-lush/widgets/src/clip_bin/imp.rs",
+            &[FIRST_FRAME_SHELL_INVARIANT][..],
+            &[][..],
+            "clip_bin",
+        ),
+        (
+            "crates/gtk-lush/widgets/src/single_child.rs",
+            &[FIRST_FRAME_SHELL_INVARIANT][..],
+            &[][..],
+            "single_child",
+        ),
+    ] {
+        if !is_visual_sensitive(path) {
+            return Err(format!("{path} must be visual-sensitive"));
+        }
+        let expected_inv: Vec<String> = expected_invariants
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        let expected_anim: Vec<String> = expected_animations
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        assert_eq_detail(
+            &required_invariants_for_changes(&[path.to_string()]),
+            &expected_inv,
+            &format!("{label} invariant mapping failed"),
+        )?;
+        assert_eq_detail(
+            &required_animation_invariants_for_changes(&[path.to_string()]),
+            &expected_anim,
+            &format!("{label} animation invariant mapping failed"),
+        )?;
+    }
     let root = default_repo_root();
     if visual_change_fingerprint(&["docs/automation.md".to_string()], &root)?
         == visual_change_fingerprint(&["missing-visual-proof-file.rs".to_string()], &root)?
@@ -910,6 +960,7 @@ fn required_invariants_for_changes(paths: &[String]) -> Vec<String> {
     let mut required = Vec::new();
     for path in paths.iter().map(|item| item.replace('\\', "/")) {
         if (path.starts_with(NATIVE_MINIMAP_ROLE_HOME_PREFIX)
+            || path == "crates/gtk-lush/widgets/src/render_hold.rs"
             || path == "crates/lushtext-ui/src/ui/window/actions.rs"
             || path.starts_with(SHELL_GEOMETRY_ROLE_HOME_PREFIX)
             || path == "crates/lushtext-ui/src/ui/window/imp.rs"
@@ -951,6 +1002,7 @@ fn required_invariants_for_changes(paths: &[String]) -> Vec<String> {
 /// Whether `path` can change what the staged window's first frame draws.
 fn first_frame_shell_path(path: &str) -> bool {
     path.starts_with(WINDOW_COMPOSITION_ROLE_HOME_PREFIX)
+        || path.starts_with(CLIP_BIN_PREFIX)
         || path.starts_with(FIRST_FRAME_SHELL_SCENARIO_PREFIX)
         || FIRST_FRAME_SHELL_EXACT.contains(&path)
 }
@@ -967,6 +1019,7 @@ fn required_animation_invariants_for_changes(paths: &[String]) -> Vec<String> {
     for path in paths.iter().map(|item| item.replace('\\', "/")) {
         if (path == "crates/lushtext-ui/src/ui/editor_page/imp.rs"
             || path.starts_with(NATIVE_MINIMAP_ROLE_HOME_PREFIX)
+            || path == "crates/gtk-lush/widgets/src/render_hold.rs"
             || path == "crates/lushtext-ui/src/ui/editor_page/overscroll.rs"
             || path == "crates/lushtext-ui/src/ui/window/actions.rs"
             || path.starts_with(SHELL_GEOMETRY_ROLE_HOME_PREFIX)
@@ -1316,6 +1369,9 @@ mod tests {
         for path in [
             "crates/lushtext-ui/src/ui/window/composition/execution.rs",
             "crates/lushtext-ui/src/ui/window/composition/policy.rs",
+            "crates/gtk-lush/widgets/src/clip_bin/mod.rs",
+            "crates/gtk-lush/widgets/src/clip_bin/imp.rs",
+            "crates/gtk-lush/widgets/src/single_child.rs",
             "resources/ui/window.blp",
             "resources/ui/window.ui",
             "scripts/visual-geometry-scenarios/first-frame-shell.json",
@@ -1390,6 +1446,7 @@ mod tests {
             "crates/lushtext-ui/src/ui/editor_page/minimap/mod.rs",
             "crates/lushtext-ui/src/ui/editor_page/minimap/policy.rs",
             "crates/lushtext-ui/src/ui/editor_page/minimap/reflow_execution.rs",
+            "crates/gtk-lush/widgets/src/render_hold.rs",
         ] {
             assert!(is_visual_sensitive(path), "{path} must be visual-sensitive");
             assert_eq!(

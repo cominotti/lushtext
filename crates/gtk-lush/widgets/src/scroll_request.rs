@@ -373,6 +373,21 @@ mod tests {
             classify_child_scroll(1953.0, 1960.0, 1953.0, 400.0),
             ChildScrollDecision::Defer
         );
+        // Boundary around `reconfigure_shift + ADJUSTMENT_EPSILON` (10.0 + 0.5):
+        // 10.25 <= 10.5 defers, whereas + replaced with - (9.5) or * (5.0) would not;
+        // 10.75 > 10.5 exceeds the tolerance and emits Request(10.75).
+        assert_eq!(
+            classify_child_scroll(100.0, 110.0, 100.0, 10.0),
+            ChildScrollDecision::Defer
+        );
+        assert_eq!(
+            classify_child_scroll(100.0, 110.25, 100.0, 10.0),
+            ChildScrollDecision::Defer
+        );
+        assert_eq!(
+            classify_child_scroll(100.0, 110.75, 100.0, 10.0),
+            ChildScrollDecision::Request(10.75)
+        );
     }
 
     #[test]
@@ -496,6 +511,51 @@ mod tests {
                 classify_child_scroll_in_frame(274.0, 274.0, 274.0, 0.0, facts),
                 ChildScrollDecision::Rest
             );
+        }
+    }
+
+    #[cfg(feature = "property-tests")]
+    mod property_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #![proptest_config(crate::property_config())]
+
+            #[test]
+            fn prop_classify_child_scroll_in_frame_matches_anchor_facts_contract(
+                published_offset in -50_000.0f64..50_000.0,
+                child_value in -50_000.0f64..50_000.0,
+                viewport_top in -50_000.0f64..50_000.0,
+                shift in prop_oneof![Just(0.0f64), 0.0f64..500.0],
+                emitted in proptest::bool::ANY,
+                anchor_published in proptest::bool::ANY,
+                bin_reconfigured in proptest::bool::ANY,
+            ) {
+                let facts = ChildAnchorFacts {
+                    emitted,
+                    anchor_published,
+                    bin_reconfigured,
+                };
+                let base = classify_child_scroll(published_offset, child_value, viewport_top, shift);
+                let in_frame = classify_child_scroll_in_frame(
+                    published_offset,
+                    child_value,
+                    viewport_top,
+                    shift,
+                    facts,
+                );
+                let cannot_be_a_request = emitted || (anchor_published && bin_reconfigured);
+                match base {
+                    ChildScrollDecision::Request(_) | ChildScrollDecision::Defer
+                        if cannot_be_a_request =>
+                    {
+                        prop_assert_eq!(in_frame, ChildScrollDecision::Settle);
+                    }
+                    expected => prop_assert_eq!(in_frame, expected),
+                }
+            }
         }
     }
 }

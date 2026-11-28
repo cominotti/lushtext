@@ -44,7 +44,7 @@ shape:
 |-------|------|----------|---------|---------|
 | Unit | Domain invariants and small pure helpers | crate-local `#[cfg(test)]` modules | No | `make test-unit` |
 | Service | Filesystem and persistence logic in lib tests | crate-local `#[cfg(test)]` modules | No | `make test-unit` |
-| Property | Pure or tiny deterministic tempdir-backed invariants over bounded generated inputs | `crates/lushtext-ui/tests/properties.rs` and `crates/lushtext-ui/tests/properties/*.rs` | No | `make test-prop` |
+| Property | Pure or tiny deterministic tempdir-backed invariants over bounded generated inputs | `crates/lushtext-{model,services,ui}/tests/properties*.rs`, `crates/gtk-lush/widgets/tests/properties.rs`, and `crates/gtk-lush/widgets/src/{slice_geometry,scroll_request}.rs` | No | `make test-prop` |
 | Fuzz replay | Committed fuzz corpus seeds through narrow non-GTK helpers | `crates/lushtext-ui/tests/fuzz_corpus_replay.rs` and `fuzz/corpus/**` | No | `make fuzz-corpus-replay` |
 | Fuzz | Hostile byte ingestion and bounded operation scripts through narrow non-GTK helpers | `fuzz/fuzz_targets/*.rs` and `fuzz/corpus/**` | No | `make fuzz-smoke` |
 | Integration | Cross-service workflows with real temp directories | `crates/lushtext/tests/integration.rs` and `crates/lushtext/tests/integration/*.rs` | No | `make test-int` |
