@@ -1120,8 +1120,12 @@ bugs in the second pass:
    `widgets-slice-loop-requests-two` (1/1, 9.92 min verification, 2508 MiB envelope peak),
    `widgets-slice-loop-pairs` (3/3, 18.49 min verification, 3088 MiB envelope peak),
    and `widgets-slice-loop-unbounded` (6/6, 8.68 min verification, 2080 MiB envelope peak);
-   all six `widgets-slice-loop-*` shards carry `PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry)`
-   in `scripts/kani-shards.py` for CI re-measurement.
+   dispatched CI runs `46166266999` and `46166269918` passed five of the six
+   (`13.2`–`22.3` min) while `widgets-slice-loop-pairs` hit the 30 min job cap
+   and was split into `widgets-slice-loop-pairs` (`2` harnesses) and
+   `widgets-slice-loop-pairs-two` (`slice_bin_decision_depends_only_on_its_own_inputs`),
+   both carrying `PENDING DISPATCH (owed by harden-gtk-lush-widgets-geometry)` in
+   `scripts/kani-shards.py` for CI re-measurement.
 
 
 #### The adaptive-shell breakpoint loop (N3)
