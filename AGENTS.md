@@ -327,11 +327,11 @@ Packaging, release and CI workflows: `.agents/rules/build.md`.
 ## Async I/O Pattern
 
 Background I/O uses `gtk_lush_tasks::spawn_blocking_then(state, work, then)`:
-1. `state` — non-Send GTK object, wrapped in `ThreadGuard` automatically
+1. `state` — non-Send GTK object, held on the GTK main thread in a thread-local completion slab keyed by task id (never moved onto the worker thread, so a worker panic cannot drop non-`Send` state off-thread)
 2. `work` — `FnOnce() -> T + Send`, runs on a background thread
 3. `then` — `FnOnce(state, T)`, runs on the main thread from one completion source at `gtk_lush_tasks::completion_priority()` (`GDK_PRIORITY_REDRAW + 4`)
 
-`ThreadGuard` implements `Send` and asserts same-thread access on `.into_inner()`.
+Only the `Send` task id crosses to the worker thread; `state` stays on the main thread and is reclaimed when the completion runs or when the worker exits without completing.
 
 **Concurrency guard:** `spawn_blocking_then` limits outstanding work to `DEFAULT_MAX_CONCURRENT_SPAWNS = 8`. The slot stays held until the completion has consumed the result, so large completed results cannot pile up outside the cap; work over the limit waits in a GTK-main-thread FIFO.
 
@@ -341,7 +341,7 @@ Background I/O uses `gtk_lush_tasks::spawn_blocking_then(state, work, then)`:
 
 **Atomic JSON writes:** `json_store::save` streams pretty JSON into the shared durable-write helper: safe temp creation, metadata application, final temp-file sync, `rename`, and parent-directory sync. The file is either fully old or fully new, and the renamed directory entry is durable before success is reported.
 
-**Key constraint:** GTK objects are NOT `Send`/`Sync`. Never pass them directly across threads; always use `ThreadGuard` or `SendWeakRef`.
+**Key constraint:** GTK objects are NOT `Send`/`Sync`. Keep them on the main thread (via `spawn_blocking_then`'s `state` parameter) or use `glib::thread_guard::ThreadGuard` / `SendWeakRef` if a reference must cross threads manually.
 
 **TreeListModel caveat:** never set `autoexpand = true` on `TreeListModel` — it recursively calls the child-model callback for every directory, which with background I/O spawns unbounded threads, and with synchronous I/O freezes the UI.
 

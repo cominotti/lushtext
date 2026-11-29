@@ -285,8 +285,10 @@ The headless verification toolchain, split into:
 - **`cargo-gtk-proof`** (cargo subcommand, Rust): the visual-proof tool surface
   for scenario schema descriptors, bounded result envelopes, PNG comparison
   primitives, compatibility corpus replay, proof-policy checks, and the default
-  same-session live visual runner. The Python live runner remains an explicit
-  oracle/diagnostic path after Rust parity.
+  same-session live visual runner. The legacy Python live runner was retired
+  by `retire-legacy-python-visual-oracle`; frozen corpus fixtures in
+  `fixtures/proof-corpus/` remain covered by `cargo gtk-proof corpus`
+  without executing Python.
 
 - **Acceptance:** LushText's existing lanes run unchanged on top of the
   extracted pieces where parity is recorded; the scenario schema descriptors
@@ -604,8 +606,9 @@ cost, but it does not require GTK Lush publication.
   SLA, small surface area, CI matrix on GNOME containers, and a policy that a
   blocked bump halts publishing rather than forking behavior.
 - **Proof-runner port regressions.** Mitigation: the frozen-corpus
-  compatibility suite and Rust live visual proof in Phase 4; Python remains as
-  an explicit diagnostic oracle rather than the default proof authority.
+  compatibility suite and Rust live visual proof in Phase 4; the legacy
+  Python live runner was subsequently retired once Rust parity was
+  established.
 - **Maintenance load on a single maintainer.** Mitigation: small leaf crates,
   demand-driven GTK Lush work, upstream notes when they remove carried cost,
   and archiving policy.
