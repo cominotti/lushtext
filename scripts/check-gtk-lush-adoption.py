@@ -167,11 +167,7 @@ def check_matrix(
                         errors.append(
                             f"matrix row for {package} cites out-of-repo standalone_example path: {rel_path}"
                         )
-                    elif rel_path.endswith(".rs") and not candidate.is_file():
-                        errors.append(
-                            f"matrix row for {package} cites nonexistent standalone_example path: {rel_path}"
-                        )
-                    elif not candidate.exists():
+                    elif (rel_path.endswith(".rs") and not candidate.is_file()) or not candidate.exists():
                         errors.append(
                             f"matrix row for {package} cites nonexistent standalone_example path: {rel_path}"
                         )
