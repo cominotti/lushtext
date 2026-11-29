@@ -8,10 +8,6 @@
 
 pub mod action_catalog;
 
-use gtk_lush_proof_spine::{
-    BlockerSummary, ProofStatus, ReadinessPredicate, ReadinessResult, Rect, SnapshotEnvelope,
-    SurfaceSummary, WorkflowEvent, WorkflowPhase,
-};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
 
@@ -204,34 +200,6 @@ impl AutomationWorkflowEventLog {
             self.events.pop_front();
             self.capped = true;
         }
-    }
-}
-
-impl AutomationWorkflowEvent {
-    /// Convert this Automation1 event into the generic proof-spine shape.
-    ///
-    /// Automation1 keeps its existing serialized `phase` and `status` strings.
-    /// The proof-spine projection is only a backing value object for tools that
-    /// want a generic view of workflow activity.
-    #[must_use]
-    pub fn to_proof_event(&self) -> WorkflowEvent {
-        let phase = match self.phase {
-            "started" => WorkflowPhase::Start,
-            "finished" => WorkflowPhase::Finish,
-            _ => WorkflowPhase::Progress,
-        };
-        let status = match self.status {
-            "settled" => ProofStatus::Ready,
-            "running" => ProofStatus::Blocked,
-            _ => ProofStatus::ApplicationFailure,
-        };
-        let mut event = WorkflowEvent::new(self.workflow_id.clone(), phase, status, self.sequence);
-        event.detail = Some(self.summary.clone());
-        event.blocker = self
-            .blocker
-            .as_ref()
-            .map(|blocker| BlockerSummary::new(blocker.clone()));
-        event
     }
 }
 
@@ -651,22 +619,6 @@ impl AutomationReadinessStatus {
             _ => None,
         }
     }
-
-    /// Convert the Automation1 status into the closest proof-spine status.
-    ///
-    /// The Automation1 string remains authoritative for D-Bus clients; this
-    /// mapping only lets generic proof tooling classify the outcome without
-    /// learning every app-specific status spelling.
-    #[must_use]
-    pub const fn to_proof_status(self) -> ProofStatus {
-        match self {
-            Self::Ready => ProofStatus::Ready,
-            Self::PredicateTimeout => ProofStatus::PredicateTimeout,
-            Self::WorkflowFailure | Self::AutomationUnavailable => ProofStatus::ApplicationFailure,
-            Self::UnsupportedHostTooling => ProofStatus::UnsupportedHost,
-            Self::UnknownPredicate => ProofStatus::UnknownPredicate,
-        }
-    }
 }
 
 /// One readiness predicate row returned by `GetReadinessPredicates`.
@@ -711,34 +663,6 @@ pub struct AutomationReadinessResult {
     pub blocker: Option<String>,
 }
 
-impl AutomationReadinessResult {
-    /// Convert this Automation1 result into a generic proof-spine readiness result.
-    #[must_use]
-    pub fn to_proof_result(&self) -> ReadinessResult {
-        let mut result = ReadinessResult {
-            predicate: ReadinessPredicate::new(self.predicate.clone()),
-            status: self.proof_status(),
-            ready: self.ok,
-            blocker: self
-                .blocker
-                .as_ref()
-                .map(|blocker| BlockerSummary::new(blocker.clone())),
-            detail: Some(self.detail.clone()),
-        };
-        if result.ready {
-            result.blocker = None;
-        }
-        result
-    }
-
-    fn proof_status(&self) -> ProofStatus {
-        AutomationReadinessStatus::from_status_str(self.status).map_or(
-            ProofStatus::ApplicationFailure,
-            AutomationReadinessStatus::to_proof_status,
-        )
-    }
-}
-
 /// Complete read-only state returned by the automation D-Bus surface.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AutomationSnapshot {
@@ -758,35 +682,6 @@ pub struct AutomationSnapshot {
     pub idle_blocker: Option<String>,
     /// Current active-window snapshot, if a LushText window exists.
     pub window: Option<AutomationWindowSnapshot>,
-}
-
-impl AutomationSnapshot {
-    /// Convert the visual subset of this Automation1 snapshot into proof-spine form.
-    ///
-    /// The full Automation1 snapshot remains the app-specific JSON contract.
-    /// The proof-spine projection intentionally carries only bounded visual
-    /// surface summaries and high-level idle state.
-    #[must_use]
-    pub fn to_proof_snapshot(&self, sequence: u64) -> SnapshotEnvelope {
-        let mut snapshot = SnapshotEnvelope::new(sequence);
-        snapshot.version = snapshot
-            .version
-            .with_interface_version(self.interface_version.to_string());
-        snapshot.status = if self.idle {
-            ProofStatus::Ready
-        } else {
-            ProofStatus::Blocked
-        };
-        if let Some(window) = &self.window {
-            snapshot.surfaces = window
-                .visual_geometry
-                .surfaces
-                .iter()
-                .map(AutomationVisualSurfaceSnapshot::to_proof_surface)
-                .collect();
-        }
-        snapshot
-    }
 }
 
 /// Bounded state for one application window.
@@ -1015,14 +910,6 @@ pub struct AutomationVisualRect {
     pub height: i32,
 }
 
-impl AutomationVisualRect {
-    /// Convert this visual rectangle into the proof-spine rectangle type.
-    #[must_use]
-    pub const fn to_proof_rect(self) -> Rect {
-        Rect::new(self.x, self.y, self.width, self.height)
-    }
-}
-
 /// Allocation size for a named surface.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub struct AutomationVisualSize {
@@ -1045,16 +932,6 @@ pub struct AutomationVisualSurfaceSnapshot {
     pub allocation: Option<AutomationVisualSize>,
     /// Stable absence reason when the surface is hidden or unavailable.
     pub absence_reason: Option<String>,
-}
-
-impl AutomationVisualSurfaceSnapshot {
-    /// Convert this named Automation1 surface into a proof-spine surface summary.
-    #[must_use]
-    pub fn to_proof_surface(&self) -> SurfaceSummary {
-        let mut surface = SurfaceSummary::new(self.name.clone(), self.visible);
-        surface.rect = self.rect.map(AutomationVisualRect::to_proof_rect);
-        surface
-    }
 }
 
 /// One named pixel-level crop hint for screenshot-derived assertions.
@@ -1645,53 +1522,6 @@ mod tests {
     }
 
     #[test]
-    fn workflow_event_projects_to_proof_spine_without_renaming_automation_fields() {
-        let event = AutomationWorkflowEvent {
-            sequence: 9,
-            workflow_id: AUTOMATION_WORKFLOW_SAVE.to_string(),
-            phase: "started",
-            status: "running",
-            summary: "save started".to_string(),
-            blocker: Some(READINESS_BLOCKER_SAVE.to_string()),
-        };
-
-        let proof_event = event.to_proof_event();
-        let automation_json =
-            serde_json::to_value(event).expect("automation event should serialize");
-
-        assert_eq!(automation_json["phase"], "started");
-        assert_eq!(automation_json["status"], "running");
-        assert_eq!(proof_event.phase, WorkflowPhase::Start);
-        assert_eq!(proof_event.status, ProofStatus::Blocked);
-        assert_eq!(
-            proof_event
-                .blocker
-                .as_ref()
-                .map(|blocker| blocker.kind.as_str()),
-            Some(READINESS_BLOCKER_SAVE)
-        );
-    }
-
-    #[test]
-    fn finished_workflow_event_projects_to_ready_finish_proof_event() {
-        let event = AutomationWorkflowEvent {
-            sequence: 10,
-            workflow_id: AUTOMATION_WORKFLOW_SAVE.to_string(),
-            phase: "finished",
-            status: "settled",
-            summary: "save finished".to_string(),
-            blocker: None,
-        };
-
-        let proof_event = event.to_proof_event();
-
-        assert_eq!(proof_event.phase, WorkflowPhase::Finish);
-        assert_eq!(proof_event.status, ProofStatus::Ready);
-        assert_eq!(proof_event.detail.as_deref(), Some("save finished"));
-        assert!(proof_event.blocker.is_none());
-    }
-
-    #[test]
     fn readiness_predicates_round_trip_stable_reference_fields() {
         let cases = [
             (
@@ -1890,123 +1720,43 @@ mod tests {
     }
 
     #[test]
-    fn readiness_status_strings_round_trip_to_proof_statuses() {
+    fn readiness_status_strings_round_trip_cleanly() {
         let cases = [
-            (
-                AutomationReadinessStatus::Ready,
-                "ready",
-                ProofStatus::Ready,
-            ),
+            (AutomationReadinessStatus::Ready, "ready"),
             (
                 AutomationReadinessStatus::PredicateTimeout,
                 "predicate-timeout",
-                ProofStatus::PredicateTimeout,
             ),
             (
                 AutomationReadinessStatus::WorkflowFailure,
                 "workflow-failure",
-                ProofStatus::ApplicationFailure,
             ),
             (
                 AutomationReadinessStatus::AutomationUnavailable,
                 "automation-unavailable",
-                ProofStatus::ApplicationFailure,
             ),
             (
                 AutomationReadinessStatus::UnsupportedHostTooling,
                 "unsupported-host-tooling",
-                ProofStatus::UnsupportedHost,
             ),
             (
                 AutomationReadinessStatus::UnknownPredicate,
                 "unknown-predicate",
-                ProofStatus::UnknownPredicate,
             ),
         ];
 
-        for (status, name, proof_status) in cases {
+        for (status, name) in cases {
             assert_eq!(status.as_str(), name);
             assert_eq!(
                 AutomationReadinessStatus::from_status_str(name),
                 Some(status)
             );
-            assert_eq!(status.to_proof_status(), proof_status);
         }
 
         assert_eq!(
             AutomationReadinessStatus::from_status_str("future-status"),
             None
         );
-    }
-
-    #[test]
-    fn readiness_result_projects_to_proof_spine_without_status_drift() {
-        let result = AutomationReadinessResult {
-            predicate: AutomationReadinessPredicate::VisualGeometrySettled
-                .as_str()
-                .to_string(),
-            ok: false,
-            status: AutomationReadinessStatus::PredicateTimeout.as_str(),
-            detail: "timed out waiting for visual-geometry-settled".to_string(),
-            blocker: Some(READINESS_BLOCKER_MINIMAP_REFRESH.to_string()),
-        };
-
-        let proof_result = result.to_proof_result();
-        let automation_json =
-            serde_json::to_value(&result).expect("readiness result should serialize");
-
-        assert_eq!(automation_json["status"], "predicate-timeout");
-        assert_eq!(
-            proof_result.predicate.as_str(),
-            AutomationReadinessPredicate::VisualGeometrySettled.as_str()
-        );
-        assert_eq!(proof_result.status, ProofStatus::PredicateTimeout);
-        assert!(!proof_result.ready);
-        assert_eq!(
-            proof_result
-                .blocker
-                .as_ref()
-                .map(|blocker| blocker.kind.as_str()),
-            Some(READINESS_BLOCKER_MINIMAP_REFRESH)
-        );
-
-        let unknown = AutomationReadinessResult {
-            status: "future-status",
-            ..result
-        };
-        assert_eq!(
-            unknown.to_proof_result().status,
-            ProofStatus::ApplicationFailure
-        );
-    }
-
-    #[test]
-    fn snapshot_projects_bounded_visual_surfaces_to_proof_spine() {
-        let snapshot = AutomationSnapshot {
-            interface_version: 1,
-            enabled: true,
-            app_id: "dev.cominotti.lushtext".to_string(),
-            app_version: "0.0.0-test".to_string(),
-            build_profile: "test".to_string(),
-            idle: false,
-            idle_blocker: Some(READINESS_BLOCKER_MINIMAP_REFRESH.to_string()),
-            window: None,
-        };
-
-        let proof_snapshot = snapshot.to_proof_snapshot(12);
-        let automation_json = serde_json::to_value(snapshot).expect("snapshot should serialize");
-
-        assert_eq!(
-            automation_json["idle_blocker"],
-            READINESS_BLOCKER_MINIMAP_REFRESH
-        );
-        assert_eq!(proof_snapshot.sequence, 12);
-        assert_eq!(
-            proof_snapshot.version.interface_version.as_deref(),
-            Some("1")
-        );
-        assert_eq!(proof_snapshot.status, ProofStatus::Blocked);
-        assert!(proof_snapshot.surfaces.is_empty());
     }
 
     #[test]

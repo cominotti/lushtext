@@ -169,8 +169,8 @@ FORMAT_UPGRADE_TEST_VERSION ?= 999
 COMMAND_PALETTE_NOTES_MANUAL_HOME ?=
 COMMAND_PALETTE_NOTES_QUERY ?= palette
 
-GTK_LUSH_PACKAGES := -p gtk-lush-signals -p gtk-lush-settle -p gtk-lush-tasks -p gtk-lush-viewport -p gtk-lush-widgets -p gtk-lush-proof-harness -p gtk-lush-proof-spine
-GTK_LUSH_CRATES := crates/gtk-lush/signals crates/gtk-lush/settle crates/gtk-lush/tasks crates/gtk-lush/viewport crates/gtk-lush/widgets crates/gtk-lush/proof-harness crates/gtk-lush/proof-spine
+GTK_LUSH_PACKAGES := -p gtk-lush-signals -p gtk-lush-settle -p gtk-lush-tasks -p gtk-lush-viewport -p gtk-lush-widgets -p gtk-lush-proof-harness
+GTK_LUSH_CRATES := crates/gtk-lush/signals crates/gtk-lush/settle crates/gtk-lush/tasks crates/gtk-lush/viewport crates/gtk-lush/widgets crates/gtk-lush/proof-harness
 GTK_LUSH_ADOPTION_LAB_PACKAGE := -p gtk-lush-adoption-lab
 GTK_LUSH_STOCK_FIXTURES := fixtures/gtk-lush-adoption/stock-settle
 GTK_LUSH_MSRV ?= 1.98.0

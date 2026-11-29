@@ -33,7 +33,6 @@ FORBIDDEN_INTERNAL_TOOL_PATHS = (
 )
 EXPECTED_MEMBERS = {
     "proof-harness": "gtk-lush-proof-harness",
-    "proof-spine": "gtk-lush-proof-spine",
     "signals": "gtk-lush-signals",
     "settle": "gtk-lush-settle",
     "tasks": "gtk-lush-tasks",

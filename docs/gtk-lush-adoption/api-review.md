@@ -51,8 +51,10 @@ spikes for `gtk4-rs` and Kooha.
   The per-run scratch root (2026-09-29) keeps to that: the parent sets each
   child attempt's `TMPDIR` on the child `Command` only, and the one additive
   knob is `HarnessConfig::with_run_scratch_prefix`.
-- `gtk-lush-proof-spine`: keep GTK-free provider traits and bounded value
-  objects. No transport, D-Bus, command, or app-state ownership is added.
+- `gtk-lush-proof-spine`: retired in `retire-gtk-lush-proof-spine` (zero
+  production trait implementors; `ArtifactEnvelope` and `ProofStatus` inlined
+  into `crates/cargo-gtk-proof`, `lushtext-model` test-only `to_proof_*`
+  helpers removed, and `Automation1` preserved directly).
 - `gtk-lush-axioms` (2026-09-24; relocated outside `crates/gtk-lush/` to
   `crates/gtk-axioms/` as a workspace verification crate in
   `streamline-gtk-axioms-and-relocate`): keep the static catalogue, the

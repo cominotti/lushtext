@@ -11,14 +11,12 @@ gio = { workspace = true }
 glib = { workspace = true }
 gtk4 = { workspace = true }
 gtk-lush-proof-harness = { workspace = true }
-gtk-lush-proof-spine = { workspace = true }
 gtk-lush-settle = { workspace = true }
 gtk-lush-signals = { workspace = true }
 gtk-lush-tasks = { workspace = true }
 gtk-lush-viewport = { workspace = true }
 gtk-lush-widgets = { workspace = true }
 libadwaita = { workspace = true }
-serde_json = { workspace = true }
 workspace-hack = { version = "0.1", path = "../../workspace-hack" }
 
 [lints]

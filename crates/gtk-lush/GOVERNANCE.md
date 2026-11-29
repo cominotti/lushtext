@@ -250,7 +250,8 @@ broad upstreaming round.
 ### 2026-06-12 — Phase 4 Proof Toolchain Audit (`extract-gtk-lush-proof-toolchain`)
 
 Scope: functional in-tree `0.0.0` APIs for `gtk-lush-proof-harness` and
-`gtk-lush-proof-spine`, plus the separate `cargo-gtk-proof` workspace tool for
+`gtk-lush-proof-spine` (subsequently retired in `retire-gtk-lush-proof-spine`;
+see 2026-11-29 entry), plus the separate `cargo-gtk-proof` workspace tool for
 schema, corpus, PNG, and policy proof work.
 
 - [x] No ownership of GTK control flow. The harness relaunches tests into a
@@ -413,3 +414,43 @@ Publication posture: a functional in-tree `0.0.0` API on the dormant
 publication track, like the rest of the family. This is the first family crate
 that depends on Libadwaita, so the MSRV and API-advisory CI jobs now install
 `libadwaita-devel`.
+
+### 2026-11-29 — Retirement of `gtk-lush-proof-spine` (`retire-gtk-lush-proof-spine`)
+
+Scope: deliberately retire and remove `crates/gtk-lush/proof-spine/` under the
+Maintenance Honesty archiving policy above. Auditing the workspace showed zero
+production trait implementors (`crates/lushtext-ui/src/ui/automation.rs` never
+imported it, `lushtext-model`'s `to_proof_*` helpers were `#[cfg(test)]`-only,
+and `cargo-gtk-proof` consumed only `ArtifactEnvelope` and `ProofStatus`).
+
+Migration and wire compatibility:
+
+- `ArtifactEnvelope`, `ProofStatus`, and `VersionInfo` were inlined directly
+  into `crates/cargo-gtk-proof/src/model.rs`, preserving the nested `version`
+  JSON wire format (`schema_version`, `interface_version`, `tool_version`) and
+  unifying envelope validation.
+- The `Automation1` D-Bus contract in `lushtext-model` and `ui/automation.rs`
+  remains unchanged; only the unused `to_proof_*` test-only glue was removed.
+- Family lists (`Cargo.toml`, `Makefile`, `crates/gtk-lush/README.md`,
+  `scripts/check-gtk-lush-{policy,adoption}.py`, `crates/gtk-lush-adoption-lab`,
+  and `docs/gtk-lush-adoption/matrix.toml`) now govern the 6 remaining family
+  crates (`signals`, `settle`, `tasks`, `viewport`, `widgets`, `proof-harness`).
+- Wrapper migration status: `make visual-geometry-smoke` continues to invoke
+  `cargo gtk-proof run` directly without `gtk-lush-proof-spine`.
+
+Verification gates:
+
+- `make check-gtk-lush-policy`
+- `make check-gtk-lush-adoption`
+- `make gtk-lush-adoption-matrix`
+- `make check-thresholds`
+- `make check-automation-docs`
+- `make check-visual-proof-policy`
+- `make check-agent-docs`
+- `make check`
+- `make verify-local`
+- `cargo test -p cargo-gtk-proof -p lushtext-model -p gtk-lush-adoption-lab`
+- `cargo run -q -p cargo-gtk-proof -- corpus --parity`
+- `openspec validate --type spec`
+
+Exceptions: none.

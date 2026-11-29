@@ -13,7 +13,6 @@ in-tree `0.0.0` APIs for LushText's stable internal platform:
 - `gtk-lush-viewport`
 - `gtk-lush-widgets`
 - `gtk-lush-proof-harness`
-- `gtk-lush-proof-spine`
 
 The companion `cargo-gtk-proof` binary (`crates/cargo-gtk-proof`) and the GTK
 axiom probe/sample crate `gtk-lush-axioms` (`crates/gtk-axioms`, `publish = false`)

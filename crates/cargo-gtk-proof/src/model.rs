@@ -9,7 +9,6 @@
 
 use std::fmt;
 
-use gtk_lush_proof_spine::ProofStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -18,6 +17,119 @@ use serde_json::Value;
 /// Version 1 is the only Rust-owned same-session proof format this tool trusts;
 /// newer versions fail closed until their validation rules are added here.
 pub(crate) const SUPPORTED_SCHEMA_VERSION: u64 = 1;
+
+/// Stable status vocabulary for proof commands and schema validation.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum ProofStatus {
+    /// The requested proof passed.
+    Passed,
+    /// The requested proof failed.
+    Failed,
+    /// The host lacks required compositor, D-Bus, screenshot, or tool support.
+    UnsupportedHost,
+    /// The proof was intentionally skipped and must not count as verified.
+    Skipped,
+    /// The caller provided invalid input or arguments.
+    UsageError,
+    /// The artifact declares a schema version this tool does not support.
+    UnsupportedSchemaVersion,
+    /// The artifact is syntactically valid but missing required fields.
+    MalformedField,
+    /// Proof policy rejected the available artifact evidence.
+    PolicyFailure,
+    /// The artifact shape was missing, malformed, or incompatible.
+    ArtifactError,
+}
+
+/// Version metadata carried by proof artifact envelopes.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct VersionInfo {
+    /// Machine-readable schema version for the serialized envelope.
+    pub(crate) schema_version: u64,
+    /// Optional application or interface version that produced the envelope.
+    #[serde(default)]
+    pub(crate) interface_version: Option<String>,
+    /// Optional tool version that produced the envelope.
+    #[serde(default)]
+    pub(crate) tool_version: Option<String>,
+}
+
+impl VersionInfo {
+    /// Create version metadata for the current proof schema.
+    #[must_use]
+    pub(crate) const fn current() -> Self {
+        Self {
+            schema_version: SUPPORTED_SCHEMA_VERSION,
+            interface_version: None,
+            tool_version: None,
+        }
+    }
+
+    /// Attach a proof-tool version.
+    #[must_use]
+    pub(crate) fn with_tool_version(mut self, version: impl Into<String>) -> Self {
+        self.tool_version = Some(version.into());
+        self
+    }
+}
+
+/// Stable result envelope for CLI and artifact-summary commands.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct ArtifactEnvelope<S = ProofStatus> {
+    /// Whether the command or summary succeeded.
+    pub(crate) ok: bool,
+    /// Stable machine-readable status.
+    pub(crate) status: S,
+    /// Command, scenario, or artifact identity.
+    pub(crate) command: String,
+    /// Bounded human-readable detail.
+    pub(crate) detail: String,
+    /// Version metadata for the envelope.
+    pub(crate) version: VersionInfo,
+    /// Safe command-specific data.
+    #[serde(default)]
+    pub(crate) data: Value,
+}
+
+impl ArtifactEnvelope<ProofStatus> {
+    /// Create a successful envelope with empty data.
+    #[must_use]
+    pub(crate) fn success(command: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            status: ProofStatus::Passed,
+            command: command.into(),
+            detail: detail.into(),
+            version: VersionInfo::current(),
+            data: serde_json::json!({}),
+        }
+    }
+
+    /// Create a non-success envelope with empty data.
+    #[must_use]
+    pub(crate) fn failure(
+        command: impl Into<String>,
+        status: ProofStatus,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            status,
+            command: command.into(),
+            detail: detail.into(),
+            version: VersionInfo::current(),
+            data: serde_json::json!({}),
+        }
+    }
+
+    /// Attach safe JSON data to the envelope.
+    #[must_use]
+    pub(crate) fn with_data(mut self, data: Value) -> Self {
+        self.data = data;
+        self
+    }
+}
 
 /// Successful proof-artifact validation result used by policy/reporting code.
 #[derive(Debug, Eq, PartialEq)]
@@ -419,7 +531,7 @@ fn validate_visual_scenario(value: &Value) -> Result<(), ProofValidationError> {
 /// Validate the generic artifact envelope used by smoke command outputs.
 fn validate_artifact_envelope(value: &Value) -> Result<(), ProofValidationError> {
     let envelope =
-        validate_deserializes::<ArtifactEnvelopeShape>(value, DocumentKind::ArtifactEnvelope)?;
+        validate_deserializes::<ArtifactEnvelope<String>>(value, DocumentKind::ArtifactEnvelope)?;
     if envelope.command.trim().is_empty() {
         return Err(ProofValidationError::malformed("command must not be empty"));
     }
@@ -1299,17 +1411,6 @@ fn default_when_empty(values: &[String], fallback: &str) -> Vec<String> {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
-struct ArtifactEnvelopeShape {
-    ok: bool,
-    status: String,
-    command: String,
-    detail: String,
-    version: VersionShape,
-    #[serde(default)]
-    data: Value,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
 struct AutomationArtifactSummaryData {
     #[serde(default)]
     scenario_id: Option<String>,
@@ -1343,15 +1444,6 @@ struct AutomationArtifactSummaryData {
     waits: Vec<Value>,
     #[serde(default)]
     actions: Vec<Value>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-struct VersionShape {
-    schema_version: u64,
-    #[serde(default)]
-    interface_version: Option<String>,
-    #[serde(default)]
-    tool_version: Option<String>,
 }
 
 #[cfg(test)]

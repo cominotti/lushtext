@@ -31,7 +31,6 @@ glib = { version = "0.22", features = ["v2_88"] }
 glib-sys = { version = "0.22", default-features = false, features = ["v2_88"] }
 gobject-sys = { version = "0.22", default-features = false, features = ["v2_76", "v2_86"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
-memchr = { version = "2" }
 num-traits = { version = "0.2" }
 once_cell = { version = "1" }
 pango = { version = "0.22", default-features = false, features = ["v1_57"] }
@@ -55,7 +54,6 @@ glib = { version = "0.22", features = ["v2_88"] }
 glib-sys = { version = "0.22", default-features = false, features = ["v2_88"] }
 gobject-sys = { version = "0.22", default-features = false, features = ["v2_76", "v2_86"] }
 log = { version = "0.4", default-features = false, features = ["std"] }
-memchr = { version = "2" }
 num-traits = { version = "0.2" }
 once_cell = { version = "1" }
 pango = { version = "0.22", default-features = false, features = ["v1_57"] }

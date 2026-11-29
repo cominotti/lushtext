@@ -79,7 +79,7 @@ and the code they fence:
 | Zero-min clipping bin | `gtk-lush-widgets::ClipBin` registered as `GtkLushClipBin` | `ui.md` (Split-View Rules) |
 | Render-hold overlay (freeze last-good pixels across a layout storm) | `gtk-lush-widgets::RenderHoldOverlay` owns capture/cover/opacity mechanics; minimap owns timing | `ui.md` (minimap guardrails), `widget-wiring.md` |
 | Headless widget harness | `crates/lushtext/tests/widget.rs` + `scripts/run-widget-tests.sh` + `tests/widget/common.rs` wait helpers | `gtk-testing` skill |
-| Readiness/snapshot automation spine | `ui/automation.rs`, `model/automation.rs`, D-Bus Automation1 | `docs/automation.md`, `widget-wiring.md` |
+| Readiness/snapshot automation spine | `ui/automation.rs`, `model/automation/mod.rs`, D-Bus Automation1 | `docs/automation.md`, `widget-wiring.md` |
 | Visual-geometry proof lane | `cargo gtk-proof run`, scenario JSONs, `check-visual-proof-policy.py` shim | `build.md`, `ui.md`, `gtk-agentic-debugging` skill |
 
 The README of each extracted crate is the corresponding rule section, rewritten
@@ -274,10 +274,14 @@ The headless verification toolchain, split into:
   `ADW_DISABLE_PORTAL=1`), applied by the launcher and only verified in the
   per-test child; `cargo-gtk-proof` now depends on the harness for its
   session stages (`session_command`, `compositor_command`).
-- **`gtk-lush-proof-spine`** (optional runtime crate): the readiness/snapshot
-  protocol scaffolding — interface versioning, readiness predicates/blockers,
-  bounded snapshot envelope — as traits the consumer implements with their own
-  app state. LushText's Automation1 becomes the first implementation.
+- **`gtk-lush-proof-spine` (retired by `retire-gtk-lush-proof-spine`):**
+  previously held GTK-free readiness, snapshot, workflow-event, and
+  artifact-envelope value objects and traits. Auditing the workspace showed zero
+  production trait implementors (`ui/automation.rs` never imported it and
+  `lushtext-model` only called conversion helpers in `#[cfg(test)]`), so it
+  was deliberately retired under `GOVERNANCE.md` archiving policy;
+  `ArtifactEnvelope` and `ProofStatus` were inlined directly into
+  `cargo-gtk-proof`, and `Automation1` owns its canonical D-Bus types directly.
 - **`cargo-gtk-proof`** (cargo subcommand, Rust): the visual-proof tool surface
   for scenario schema descriptors, bounded result envelopes, PNG comparison
   primitives, compatibility corpus replay, proof-policy checks, and the default
@@ -438,14 +442,15 @@ dependencies.
 
 ### Phase 4 — Proof toolchain extraction
 
-Status: completed in-tree functional API phase. `gtk-lush-proof-harness` and
-`gtk-lush-proof-spine` exist as functional `0.0.0` family APIs, and
-`cargo-gtk-proof` exists as a separate workspace tool outside `crates/gtk-lush/`.
+Status: completed in-tree functional API phase (`gtk-lush-proof-spine` later
+retired cleanly by `retire-gtk-lush-proof-spine`). `gtk-lush-proof-harness`
+exists as a functional `0.0.0` family API, and `cargo-gtk-proof` exists as a
+separate workspace tool outside `crates/gtk-lush/`.
 The Rust tool now owns typed schema validation, bounded result envelopes, the
 pure PNG/detector corpus, proof-policy checks, same-session live visual proof,
 animation-stream evidence, and the default `make visual-geometry-smoke`
 wrapper. LushText's widget harness consumes `gtk-lush-proof-harness`, and
-Automation1 has proof-spine readiness/workflow projections plus a D-Bus
+Automation1 owns its canonical readiness/workflow/snapshot types plus a D-Bus
 introspection golden. The legacy Python visual runner has since been retired
 (`retire-legacy-python-visual-oracle`); `cargo-gtk-proof` is the sole
 authoritative engine, and frozen `fixtures/proof-corpus/` fixtures stay covered
@@ -455,7 +460,8 @@ dormant separate tracks.
 
 1. Extract the harness crate; LushText's `tests/widget.rs` becomes a consumer.
 2. Extract the spine traits; Automation1 implements them with zero D-Bus
-   surface drift (`make check-automation-docs` proves it).
+   surface drift (`make check-automation-docs` proves it; `gtk-lush-proof-spine`
+   was subsequently retired in `retire-gtk-lush-proof-spine`, see Section 4.6).
 3. Port the visual-geometry runner to `cargo-gtk-proof` behind a
    compatibility suite: identical artifacts, summaries, and pass/fail
    decisions on a frozen corpus of recorded scenario runs before the Python

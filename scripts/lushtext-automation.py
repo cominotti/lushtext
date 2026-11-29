@@ -917,14 +917,12 @@ def _cargo_gtk_proof_command() -> list[str]:
         bin_mtime = binary.stat().st_mtime_ns
         input_dirs = (
             REPO_ROOT / "crates/cargo-gtk-proof/src",
-            REPO_ROOT / "crates/gtk-lush/proof-spine/src",
             REPO_ROOT / "crates/gtk-lush/proof-harness/src",
         )
         input_files = [
             REPO_ROOT / "Cargo.toml",
             REPO_ROOT / "Cargo.lock",
             REPO_ROOT / "crates/cargo-gtk-proof/Cargo.toml",
-            REPO_ROOT / "crates/gtk-lush/proof-spine/Cargo.toml",
             REPO_ROOT / "crates/gtk-lush/proof-harness/Cargo.toml",
         ]
         schemas_dir = REPO_ROOT / "crates/cargo-gtk-proof/schemas"
