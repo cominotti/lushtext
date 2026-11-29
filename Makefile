@@ -1133,20 +1133,22 @@ check-python-hygiene:
 	if [ "$${CI:-false}" = "true" ] || [ "$${LUSHTEXT_REQUIRE_PYTHON_TOOLS:-0}" = "1" ]; then \
 		need_tools=1; \
 	fi; \
-	base_ref="$(SMOKE_PROOF_BASE_REF)"; \
-	if [ -n "$$base_ref" ]; then \
-		git rev-parse --verify --quiet "$$base_ref^{commit}" >/dev/null 2>&1 || { echo "SMOKE_PROOF_BASE_REF '$$base_ref' could not be resolved" >&2; exit 1; }; \
-	fi; \
-	if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
-		st=$$(git status --porcelain=v1 --untracked-files=all -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml') || { echo "git status failed in check-python-hygiene" >&2; exit 1; }; \
-		if [ -n "$$st" ]; then need_tools=1; fi; \
+	if [ "$$need_tools" -eq 0 ]; then \
+		base_ref="$(SMOKE_PROOF_BASE_REF)"; \
 		if [ -n "$$base_ref" ]; then \
-			if git merge-base "$$base_ref" HEAD >/dev/null 2>&1; then \
-				df=$$(git diff --name-only --no-renames "$$base_ref...HEAD" -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml'); \
-			else \
-				df=$$(git diff --name-only --no-renames "$$base_ref" HEAD -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml'); \
+			git rev-parse --verify --quiet "$$base_ref^{commit}" >/dev/null 2>&1 || { echo "SMOKE_PROOF_BASE_REF '$$base_ref' could not be resolved" >&2; exit 1; }; \
+		fi; \
+		if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+			st=$$(git status --porcelain=v1 --untracked-files=all -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml') || { echo "git status failed in check-python-hygiene" >&2; exit 1; }; \
+			if [ -n "$$st" ]; then need_tools=1; fi; \
+			if [ "$$need_tools" -eq 0 ] && [ -n "$$base_ref" ]; then \
+				if git merge-base "$$base_ref" HEAD >/dev/null 2>&1; then \
+					df=$$(git diff --name-only --no-renames "$$base_ref...HEAD" -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml'); \
+				else \
+					df=$$(git diff --name-only --no-renames "$$base_ref" HEAD -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml'); \
+				fi; \
+				if [ -n "$$df" ]; then need_tools=1; fi; \
 			fi; \
-			if [ -n "$$df" ]; then need_tools=1; fi; \
 		fi; \
 	fi; \
 	ruff_prefix=$$(python3 -c 'import tomllib; f=open("scripts/tooling-pins.toml", "rb"); data=tomllib.load(f); f.close(); print(data["tools"]["ruff"]["version_prefix"])'); \
