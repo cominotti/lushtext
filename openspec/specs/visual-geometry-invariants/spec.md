@@ -323,33 +323,22 @@ The visual invariant system SHALL make per-case evidence visible in summaries so
 - **AND** the summary avoids embedding unbounded image or document data
 
 ### Requirement: Rust live runner preserves same-session pixel oracle
-The visual invariant system SHALL require the Rust live runner to preserve the
-same-session screenshot-derived pixel oracle before it marks rendered-effect
-coverage as verified. The runner MUST compare protected regions only across
-captures from the same process, compositor session, renderer, theme, scale
-factor, fixture, font configuration, and window size, and it MUST use declared
-masks and pixel anchors exactly as the Python runner does.
+The visual invariant system SHALL require the Rust live runner to preserve the same-session screenshot-derived pixel oracle before it marks rendered-effect coverage as verified. The runner MUST compare protected regions only across captures from the same process, compositor session, renderer, theme, scale factor, fixture, font configuration, and window size, and it MUST evaluate declared masks and screenshot-derived pixel anchors directly as the sole authoritative pixel oracle.
 
 #### Scenario: Protected regions remain exact
-- **WHEN** the Rust runner compares a protected header, status, or chrome crop
-  across paired captures
+- **WHEN** the Rust runner compares a protected header, status, or chrome crop across paired captures
 - **THEN** all unmasked pixels in that protected region match exactly
-- **AND** any nonzero difference fails the case with crop, mask, detector, and
-  comparison artifacts
+- **AND** any nonzero difference fails the case with crop, mask, detector, and comparison artifacts
 
 #### Scenario: Rendered anchor drift fails despite stable app geometry
 - **WHEN** Automation1 geometry reports a stable rendered-effect crop
-- **AND** screenshot-derived anchors for the native, CSS, or compositor-rendered
-  effect drift outside the manifest tolerance
+- **AND** screenshot-derived anchors for the native, CSS, or compositor-rendered effect drift outside the manifest tolerance
 - **THEN** the Rust runner fails the invariant
-- **AND** the report records both app-owned geometry and screenshot-derived
-  anchor rows
+- **AND** the report records both app-owned geometry and screenshot-derived anchor rows
 
 #### Scenario: Cross-session evidence cannot prove exact equality
-- **WHEN** Rust receives screenshots or summaries from different launches or
-  compositor sessions
-- **THEN** it refuses to count exact protected-region equality or
-  rendered-anchor proof from those artifacts
+- **WHEN** Rust receives screenshots or summaries from different launches or compositor sessions
+- **THEN** it refuses to count exact protected-region equality or rendered-anchor proof from those artifacts
 - **AND** it may only report bounded diagnostics or unsupported evidence
 
 ### Requirement: Rust live runner preserves warning-scan proof semantics
@@ -372,24 +361,12 @@ warning-scan status.
 - **AND** terminal output does not embed unbounded logs
 
 ### Requirement: Rust proof tool preserves invariant migration gates
-The visual geometry invariant system SHALL accept `cargo-gtk-proof` as the
-authoritative live runner only after this parity phase proves the existing
-invariant semantics: same-session capture, protected-region comparison, masks,
-allowed-changing regions, screenshot-derived rendered anchors,
-app-vs-rendered diagnostics, final geometry stability waits, warning scans,
-skip reasons, bounded artifacts, and animation-frame stream proof. After that
-evidence is recorded, the Rust runner SHALL become the default live visual
-proof engine, and the Python runner SHALL remain only as an explicit oracle or
-diagnostic compatibility path.
+The visual geometry invariant system SHALL enforce `cargo-gtk-proof` as the sole authoritative live visual proof engine, retiring the legacy Python visual runner (`scripts/visual-geometry-smoke.py`, `scripts/visual_geometry_png.py`, `--oracle python`) while preserving all existing invariant semantics: same-session capture, protected-region comparison, masks, allowed-changing regions, screenshot-derived rendered anchors, app-vs-rendered diagnostics, final geometry stability waits, warning scans, skip reasons, bounded artifacts, and animation-frame stream proof. Frozen `fixtures/proof-corpus/` cases SHALL remain covered deterministically by `cargo gtk-proof corpus` without invoking Python.
 
 #### Scenario: Rust and Python retirement is corpus-gated
-- **WHEN** the frozen compatibility and parity corpus is replayed
-- **THEN** wrappers remain on the Python live path unless Rust and Python agree
-  on every required pass/fail/skip status, summary field, verified invariant
-  ID, exit class, warning-scan result, and bounded artifact path for the
-  migration corpus
-- **AND** the Rust corpus records compared and failed counts for pure
-  PNG/status fixtures and representative live-result fixtures
+- **WHEN** the frozen compatibility corpus is replayed
+- **THEN** `cargo gtk-proof corpus` deterministically verifies all pure PNG/status fixtures and representative live-result fixtures without invoking Python scripts
+- **AND** the Rust corpus records compared and failed counts
 
 #### Scenario: Runner migration does not weaken pixel oracle
 - **WHEN** a rendered-effect invariant is evaluated by the Rust runner
@@ -397,33 +374,23 @@ diagnostic compatibility path.
 - **AND** app-owned geometry is used only to bound crops and explain failures
 
 #### Scenario: Rust engine becomes authoritative after parity
-- **WHEN** corpus, live-runner, animation, policy, and wrapper parity evidence
-  is complete
-- **THEN** default visual proof summaries identify the Rust engine as
-  authoritative
-- **AND** Python-oracle evidence is labeled as diagnostic or compatibility
-  evidence unless an explicit parity command is running
+- **WHEN** live visual proof runs via `cargo gtk-proof run`
+- **THEN** default visual proof summaries identify the Rust engine as the sole authoritative live engine without `--oracle python`
+- **AND** frozen `fixtures/proof-corpus/` compatibility fixtures remain documented solely as deterministic regression test inputs
 
 ### Requirement: Visual scenario schema descriptors are versioned and published
-Visual geometry scenario manifests and generated artifacts SHALL have
-versioned schema descriptors published with the Rust proof tool and linked
-from the visual proof documentation. The descriptors MUST cover scenario
-manifests, expanded cases, summary files, comparison reports, animation
-reports, proof-policy metadata, and result envelopes. Later live-runner work
-MUST deepen those descriptors as capture steps, masks, relative anchors, and
-animation configuration move fully into Rust.
+Visual geometry scenario manifests and generated artifacts SHALL have versioned schema descriptors published in `crates/cargo-gtk-proof/schemas/*.schema.json` and linked from visual proof documentation. The descriptors MUST cover scenario manifests, expanded cases, summary files, comparison reports, animation reports, proof-policy metadata, parity reports, and result envelopes, with unit tests verifying 1-to-1 sync with `DocumentKind` in `model.rs` (excluding `GenericVersioned`).
 
 #### Scenario: Scenario schema validates current manifests
 - **WHEN** schema validation runs over `scripts/visual-geometry-scenarios`
 - **THEN** every current manifest validates against the supported schema
-- **AND** validation failure names the manifest path, schema version, missing
-  or malformed field, and stable status
+- **AND** validation failure names the manifest path, schema version, missing or malformed field, and stable status
 
 #### Scenario: Artifact schema validates generated summaries
-- **WHEN** a visual-geometry run completes
-- **THEN** root summaries, case summaries, comparison reports, animation
-  reports, and skip summaries validate against their supported schemas
+- **WHEN** a visual-geometry run completes and `cargo test -p cargo-gtk-proof` runs
+- **THEN** root summaries, case summaries, comparison reports, animation reports, and skip summaries validate against their supported schemas
 - **AND** unsupported schema versions do not count as verified proof
+- **AND** unit tests verify the 12 `schemas/*.schema.json` descriptors match `DocumentKind` in `model.rs`
 
 ### Requirement: Animation-frame evidence policy survives migration staging
 Animation-frame rendered-effect invariants SHALL retain the current
@@ -455,31 +422,21 @@ for animation-sensitive coverage.
 - **AND** missing or drifting anchors fail the animation invariant
 
 ### Requirement: Visual summaries keep engine and compatibility metadata
-Visual geometry summaries SHALL identify the engine that produced them, the
-tool version, schema versions, scenario source, artifact root, proof-policy
-fingerprint when available, compatibility-corpus status, and Python-oracle
-comparison status when a parity run is used to migrate from Python to Rust.
-After Rust becomes authoritative, summaries without required engine and schema
-metadata MUST NOT satisfy visual proof policy.
+Visual geometry summaries SHALL identify the Rust engine that produced them (`cargo-gtk-proof`), the tool version, schema versions, scenario source, artifact root, proof-policy fingerprint when available, compatibility-corpus status, and optional frozen parity metadata in historical `fixtures/proof-corpus/` fixtures. Summaries without required Rust engine and schema metadata MUST NOT satisfy visual proof policy.
 
 #### Scenario: Agent can tell which engine produced proof
 - **WHEN** a developer or agent reads a visual root summary
-- **THEN** it can identify whether the proof came from the Python runner, the
-  Rust runner, or a parity run comparing both
-- **AND** it can see the schema and tool versions used for policy validation
+- **THEN** it can identify the authoritative Rust runner metadata (`cargo-gtk-proof`) alongside schema and tool versions used for policy validation
+- **AND** frozen `fixtures/proof-corpus/` historical fixtures remain clearly separated from live proof
 
 #### Scenario: Policy rejects stale engine metadata
-- **WHEN** a summary lacks required engine or schema metadata after the Rust
-  migration point
+- **WHEN** a summary lacks required Rust engine or schema metadata
 - **THEN** proof policy rejects it as incomplete
 - **AND** the failure points to the summary path and missing metadata class
 
 #### Scenario: Parity metadata explains wrapper migration
-- **WHEN** wrapper defaults are changed to Rust
-- **THEN** the proof artifacts or governance notes identify the parity corpus
-  run that justified the transition
-- **AND** future summaries identify Python output as oracle or diagnostic
-  compatibility evidence rather than the default proof authority
+- **WHEN** maintainers inspect historical migration records or frozen `fixtures/proof-corpus/` fixtures
+- **THEN** `cargo gtk-proof corpus --parity` validates those deterministic compatibility fixtures without maintaining or invoking a live Python runner
 
 ### Requirement: Visual geometry SHALL protect accessibility-sensitive regions
 Visual geometry invariant scenarios SHALL treat focus indicators, persistent controls, close/back buttons, primary actions, visible labels, and item-region scroll bounds as accessibility-sensitive regions when a scenario claims accessibility visual coverage.
@@ -565,11 +522,11 @@ The visual invariant `workspace-tree-rendered-row-anchors` SHALL be defined by t
 - **THEN** the section header crop is pixel-identical before and after, and the outer scroll position is unchanged
 
 ### Requirement: Visual proof policy requires sidebar row proof for slice-sensitive changes
-The Rust-authoritative visual proof policy SHALL require a passing `workspace-tree-rendered-row-anchors` proof for changes to `ViewportSliceBin`/`slice_geometry`/`scroll_request`, the workspace section list host, reveal coordination, `workspace-section.blp`/`.ui`, and reveal manifests. `scripts/check-visual-proof-policy.py` SHALL mirror it, with both self-tests covering required and non-required paths.
+The Rust-authoritative visual proof policy (`crates/cargo-gtk-proof/src/policy.rs`) SHALL require a passing `workspace-tree-rendered-row-anchors` proof for changes to `ViewportSliceBin`, `slice_geometry`, `scroll_request`, the workspace section host, reveal coordination, `workspace-section.blp`/`.ui`, and reveal manifests. `scripts/check-visual-proof-policy.py` SHALL delegate to it, with Rust self-tests covering both required and non-required paths.
 
 #### Scenario: A slice-bin change without sidebar proof is rejected
 - **WHEN** a local change edits `crates/gtk-lush/widgets/src/scroll_request.rs` and no matching sidebar proof artifact exists
-- **THEN** `make check-visual-proof-policy` fails and names `workspace-tree-rendered-row-anchors`
+- **THEN** `make check-visual-proof-policy` (or `make check-smoke-proof`) fails and names `workspace-tree-rendered-row-anchors`
 
 #### Scenario: An unrelated change is not burdened
 - **WHEN** a local change edits only `crates/lushtext-services/src/` (such as `draft_service`)
@@ -595,11 +552,11 @@ The visual-geometry lane SHALL capture first-frame vs. composed window chrome (`
 - **THEN** `is_visual_sensitive()` returns `true` and visual proof policy requires `first-frame-shell-chrome`
 
 ### Requirement: Visual proof policy excludes widget tests and preserves digests across commits
-Both `scripts/check-visual-proof-policy.py` and `crates/cargo-gtk-proof/src/policy.rs` SHALL exclude `crates/lushtext/tests/widget/` from visual-sensitive smoke triggers and SHALL compute `changed_files` as the union of `base_ref...HEAD` and working-tree status when a base ref is supplied so digests stay identical across staging and commit.
+`crates/cargo-gtk-proof/src/policy.rs` (invoked directly or via the thin `scripts/check-visual-proof-policy.py` shim) SHALL exclude `crates/lushtext/tests/widget/` from visual-sensitive smoke triggers and SHALL compute `changed_files` as the union of `base_ref...HEAD` and working-tree status when a base ref is supplied so digests stay identical across staging and commit.
 
 #### Scenario: Widget test edits do not trigger visual-geometry-smoke
 - **WHEN** a change modifies `crates/lushtext/tests/widget/window.rs` alone
-- **THEN** both Python and Rust `is_visual_sensitive` predicates return false and self-tests assert parity
+- **THEN** `cargo-gtk-proof`'s `is_visual_sensitive` predicate returns false and Rust self-tests assert it without maintaining a duplicate Python predicate copy
 
 #### Scenario: Visual digest survives commit under base-ref
 - **WHEN** `visual-geometry-smoke` runs with `--base-ref origin/main` on dirty UI edits and those edits are then committed cleanly
