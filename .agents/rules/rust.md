@@ -9,7 +9,7 @@ paths:
 ## Crate Structure
 
 - All dependencies declared in the repository-root `[workspace.dependencies]`, consumed with `{ workspace = true }`.
-- Every crate depends on `workspace-hack` for cargo-hakari.
+- LushText application crates and internal workspace tools (`cargo-gtk-proof`, `gtk-lush-adoption-lab`) depend on `workspace-hack` for cargo-hakari; GTK Lush family leaf crates (`crates/gtk-lush/*`) and `crates/gtk-axioms` stay free of `workspace-hack`.
 - License header `// SPDX-License-Identifier: GPL-3.0-or-later` on LushText
   application `.rs` files. GTK Lush family crates under `crates/gtk-lush/`
   are dual-licensed with `// SPDX-License-Identifier: MIT OR Apache-2.0`.

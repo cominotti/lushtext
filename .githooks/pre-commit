@@ -23,4 +23,4 @@ if [[ -x ./scripts/precommit-scope.py ]] && ./scripts/precommit-scope.py docs-on
 fi
 
 echo "Running LushText pre-commit checks (rustfmt + all-feature Clippy + policy audits)..."
-exec make pre-commit
+exec env LUSHTEXT_PRECOMMIT=1 make pre-commit

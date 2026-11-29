@@ -165,6 +165,37 @@ def _parse_fast_path_args(argv: list[str]) -> tuple[bool, Path, str | None]:
     return True, artifact_dir, base_ref
 
 
+PRECOMMIT_RUST_SELF_TEST_TRIGGERS = frozenset(
+    {
+        "crates/cargo-gtk-proof/src/policy.rs",
+        "scripts/check-visual-proof-policy.py",
+    }
+)
+
+
+def precommit_can_skip_rust_self_test(
+    argv: list[str],
+    repo_root: Path = REPO_ROOT,
+    base_ref: str = "origin/main",
+) -> tuple[bool, str]:
+    """Allow `--self-test` to skip Cargo only during pre-commit when policy files are untouched."""
+    if os.environ.get("LUSHTEXT_PRECOMMIT") != "1":
+        return False, "LUSHTEXT_PRECOMMIT!=1"
+    if argv != ["--self-test"]:
+        return False, "unexpected extra args"
+    if not (repo_root / ".git").exists():
+        return False, "no .git directory"
+    try:
+        changed = _changed_files_for_root(base_ref, repo_root)
+    except Exception as exc:
+        return False, f"git query failed ({exc}); running Rust self-tests fail-closed"
+    for path in changed:
+        normalized = path.replace("\\", "/")
+        if normalized in PRECOMMIT_RUST_SELF_TEST_TRIGGERS:
+            return False, f"{normalized} changed"
+    return True, f"neither policy.rs nor check-visual-proof-policy.py changed vs {base_ref}"
+
+
 def _cli_entry_point(argv: list[str]) -> int:
     """Run this module's own self-tests, fast-skip non-visual trees, or delegate to Rust.
 
@@ -189,6 +220,10 @@ def _cli_entry_point(argv: list[str]) -> int:
     if "--self-test" in argv:
         run_self_tests()
         print("PASS: visual proof policy self-tests (python)")
+        skip_rust, skip_detail = precommit_can_skip_rust_self_test(argv, REPO_ROOT)
+        if skip_rust:
+            print(f"PASS: visual proof policy Rust self-tests skipped in pre-commit ({skip_detail})")
+            return 0
         return delegate_cli_to_rust(argv)
 
     ok_args, _artifact_dir, base_ref = _parse_fast_path_args(argv)
@@ -795,6 +830,7 @@ def check_policy(artifact_dir: Path, base_ref: str | None) -> tuple[bool, str]:
 def run_self_tests() -> None:
     _self_test_shell_geometry_role_home_rekey()
     _self_test_workspace_tree_row_anchor_paths()
+    _self_test_precommit_rust_skip()
     assert is_visual_sensitive("crates/lushtext-ui/src/ui/window/imp.rs")
     assert is_visual_sensitive("crates/lushtext-model/src/automation/mod.rs")
     assert is_visual_sensitive("resources/ui/window.blp")
@@ -1311,6 +1347,76 @@ def _self_test_workspace_tree_row_anchor_paths() -> None:
                 if k.startswith("GIT_"):
                     os.environ.pop(k, None)
             os.environ.update(saved_git_env)
+
+
+def _self_test_precommit_rust_skip() -> None:
+    saved_git_env = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_")}
+    saved_precommit = os.environ.pop("LUSHTEXT_PRECOMMIT", None)
+    os.environ["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    os.environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            for cmd in (
+                ["init", "-q", "-b", "main"],
+                ["config", "user.name", "t"],
+                ["config", "user.email", "t@example.invalid"],
+                ["config", "commit.gpgsign", "false"],
+            ):
+                subprocess.run(["git", "-C", str(repo), *cmd], check=True)
+            (repo / "crates/cargo-gtk-proof/src").mkdir(parents=True)
+            (repo / "crates/cargo-gtk-proof/src/policy.rs").write_text("// base\n", encoding="utf-8")
+            (repo / "scripts").mkdir(parents=True)
+            (repo / "scripts/check-visual-proof-policy.py").write_text("# base\n", encoding="utf-8")
+            (repo / "README.md").write_text("base\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "base"],
+                check=True,
+            )
+            # Without origin/main, must fail closed.
+            os.environ["LUSHTEXT_PRECOMMIT"] = "1"
+            assert not precommit_can_skip_rust_self_test(["--self-test"], repo)[0]
+
+            # Create origin/main at base commit.
+            base_sha = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "HEAD"],
+                check=True,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            subprocess.run(["git", "-C", str(repo), "update-ref", "refs/remotes/origin/main", base_sha], check=True)
+
+            # Unrelated edit -> skips only when LUSHTEXT_PRECOMMIT=1.
+            (repo / "README.md").write_text("edited\n", encoding="utf-8")
+            os.environ.pop("LUSHTEXT_PRECOMMIT", None)
+            assert not precommit_can_skip_rust_self_test(["--self-test"], repo)[0]
+            os.environ["LUSHTEXT_PRECOMMIT"] = "1"
+            assert precommit_can_skip_rust_self_test(["--self-test"], repo)[0]
+
+            # Working-tree edit to policy.rs -> must NOT skip.
+            (repo / "crates/cargo-gtk-proof/src/policy.rs").write_text("// changed\n", encoding="utf-8")
+            assert not precommit_can_skip_rust_self_test(["--self-test"], repo)[0]
+
+            # Committed edit to check-visual-proof-policy.py in origin/main...HEAD -> must NOT skip.
+            subprocess.run(["git", "-C", str(repo), "checkout", "--", "crates/cargo-gtk-proof/src/policy.rs"], check=True)
+            (repo / "scripts/check-visual-proof-policy.py").write_text("# changed\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "scripts/check-visual-proof-policy.py"], check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "script"],
+                check=True,
+            )
+            assert not precommit_can_skip_rust_self_test(["--self-test"], repo)[0]
+    finally:
+        for k in list(os.environ):
+            if k.startswith("GIT_"):
+                os.environ.pop(k, None)
+        os.environ.update(saved_git_env)
+        if saved_precommit is not None:
+            os.environ["LUSHTEXT_PRECOMMIT"] = saved_precommit
+        else:
+            os.environ.pop("LUSHTEXT_PRECOMMIT", None)
 
 
 if __name__ == "__main__":

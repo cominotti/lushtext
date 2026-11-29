@@ -4,9 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "23 6 * * 5"
+  workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name == 'schedule' && 'schedule' || github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -31,17 +34,30 @@ env:
 jobs:
   scope:
     name: Change Scope
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only || 'false' }}
       gtk_lush_changed: ${{ steps.classify.outputs.gtk_lush_changed || 'true' }}
       axioms_changed: ${{ steps.classify.outputs.axioms_changed || 'true' }}
+      stock_fixtures_changed: ${{ steps.classify.outputs.stock_fixtures_changed || 'true' }}
+      msrv_matches_toolchain: ${{ steps.msrv.outputs.matches || 'false' }}
     steps:
       - uses: actions/checkout@v6
-        if: github.event_name == 'pull_request'
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+
+      - name: Check MSRV against rust-toolchain.toml
+        id: msrv
+        run: |
+          python3 -c '
+          import os, tomllib
+          from pathlib import Path
+          channel = tomllib.loads(Path("rust-toolchain.toml").read_text())["toolchain"]["channel"]
+          msrv = os.environ["GTK_LUSH_MSRV"]
+          print("matches=" + ("true" if channel == msrv else "false"))
+          ' >> "$GITHUB_OUTPUT"
 
       - name: Classify pull request diff
         id: classify
@@ -67,6 +83,15 @@ jobs:
             echo "axioms_changed=true" >> "$GITHUB_OUTPUT"
           elif [ "$rc" -eq 1 ]; then
             echo "axioms_changed=false" >> "$GITHUB_OUTPUT"
+          else
+            exit "$rc"
+          fi
+          rc=0
+          ./scripts/precommit-scope.py stock-fixtures-changed-range "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}" || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            echo "stock_fixtures_changed=true" >> "$GITHUB_OUTPUT"
+          elif [ "$rc" -eq 1 ]; then
+            echo "stock_fixtures_changed=false" >> "$GITHUB_OUTPUT"
           else
             exit "$rc"
           fi
@@ -96,8 +121,6 @@ jobs:
       image: registry.fedoraproject.org/fedora:45
 
     steps:
-      - uses: actions/checkout@v6
-
       - name: Install system dependencies
         run: |
           dnf --disablerepo=fedora-cisco-openh264 --no-docs --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 --setopt=minrate=100k --setopt=timeout=30 install -y \
@@ -105,10 +128,15 @@ jobs:
             libadwaita-devel \
             gtksourceview5-devel \
             blueprint-compiler \
+            gawk \
             gcc \
             gettext \
             git \
-            ripgrep
+            gzip \
+            ripgrep \
+            tar
+
+      - uses: actions/checkout@v6
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.0
@@ -120,7 +148,7 @@ jobs:
           shared-key: fedora-45
 
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: make check-fmt
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -176,6 +204,15 @@ jobs:
       - name: GTK Lush adoption evidence policy
         run: make gtk-lush-adoption-matrix
 
+      - name: GTK axiom ledger and sample checks
+        run: make check-gtk-axioms
+
+      - name: Headless session hygiene policy
+        run: make check-session-hygiene
+
+      - name: Cargo public-api install script self-test
+        run: make check-cargo-public-api-install
+
       - name: Rustdoc lint gate
         run: |
           RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links -D rustdoc::bare_urls" \
@@ -202,7 +239,8 @@ jobs:
             gcc \
             gettext \
             git \
-            curl
+            curl \
+            python3
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.0
@@ -219,6 +257,9 @@ jobs:
         # behind (see the temporary-file rule in .agents/rules/testing.md).
         run: ./scripts/with-temp-scope.sh nextest -- cargo nextest run --workspace
 
+      - name: Check visual proof policy parity
+        run: make check-visual-proof-policy
+
       - name: Run GTK Lush doctests
         if: needs.scope.outputs.gtk_lush_changed == 'true'
         run: make gtk-lush-doctests
@@ -227,18 +268,14 @@ jobs:
         if: needs.scope.outputs.gtk_lush_changed == 'true'
         run: make gtk-lush-examples
 
-      - name: Test GTK Lush adoption lab
-        if: needs.scope.outputs.gtk_lush_changed == 'true'
-        run: make gtk-lush-adoption-lab
-
       - name: Check GTK Lush stock adoption fixtures
-        if: needs.scope.outputs.gtk_lush_changed == 'true'
+        if: needs.scope.outputs.stock_fixtures_changed == 'true'
         run: make gtk-lush-stock-fixtures
 
   gtk-lush-msrv:
     name: GTK Lush MSRV
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.gtk_lush_changed == 'true'
+    if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.gtk_lush_changed == 'true' && needs.scope.outputs.msrv_matches_toolchain != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
@@ -255,7 +292,9 @@ jobs:
             git
 
       - name: Install Rust MSRV toolchain
-        uses: dtolnay/rust-toolchain@1.98.0
+        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master as of 2026-03-27
+        with:
+          toolchain: ${{ env.GTK_LUSH_MSRV }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -266,8 +305,7 @@ jobs:
 
   gtk-lush-api-advisory:
     name: GTK Lush API Advisory
-    needs: scope
-    if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.gtk_lush_changed == 'true'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:

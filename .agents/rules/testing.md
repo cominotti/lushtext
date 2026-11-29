@@ -90,7 +90,8 @@ directory ([why](../../docs/memorials/2026-10-20-test-data-incidents.md)).
   143), and fails with `TEMP-LEAK:` when anything is left inside it. The check
   is scoped to its own run, so parallel runs and CI shards cannot blame one
   another. `make test`, `make test-unit`/`test-int`/`test-prop`,
-  `make fuzz-corpus-replay`, `scripts/run-widget-tests.sh` (every CI widget
+  `make fuzz-corpus-replay`, `make gtk-lush-adoption-lab`,
+  `make gtk-lush-doctests`, `scripts/run-widget-tests.sh` (every CI widget
   shard and every shard of a parallel local run, each in its own scope), the CI
   non-widget step, `make gtk-axioms`, and the visual-geometry, visual,
   crash-recovery, and accessibility smoke targets all use it; wrap a new test
@@ -233,7 +234,11 @@ a helper a test must remember to call first
   matches the current relevant-file contents when any smoke-relevant path
   changed on the branch or worktree. Meanwhile `make check-policy` runs
   `make check-accessibility-policy` (which invokes `--static-only`) and
-  `make check-visual-proof-policy` (`--self-test` parity checks only).
+  `make check-visual-proof-policy` (`--self-test` parity checks unconditionally;
+  `.githooks/pre-commit` alone passes `LUSHTEXT_PRECOMMIT=1` so `--self-test`
+  skips `cargo run -p cargo-gtk-proof` only when neither
+  `crates/cargo-gtk-proof/src/policy.rs` nor `scripts/check-visual-proof-policy.py`
+  changed in `origin/main...HEAD` or the working tree).
 - **Files under the UI prefixes need the three smokes (Decision 7 note).**
   The visual-sensitive and accessibility-relevant smoke sets are selected by
   prefix (`crates/lushtext-ui/src/ui/`, `resources/ui/`, `resources/style/`),

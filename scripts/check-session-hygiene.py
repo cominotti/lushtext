@@ -1094,7 +1094,10 @@ def sanctioned_spawn_findings(texts: list[str]) -> list[Finding]:
 
 def tracked_files() -> list[str]:
     output = subprocess.run(
-        ["git", "ls-files", "-z"], cwd=REPO_ROOT, check=True, capture_output=True
+        ["git", "-c", f"safe.directory={REPO_ROOT}", "-c", f"safe.directory={REPO_ROOT.resolve()}", "ls-files", "-z"],
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
     ).stdout.decode("utf-8", "surrogateescape")
     return [path for path in output.split("\0") if path]
 
