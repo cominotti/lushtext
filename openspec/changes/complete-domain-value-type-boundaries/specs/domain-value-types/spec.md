@@ -15,5 +15,5 @@
 Production boundaries in `lushtext-model`, `lushtext-services`, and `lushtext-ui` SHALL use `Bytes`, `CharCount`, `Micros`, `LineIndex`, `Sp`, `EditorId`, `FileIdentity`, `LaunchId`, `WriteLabel`, and `FileTimestamp` (replacing `FileFacts`'s paired seconds/nanos options and `SliceBudget`'s `u64::MAX` sentinel), driving `lushtext-lint` value-type and raw `as_ptr() as usize` ratchets to strict `0`.
 
 #### Scenario: Value-type and pointer-key AST ratchets reach zero
-- **WHEN** `make check-policy` runs after boundary migration
+- **WHEN** `invowk cmd check policy` runs after boundary migration
 - **THEN** `lushtext-lint` reports `0` violations for boundary `*_bytes`/`*_chars`/`*_us`/`*_secs`/`*_ms`/`*_lifetime` fields, `Arc<AtomicU64>` generations, raw `draft_id`/`snapshot_id: String`, and un-wrapped `as_ptr() as usize` casts

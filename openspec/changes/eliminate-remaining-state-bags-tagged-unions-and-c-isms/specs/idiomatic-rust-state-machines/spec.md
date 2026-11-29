@@ -18,5 +18,5 @@ Service and model tagged unions (`PeekSnapshot`, `FormatApplyOutcome`, `FormatBa
 Scoped RAII guards (`FileIndexMutationBatch<'a>`, `ReentrancyGuard`, `TabProjectionBatchGuard`, `ImageAdmissionTicket`, `DropTargetState`) and typed outcomes (`ControlFlow<()>`, `LossyEncodingPolicy`, explicit enums replacing non-exempt `Option<bool>` and `Result<bool, _>`) SHALL replace manual begin/end protocols, `Cell<bool>` latches, bitmasks, and raw `usize::MAX`/`u64::MAX` sentinels, lowering `lushtext-lint` Rules 1, 3, 7, and 8 to strict `0`.
 
 #### Scenario: All remaining lushtext-lint ratchets close at zero
-- **WHEN** `make check-policy` runs after Wave 4 completion
+- **WHEN** `invowk cmd check policy` runs after Wave 4 completion
 - **THEN** `lushtext-lint` reports `0` violations across mutable state bags, tagged unions, `crates/gtk-lush/`, and non-exempt `Option<bool>`/`Result<bool, _>` boundaries

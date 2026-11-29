@@ -5,8 +5,8 @@
 
 #### Scenario: Nested Option<Option<T>> fails workspace Clippy
 - **WHEN** any crate declares an `Option<Option<T>>` field or return type
-- **THEN** `make check` fails on `clippy::option_option` instead of allowing it via `lint-advisory-policy.toml`
+- **THEN** `invowk cmd check` fails on `clippy::option_option` instead of allowing it via `lint-advisory-policy.toml`
 
 #### Scenario: Oversized enum variants are caught automatically
 - **WHEN** a new algebraic enum adds a large unboxed payload variant violating `large_enum_variant` or `result_large_err`
-- **THEN** `make check` fails until the oversized payload is boxed per the Two-Zone Rust Rule
+- **THEN** `invowk cmd check` fails until the oversized payload is boxed per the Two-Zone Rust Rule

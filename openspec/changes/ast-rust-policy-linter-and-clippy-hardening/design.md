@@ -7,7 +7,7 @@ Five policy checks in `scripts/` inspect Rust source syntax via hand-written reg
 **Goals:**
 - Eliminate all 6 `Option<Option<T>>` sites (plus `row_text/imp.rs`'s hidden `Option<CssAttributes>`) and promote 5 high-signal Clippy lints (`option_option`, `large_enum_variant`, `result_large_err`, `ref_option`, `unreachable`).
 - Add one deterministic `syn` AST linter (`crates/lushtext-lint`) carrying self-tests and TOML-backed ratchets initialized to the post-Wave-1 baseline.
-- Keep BOTH `make check-policy-docs` (`pre-commit-docs`) AND `make check-policy-scripts` (`pre-commit-tooling` / CI `Lint (Tooling-only)`) strictly zero-Cargo.
+- Keep BOTH `invowk cmd check policy-docs` (`verify pre-commit-docs`) AND `invowk cmd check policy-scripts` (`verify pre-commit-tooling` / CI `Lint (Tooling-only)`) strictly zero-Cargo.
 
 **Non-Goals:**
 - Driving the newly discovered value-type, state-bag, or tagged-union ratchets to `0` in this change (Changes 3 and 4).
@@ -26,10 +26,10 @@ Five policy checks in `scripts/` inspect Rust source syntax via hand-written reg
 - **Rationale**: `syn` is syntactic and does not resolve imported type aliases; pairing Clippy with `lushtext-lint` gives full coverage without duplicating `rustc`'s type checker or breaking D-Bus wire compatibility.
 - **Alternatives rejected**: Re-implementing cross-crate type resolution inside `lushtext-lint`; banning `Option<bool>` on D-Bus snapshot DTOs.
 
-### D3. Zero-Cargo preservation for `check-policy-docs` AND `check-policy-scripts`
-- **Decision**: Wire `lushtext-lint` as a dedicated `make check-rust-ast-policy` target inside `make check-policy` and `.github/workflows/ci.yml`'s `Lint` job — keeping BOTH `make check-policy-docs` (`pre-commit-docs`) AND `make check-policy-scripts` (`pre-commit-tooling` / CI `Lint (Tooling-only)`) strictly zero-Cargo. Do NOT add `crates/lushtext-lint/` to `SHARED_BUILD_PREFIXES` in `scripts/precommit-scope.py` (which only gates `gtk-lush` and `gtk-axioms` paths); `crates/lushtext-lint/**` is automatically `full` scope because it is outside `ALLOWED_DIRS`. Store `lushtext-lint` ratchets in `scripts/rust-ast-policy.toml` (and list/exempt any linter constants in `docs/thresholds.md` / `check-threshold-kinds.py`).
+### D3. Zero-Cargo preservation for `check policy-docs` AND `check policy-scripts`
+- **Decision**: Wire `lushtext-lint` as a dedicated `invowk cmd check rust-ast-policy` target inside `invowkfile.cue`, `scripts/check-policy.sh full` (`invowk cmd check policy`), and `.github/workflows/ci.yml`'s `Lint` job — keeping BOTH `invowk cmd check policy-docs` (`verify pre-commit-docs`) AND `invowk cmd check policy-scripts` (`verify pre-commit-tooling` / CI `Lint (Tooling-only)`) strictly zero-Cargo. Do NOT add `crates/lushtext-lint/` to `SHARED_BUILD_PREFIXES` in `scripts/precommit-scope.py` (which only gates `gtk-lush` and `gtk-axioms` paths); `crates/lushtext-lint/**` is automatically `full` scope because it is outside `ALLOWED_DIRS`. Store `lushtext-lint` ratchets in `scripts/rust-ast-policy.toml` (and list/exempt any linter constants in `docs/thresholds.md` / `check-threshold-kinds.py`).
 - **Rationale**: Preserves CI `Lint (Tooling-only)`'s `rustfmt`-only environment (`ci.yml:135-164`) and avoids falsely triggering `gtk-lush` / `gtk-axioms` lanes on linter edits.
-- **Alternatives rejected**: Turning `check-idiomatic-state.py` et al. into `cargo run -p lushtext-lint` shims (would break `make pre-commit-tooling` and `Lint (Tooling-only)`).
+- **Alternatives rejected**: Turning `check-idiomatic-state.py` et al. into `cargo run -p lushtext-lint` shims (would break `invowk cmd verify pre-commit-tooling` and `Lint (Tooling-only)`).
 
 ### D4. Layout-preserving 3-variant enums replacing all `Option<Option<T>>` sites
 - **Decision**: Replace `Option<Option<T>>` with named 3-variant enums: `CanonicalCandidate` (`workspace_search.rs`), `CanonicalHashState` (`palette/index/paths.rs`, preserving `size_of::<CanonicalHashState>() == 16` and `32 B/dir` via `const` layout assertion), `LanguageGuessOutcome` (`load/admission.rs`), `CompactSurfaceWrite` (`geometry/policy.rs`), `CssAttributesState` (`row_text/imp.rs`), and `ProbeLookup` (`crates/gtk-axioms/src/probes/a102.rs`).
@@ -48,7 +48,7 @@ Five policy checks in `scripts/` inspect Rust source syntax via hand-written reg
 None. `DirHashers::charge` remains `32` bytes/dir, verified by `const _: () = assert!(size_of::<CanonicalHashState>() == size_of::<Option<Option<PathHasher>>>())`.
 
 ## GTK Axiom Ledger
-Relies on existing GTK4/Libadwaita adaptive shell reconciliation (`geometry/policy.rs`) and GtkSourceView search probe (`a102.rs`) axioms. Modifying `crates/gtk-axioms/src/probes/a102.rs` triggers `make check-gtk-axioms` and `make gtk-axioms GTK_LUSH_AXIOMS_INCLUDE_SLOW=0`. No new toolkit assumptions introduced.
+Relies on existing GTK4/Libadwaita adaptive shell reconciliation (`geometry/policy.rs`) and GtkSourceView search probe (`a102.rs`) axioms. Modifying `crates/gtk-axioms/src/probes/a102.rs` triggers `invowk cmd check gtk-axioms` and `invowk cmd gtk-axioms --include-slow 0`. No new toolkit assumptions introduced.
 
 ## Timing
 Timing: none (zero-cost structural refactor: 3-variant enums replacing `Option<Option<T>>` with identical niche-optimized `size_of` layout and zero extra allocations/clones, plus dev-only `lushtext-lint` crate outside the shipped `lushtext` binary).

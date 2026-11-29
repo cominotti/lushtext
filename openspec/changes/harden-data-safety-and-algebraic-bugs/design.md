@@ -53,7 +53,7 @@ The audited codebase passes existing Clippy and Python policy checks (`check-idi
 None. Every change reduces or preserves allocations (`json_format` removes a deep clone; `language_catalog::when_ready` removes steady-state `Box::new`).
 
 ## GTK Axiom Ledger
-Relies on existing GTK4/Libadwaita disposal, `SignalBag` disconnection, and `EditLock` invariants. Because `crates/gtk-lush/proof-harness/src/session/mod.rs` is modified, the `gtk-lush-proof-harness` + `gtk-axioms` validation lanes (`make gtk-lush-doctests`, `make gtk-lush-examples`, `make gtk-lush-adoption-lab`, `make gtk-lush-msrv`, `make gtk-axioms GTK_LUSH_AXIOMS_INCLUDE_SLOW=0`) run alongside `crates/gtk-lush/GOVERNANCE.md` checks. No new toolkit assumptions are introduced.
+Relies on existing GTK4/Libadwaita disposal, `SignalBag` disconnection, and `EditLock` invariants. Because `crates/gtk-lush/proof-harness/src/session/mod.rs` is modified, the `gtk-lush-proof-harness` + `gtk-axioms` validation lanes (`invowk cmd gtk-lush doctests`, `invowk cmd gtk-lush examples`, `invowk cmd gtk-lush adoption-lab`, `invowk cmd gtk-lush msrv`, `invowk cmd gtk-axioms --include-slow 0`) run alongside `crates/gtk-lush/GOVERNANCE.md` checks. No new toolkit assumptions are introduced.
 
 ## Timing
 Verdict class: non-inferiority (touches save completion, session restore, and draft manifest paths on timed workflows).
