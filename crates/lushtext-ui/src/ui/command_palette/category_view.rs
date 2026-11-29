@@ -47,7 +47,7 @@ impl super::LushtextCommandPalette {
     /// Register a callback for every Escape the palette consumes: leaving a
     /// category view, or a request to close the palette.
     pub fn connect_escape_consumed<F: Fn(PaletteEscape) + 'static>(&self, f: F) {
-        *self.imp().escape_callback.borrow_mut() = Some(Box::new(f));
+        *self.imp().escape_callback.borrow_mut() = Some(std::rc::Rc::new(f));
     }
 
     /// The category view shown, `None` for the grouped results.
@@ -102,7 +102,7 @@ impl LushtextCommandPalette {
         } else {
             PaletteEscape::CloseRequested
         };
-        if let Some(ref callback) = *self.escape_callback.borrow() {
+        if let Some(callback) = self.escape_callback.borrow().clone() {
             callback(outcome);
         }
     }

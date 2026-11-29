@@ -551,8 +551,10 @@ impl ProductionFoldState {
     pub const fn with_thresholds(thresholds: FoldThresholds) -> Self {
         match Self::new(thresholds) {
             Some(state) => state,
-            // `FoldThresholds::new` bounds `r_fold` by `MAX_R_FOLD`, this
-            // state's capacity.
+            #[expect(
+                clippy::unreachable,
+                reason = "FoldThresholds::new bounds r_fold <= MAX_R_FOLD (proved in Kani)"
+            )]
             None => unreachable!(),
         }
     }

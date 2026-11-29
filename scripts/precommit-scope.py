@@ -922,7 +922,7 @@ def _invowk_policy_findings(invowkfile: Path, check_policy_sh: Path, repo: Path 
     if scripts_checks is None:
         return [*findings, "scripts/check-policy.sh is missing scripts) run_suite list"]
 
-    excluded_from_scripts = {"hakari", "visual-proof-policy", "blueprint"}
+    excluded_from_scripts = {"hakari", "rust-ast-policy", "visual-proof-policy", "blueprint"}
     missing = sorted((set(full_checks) - excluded_from_scripts) - set(scripts_checks))
     if missing:
         findings.append(f"check-policy.sh scripts) is missing full) check(s): {', '.join(missing)}")

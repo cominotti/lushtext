@@ -757,10 +757,22 @@ pub fn classify_bytes_for_fuzzing(
     reopen_as: Option<DocumentEncoding>,
 ) -> FuzzedEditorBytes {
     let never = AtomicBool::new(false);
+    #[expect(
+        clippy::unreachable,
+        reason = "never is permanently false so cancellation cannot occur"
+    )]
     let payload = decode_payload_cancellable(bytes, reopen_as, &never)
         .unwrap_or_else(|_| unreachable!("an uncancelled decode has no failure terminal"));
+    #[expect(
+        clippy::unreachable,
+        reason = "never is permanently false so cancellation cannot occur"
+    )]
     let analysis = analyze_decoded_content_cancellable(&payload.content, &never)
         .unwrap_or_else(|_| unreachable!("an uncancelled analysis has no failure terminal"));
+    #[expect(
+        clippy::unreachable,
+        reason = "never is permanently false so cancellation cannot occur"
+    )]
     let nul_evidence = contains_nul_cancellable(bytes, &never)
         .unwrap_or_else(|_| unreachable!("an uncancelled scan has no failure terminal"));
     let decoded = assemble_decoded_document(payload, &analysis);
@@ -1458,21 +1470,17 @@ impl LineEndingTally {
                 paired_lf = None;
                 continue;
             }
-            match bytes[index] {
-                b'\r' if index + 1 == bytes.len() => {
+            if bytes[index] == b'\r' {
+                if index + 1 == bytes.len() {
                     self.pending_cr = true;
-                }
-                b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
+                } else if bytes.get(index + 1) == Some(&b'\n') {
                     self.crlf_count += 1;
                     paired_lf = Some(index + 1);
-                }
-                b'\r' => {
+                } else {
                     self.cr_count += 1;
                 }
-                b'\n' => {
-                    self.lf_count += 1;
-                }
-                _ => unreachable!("memchr2_iter yields only CR or LF candidates"),
+            } else {
+                self.lf_count += 1;
             }
         }
     }

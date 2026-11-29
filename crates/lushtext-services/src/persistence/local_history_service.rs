@@ -596,6 +596,10 @@ pub fn load_snapshot_for_path(
     match load_snapshot_for_path_cancellable(data_dir, path, snapshot_id, &cancellation)? {
         LocalHistoryPreviewLoadOutcome::Loaded(snapshot) => Ok(Some(snapshot)),
         LocalHistoryPreviewLoadOutcome::Missing => Ok(None),
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         LocalHistoryPreviewLoadOutcome::Cancelled => {
             unreachable!("a fresh cancellation token cannot cancel")
         }

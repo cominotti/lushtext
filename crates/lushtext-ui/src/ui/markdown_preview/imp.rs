@@ -23,7 +23,7 @@ use crate::ui::buffer_snapshot::BufferSnapshotHandle;
 
 /// Stored override used by widget tests to observe link activation without
 /// launching an external desktop handler.
-type LinkActivationCallback = Box<dyn Fn(String)>;
+type LinkActivationCallback = std::rc::Rc<dyn Fn(String)>;
 /// One-shot callback fired after the latest deferred code-block width repair.
 pub(super) type CodeBlockRefreshCompletionCallback = Box<dyn Fn()>;
 

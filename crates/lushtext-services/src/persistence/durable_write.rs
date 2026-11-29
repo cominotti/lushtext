@@ -435,6 +435,10 @@ where
                 }
                 Ok(())
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "drive stops on terminal and never passes Finish to executor"
+            )]
             WriteAction::Finish(_) => unreachable!("`drive` never executes the terminal action"),
         };
         match outcome {
@@ -649,6 +653,10 @@ fn run_rename_protocol(
             RenameAction::Rename => rename(from, to),
             RenameAction::SyncSourceDir => sync_parent_dir(from),
             RenameAction::SyncDestinationDir => sync_parent_dir(to),
+            #[expect(
+                clippy::unreachable,
+                reason = "drive stops on terminal and never passes Finish to executor"
+            )]
             RenameAction::Finish(_) => unreachable!("`drive` never executes the terminal action"),
         };
         succeeded_keeping_error(result, &mut last_error)
@@ -717,6 +725,10 @@ pub fn move_durable(from: &Path, to: &Path, label: WriteLabel) -> std::io::Resul
             MoveAction::Copy => copy_durable(from, to, label),
             MoveAction::RemoveSource => remove_move_source(from),
             MoveAction::SyncSourceDir => sync_parent_dir(from),
+            #[expect(
+                clippy::unreachable,
+                reason = "drive stops on terminal and never passes Finish to executor"
+            )]
             MoveAction::Finish(_) => unreachable!("`drive` never executes the terminal action"),
         };
         succeeded_keeping_error(result, &mut last_error)

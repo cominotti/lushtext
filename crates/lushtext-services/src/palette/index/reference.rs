@@ -218,6 +218,10 @@ impl ReferenceFileIndex {
         visibility: &WorkspaceEntryVisibility,
     ) -> Self {
         let cancellation = PaletteSearchCancellation::default();
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         let ReferenceBuildOutcome::Complete { index, .. } = Self::rebuild_cancellable_with_hint(
             workspace_folders,
             10_000,
@@ -233,6 +237,10 @@ impl ReferenceFileIndex {
     #[must_use]
     pub fn rebuild_with_hint(workspace_folders: &[PathBuf], capacity_hint: usize) -> Self {
         let cancellation = PaletteSearchCancellation::default();
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         let ReferenceBuildOutcome::Complete { index, .. } = Self::rebuild_cancellable_with_hint(
             workspace_folders,
             capacity_hint,
@@ -280,11 +288,19 @@ impl ReferenceFileIndex {
             .unwrap_or(0);
         let file_capacity = capacity_hint.min(file_limit).min(maximum_file_capacity);
         let file_shell_charge = vector_shell_bytes::<OwnedIndexedFile>(file_capacity);
+        #[expect(
+            clippy::unreachable,
+            reason = "empty file-index vector capacity is bounded below installed cap"
+        )]
         if ledger.try_charge_installed(file_shell_charge).is_err() {
             unreachable!("an empty file-index vector must fit its installed budget");
         }
         let folder_capacity = workspace_folders.len();
         let folder_shell_charge = vector_shell_bytes::<SharedPath>(folder_capacity);
+        #[expect(
+            clippy::unreachable,
+            reason = "workspace-folder vector shell stays within installed budget"
+        )]
         if ledger.try_charge_installed(folder_shell_charge).is_err() {
             unreachable!("workspace-folder vector shells must fit the installed budget");
         }

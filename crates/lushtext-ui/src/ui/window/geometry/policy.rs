@@ -329,6 +329,44 @@ pub(in crate::ui::window) enum ShellWrite {
     SheetOpen(bool),
 }
 
+/// Plan change for the compact secondary surface slot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui::window) enum CompactSurfaceWrite {
+    /// The compact surface slot already matches the derived layout.
+    #[default]
+    Unchanged,
+    /// Clear the compact surface slot.
+    Clear,
+    /// Hand the compact surface slot to `surface`.
+    Set(SecondarySurface),
+}
+
+impl CompactSurfaceWrite {
+    const fn from_change(
+        current: Option<SecondarySurface>,
+        target: Option<SecondarySurface>,
+    ) -> Self {
+        match (current, target) {
+            (None, None)
+            | (Some(SecondarySurface::Workspace), Some(SecondarySurface::Workspace))
+            | (
+                Some(SecondarySurface::DocumentProperties),
+                Some(SecondarySurface::DocumentProperties),
+            ) => Self::Unchanged,
+            (_, None) => Self::Clear,
+            (_, Some(surface)) => Self::Set(surface),
+        }
+    }
+
+    const fn as_shell_write(self) -> Option<ShellWrite> {
+        match self {
+            Self::Unchanged => None,
+            Self::Clear => Some(ShellWrite::CompactSurface(None)),
+            Self::Set(surface) => Some(ShellWrite::CompactSurface(Some(surface))),
+        }
+    }
+}
+
 /// The writes that bring the rendered shell to one derived layout.
 ///
 /// Each field is `Some` only when the rendered value differs from the target,
@@ -340,8 +378,8 @@ pub(in crate::ui::window) enum ShellWrite {
 pub(in crate::ui::window) struct ShellReconciliation {
     /// New `layout-name`, when the presentation changes.
     pub(in crate::ui::window) layout_name: Option<PropertiesPresentation>,
-    /// New compact slot, when it changes.
-    pub(in crate::ui::window) compact_surface: Option<Option<SecondarySurface>>,
+    /// New compact slot write, when it changes.
+    pub(in crate::ui::window) compact_surface: CompactSurfaceWrite,
     /// New workspace `show-sidebar`.
     pub(in crate::ui::window) workspace_show_sidebar: Option<bool>,
     /// New properties-pane `show-sidebar`.
@@ -370,7 +408,7 @@ impl ShellReconciliation {
         };
         [
             self.layout_name.map(ShellWrite::LayoutName),
-            self.compact_surface.map(ShellWrite::CompactSurface),
+            self.compact_surface.as_shell_write(),
             self.workspace_show_sidebar
                 .map(ShellWrite::WorkspaceShowSidebar),
             first,
@@ -403,8 +441,10 @@ pub(in crate::ui::window) fn plan_shell_reconciliation(
     ShellReconciliation {
         layout_name: (rendered.presentation != layout.properties_presentation)
             .then_some(layout.properties_presentation),
-        compact_surface: (rendered.compact_surface != layout.compact_surface)
-            .then_some(layout.compact_surface),
+        compact_surface: CompactSurfaceWrite::from_change(
+            rendered.compact_surface,
+            layout.compact_surface,
+        ),
         workspace_show_sidebar: changed(rendered.workspace_shows_sidebar, layout.render_workspace),
         properties_show_sidebar: changed(
             rendered.properties_shows_sidebar,

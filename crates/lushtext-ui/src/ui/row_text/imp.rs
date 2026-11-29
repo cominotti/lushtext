@@ -10,7 +10,8 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{glib, graphene, pango};
-use pango::prelude::FontExt;
+
+use super::{CssAttributesState, covers, logical_size, pixels_ceil, rescale_line_height};
 
 /// Distinct primary fonts whose line metrics one thread keeps. A process
 /// shows a handful (the row title, caption and heading fonts at one or two
@@ -36,14 +37,10 @@ pub(super) struct FontLineMetrics {
     ellipsis_width: i32,
 }
 
-/// The text attributes GTK's CSS gives a label with one set of classes
-/// (`line-height`, `letter-spacing`, font features), by the sorted classes.
-type CssAttributes = Option<pango::AttrList>;
-
 thread_local! {
     static FONT_METRICS: RefCell<HashMap<(usize, String), Rc<FontLineMetrics>>> =
         RefCell::new(HashMap::new());
-    static CSS_ATTRIBUTES: RefCell<HashMap<String, CssAttributes>> =
+    static CSS_ATTRIBUTES: RefCell<HashMap<String, CssAttributesState>> =
         RefCell::new(HashMap::new());
     static MEASURING_LAYOUTS: RefCell<HashMap<(usize, String), (pango::Layout, pango::Font)>> =
         RefCell::new(HashMap::new());
@@ -92,7 +89,7 @@ pub struct LushtextRowText {
     /// line height without changing the font).
     pub(super) classes: RefCell<Vec<glib::GString>>,
     /// The CSS text attributes for those classes, once read.
-    pub(super) css_attributes: RefCell<Option<CssAttributes>>,
+    pub(super) css_attributes: RefCell<CssAttributesState>,
     /// Evidence for tests: exact measures taken (shapings of the row text).
     pub(super) exact_measures: Cell<u64>,
 }
@@ -222,7 +219,7 @@ impl LushtextRowText {
     /// Forget everything that depends on the font.
     pub(super) fn invalidate_font(&self) {
         self.metrics.replace(None);
-        self.css_attributes.replace(None);
+        self.css_attributes.replace(CssAttributesState::Unresolved);
         self.covered.set(None);
         self.shaped.set(None);
         self.layout.replace(None);
@@ -371,8 +368,11 @@ impl LushtextRowText {
     /// read once per class set from an unparented `GtkLabel` probe (the rules
     /// that set them, such as `.caption`, select on the label alone).
     fn css_text_attributes(&self) -> Option<pango::AttrList> {
-        if let Some(attributes) = self.css_attributes.borrow().as_ref() {
-            return attributes.clone();
+        match &*self.css_attributes.borrow() {
+            CssAttributesState::Unresolved => {}
+            state @ (CssAttributesState::None | CssAttributesState::Some(_)) => {
+                return state.as_attr_list();
+            }
         }
         // The probe's attributes are absolute (a caption's line height is
         // in pixels of its font size), so the font is part of the key.
@@ -381,7 +381,7 @@ impl LushtextRowText {
             .map_or(0, |font| font.as_ptr() as usize);
         let key = format!("{font:x}|{}", self.classes_key());
         let cached = CSS_ATTRIBUTES.with(|cache| cache.borrow().get(&key).cloned());
-        let attributes = cached.unwrap_or_else(|| {
+        let state = cached.unwrap_or_else(|| {
             let probe = gtk4::Label::new(Some(LINE_PROBE));
             for class in self.classes.borrow().iter() {
                 probe.add_css_class(class);
@@ -411,17 +411,19 @@ impl LushtextRowText {
                     _ => attributes,
                 }
             });
+            let state = CssAttributesState::from_attr_list(attributes);
             CSS_ATTRIBUTES.with(|cache| {
                 let mut cache = cache.borrow_mut();
                 if cache.len() >= FONT_METRICS_CACHE_ENTRIES {
                     cache.clear();
                 }
-                cache.insert(key, attributes.clone());
+                cache.insert(key, state.clone());
             });
-            attributes
+            state
         });
-        self.css_attributes.replace(Some(attributes.clone()));
-        attributes
+        let result = state.as_attr_list();
+        self.css_attributes.replace(state);
+        result
     }
 
     /// The kept layout, with the current text.
@@ -438,51 +440,4 @@ impl LushtextRowText {
         *slot = Some(layout.clone());
         layout
     }
-}
-
-/// `attributes` with every absolute line height scaled from a font of
-/// `from_size` to one of `to_size` (Pango units), rounded to the nearest
-/// unit; the other attributes are kept as they are.
-fn rescale_line_height(
-    attributes: &pango::AttrList,
-    from_size: i32,
-    to_size: i32,
-) -> pango::AttrList {
-    let scaled = pango::AttrList::new();
-    for attribute in attributes.attributes() {
-        if attribute.type_() == pango::AttrType::AbsoluteLineHeight
-            && let Some(height) = attribute.downcast_ref::<pango::AttrInt>()
-        {
-            let value = (i64::from(height.value()) * i64::from(to_size) + i64::from(from_size) / 2)
-                / i64::from(from_size);
-            let mut line_height =
-                pango::AttrInt::new_line_height_absolute(i32::try_from(value).unwrap_or(i32::MAX));
-            line_height.set_start_index(attribute.start_index());
-            line_height.set_end_index(attribute.end_index());
-            scaled.insert(line_height);
-        } else {
-            scaled.insert(attribute);
-        }
-    }
-    scaled
-}
-
-/// A layout's logical width and height in whole pixels, rounded up, as
-/// `GtkLabel` measures them.
-fn logical_size(layout: &pango::Layout) -> (i32, i32) {
-    let (_, logical) = layout.extents();
-    (pixels_ceil(logical.width()), pixels_ceil(logical.height()))
-}
-
-/// Pango units to whole pixels, rounded up, as `GtkLabel` reports a size or
-/// a baseline.
-const fn pixels_ceil(units: i32) -> i32 {
-    (units + pango::SCALE - 1).div_euclid(pango::SCALE)
-}
-
-/// Whether `font` covers every character of `text` on a single line.
-pub(super) fn covers(font: &pango::Font, text: &str) -> bool {
-    text.chars().all(|character| {
-        !matches!(character, '\n' | '\r' | '\u{2028}' | '\u{2029}') && font.has_char(character)
-    })
 }

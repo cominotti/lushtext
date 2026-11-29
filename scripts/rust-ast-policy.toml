@@ -1,0 +1,62 @@
+# Deterministic AST policy configuration and ratchets for `lushtext-lint`.
+# Rule documentation: docs/next/idiomatic-rust-hexagonal-programme.md
+# Strict zero-tolerance closure targets:
+#   - Wave 2 (launch): imp_boxed_callbacks = 0, ungated_test_seams = 0
+#   - Wave 3: boundary_primitive_units = 0, raw_widget_ptr_cast = 0
+#   - Wave 4: mutable_state_bag = 0, kind_tagged_union = 0, gtk_lush_state_sentinels = 0, boundary_option_result_bool = 0
+
+scan_roots = [
+    "crates/lushtext-model/src",
+    "crates/lushtext-services/src",
+    "crates/lushtext-ui/src",
+    "crates/lushtext/src",
+    "crates/gtk-lush/signals/src",
+    "crates/gtk-lush/settle/src",
+    "crates/gtk-lush/tasks/src",
+    "crates/gtk-lush/viewport/src",
+    "crates/gtk-lush/widgets/src",
+    "crates/gtk-lush/proof-harness/src",
+]
+
+[thresholds]
+mutable_state_bag_min_fields = 5
+tagged_union_min_option_fields = 3
+gtk_lush_min_sentinel_cells = 2
+
+[rules.imp_boxed_callbacks]
+max_count = 0
+notes = "Wave 2 launch target: zero RefCell<Option<Box<dyn Fn...>>> in GTK Imp structs."
+
+[rules.ungated_test_seams]
+max_count = 0
+notes = "Wave 2 launch target: zero production-compiled test seams without cfg gating."
+
+[rules.boundary_primitive_units]
+max_count = 283
+notes = "Post-Wave-1 baseline; target 0 in Wave 3 (complete-domain-value-type-boundaries)."
+
+[rules.raw_widget_ptr_cast]
+max_count = 22
+allowlist_paths = [
+    "crates/lushtext-ui/src/ui/row_text/imp.rs",
+]
+notes = "Post-Wave-1 baseline excluding row_text/imp.rs Pango/font pointer cache keys; target 0 in Wave 3."
+
+[rules.mutable_state_bag]
+max_count = 55
+notes = "Post-Wave-1 baseline; target 0 in Wave 4 (eliminate-remaining-state-bags-tagged-unions-and-c-isms)."
+
+[rules.kind_tagged_union]
+max_count = 11
+allowlist_paths = [
+    "crates/lushtext-model/src/automation/mod.rs",
+]
+notes = "Post-Wave-1 baseline excluding D-Bus serialized snapshot DTOs; target 0 in Wave 4."
+
+[rules.gtk_lush_state_sentinels]
+max_count = 3
+notes = "Post-Wave-1 baseline in crates/gtk-lush/{widgets,viewport}; target 0 in Wave 4."
+
+[rules.boundary_option_result_bool]
+max_count = 21
+notes = "Post-Wave-1 baseline; target 0 in Wave 4."

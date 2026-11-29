@@ -1215,14 +1215,13 @@ fn apply_test_mutation(session: &Rc<RefCell<ChunkedSnapshotSession>>, reached_en
             buffer.delete(&mut s, &mut e);
         }
     };
+    use BufferSnapshotTestEdit as E;
     match mutation.edit {
-        BufferSnapshotTestEdit::InsertBeforeMark => {
-            buffer.insert(&mut buffer.start_iter(), "before");
-        }
-        BufferSnapshotTestEdit::InsertAfterMark => buffer.insert(&mut buffer.end_iter(), "after"),
-        BufferSnapshotTestEdit::DeleteBeforeMark => delete_one(buffer.start_iter()),
-        BufferSnapshotTestEdit::DeleteAfterMark => delete_one(buffer.iter_at_mark(&mark)),
-        BufferSnapshotTestEdit::Dispose | BufferSnapshotTestEdit::Pause => unreachable!(),
+        E::InsertBeforeMark => buffer.insert(&mut buffer.start_iter(), "before"),
+        E::InsertAfterMark => buffer.insert(&mut buffer.end_iter(), "after"),
+        E::DeleteBeforeMark => delete_one(buffer.start_iter()),
+        E::DeleteAfterMark => delete_one(buffer.iter_at_mark(&mark)),
+        E::Dispose | E::Pause => panic!("dispose and pause are handled earlier"),
     }
     false
 }

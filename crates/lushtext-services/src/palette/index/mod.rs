@@ -276,6 +276,10 @@ impl FileIndex {
         visibility: &WorkspaceEntryVisibility,
     ) -> Self {
         let cancellation = PaletteSearchCancellation::default();
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         let FileIndexBuildOutcome::Complete { index, .. } = Self::rebuild_cancellable_with_hint(
             workspace_folders,
             10_000,
@@ -305,6 +309,10 @@ impl FileIndex {
     #[must_use]
     pub fn rebuild_with_hint(workspace_folders: &[PathBuf], capacity_hint: usize) -> Self {
         let cancellation = PaletteSearchCancellation::default();
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         let FileIndexBuildOutcome::Complete { index, .. } = Self::rebuild_cancellable_with_hint(
             workspace_folders,
             capacity_hint,

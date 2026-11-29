@@ -265,14 +265,12 @@ impl LushtextSearchBar {
     /// Connect a handler for when the search bar should close
     /// (close button clicked or Escape pressed in the search entry).
     pub fn connect_close<F: Fn() + Clone + 'static>(&self, f: F) {
-        self.connect_close_boxed(Box::new(f));
+        self.connect_close_shared(std::rc::Rc::new(f));
     }
 
-    fn connect_close_boxed(&self, f: Box<dyn Fn() + 'static>) {
-        let f: std::rc::Rc<dyn Fn()> = std::rc::Rc::from(f);
+    fn connect_close_shared(&self, f: std::rc::Rc<dyn Fn() + 'static>) {
         // Stored for keyboard handlers such as Escape in the replace entry.
-        let for_slot = std::rc::Rc::clone(&f);
-        *self.imp().close_callback.borrow_mut() = Some(Box::new(move || for_slot()));
+        *self.imp().close_callback.borrow_mut() = Some(std::rc::Rc::clone(&f));
         // Wired directly so both work before `attach` is ever called, which
         // matters for tests and for the initial editor-page construction.
         let for_btn = std::rc::Rc::clone(&f);
@@ -286,13 +284,14 @@ impl LushtextSearchBar {
     /// and attach or detach transitions without reaching through unrelated
     /// widget internals.
     pub fn connect_search_state_changed<F: Fn() + Clone + 'static>(&self, f: F) {
-        *self.imp().search_state_changed_callback.borrow_mut() = Some(Box::new(f.clone()));
+        let cb: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(f.clone());
+        *self.imp().search_state_changed_callback.borrow_mut() = Some(cb);
         let f2 = f;
         self.search_entry().connect_stop_search(move |_| f2());
     }
 
     pub(crate) fn emit_search_state_changed(&self) {
-        if let Some(callback) = self.imp().search_state_changed_callback.borrow().as_ref() {
+        if let Some(callback) = self.imp().search_state_changed_callback.borrow().clone() {
             callback();
         }
     }

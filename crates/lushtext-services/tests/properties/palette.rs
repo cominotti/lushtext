@@ -289,8 +289,9 @@ proptest! {
             &cancellation,
         );
         let PaletteSearchOutcome::Complete { value: rows, metrics } = outcome else {
-            prop_assert!(false, "fresh grouped search must complete");
-            unreachable!();
+            return Err(proptest::test_runner::TestCaseError::fail(
+                "fresh grouped search must complete",
+            ));
         };
 
         prop_assert!(metrics.peak_retained_per_source <= max);

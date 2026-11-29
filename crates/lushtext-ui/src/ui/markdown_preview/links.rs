@@ -107,7 +107,7 @@ impl LushtextMarkdownPreview {
     pub fn connect_link_activated<F: Fn(&str) + 'static>(&self, f: F) {
         self.imp()
             .link_activation_callback
-            .replace(Some(Box::new(move |uri| f(&uri))));
+            .replace(Some(std::rc::Rc::new(move |uri| f(&uri))));
     }
 
     /// Install click and hover controllers for launchable text-buffer links.
@@ -183,7 +183,7 @@ impl LushtextMarkdownPreview {
 
     /// Launch one previously resolved preview target.
     pub(super) fn activate_link_target(&self, target: &PreviewLaunchTarget) -> bool {
-        if let Some(callback) = self.imp().link_activation_callback.borrow().as_ref() {
+        if let Some(callback) = self.imp().link_activation_callback.borrow().clone() {
             callback(target.uri.clone());
             return true;
         }

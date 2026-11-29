@@ -278,6 +278,10 @@ impl<'a> UndoSession<'a> {
                 }
                 UndoOriginal::LegacyEntry => UndoOutcome::Done,
             },
+            #[expect(
+                clippy::unreachable,
+                reason = "drive stops on terminal and never passes Finish to executor"
+            )]
             UndoAction::Finish(_) => unreachable!("`drive` never executes the terminal action"),
         });
         self.rearm_needed = protocol.rearm_needed();

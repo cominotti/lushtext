@@ -84,7 +84,10 @@ pub(crate) fn record_span(_name: &'static str, _start_us: i64, _end_us: i64) {}
 
 /// The span every `spawn_blocking_then` completion is recorded as in the
 /// measurement build (`gtk_lush_tasks::set_completion_observer`).
-#[cfg_attr(not(feature = "responsiveness-probes"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "responsiveness-probes"),
+    expect(dead_code, reason = "only used when responsiveness-probes is enabled")
+)]
 pub(crate) const TASK_COMPLETION_SPAN: &str = "task_completion";
 
 /// The span an admission drain or a payload-permit release scheduled at

@@ -1078,7 +1078,7 @@ mod tests {
         assert_eq!(buckets.iter().sum::<u64>(), 4);
         assert_eq!(buckets[histogram_bucket(Micros::from_us(1_500))], 1);
         let ProbeRecord::TopK { worst, .. } = aggregator.top_k_record(1) else {
-            unreachable!("top_k_record returns a topk record");
+            panic!("top_k_record returns a topk record");
         };
         assert_eq!(worst[0], (2_500, 1_500));
         assert!(worst.is_sorted_by(|a, b| a.1 >= b.1));
@@ -1092,7 +1092,7 @@ mod tests {
             let _ = aggregator.tick(step * 10, step * 10 - lateness);
         }
         let ProbeRecord::TopK { worst, .. } = aggregator.top_k_record(0) else {
-            unreachable!("top_k_record returns a topk record");
+            panic!("top_k_record returns a topk record");
         };
         assert_eq!(worst.len(), TOP_K);
         assert!(worst.is_sorted_by(|a, b| a.1 >= b.1));

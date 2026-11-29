@@ -327,6 +327,10 @@ fn load_recent_file(path: &Path, diagnostics: &mut Vec<String>) -> (RecentDocume
                 );
                 return (RecentDocumentFile::default(), true);
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "ingestion calls non-cancelling read helper"
+            )]
             Err(fs_read::BoundedFileReadError::Cancelled) => {
                 unreachable!("recent metadata ingestion uses a non-cancelling bounded reader")
             }

@@ -1319,6 +1319,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lushtext-lint"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "serde",
+ "syn 2.0.119",
+ "toml",
+ "walkdir",
+]
+
+[[package]]
 name = "lushtext-model"
 version = "0.8.3"
 dependencies = [

@@ -191,8 +191,8 @@ impl WorkspaceSearchTraversalPlan {
         traversal_index: usize,
         walked_path: &Path,
     ) -> Option<&WorkspaceSearchDisplayRoot> {
-        let canonical_candidate = self.canonical_candidate(traversal_index, walked_path)?;
-        self.display_owner(walked_path, canonical_candidate.as_deref())
+        self.resolved_walked_owner(traversal_index, walked_path)
+            .map(|(display, _)| display)
     }
 
     /// Return a display-relative path under the first configured owner.
@@ -202,8 +202,8 @@ impl WorkspaceSearchTraversalPlan {
         traversal_index: usize,
         walked_path: &Path,
     ) -> Option<PathBuf> {
-        let canonical_candidate = self.canonical_candidate(traversal_index, walked_path)?;
-        let display = self.display_owner(walked_path, canonical_candidate.as_deref())?;
+        let (display, canonical_candidate) =
+            self.resolved_walked_owner(traversal_index, walked_path)?;
         match (display.canonical_path.as_ref(), canonical_candidate) {
             (Some(root), Some(candidate)) => {
                 candidate.strip_prefix(root).ok().map(Path::to_path_buf)
@@ -215,23 +215,36 @@ impl WorkspaceSearchTraversalPlan {
         }
     }
 
+    fn resolved_walked_owner(
+        &self,
+        traversal_index: usize,
+        walked_path: &Path,
+    ) -> Option<(&WorkspaceSearchDisplayRoot, Option<PathBuf>)> {
+        let canonical_candidate = match self.canonical_candidate(traversal_index, walked_path) {
+            CanonicalCandidate::OutsideRoot => return None,
+            CanonicalCandidate::UnresolvedRoot => None,
+            CanonicalCandidate::Resolved(path) => Some(path),
+        };
+        let display = self.display_owner(walked_path, canonical_candidate.as_deref())?;
+        Some((display, canonical_candidate))
+    }
+
     /// Project one walked path into its traversal root's canonical namespace.
-    ///
-    /// The outer `Option` is traversal-membership failure; the inner value is
-    /// `None` when the traversal root itself has no canonical identity.
     fn canonical_candidate(
         &self,
         traversal_index: usize,
         walked_path: &Path,
-    ) -> Option<Option<PathBuf>> {
-        let traversal = self.traversal_roots.get(traversal_index)?;
-        let relative = walked_path.strip_prefix(&traversal.scan_path).ok()?;
-        Some(
-            traversal
-                .canonical_path
-                .as_ref()
-                .map(|root| root.join(relative)),
-        )
+    ) -> CanonicalCandidate {
+        let Some(traversal) = self.traversal_roots.get(traversal_index) else {
+            return CanonicalCandidate::OutsideRoot;
+        };
+        let Ok(relative) = walked_path.strip_prefix(&traversal.scan_path) else {
+            return CanonicalCandidate::OutsideRoot;
+        };
+        match traversal.canonical_path.as_ref() {
+            Some(root) => CanonicalCandidate::Resolved(root.join(relative)),
+            None => CanonicalCandidate::UnresolvedRoot,
+        }
     }
 
     fn display_owner(
@@ -246,6 +259,16 @@ impl WorkspaceSearchTraversalPlan {
             }
         })
     }
+}
+
+/// Result of projecting a walked path into a traversal root's canonical namespace.
+enum CanonicalCandidate {
+    /// The walked path does not belong to the referenced traversal root.
+    OutsideRoot,
+    /// The walked path belongs to a traversal root without canonical identity.
+    UnresolvedRoot,
+    /// The walked path projected onto the traversal root's canonical prefix.
+    Resolved(PathBuf),
 }
 
 /// Entry and byte ceilings for ambiguous-alias fallback identity retention.

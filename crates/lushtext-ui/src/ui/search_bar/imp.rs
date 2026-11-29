@@ -95,12 +95,12 @@ pub struct LushtextSearchBar {
     // --- Close callback ---
     /// Closure called when the search bar should be hidden. Set by the
     /// EditorPage when wiring the bar; fires on close button and Escape.
-    pub close_callback: RefCell<Option<Box<dyn Fn()>>>,
+    pub close_callback: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
     /// Callback fired when any search state affecting live highlights changes.
     ///
     /// The minimap uses this to refresh its search markers when the query,
     /// toggles, or attach/detach lifecycle changes.
-    pub search_state_changed_callback: RefCell<Option<Box<dyn Fn()>>>,
+    pub search_state_changed_callback: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
 }
 
 #[glib::object_subclass]
@@ -316,7 +316,7 @@ impl LushtextSearchBar {
         replace_key_controller.connect_key_pressed(move |_, keyval, _keycode, _state| {
             if keyval == gtk4::gdk::Key::Escape
                 && let Some(bar) = bar_weak.upgrade()
-                && let Some(ref close_cb) = *bar.imp().close_callback.borrow()
+                && let Some(close_cb) = bar.imp().close_callback.borrow().clone()
             {
                 close_cb();
                 return glib::Propagation::Stop;

@@ -834,6 +834,10 @@ fn process_file(
                 FileOutcome::Failed
             }
         },
+        #[expect(
+            clippy::unreachable,
+            reason = "drive stops on terminal and never passes Finish to executor"
+        )]
         FileAction::Finish(_) => unreachable!("`drive` never executes the terminal action"),
     });
     run.journal = protocol.journal();

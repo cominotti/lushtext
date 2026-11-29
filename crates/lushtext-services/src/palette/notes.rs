@@ -1738,6 +1738,9 @@ pub struct NoteScoringEquivalenceEvidence {
 }
 
 /// Compare bounded production scoring with an unpruned full-sort reference.
+///
+/// # Panics
+/// Panics if the fresh uncancelled search token unexpectedly reports cancellation.
 #[cfg(any(test, feature = "property-tests"))]
 #[must_use]
 pub fn note_scoring_equivalence_for_property_test(
@@ -1755,7 +1758,7 @@ pub fn note_scoring_equivalence_for_property_test(
         metrics: optimized_metrics,
     } = optimized_outcome
     else {
-        unreachable!("a fresh equivalence token cannot cancel");
+        panic!("a fresh equivalence token cannot cancel");
     };
 
     let text_query = PaletteNoteTextQuery::new(query);
@@ -1800,6 +1803,10 @@ pub fn note_scoring_equivalence_for_property_test(
 fn completed_note_refs(
     outcome: PaletteSearchOutcome<Vec<lushtext_model::workspace::palette::ScoredResult<'_>>>,
 ) -> Vec<&PaletteNoteEntry> {
+    #[expect(
+        clippy::unreachable,
+        reason = "local default cancellation token is never cancelled"
+    )]
     let PaletteSearchOutcome::Complete { value, .. } = outcome else {
         unreachable!("fresh token cannot cancel");
     };
@@ -2718,7 +2725,7 @@ mod tests {
         )));
 
         let PaletteNoteSourceOutcome::Complete { load, metrics } = admission.complete() else {
-            unreachable!("completed admission must publish a bounded source");
+            panic!("completed admission must publish a bounded source");
         };
         assert_eq!(load.entries.len(), 2);
         assert_eq!(metrics.retained_entries, 2);
@@ -2743,7 +2750,7 @@ mod tests {
         )));
 
         let PaletteNoteSourceOutcome::Complete { load, metrics } = admission.complete() else {
-            unreachable!("completed admission must publish a bounded source");
+            panic!("completed admission must publish a bounded source");
         };
         assert_eq!(load.entries.len(), 1);
         assert_eq!(metrics.retained_searchable_bytes, exact_bytes);
@@ -2822,10 +2829,8 @@ mod tests {
 
         // Budget-exhausted path: the body never runs and nothing is charged.
         assert!(admission.try_charge_construction(90));
-        let outcome = admission.with_construction_charge(20, |_| {
-            unreachable!("an exhausted budget must not run the charged body");
-            #[expect(unreachable_code, reason = "type anchor for the never-run body")]
-            ControlFlow::<(), ()>::Continue(())
+        let outcome = admission.with_construction_charge(20, |_| -> ControlFlow<(), ()> {
+            panic!("an exhausted budget must not run the charged body");
         });
         assert_eq!(outcome, ChargeOutcome::BudgetExhausted);
         assert_eq!(admission.metrics.current_construction_bytes, 90);
@@ -2974,7 +2979,7 @@ mod tests {
         ));
 
         let PaletteNoteSourceOutcome::Complete { load, .. } = admission.complete() else {
-            unreachable!("recovery-aware source completes");
+            panic!("recovery-aware source completes");
         };
         assert_eq!(load.entries.len(), 1);
         assert_eq!(load.diagnostics.len(), 1);
@@ -3095,7 +3100,7 @@ mod tests {
         let mut exact = NoteSourceAdmission::with_limits(limits(exact_bytes));
         assert!(exact.admit(entry.clone()));
         let PaletteNoteSourceOutcome::Complete { load, metrics } = exact.complete() else {
-            unreachable!("exact construction boundary completes");
+            panic!("exact construction boundary completes");
         };
         assert_eq!(load.entries.len(), 1);
         assert_eq!(metrics.peak_construction_bytes, exact_bytes);
@@ -3147,7 +3152,7 @@ mod tests {
 
         assert!(!admission.admit(entry));
         let PaletteNoteSourceOutcome::Complete { load, metrics } = admission.complete() else {
-            unreachable!("completed admission must publish a bounded source");
+            panic!("completed admission must publish a bounded source");
         };
         assert!(load.entries.is_empty());
         assert_eq!(metrics.retained_bytes, 0);

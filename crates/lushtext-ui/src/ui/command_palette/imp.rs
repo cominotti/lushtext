@@ -35,7 +35,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 type ActivateCallback = Rc<dyn Fn(&PaletteItem)>;
-type EscapeCallback = Box<dyn Fn(PaletteEscape)>;
+type EscapeCallback = Rc<dyn Fn(PaletteEscape)>;
 
 // CompositeTemplate loads the UI layout from a compiled XML file (bundled
 // as a GResource). Each #[template_child] is auto-bound to the widget with

@@ -314,6 +314,10 @@ pub fn extract_from_context_lines(
 pub fn load_from_path(path: &Path, target_line: u32) -> BookmarkExcerptState {
     match load_from_path_cancellable(path, target_line, &BookmarkExcerptCancellation::default()) {
         BookmarkExcerptLoadOutcome::Completed(state) => state,
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         BookmarkExcerptLoadOutcome::Cancelled => {
             unreachable!("a default cancellation token is never cancelled")
         }

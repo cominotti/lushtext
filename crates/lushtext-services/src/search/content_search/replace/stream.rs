@@ -591,10 +591,7 @@ pub(super) fn stream_whole<S: DigestSink, O: DigestSink>(
             break;
         }
     }
-    match stream.finish() {
-        Ok(done) => done,
-        Err(_) => unreachable!("a Vec sink cannot fail"),
-    }
+    stream.finish().expect("a Vec sink cannot fail")
 }
 
 /// Reference-only whole-file line index retained for equivalence tests.

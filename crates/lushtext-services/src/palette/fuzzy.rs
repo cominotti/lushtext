@@ -164,6 +164,10 @@ where
         &cancellation,
     ) {
         PaletteSearchOutcome::Complete { value, .. } => value,
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         PaletteSearchOutcome::Cancelled { .. } => unreachable!("fresh token cannot cancel"),
     }
 }

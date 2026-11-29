@@ -888,7 +888,7 @@ mod tests {
                 .position(|event| matches!(event, SearchEvent::BudgetReached { .. }))
                 .expect("the budget cuts this search");
             let Some(SearchEvent::BudgetReached { retained }) = events.get(reached) else {
-                unreachable!("position found the variant");
+                panic!("position found the variant");
             };
             let before = count_matches(&events[..reached]);
             let after = count_matches(&events[reached..]);

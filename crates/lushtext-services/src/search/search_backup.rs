@@ -518,6 +518,10 @@ fn remove_unlisted_journal_entries(
             let target = match action {
                 ShrinkAction::RemoveEntry => &entry.path,
                 ShrinkAction::RemoveBody => &body,
+                #[expect(
+                    clippy::unreachable,
+                    reason = "drive stops on terminal and never passes Finish to executor"
+                )]
                 ShrinkAction::Finish { .. } => {
                     unreachable!("`drive` never executes the terminal action")
                 }

@@ -310,12 +310,13 @@ fn begin_load_request_now(
         move || {
             let plan = editor_io::plan_text_file(&file_path, &cancel_for_plan);
             let joined = PlanningJoin {
-                language_guess: glob_table.map(|table| {
-                    file_path
-                        .to_str()
-                        .and_then(|name| table.guess(name))
-                        .map(str::to_owned)
-                }),
+                language_guess: match glob_table {
+                    None => LanguageGuessOutcome::CatalogNotReady,
+                    Some(table) => match file_path.to_str().and_then(|name| table.guess(name)) {
+                        Some(language) => LanguageGuessOutcome::Matched(language.to_owned()),
+                        None => LanguageGuessOutcome::NoMatch,
+                    },
+                },
                 editorconfig: resolve_editorconfig.then(|| {
                     lushtext_services::workspace::editorconfig::resolve_for_path(&file_path)
                 }),
@@ -364,11 +365,20 @@ fn begin_load_request_now(
     );
 }
 
+/// Outcome of guessing a document language from the catalog glob table.
+enum LanguageGuessOutcome {
+    /// The catalog had not finished building when planning ran.
+    CatalogNotReady,
+    /// The catalog matched no language to the file name.
+    NoMatch,
+    /// The catalog matched a specific language id.
+    Matched(String),
+}
+
 /// What the planning worker resolves beside the plan.
 struct PlanningJoin {
-    /// The language id the catalog's glob table guesses for the path: `None`
-    /// when the catalog was not ready, `Some(None)` for no language.
-    language_guess: Option<Option<String>>,
+    /// The language id the catalog's glob table guessed for the path.
+    language_guess: LanguageGuessOutcome,
     /// The path's EditorConfig overrides, when EditorConfig is in use.
     editorconfig: Option<lushtext_model::document::formatting_overrides::FormattingOverrides>,
 }
@@ -377,8 +387,12 @@ impl PlanningJoin {
     /// Record both on a current editor: the guess at once, the formatting for
     /// the install to apply after any clear and before the first insert.
     fn adopt(self, editor: &LushtextEditorPage) {
-        if let Some(guess) = self.language_guess {
-            editor.set_requested_language_guess(guess.as_deref());
+        match self.language_guess {
+            LanguageGuessOutcome::CatalogNotReady => {}
+            LanguageGuessOutcome::NoMatch => editor.set_requested_language_guess(None),
+            LanguageGuessOutcome::Matched(guess) => {
+                editor.set_requested_language_guess(Some(&guess));
+            }
         }
         editor
             .imp()

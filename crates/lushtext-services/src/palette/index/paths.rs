@@ -86,6 +86,10 @@ impl FileIndex {
         match record.display {
             DirDisplay::FolderRoot => self.folders[record.folder as usize].display.as_path(),
             DirDisplay::Detached(owned) => self.owned_paths[owned as usize].as_path(),
+            #[expect(
+                clippy::unreachable,
+                reason = "caller stopped chain_to at first non-Child directory"
+            )]
             DirDisplay::Child => unreachable!("a display root is not a child directory"),
         }
     }
@@ -110,6 +114,10 @@ impl FileIndex {
                 Ok(self.push_chain(self.owned_paths[owned as usize].clone(), &chain))
             }
             DirCanonical::Unavailable(failure) => Err(failure),
+            #[expect(
+                clippy::unreachable,
+                reason = "caller stopped chain_to at first non-Derived directory"
+            )]
             DirCanonical::Derived => unreachable!("the chain stops at a non-derived directory"),
         }
     }
@@ -170,22 +178,42 @@ impl FileIndex {
     }
 }
 
-/// Memoized per-directory path hashers: the canonical one (`None` when the
-/// directory's canonical chain ends in a failure) and the display one, each
+#[derive(Clone, Copy)]
+enum CanonicalHashState {
+    Unvisited,
+    Resolved(PathHasher),
+    Unavailable,
+}
+
+impl CanonicalHashState {
+    const fn from_resolved(resolved: Option<PathHasher>) -> Self {
+        match resolved {
+            Some(hasher) => Self::Resolved(hasher),
+            None => Self::Unavailable,
+        }
+    }
+}
+
+const _: () = assert!(
+    std::mem::size_of::<CanonicalHashState>() == std::mem::size_of::<Option<Option<PathHasher>>>()
+);
+
+/// Memoized per-directory path hashers: the canonical one (`Unavailable` when
+/// the directory's canonical chain ends in a failure) and the display one, each
 /// computed from its parent's, so a key costs one name write however long
 /// the path (a 256 KiB detached prefix is hashed once). A hasher is one
 /// `u64`, so the memo costs 32 bytes a directory ([`Self::charge`]).
 #[derive(Default)]
 pub(super) struct DirHashers {
-    canonical: Vec<Option<Option<PathHasher>>>,
+    canonical: Vec<CanonicalHashState>,
     display: Vec<Option<PathHasher>>,
 }
 
 impl DirHashers {
     /// Bytes the memo holds for `dirs` directories (32 a directory).
     pub(super) const fn charge(dirs: usize) -> u64 {
-        let per_dir = std::mem::size_of::<Option<Option<PathHasher>>>()
-            + std::mem::size_of::<Option<PathHasher>>();
+        let per_dir =
+            std::mem::size_of::<CanonicalHashState>() + std::mem::size_of::<Option<PathHasher>>();
         dirs.saturating_mul(per_dir) as u64
     }
 
@@ -196,7 +224,7 @@ impl DirHashers {
 
     fn fit(&mut self, dirs: usize) {
         if self.canonical.len() < dirs {
-            self.canonical.resize(dirs, None);
+            self.canonical.resize(dirs, CanonicalHashState::Unvisited);
             self.display.resize(dirs, None);
         }
     }
@@ -206,8 +234,10 @@ impl DirHashers {
         let mut chain = Vec::new();
         let mut current = dir;
         let mut base = loop {
-            if let Some(known) = &self.canonical[current as usize] {
-                break *known;
+            match self.canonical[current as usize] {
+                CanonicalHashState::Resolved(known) => break Some(known),
+                CanonicalHashState::Unavailable => break None,
+                CanonicalHashState::Unvisited => {}
             }
             let record = index.dirs[current as usize];
             match record.canonical {
@@ -216,19 +246,19 @@ impl DirHashers {
                     current = record.parent;
                 }
                 DirCanonical::Resolved(owned) => {
-                    let hasher = Some(PathHasher::new(&index.owned_paths[owned as usize]));
-                    self.canonical[current as usize] = Some(hasher);
-                    break hasher;
+                    let hasher = PathHasher::new(&index.owned_paths[owned as usize]);
+                    self.canonical[current as usize] = CanonicalHashState::Resolved(hasher);
+                    break Some(hasher);
                 }
                 DirCanonical::Unavailable(_) => {
-                    self.canonical[current as usize] = Some(None);
+                    self.canonical[current as usize] = CanonicalHashState::Unavailable;
                     break None;
                 }
             }
         };
         for id in chain.into_iter().rev() {
             base = base.map(|parent| parent.child_hasher(index.dir_name(id).as_encoded_bytes()));
-            self.canonical[id as usize] = Some(base);
+            self.canonical[id as usize] = CanonicalHashState::from_resolved(base);
         }
         base
     }
