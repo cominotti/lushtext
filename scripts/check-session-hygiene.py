@@ -688,11 +688,11 @@ def containerfile_parts(text: str) -> tuple[str, list[tuple[int, str]]]:
     exec_words: list[tuple[int, str]] = []
     i = 0
     while i < len(lines):
-        match = re.match(r"^\s*(RUN|CMD|ENTRYPOINT)(?:[ \t]+([^\n]*))?$", lines[i], re.IGNORECASE)
-        if not match:
+        parts = lines[i].lstrip().split(None, 1)
+        if not parts or parts[0].upper() not in ("RUN", "CMD", "ENTRYPOINT"):
             i += 1
             continue
-        body = match.group(2) or ""
+        body = parts[1] if len(parts) > 1 else ""
         if body.lstrip().startswith("["):
             try:
                 for item in json.loads(body):

@@ -1245,7 +1245,24 @@ HARNESS_START_RE = re.compile(r"^Checking harness (\S+?)\.\.\.$")
 HARNESS_VERDICT_RE = re.compile(r"^VERIFICATION:- (\S+)")
 HARNESS_TIME_RE = re.compile(r"^Verification Time: ([0-9.]+)s$")
 
-PROOF_RE = re.compile(r"#\[kani::proof\][^\n]*\n(?:[ \t]*#\[[^\n]*\n)*[ \t]*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)")
+PROOF_FN_RE = re.compile(r"^[ \t]*(?:pub(?:\([^)]*\))?[ \t]+)?fn[ \t]+(\w+)")
+
+
+def find_proof_harnesses(text: str) -> list[str]:
+    """Return every `#[kani::proof]` fn name in `text` in source order."""
+    harnesses: list[str] = []
+    lines = text.splitlines()
+    for idx, line in enumerate(lines):
+        if "#[kani::proof]" not in line:
+            continue
+        j = idx + 1
+        while j < len(lines) and lines[j].lstrip().startswith("#["):
+            j += 1
+        if j < len(lines):
+            match = PROOF_FN_RE.match(lines[j])
+            if match is not None:
+                harnesses.append(match.group(1))
+    return harnesses
 
 
 def module_path(source_root: Path, path: Path) -> str:
@@ -1263,7 +1280,10 @@ def discover() -> tuple[dict[str, list[str]], list[Path]]:
     unowned = []
     for path in sorted(CRATES.rglob("*.rs")):
         text = path.read_text(encoding="utf-8")
-        if "kani::proof" not in text or not PROOF_RE.search(text):
+        if "kani::proof" not in text:
+            continue
+        harnesses = find_proof_harnesses(text)
+        if not harnesses:
             continue
         owner = next(
             ((package, root) for package, root in PACKAGES.items() if path.is_relative_to(root)),
@@ -1274,8 +1294,8 @@ def discover() -> tuple[dict[str, list[str]], list[Path]]:
             continue
         package, root = owner
         prefix = module_path(root, path)
-        for match in PROOF_RE.finditer(text):
-            found[package].append(f"{prefix}::{match.group(1)}" if prefix else match.group(1))
+        for name in harnesses:
+            found[package].append(f"{prefix}::{name}" if prefix else name)
     return found, unowned
 
 
@@ -1693,8 +1713,8 @@ def self_test() -> None:
     root = Path("/crate/src")
     assert module_path(root, root / "kani_proofs.rs") == "kani_proofs"
     assert module_path(root, root / "outer/inner/mod.rs") == "outer::inner"
-    text = "#[kani::proof]\n#[kani::should_panic]\n#[kani::unwind(4)]\nfn one() {}\n#[kani::proof]\npub fn two() {}\n"
-    assert [m.group(1) for m in PROOF_RE.finditer(text)] == ["one", "two"]
+    text = "#[kani::proof]\n#[kani::should_panic]\n#[kani::unwind(4)]\nfn one() {}\n#[kani::proof]\npub fn two() {}\n#[kani::proof]\npub(crate) fn three() {}\n"
+    assert find_proof_harnesses(text) == ["one", "two", "three"]
     assert KANI_VERSION_RE.search("X ?= 1\nKANI_VERSION ?= 0.68.0\n").group(1) == "0.68.0"
 
     # Kani's streamed output, abridged: one record per harness, with its own
