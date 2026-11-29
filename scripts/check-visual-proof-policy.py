@@ -307,8 +307,7 @@ def _self_test_precommit_rust_skip() -> None:
 
 def _run_shim_self_tests() -> None:
     _self_test_precommit_rust_skip()
-    assert not any_visual_sensitive(())
-    assert not any_visual_sensitive(["", ""])
+    assert not precommit_can_skip_rust_self_test(["--self-test", "--shim-only"], REPO_ROOT)[0]
     assert _translate_query_required_exit(1) == (1, "not-required")
     for code in (0, 2, 127):
         assert _translate_query_required_exit(code) == (0, "required")
@@ -318,6 +317,8 @@ def _run_shim_self_tests() -> None:
 def run_self_tests() -> None:
     """Run shim self-tests and delegate Rust policy self-tests to `cargo-gtk-proof`."""
     _run_shim_self_tests()
+    assert not any_visual_sensitive(())
+    assert not any_visual_sensitive(["", ""])
     assert is_visual_sensitive("crates/lushtext-ui/src/ui/window/imp.rs")
     assert not is_visual_sensitive("docs/automation.md")
     assert not is_visual_sensitive("crates/lushtext/tests/widget/window.rs")
@@ -352,6 +353,8 @@ def main(argv: list[str] | None = None) -> int:
     if "--self-test" in flag_args:
         _run_shim_self_tests()
         print("PASS: visual proof policy self-tests (shim)")
+        if "--shim-only" in flag_args:
+            return 0
         skip_rust, skip_detail = precommit_can_skip_rust_self_test(raw_argv, _find_repo_root())
         if skip_rust:
             print(f"PASS: visual proof policy Rust self-tests skipped in pre-commit ({skip_detail})")

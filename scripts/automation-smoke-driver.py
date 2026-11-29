@@ -954,7 +954,7 @@ def assert_action_state_matches_snapshot(
         snapshot = wait_for_snapshot_predicate(
             bus,
             f"{target_action}={desired}",
-            lambda current: nested_snapshot_value(current, snapshot_path) is desired,
+            lambda current, path=snapshot_path, expected=desired: nested_snapshot_value(current, path) is expected,
         )
         action_state = dbus_action_state(bus, WINDOW_OBJECT_PATH, state_action)
         snapshot_state = nested_snapshot_value(snapshot, snapshot_path)

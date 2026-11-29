@@ -182,7 +182,7 @@ def self_test() -> int:
         failures.append("the shape no longer matches the Rust fixture's digest")
     with tempfile.TemporaryDirectory(prefix="workspace-index-fixture-") as scratch:
         first = generate(Path(scratch) / "a", 4096, DEFAULT_SEED, True)
-        second = generate(Path(scratch) / "b", 4096, DEFAULT_SEED, True)
+        generate(Path(scratch) / "b", 4096, DEFAULT_SEED, True)
         other = generate(Path(scratch) / "c", 4096, DEFAULT_SEED + 1, False)
         if tree_digest(Path(scratch) / "a") != tree_digest(Path(scratch) / "b"):
             failures.append("the same seed must give the same tree")

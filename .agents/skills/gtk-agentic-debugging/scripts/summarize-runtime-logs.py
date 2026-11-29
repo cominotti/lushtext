@@ -41,7 +41,7 @@ def normalize_warning(line: str) -> str:
 def extract_warnings(lines: list[str]) -> list[tuple[str, str]]:
     hits: list[tuple[str, str]] = []
     for line in lines:
-        if line.startswith("Script started on ") or line.startswith("Script done on "):
+        if line.startswith(("Script started on ", "Script done on ")):
             continue
         normalized = normalize_warning(line)
         for label, pattern in WARNING_PATTERNS:

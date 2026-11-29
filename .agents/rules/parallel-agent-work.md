@@ -247,29 +247,35 @@ Change worktrees live in `.claude/worktrees/<change>`.
   2. Holding it:
      - `git fetch --prune origin`, then `git merge origin/main`, always.
      - **A merge that made no commit reruns only a gate with no pass on
-       record.** The tree is the one the gates ran on: for `make check` and
-       for `make test`, each in a lookup of its own (one call with several
-       `--gate` values passes on any one of them), name the line
-       `scripts/gate-trees.sh lookup <wt> --gate '<gate>'` finds on this
-       exact `HEAD^{tree}`, and run the gate when it finds none (a full
-       `make test` record covers any subset of tests: pass
-       `--gate 'make test'` as well). Because `.githooks/pre-commit` runs static
-       checks only and live smoke freshness is enforced at branch scope by
-       `.githooks/pre-push` and `make check-smoke-proof` over `origin/main...HEAD`,
-       every UI-relevant branch owes canonical `gate-trees.sh` records for
-       `make accessibility-smoke`, `make visual-smoke`, and
-       `make visual-geometry-smoke` on `HEAD^{tree}`, checked before the merge
-       stage ("Stages after implementation" 3).
-     - **A merge that made a commit reruns every gate on the post-merge
-       tree** (maintainer, 2026-11-19), through `heavy.sh`: `make check`,
-       the full `make test` (plus `make verify-local-fast` when running
-       `make verify-local`), and `make smoke-ui GATE_TREES_CHANGE=<change>` (or
-       the three individual smoke records) when the branch or the merged-in
-       commits touch a smoke-relevant file, one under the UI prefixes
-       (`testing.md`, "Proof Obligations of a Change"), on the exact list of
-       `scripts/accessibility_source_fingerprint.py` (`is_relevant`), or
-       visual-sensitive (`is_visual_sensitive` / `crates/cargo-gtk-proof/` of
-       `scripts/check-visual-proof-policy.py`). A docs-only merge commit is no exception.
+       record.** The tree is the one the gates ran on: classify the branch
+       scope via `scripts/precommit-scope.py verify-scope-range origin/main HEAD`:
+       for `docs-only`, check `make pre-commit-docs` (or `make check`); for
+       `tooling-only`, check `make pre-commit-tooling` (or `make check`); for
+       `full`, check `make check` and `make test`, each in a lookup of its own
+       (one call with several `--gate` values passes on any one of them), name
+       the line `scripts/gate-trees.sh lookup <wt> --gate '<gate>'` finds on
+       this exact `HEAD^{tree}`, and run the gate when it finds none (a full
+       `make test` record covers any subset of tests: pass `--gate 'make test'`
+       as well). Because `.githooks/pre-commit` runs static checks only and live
+       smoke freshness is enforced at branch scope by `.githooks/pre-push` and
+       `make check-smoke-proof` over `origin/main...HEAD`, every `full` branch
+       with `is_relevant` changes owes `make accessibility-smoke` and
+       `make visual-smoke`, and every `full` branch with `any_visual_sensitive`/
+       `crates/cargo-gtk-proof/` changes owes `make visual-geometry-smoke` on
+       `HEAD^{tree}`, checked before the merge stage ("Stages after
+       implementation" 3).
+     - **A merge that made a commit reruns the gates owed by the stricter of
+       the branch (`MC^1..MC^2`) and merged-in (`AH..MC^2` when `AH != MC^2`)
+       scopes on the post-merge tree** (maintainer, 2026-11-19), through
+       `heavy.sh`: `make pre-commit-docs` when the union scope is `docs-only`,
+       `make pre-commit-tooling` when the union scope is `tooling-only`, or on
+       `full`, `make check`, the full `make test` (plus `make verify-local-fast`
+       when running `make verify-local`), and the owed smoke lane(s) (`make
+       accessibility-smoke` + `make visual-smoke` when `is_relevant` matches,
+       `make visual-geometry-smoke` when `any_visual_sensitive`/
+       `crates/cargo-gtk-proof/` matches, or `make smoke-ui
+       GATE_TREES_CHANGE=<change>` when both match) on the union of branch and
+       merged-in commits. A docs-only merge commit on a `full` branch is no exception.
      - Record each gate you run with
        `scripts/gate-trees.sh record <wt> --gate '<gate>' -- scripts/heavy.sh … -- make <gate>`.
        Only that helper writes `gate-trees.log` (under `flock` so `make smoke-ui`
@@ -582,10 +588,13 @@ script, and inside a workflow both skills below run their single-pass forms.
    last agent that edits code. A read-only agent then checks, in the shell,
    that the worktree is clean, that `HEAD` and `HEAD^{tree}` are the ones the
    apply agent returned and are pushed, that `scripts/gate-trees.sh lookup`
-   finds a `make check` pass and, in a lookup of its own, a `make test` pass
-   for that tree, and the three smoke passes whenever `origin/main...HEAD`
-   touches those smoke-relevant files; the script stops on any difference, before the
-   merge stage.
+   finds the scope-appropriate passes (`make pre-commit-docs` for `docs-only`,
+   `make pre-commit-tooling` for `tooling-only`, or `make check` and, in a
+   lookup of its own, `make test` for `full`) for that tree, and the owed
+   smoke passes (`accessibility-smoke` + `visual-smoke` for `is_relevant`,
+   `visual-geometry-smoke` for `any_visual_sensitive`/`cargo-gtk-proof`) whenever
+   `origin/main...HEAD` is `full`; the script stops on any difference, before
+   the merge stage.
 4. **The final review, merge and archive agent edits nothing.** It reviews
    exactly the apply range the script passes (the lens `HEAD` to the apply
    `HEAD`, merge commits included), checks that `HEAD^{tree}` is the gated
@@ -608,22 +617,25 @@ script, and inside a workflow both skills below run their single-pass forms.
 5. **The post-merge check.** Both merged verdicts name GitHub's merge commit
    and the tree it merged. A read-only agent then checks, in the shell, that
    the merge commit is on `origin/main` and has that tree, and runs
-   `scripts/gate-trees.sh lookup --tree` against it, with the helper and
-   the smoke-relevance checks (`is_relevant` of
-   `scripts/accessibility_source_fingerprint.py` and `is_visual_sensitive`/
-   `crates/cargo-gtk-proof/` of `scripts/check-visual-proof-policy.py`) read from `origin/main`:
-   `make check` and `make test` always, and the three smokes when the
-   `origin/main` merge brought commits in and a file of the branch or of
-   those commits is smoke-relevant, or, after a merge that made no commit,
-   when the apply tree owed them as records.
-   Every stage that records gates is given the one set of gate strings
-   this check looks up (each the bare make target), and the merge stage
-   returns full hashes, which the reading resolves again in the shell. After a merge that made no commit,
-   the tree must be the apply tree. A helper
-   missing from `origin/main`, a failed classifier or a missing record is a
-   failure, never a pass. The change is already on `main` then, so the stop
-   is a report: the coordinator checks the records by hand and fixes a gap
-   by a follow-up change.
+   `scripts/gate-trees.sh lookup --tree` against it, with the helpers and
+   the smoke-relevance checks (`precommit-scope.py verify-scope-range`,
+   `is_relevant` of `scripts/accessibility_source_fingerprint.py`, and
+   `any_visual_sensitive`/`crates/cargo-gtk-proof/` of
+   `scripts/check-visual-proof-policy.py`) read from `origin/main`, using
+   the stricter of `MC^1..MC^2` and (when `AH != MC^2`) `AH..MC^2`:
+   `make pre-commit-docs` for `docs-only`, `make pre-commit-tooling` for
+   `tooling-only`, or `make check` and `make test` for `full` (plus the owed
+   smoke lane(s) when the `origin/main` merge brought commits in and either side
+   is `is_relevant` or `any_visual_sensitive`/`cargo-gtk-proof`, or, after a
+   merge that made no commit, when the apply tree owed them as records). Every stage that records
+   gates is given the one set of gate strings this check looks up (each the
+   bare make target, or `'make check'` as a superset of `'make pre-commit-docs'`
+   and `'make pre-commit-tooling'`), and the merge stage returns full hashes,
+   which the reading resolves again in the shell. After a merge that made no
+   commit, the tree must be the apply tree. A helper missing from
+   `origin/main`, a failed classifier or a missing record is a failure, never a
+   pass. The change is already on `main` then, so the stop is a report: the
+   coordinator checks the records by hand and fixes a gap by a follow-up change.
 
 ## Workflow agents
 

@@ -182,14 +182,28 @@ const REVIEW_AGENT = A.review_agent_type ? { agentType: A.review_agent_type } : 
 const SLOT = String(A.worktree || (A.spec && A.spec.worktree) || '').replace(/\/$/, '').split('/').pop() || CHANGE
 const LENS_ROUND = A.lens_round || 1
 // The gate strings every stage records and the post-merge check looks up.
-const GATE_NAMES = ['make check', 'make test', 'make visual-geometry-smoke', 'make accessibility-smoke', 'make visual-smoke']
+const GATE_NAMES = ['make check', 'make test', 'make pre-commit-docs', 'make pre-commit-tooling', 'make visual-geometry-smoke', 'make accessibility-smoke', 'make visual-smoke']
 const GATE_STRINGS = `the gate strings are ${GATE_NAMES.map(g => `'${g}'`).join(', ')}`
-const SMOKE_GATES = GATE_NAMES.slice(2)
-// Whether the apply tree owes the smokes as gate-trees.sh records.
-// Pre-commit enforces static checks only while live smokes run at pre-push
-// and verify-local, so any branch touching a smoke-relevant file in
-// origin/main...HEAD owes all three smoke records in gate-trees.sh.
-const smokeCheck = w => `python3 -I -c 'import importlib.util, pathlib, subprocess as s, sys; w = pathlib.Path(sys.argv[1]); sys.path.insert(0, str(w / "scripts")); import accessibility_source_fingerprint as a; spec = importlib.util.spec_from_file_location("check_visual_proof_policy", w / "scripts" / "check-visual-proof-policy.py"); v = importlib.util.module_from_spec(spec); sys.modules[spec.name] = v; spec.loader.exec_module(v); g = lambda *x: s.run(["git", "-C", str(w), *x], capture_output=True, text=True, check=True).stdout.splitlines(); rel = lambda ps: any(a.is_relevant(p) or p.startswith("crates/cargo-gtk-proof/") for p in ps) or v.any_visual_sensitive(ps); print("none" if not rel(g("diff", "--name-only", "--no-renames", "origin/main...HEAD")) else "records")' ${w}`
+const A11Y_GATES = ['make accessibility-smoke', 'make visual-smoke']
+const VG_GATES = ['make visual-geometry-smoke']
+const SMOKE_GATES = ['make visual-geometry-smoke', 'make accessibility-smoke', 'make visual-smoke']
+function owedSmokeGates(label) {
+  const s = String(label || '').trim()
+  if (s === 'none' || s === 'no') return []
+  if (s === 'a11y') return A11Y_GATES
+  if (s === 'vg') return VG_GATES
+  return SMOKE_GATES
+}
+function stricterScope(a, b) {
+  const rank = { 'docs-only': 0, 'tooling-only': 1, full: 2 }
+  const sa = String(a || '').trim()
+  const sb = String(b || '').trim()
+  const ra = sa in rank ? rank[sa] : 2
+  const rb = sb in rank ? rank[sb] : 2
+  return ra >= rb ? (sa in rank ? sa : 'full') : (sb in rank ? sb : 'full')
+}
+// Per-lane smoke requirement over origin/main...HEAD: none, a11y, vg, or both.
+const smokeCheck = w => `python3 -I -c 'import importlib.util, pathlib, subprocess as s, sys; w = pathlib.Path(sys.argv[1]); sys.path.insert(0, str(w / "scripts")); import accessibility_source_fingerprint as a; spec = importlib.util.spec_from_file_location("check_visual_proof_policy", w / "scripts" / "check-visual-proof-policy.py"); v = importlib.util.module_from_spec(spec); sys.modules[spec.name] = v; spec.loader.exec_module(v); ps = s.run(["git", "-C", str(w), "diff", "--name-only", "--no-renames", "origin/main...HEAD"], capture_output=True, text=True, check=True).stdout.splitlines(); ra = any(a.is_relevant(p) for p in ps); rv = any(p.startswith("crates/cargo-gtk-proof/") for p in ps) or v.any_visual_sensitive(ps); print("both" if (ra and rv) else ("a11y" if ra else ("vg" if rv else "none")))' ${w}`
 // One "--<TAG>-- <exit> <gate>" line per lookup, printed by a reading.
 function gateExits(text, tag) {
   const exits = {}
@@ -712,7 +726,7 @@ const gapply = await guarded('apply', job(`Apply stage for the change ${spec.cha
 The lenses reviewed HEAD ${LENS_HEAD} with /simplify's uncommitted edits ($H/${CHANGE}/simplify.patch), under the lens flags data=${flags.data}, performance=${flags.performance}, modules_moved=${flags.modules_moved}. First run ${WT}/scripts/agent-topology.py review-lenses --base origin/main yourself and read its exit status: return blocked when it fails or any of those three flags differs.
 The lens findings (also in $H/${CHANGE}/review-findings-*.md):
 ${lensDigest}
-Dedupe them, check each against the code, apply the confirmed ones in the worktree (failing-first where behaviour changes), and record each rejected one with its reason in $H/${CHANGE}/review-findings-applied.md, marking the ones a lens raised as correctness bugs. Commit /simplify's edits and yours together, locally, before any long gate, so a stopped gate leaves nothing uncommitted. Then run every final gate one time on that tree, make check and the full make test included, recording each with scripts/gate-trees.sh record --change ${CHANGE} (parallel-agent-work.md "Merging"; ${GATE_STRINGS}). After your commit, or, when you made none, before your final gates, run ${smokeCheck(WT)}: when it prints records, or anything other than none, the branch touches smoke-relevant files, so run the three smokes once on the committed tree as well, each recorded via scripts/gate-trees.sh record. Push at the end, and update the PR body.
+Dedupe them, check each against the code, apply the confirmed ones in the worktree (failing-first where behaviour changes), and record each rejected one with its reason in $H/${CHANGE}/review-findings-applied.md, marking the ones a lens raised as correctness bugs. Commit /simplify's edits and yours together, locally, before any long gate, so a stopped gate leaves nothing uncommitted. Next classify scripts/precommit-scope.py verify-scope-range origin/main HEAD: run make pre-commit-docs on docs-only, make pre-commit-tooling on tooling-only, or make check and the full make test on full, each recorded via scripts/gate-trees.sh record --change ${CHANGE} (parallel-agent-work.md "Merging"; ${GATE_STRINGS}). On full, after your commit or before your final gates, run ${smokeCheck(WT)}: run the owed lane(s) it prints (a11y -> make accessibility-smoke + make visual-smoke; vg -> make visual-geometry-smoke; both or anything else except none -> all three), each recorded via scripts/gate-trees.sh record. Push at the end, and update the PR body.
 When /simplify's edits or yours touch the harness inputs of a Kani shard (verification-runs.md "Kani"), run that shard as the rule says, and dispatch its budget run again once the push is done when implementation dispatched one (it dispatched: ${impl.kani_dispatch || 'none'}); report the run ids in kani_dispatch.
 ${FAST ? `Fast lane: you are also the independent reviewer of the spec artifacts (parallel-agent-work.md "Fast lane"). Re-run scripts/check-fast-lane.py --base origin/main and verify every "Gate effect: none" declaration against the diff, line by line. Return fast-lane-violation for a not-eligible path or a false or missing declaration.` : ''}
 Return head (the full hash of HEAD after the push) and tree (the full hash of the HEAD^{tree} every final gate ran on), and blocked when a must-fix stays open.
@@ -742,14 +756,15 @@ if (!HEXISH.test(applied.head || '') || !HEXISH.test(applied.tree || '')) {
   return { ...out, stopped: `the apply stage returned no commit and tree hashes (head ${JSON.stringify(applied.head)}, tree ${JSON.stringify(applied.tree)}); check the worktree and its gate-trees.log by hand` }
 }
 const gverify = await guarded('apply-verify', job(`Read-only reading. Run exactly these commands, in one Bash call, and nothing else:
-W=${WT}; H="$(git -C "$W" rev-parse HEAD)"; T="$(git -C "$W" rev-parse 'HEAD^{tree}')"; echo "--HEAD-- $H"; echo "--TREE-- $T"; echo "--CLEAN-- $([ -z "$(git -C "$W" status --porcelain)" ] && echo yes || echo no)"; echo "--HEAD-MATCH-- $([ "$(git -C "$W" rev-parse --verify --quiet '${applied.head}^{commit}')" = "$H" ] && echo yes || echo no)"; echo "--TREE-MATCH-- $([ "$(git -C "$W" rev-parse --verify --quiet '${applied.tree}^{tree}')" = "$T" ] && echo yes || echo no)"; echo "--PUSHED-- $([ "$(gh pr view ${PR} --json headRefOid --jq .headRefOid)" = "$H" ] && echo yes || echo no)"; echo "--ANCESTOR-- $(git -C "$W" merge-base --is-ancestor ${LENS_HEAD} HEAD && echo yes || echo no)"; "$W/scripts/gate-trees.sh" lookup "$W" --change ${CHANGE} --gate 'make check'; echo "--GATED-EXIT $?--"; "$W/scripts/gate-trees.sh" lookup "$W" --change ${CHANGE} --gate 'make test'; echo "--TEST-EXIT $?--"; echo "--SMOKES-- $(${smokeCheck('"$W"')} || echo failed)"; for g in ${SMOKE_GATES.map(g => `'${g}'`).join(' ')}; do "$W/scripts/gate-trees.sh" lookup "$W" --change ${CHANGE} --gate "$g" >/dev/null 2>&1; echo "--SMOKE-GATE-- $? $g"; done
-Return head and tree, the hashes printed; clean, head_match, tree_match, pushed and lens_head_is_ancestor, true when the line printed yes; gated_exit, the number in --GATED-EXIT; test_exit, the number in --TEST-EXIT; smokes, the text after --SMOKES--, verbatim; smoke_gates, every --SMOKE-GATE-- line verbatim, one per line. Change nothing.`,
+W=${WT}; H="$(git -C "$W" rev-parse HEAD)"; T="$(git -C "$W" rev-parse 'HEAD^{tree}')"; echo "--HEAD-- $H"; echo "--TREE-- $T"; echo "--CLEAN-- $([ -z "$(git -C "$W" status --porcelain)" ] && echo yes || echo no)"; echo "--HEAD-MATCH-- $([ "$(git -C "$W" rev-parse --verify --quiet '${applied.head}^{commit}')" = "$H" ] && echo yes || echo no)"; echo "--TREE-MATCH-- $([ "$(git -C "$W" rev-parse --verify --quiet '${applied.tree}^{tree}')" = "$T" ] && echo yes || echo no)"; echo "--PUSHED-- $([ "$(gh pr view ${PR} --json headRefOid --jq .headRefOid)" = "$H" ] && echo yes || echo no)"; echo "--ANCESTOR-- $(git -C "$W" merge-base --is-ancestor ${LENS_HEAD} HEAD && echo yes || echo no)"; echo "--SCOPE-- $(env -C "$W" "$W/scripts/precommit-scope.py" verify-scope-range origin/main HEAD 2>/dev/null || echo full)"; "$W/scripts/gate-trees.sh" lookup "$W" --change ${CHANGE} --gate 'make check'; echo "--GATED-EXIT $?--"; "$W/scripts/gate-trees.sh" lookup "$W" --change ${CHANGE} --gate 'make test'; echo "--TEST-EXIT $?--"; "$W/scripts/gate-trees.sh" lookup "$W" --change ${CHANGE} --gate 'make pre-commit-docs'; echo "--DOCS-EXIT $?--"; "$W/scripts/gate-trees.sh" lookup "$W" --change ${CHANGE} --gate 'make pre-commit-tooling'; echo "--TOOLING-EXIT $?--"; echo "--SMOKES-- $(${smokeCheck('"$W"')} || echo failed)"; for g in ${SMOKE_GATES.map(g => `'${g}'`).join(' ')}; do "$W/scripts/gate-trees.sh" lookup "$W" --change ${CHANGE} --gate "$g" >/dev/null 2>&1; echo "--SMOKE-GATE-- $? $g"; done
+Return head and tree, the hashes printed; clean, head_match, tree_match, pushed and lens_head_is_ancestor, true when the line printed yes; scope, the word after --SCOPE--, verbatim; gated_exit, test_exit, docs_exit and tooling_exit, the numbers in --GATED-EXIT, --TEST-EXIT, --DOCS-EXIT and --TOOLING-EXIT; smokes, the text after --SMOKES--, verbatim; smoke_gates, every --SMOKE-GATE-- line verbatim, one per line. Change nothing.`,
   { label: `verify:${CHANGE}`, phase: 'Apply and gates', effort: 'low',
     schema: { type: 'object', properties: {
       head: { type: 'string' }, tree: { type: 'string' }, clean: { type: 'boolean' }, head_match: { type: 'boolean' },
       tree_match: { type: 'boolean' }, pushed: { type: 'boolean' }, lens_head_is_ancestor: { type: 'boolean' },
-      gated_exit: { type: 'integer' }, test_exit: { type: 'integer' }, smokes: { type: 'string' }, smoke_gates: { type: 'string' } },
-      required: ['head', 'tree', 'clean', 'head_match', 'tree_match', 'pushed', 'lens_head_is_ancestor', 'gated_exit', 'test_exit', 'smokes', 'smoke_gates'] } }))
+      scope: { type: 'string' }, gated_exit: { type: 'integer' }, test_exit: { type: 'integer' },
+      docs_exit: { type: 'integer' }, tooling_exit: { type: 'integer' }, smokes: { type: 'string' }, smoke_gates: { type: 'string' } },
+      required: ['head', 'tree', 'clean', 'head_match', 'tree_match', 'pushed', 'lens_head_is_ancestor', 'scope', 'gated_exit', 'test_exit', 'docs_exit', 'tooling_exit', 'smokes', 'smoke_gates'] } }))
 if (gverify.stopped) return { ...out, ...gverify }
 const verified = gverify.result
 out.apply_verify = verified
@@ -760,15 +775,22 @@ if (verified.head_match !== true) verifyProblems.push(`HEAD is not the apply sta
 if (verified.tree_match !== true) verifyProblems.push(`HEAD^{tree} is not the gated tree ${applied.tree}`)
 if (verified.pushed !== true) verifyProblems.push('the PR head is not HEAD (not pushed)')
 if (verified.lens_head_is_ancestor !== true) verifyProblems.push(`the reviewed HEAD ${LENS_HEAD} is not an ancestor of HEAD`)
-if (verified.gated_exit !== 0) verifyProblems.push(`gate-trees.sh has no clean make check pass for this tree (lookup exit ${verified.gated_exit})`)
-// make test has its own lookup (Fable fix check 2, H1), so a no-op origin/main
-// merge never reaches gh pr merge on a tree without its record.
-if (verified.test_exit !== 0) verifyProblems.push(`gate-trees.sh has no clean make test pass for this tree (lookup exit ${verified.test_exit})`)
+const applyScope = ['docs-only', 'tooling-only'].includes(String(verified.scope || '').trim()) ? String(verified.scope).trim() : 'full'
+if (applyScope === 'docs-only') {
+  if (verified.docs_exit !== 0 && verified.gated_exit !== 0) verifyProblems.push(`gate-trees.sh has no clean make pre-commit-docs or make check pass for this docs-only tree (lookup exits docs=${verified.docs_exit}, check=${verified.gated_exit})`)
+} else if (applyScope === 'tooling-only') {
+  if (verified.tooling_exit !== 0 && verified.gated_exit !== 0) verifyProblems.push(`gate-trees.sh has no clean make pre-commit-tooling or make check pass for this tooling-only tree (lookup exits tooling=${verified.tooling_exit}, check=${verified.gated_exit})`)
+} else {
+  if (verified.gated_exit !== 0) verifyProblems.push(`gate-trees.sh has no clean make check pass for this tree (lookup exit ${verified.gated_exit})`)
+  // make test has its own lookup (Fable fix check 2, H1), so a no-op origin/main
+  // merge never reaches gh pr merge on a tree without its record.
+  if (verified.test_exit !== 0) verifyProblems.push(`gate-trees.sh has no clean make test pass for this tree (lookup exit ${verified.test_exit})`)
+}
 const smokeLine = String(verified.smokes || '').trim()
-const smokeRecordsOwed = smokeLine !== 'none'
-if (smokeRecordsOwed) {
+const smokeLanesOwed = applyScope === 'full' ? owedSmokeGates(smokeLine) : []
+if (smokeLanesOwed.length) {
   const smokeExits = gateExits(verified.smoke_gates, 'SMOKE-GATE')
-  for (const g of SMOKE_GATES) if (smokeExits[g] !== 0) verifyProblems.push(`the smoke check printed ${JSON.stringify(smokeLine)}, so the smokes are owed as records on this tree, and gate-trees.sh has no clean pass of ${g} (lookup exit ${smokeExits[g] === undefined ? 'missing' : smokeExits[g]})`)
+  for (const g of smokeLanesOwed) if (smokeExits[g] !== 0) verifyProblems.push(`the smoke check printed ${JSON.stringify(smokeLine)}, so ${g} is owed as a record on this tree, and gate-trees.sh has no clean pass (lookup exit ${smokeExits[g] === undefined ? 'missing' : smokeExits[g]})`)
 }
 if (!HEX40.test(verified.head || '') || !HEX40.test(verified.tree || '')) verifyProblems.push('the reading has no full HEAD and tree hashes')
 if (verifyProblems.length) return { ...out, stopped: `apply stage output does not match the worktree: ${verifyProblems.join('; ')}. A gate without a record is run on that tree through scripts/gate-trees.sh record; a resume with unchanged arguments replays this reading (probe C6), so the run after it is a new review-only run.` }
@@ -783,7 +805,7 @@ phase('Merge and archive')
 const MERGE_VERDICTS = ['merged', 'merged-archive-owed', 'ready', 'measurement-pending', 'merge-lock-stale', 'blocked']
 const mergeNote = A.no_merge
   ? `DO NOT MERGE (coordinator: ${A.no_merge}). Do the review and the checks above, take no lock, then return the verdict ready, or blocked, with "${A.no_merge}" in the reason.`
-  : `Merging: take MERGE-LOCK; make the origin/main merge of "Merging" step 2. If it conflicts, git -C ${WT} merge --abort, release MERGE-LOCK and return blocked: you resolve nothing. After a clean merge, review its diff against ${verified.head} as part of the range. When that merge made no commit, look up make check and make test on HEAD^{tree} with scripts/gate-trees.sh lookup --change ${CHANGE}, each in its own call, name the lines it finds, and run now, through scripts/gate-trees.sh record, each one without a pass on record; the smokes are not looked up then, since the apply verification already required their records wherever the tree owed them. When it made one, the tree is new: run on it every gate "Merging" step 2 lists for that case (make check, make test in full, and the three smokes when a file of the branch or of the merged-in commits is smoke-relevant, is_relevant of scripts/accessibility_source_fingerprint.py or is_visual_sensitive/cargo-gtk-proof of scripts/check-visual-proof-policy.py), each through scripts/gate-trees.sh record --change ${CHANGE} (${GATE_STRINGS}). Before gh pr merge, every gate you looked up or ran must have a pass that lookup finds on HEAD^{tree}; otherwise return blocked. Reuse a record only for the identical tree (scripts/gate-trees.sh lookup --change ${CHANGE}); check that origin/main is an ancestor of HEAD before gh pr merge, and return the full 40-hex HEAD^{tree} it merged as final_tree and the full hash of GitHub's merge commit as merge_commit; read the Kani budget runs, never watch them, and follow the archive-owed path when they have not finished (parallel-agent-work.md "Merging"; verification-runs.md "Kani"). Archive with the openspec-archive-change skill and record it in ${A.programme_record || 'the programme record the change names'}. If another change has held MERGE-LOCK for more than 3 h, take nothing, break nothing, and return merge-lock-stale. Release MERGE-LOCK on every exit path, then clean up as "Durability" describes.`
+  : `Merging: take MERGE-LOCK; make the origin/main merge of "Merging" step 2. If it conflicts, git -C ${WT} merge --abort, release MERGE-LOCK and return blocked: you resolve nothing. After a clean merge, review its diff against ${verified.head} as part of the range. Run ./scripts/precommit-scope.py verify-scope-range origin/main HEAD to determine the branch scope. When that merge made no commit, look up only the gates owed for that scope (docs-only: make pre-commit-docs or make check; tooling-only: make pre-commit-tooling or make check; make check and make test on full) on HEAD^{tree} with scripts/gate-trees.sh lookup --change ${CHANGE}, each in its own call, name the lines it finds, and run now, through scripts/gate-trees.sh record, any missing pass; owed smokes were already verified before merge. When the merge made a commit, the tree is new: run every gate "Merging" step 2 lists for the stricter of the branch and merged-in scopes (docs-only runs make pre-commit-docs; tooling-only runs make pre-commit-tooling; full runs make check, make test in full, and owed smoke lane(s) when either side hits is_relevant or any_visual_sensitive/cargo-gtk-proof), each via scripts/gate-trees.sh record --change ${CHANGE} (${GATE_STRINGS}). Before gh pr merge, every gate you looked up or ran must have a pass that lookup finds on HEAD^{tree}; otherwise return blocked. Reuse a record only for the identical tree (scripts/gate-trees.sh lookup --change ${CHANGE}); check that origin/main is an ancestor of HEAD before gh pr merge, and return the full 40-hex HEAD^{tree} it merged as final_tree and the full hash of GitHub's merge commit as merge_commit; read the Kani budget runs, never watch them, and follow the archive-owed path when they have not finished (parallel-agent-work.md "Merging"; verification-runs.md "Kani"). Archive with the openspec-archive-change skill and record it in ${A.programme_record || 'the programme record the change names'}. If another change has held MERGE-LOCK for more than 3 h, take nothing, break nothing, and return merge-lock-stale. Release MERGE-LOCK on every exit path, then clean up as "Durability" describes.`
 // The final review writes no code: under no_merge it commits nothing, and
 // otherwise only the conflict-free origin/main merge and the archive commit.
 const MERGE_COMMITS = A.no_merge
@@ -837,36 +859,37 @@ if (/^merged/.test(merged.verdict)) {
   if (!HEXISH.test(merged.merge_commit) || !HEXISH.test(merged.final_tree)) {
     return { ...out, stopped: `the merge stage returned a merge commit or final tree that is not a hash (${JSON.stringify({ merge: merged.merge_commit, tree: merged.final_tree })}). ${MERGED_AFTER}` }
   }
-  // Whether the smokes are owed is the smoke-relevance test of the canonical
-  // classifiers on origin/main (is_relevant of accessibility_source_fingerprint.py
-  // and any_visual_sensitive/cargo-gtk-proof of check-visual-proof-policy.py).
-  const UI_CHECK = `python3 -I -c 'import importlib.util, pathlib, sys; d = pathlib.Path(sys.argv[1]); sys.path.insert(0, str(d)); import accessibility_source_fingerprint as a; spec = importlib.util.spec_from_file_location("check_visual_proof_policy", d / "check-visual-proof-policy.py"); v = importlib.util.module_from_spec(spec); sys.modules[spec.name] = v; spec.loader.exec_module(v); ps = sys.stdin.read().split(); print("yes" if (any(a.is_relevant(p) or p.startswith("crates/cargo-gtk-proof/") for p in ps) or v.any_visual_sensitive(ps)) else "no")' "$D"`
+  // Per-lane smoke classifier on origin/main (is_relevant, any_visual_sensitive/cargo-gtk-proof).
+  const UI_CHECK = `python3 -I -c 'import importlib.util, pathlib, sys; d = pathlib.Path(sys.argv[1]); sys.path.insert(0, str(d)); import accessibility_source_fingerprint as a; spec = importlib.util.spec_from_file_location("check_visual_proof_policy", d / "check-visual-proof-policy.py"); v = importlib.util.module_from_spec(spec); sys.modules[spec.name] = v; spec.loader.exec_module(v); ps = sys.stdin.read().split(); ra = any(a.is_relevant(p) for p in ps); rv = any(p.startswith("crates/cargo-gtk-proof/") for p in ps) or v.any_visual_sensitive(ps); print("both" if (ra and rv) else ("a11y" if ra else ("vg" if rv else "none")))' "$D"`
   const gpost = await guarded('post-merge', job(`Read-only reading after the merge. Run exactly these commands, in one Bash call, and nothing else:
-M="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"; git -C "$M" fetch --prune --quiet origin; MC="$(git -C "$M" rev-parse --verify --quiet '${merged.merge_commit}^{commit}')"; FT="$(git -C "$M" rev-parse --verify --quiet '${merged.final_tree}^{tree}')"; AH='${verified.head}'; D="$(mktemp -d)"; OK=yes; for f in gate-trees.sh accessibility_source_fingerprint.py check-visual-proof-policy.py; do git -C "$M" show "origin/main:scripts/$f" >"$D/$f" || OK=no; done; chmod +x "$D/gate-trees.sh"; T="$(git -C "$M" rev-parse --verify --quiet "$MC^{tree}")"; echo "--MERGE-TREE-- $T"; echo "--TREE-MATCH-- $([ -n "$T" ] && [ "$T" = "$FT" ] && echo yes || echo no)"; echo "--APPLY-TREE-- $([ -n "$T" ] && [ "$T" = '${verified.tree}' ] && echo yes || echo no)"; echo "--ON-MAIN-- $([ -n "$MC" ] && git -C "$M" merge-base --is-ancestor "$MC" origin/main && echo yes || echo no)"; echo "--MERGED-IN-- $([ -n "$MC" ] && [ "$(git -C "$M" rev-parse --verify --quiet "$MC^2")" = "$AH" ] && echo no || echo yes)"; echo "--UI-- $({ git -C "$M" diff --name-only --no-renames "$MC^1" "$MC^2"; git -C "$M" diff --name-only --no-renames "$AH" "$MC^2"; } | ${UI_CHECK} || echo failed)"; for g in ${GATE_NAMES.map(g => `'${g}'`).join(' ')}; do if [ "$OK" = yes ] && [ -n "$T" ]; then "$D/gate-trees.sh" lookup "$M" --tree "$T" --change ${CHANGE} --gate "$g" >/dev/null 2>&1; echo "--GATE-- $? $g"; else echo "--GATE-- 99 $g"; fi; done; rm -rf "$D"
-Return: merge_tree, the hash after --MERGE-TREE--; tree_match, apply_tree, on_main and merged_in, true when the line printed yes; ui_line, the text after --UI--, verbatim; gates_stdout, every --GATE-- line verbatim, one per line. Change nothing.`,
+M="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"; git -C "$M" fetch --prune --quiet origin; MC="$(git -C "$M" rev-parse --verify --quiet '${merged.merge_commit}^{commit}')"; FT="$(git -C "$M" rev-parse --verify --quiet '${merged.final_tree}^{tree}')"; AH='${verified.head}'; D="$(mktemp -d)"; OK=yes; for f in gate-trees.sh precommit-scope.py accessibility_source_fingerprint.py check-visual-proof-policy.py; do git -C "$M" show "origin/main:scripts/$f" >"$D/$f" || OK=no; done; chmod +x "$D/gate-trees.sh" "$D/precommit-scope.py"; T="$(git -C "$M" rev-parse --verify --quiet "$MC^{tree}")"; S1="$(env -C "$M" python3 -B "$D/precommit-scope.py" verify-scope-range "$MC^1" "$MC^2" 2>/dev/null || echo full)"; if [ "$OK" = yes ] && [ -n "$MC" ] && [ "$(git -C "$M" rev-parse --verify --quiet "$MC^2")" = "$AH" ]; then S2="$S1"; else S2="$(env -C "$M" python3 -B "$D/precommit-scope.py" verify-scope-range "$AH" "$MC^2" 2>/dev/null || echo full)"; fi; echo "--MERGE-TREE-- $T"; echo "--TREE-MATCH-- $([ -n "$T" ] && [ "$T" = "$FT" ] && echo yes || echo no)"; echo "--APPLY-TREE-- $([ -n "$T" ] && [ "$T" = '${verified.tree}' ] && echo yes || echo no)"; echo "--ON-MAIN-- $([ -n "$MC" ] && git -C "$M" merge-base --is-ancestor "$MC" origin/main && echo yes || echo no)"; echo "--MERGED-IN-- $([ -n "$MC" ] && [ "$(git -C "$M" rev-parse --verify --quiet "$MC^2")" = "$AH" ] && echo no || echo yes)"; echo "--SCOPE-BR-- $S1"; echo "--SCOPE-IN-- $S2"; echo "--UI-- $({ git -C "$M" diff --name-only --no-renames "$MC^1" "$MC^2"; git -C "$M" diff --name-only --no-renames "$AH" "$MC^2"; } | ${UI_CHECK} || echo failed)"; for g in ${GATE_NAMES.map(g => `'${g}'`).join(' ')}; do if [ "$OK" = yes ] && [ -n "$T" ]; then "$D/gate-trees.sh" lookup "$M" --tree "$T" --change ${CHANGE} --gate "$g" >/dev/null 2>&1; echo "--GATE-- $? $g"; else echo "--GATE-- 99 $g"; fi; done; rm -rf "$D"
+Return: merge_tree, the hash after --MERGE-TREE--; tree_match, apply_tree, on_main and merged_in, true when the line printed yes; scope_br and scope_in, the words after --SCOPE-BR-- and --SCOPE-IN--, verbatim; ui_line, the text after --UI--, verbatim; gates_stdout, every --GATE-- line verbatim, one per line. Change nothing.`,
     { label: `postmerge:${CHANGE}`, phase: 'Merge and archive', effort: 'low',
       schema: { type: 'object', properties: {
         merge_tree: { type: 'string' }, tree_match: { type: 'boolean' }, apply_tree: { type: 'boolean' },
-        on_main: { type: 'boolean' }, merged_in: { type: 'boolean' }, ui_line: { type: 'string' },
-        gates_stdout: { type: 'string' } },
-        required: ['merge_tree', 'tree_match', 'apply_tree', 'on_main', 'merged_in', 'ui_line', 'gates_stdout'] } }))
+        on_main: { type: 'boolean' }, merged_in: { type: 'boolean' }, scope_br: { type: 'string' }, scope_in: { type: 'string' },
+        ui_line: { type: 'string' }, gates_stdout: { type: 'string' } },
+        required: ['merge_tree', 'tree_match', 'apply_tree', 'on_main', 'merged_in', 'scope_br', 'scope_in', 'ui_line', 'gates_stdout'] } }))
   if (gpost.stopped) return { ...out, ...gpost }
   const post = gpost.result
   out.post_merge = post
   if (!post) return { ...out, stopped: `post-merge reading failed. ${MERGED_AFTER}` }
   const exits = gateExits(post.gates_stdout, 'GATE')
-  // Anything but a plain "no" from the classifier owes the smokes: a failed
-  // classifier is not "no UI file".
-  // After a no-op merge the tree is the apply tree, which owed the smoke
-  // records exactly when the apply verification said so.
-  const uiTouched = String(post.ui_line || '').trim() !== 'no'
-  const smokesOwed = post.merged_in === true ? uiTouched : smokeRecordsOwed
-  const owed = ['make check', 'make test', ...(smokesOwed ? SMOKE_GATES : [])]
+  // Union scope across branch and merged-in commits ("Stages after implementation" 5).
+  const postTier = post.merged_in === true ? stricterScope(post.scope_br, post.scope_in) : (String(post.scope_br || '').trim() || applyScope)
+  const postSmokeLanes = postTier === 'full' ? (post.merged_in === true ? owedSmokeGates(post.ui_line) : smokeLanesOwed) : []
   const postProblems = []
   if (post.tree_match !== true) postProblems.push(`the merge commit's tree ${post.merge_tree} is not the final tree ${merged.final_tree}`)
   if (post.on_main !== true) postProblems.push('the merge commit is not on origin/main')
   if (post.merged_in !== true && post.apply_tree !== true) postProblems.push(`no commits were merged in, yet the merged tree ${post.merge_tree} is not the apply tree ${verified.tree}`)
-  for (const g of owed) if (exits[g] !== 0) postProblems.push(`no clean pass of ${g} on record for ${post.merge_tree} (lookup exit ${exits[g] === undefined ? 'missing' : exits[g]})`)
+  if (postTier === 'docs-only') {
+    if (exits['make pre-commit-docs'] !== 0 && exits['make check'] !== 0) postProblems.push(`no clean pass of make pre-commit-docs or make check on record for ${post.merge_tree} (lookup exits docs=${exits['make pre-commit-docs'] === undefined ? 'missing' : exits['make pre-commit-docs']}, check=${exits['make check'] === undefined ? 'missing' : exits['make check']})`)
+  } else if (postTier === 'tooling-only') {
+    if (exits['make pre-commit-tooling'] !== 0 && exits['make check'] !== 0) postProblems.push(`no clean pass of make pre-commit-tooling or make check on record for ${post.merge_tree} (lookup exits tooling=${exits['make pre-commit-tooling'] === undefined ? 'missing' : exits['make pre-commit-tooling']}, check=${exits['make check'] === undefined ? 'missing' : exits['make check']})`)
+  } else {
+    const owed = ['make check', 'make test', ...postSmokeLanes]
+    for (const g of owed) if (exits[g] !== 0) postProblems.push(`no clean pass of ${g} on record for ${post.merge_tree} (lookup exit ${exits[g] === undefined ? 'missing' : exits[g]})`)
+  }
   if (postProblems.length) return { ...out, stopped: `post-merge check: ${postProblems.join('; ')}. ${MERGED_AFTER}` }
 }
 out.verdict = merged.verdict

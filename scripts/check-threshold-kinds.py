@@ -50,7 +50,7 @@ import argparse
 import re
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -182,8 +182,52 @@ CONST_DECL = re.compile(
     rf"(?<![\w])(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?([A-Z][A-Z0-9_]*)\s*:\s*({ALL_THRESHOLD_TYPES})\s*="
 )
 SCOPE_OPEN = re.compile(
-    r"(?:\bmod\s+(\w+)|\bimpl\b(?:\s*<[^{;]*?>)?\s+(?:[\w:<>, &']+\s+for\s+)?([\w:]+)[^{;]*|\bfn\s+(\w+)[^{;]*|\btrait\s+(\w+)[^{;]*)$"
+    r"(?:"
+    r"\bmod[ \t]+(\w+)"
+    r"|\bimpl\b(?:<[^{;]*>[ \t]*|[ \t]+)(?:[\w:<>,&']+(?:[ \t]+[\w:<>,&']+)*[ \t]+for[ \t]+)?([\w:]+)(?:[^\w:{;][^{;]*)?"
+    r"|\bfn[ \t]+(\w+)(?:[^\w{;][^{;]*)?"
+    r"|\btrait[ \t]+(\w+)(?:[^\w{;][^{;]*)?"
+    r")$"
 )
+
+
+def _strip_impl_generics(header: str) -> str:
+    """Strip top-level `impl<...>` generics so arbitrary nesting still resolves."""
+    out: list[str] = []
+    i = 0
+    while i < len(header):
+        m = re.search(r"\bimpl\s*<", header[i:])
+        if not m:
+            out.append(header[i:])
+            break
+        lt = i + m.end() - 1
+        out.append(header[i : i + m.start()] + "impl ")
+        depth = 0
+        j = lt
+        while j < len(header):
+            if header[j] == "<":
+                depth += 1
+            elif header[j] == ">":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        i = j if depth == 0 else lt + 1
+    return "".join(out)
+
+
+def _scope_label(header: str) -> str | None:
+    m = SCOPE_OPEN.search(_strip_impl_generics(header))
+    if not m:
+        return None
+    if m.group(1):
+        return m.group(1)
+    if m.group(2):
+        return m.group(2).split("::")[-1]
+    if m.group(3):
+        return m.group(3)
+    return m.group(4)
 
 
 def doc_before(raw_lines: list[str], line_index: int) -> str:
@@ -227,8 +271,6 @@ def scan_file(path: Path, rel: str) -> tuple[list[Const], set[str]]:
         excluded_spans.append((start, j))
 
     # Brace scopes with labels.
-    labels: list[tuple[int, str | None]] = []  # (open offset, label)
-    scope_at: dict[int, tuple[str, ...]] = {}
     stack: list[str | None] = []
     last_stmt = 0
     consts: list[Const] = []
@@ -239,17 +281,7 @@ def scan_file(path: Path, rel: str) -> tuple[list[Const], set[str]]:
         if c == "{":
             header = text[last_stmt:i].strip().replace("\n", " ")
             header = re.sub(r"#\[[^\]]*\]", " ", header).strip()
-            m = SCOPE_OPEN.search(header)
-            label = None
-            if m:
-                if m.group(1):
-                    label = m.group(1)
-                elif m.group(2):
-                    label = m.group(2).split("::")[-1]
-                elif m.group(3):
-                    label = m.group(3)
-                elif m.group(4):
-                    label = m.group(4)
+            label = _scope_label(header)
             stack.append(label)
             last_stmt = i + 1
         elif c == "}":
@@ -463,7 +495,7 @@ class Row:
     line: int
 
 
-ROW = re.compile(r"^\|\s*`([^`]+)`\s*\|\s*`([^`]+)`\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*(.*?)\s*\|\s*$")
+ROW = re.compile(r"^\|[ \t]*`([^`]+)`[ \t]*\|[ \t]*`([^`]+)`[ \t]*\|([^\n|]*)\|([^\n|]*)\|([^\n]*)\|[ \t]*$")
 
 
 def read_inventory(path: Path) -> list[Row]:
@@ -471,7 +503,16 @@ def read_inventory(path: Path) -> list[Row]:
     for n, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
         m = ROW.match(line)
         if m:
-            rows.append(Row(m.group(1), m.group(2), m.group(3).replace("`", ""), m.group(4), m.group(5), n))
+            rows.append(
+                Row(
+                    m.group(1),
+                    m.group(2),
+                    m.group(3).replace("`", "").strip(),
+                    m.group(4).strip(),
+                    m.group(5).strip(),
+                    n,
+                )
+            )
     return rows
 
 
@@ -504,7 +545,7 @@ def split_kind(kind: str) -> tuple[str, bool]:
     return k, exc
 
 
-DOC_KIND = re.compile(r"^Kind:\s*([^;.\n(,:]+?)\s*(?:[;.(,:]|$)", re.M)
+DOC_KIND = re.compile(r"^Kind:([^\n;.(,:]+)(?:[;.(,:]|$)", re.M)
 
 
 def check(root: Path) -> list[str]:
@@ -712,10 +753,7 @@ def self_test() -> int:
             (root / "docs").mkdir()
             (root / INVENTORY).write_text(inv, encoding="utf-8")
             errs = check(root)
-        if expect is None:
-            ok = not errs
-        else:
-            ok = any(expect in e for e in errs)
+        ok = not errs if expect is None else any(expect in e for e in errs)
         if not ok:
             failures += 1
             print(f"self-test FAILED: {name}: expected {expect!r}, got {errs}", file=sys.stderr)
@@ -766,6 +804,9 @@ def self_test() -> int:
         FIXTURE_INVENTORY,
         "`typing_threshold::JSON` is a recorded exception",
     )
+    # Nested generics inside impl<T: Into<String>> must parse cleanly as Foo.
+    assert _scope_label("impl<T: Into<String>> Foo") == "Foo"
+
     # The spec-stage scan keyed by bare name and merged these two.
     run(
         "same-named constants in two inline modules, one changed",

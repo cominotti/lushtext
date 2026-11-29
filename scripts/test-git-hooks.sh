@@ -43,11 +43,13 @@ init_fixture() {
 
     cat >"$repo/Makefile" <<'EOF'
 LOG ?= .git/make-calls.log
-.PHONY: pre-commit pre-commit-docs check-smoke-proof
+.PHONY: pre-commit pre-commit-docs pre-commit-tooling check-smoke-proof
 pre-commit:
 	@echo "pre-commit" >> "$(LOG)"
 pre-commit-docs:
 	@echo "pre-commit-docs" >> "$(LOG)"
+pre-commit-tooling:
+	@echo "pre-commit-tooling" >> "$(LOG)"
 check-smoke-proof:
 	@echo "check-smoke-proof $(SMOKE_PROOF_BASE_REF)" >> "$(LOG)"
 	@if [ -n "$(SMOKE_PROOF_BASE_REF)" ] && ! git rev-parse --verify --quiet "$(SMOKE_PROOF_BASE_REF)^{commit}" >/dev/null 2>&1; then echo "bad base ref" >&2; exit 1; fi
@@ -74,6 +76,24 @@ grep -Fxq "pre-commit-docs" "$LOG" || fail "docs-only commit did not run pre-com
 if grep -Fxq "pre-commit" "$LOG"; then
     fail "docs-only commit unexpectedly ran full pre-commit"
 fi
+
+# 1b. Tooling-only commit uses pre-commit-tooling and skips full pre-commit (no Clippy).
+: >"$LOG"
+echo "# tooling policy" >"$REPO/scripts/proof-strength.py"
+git -C "$REPO" add scripts/proof-strength.py
+git -C "$REPO" commit -q -m "chore: update tooling script"
+grep -Fxq "pre-commit-tooling" "$LOG" || fail "tooling-only commit did not run pre-commit-tooling"
+if grep -Fxq "pre-commit" "$LOG"; then
+    fail "tooling-only commit unexpectedly ran full pre-commit"
+fi
+
+# 1c. Mixed tooling + Rust commit falls back to full pre-commit.
+: >"$LOG"
+echo "# tooling + rust" >>"$REPO/scripts/proof-strength.py"
+echo "pub fn mixed() {}" >"$REPO/crates/lushtext-ui/src/ui/mixed.rs"
+git -C "$REPO" add scripts/proof-strength.py crates/lushtext-ui/src/ui/mixed.rs
+git -C "$REPO" commit -q -m "feat: mixed commit"
+grep -Fxq "pre-commit" "$LOG" || fail "mixed tooling + Rust commit did not run full pre-commit"
 
 # 2. Unstamped Rust commit runs full pre-commit.
 : >"$LOG"

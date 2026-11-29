@@ -36,6 +36,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only || 'false' }}
+      tooling_only: ${{ steps.classify.outputs.tooling_only || 'false' }}
     steps:
       - uses: actions/checkout@v6
         if: github.event_name == 'pull_request'
@@ -46,11 +47,21 @@ jobs:
         id: classify
         if: github.event_name == 'pull_request'
         run: |
-          if ./scripts/precommit-scope.py docs-only-range "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"; then
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-          fi
+          tier="$(./scripts/precommit-scope.py verify-scope-range "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")"
+          case "$tier" in
+            docs-only)
+              echo "docs_only=true" >> "$GITHUB_OUTPUT"
+              echo "tooling_only=false" >> "$GITHUB_OUTPUT"
+              ;;
+            tooling-only)
+              echo "docs_only=false" >> "$GITHUB_OUTPUT"
+              echo "tooling_only=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "docs_only=false" >> "$GITHUB_OUTPUT"
+              echo "tooling_only=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
   shards:
     name: Kani Shard Table
@@ -86,15 +97,15 @@ jobs:
       image: registry.fedoraproject.org/fedora:45
 
     steps:
-      - name: Skip Kani on docs-only pull request
-        if: needs.scope.outputs.docs_only == 'true'
-        run: echo "Docs-only pull request; Kani skipped while preserving required check status."
+      - name: Skip Kani on docs-only or tooling-only pull request
+        if: needs.scope.outputs.docs_only == 'true' || needs.scope.outputs.tooling_only == 'true'
+        run: echo "Docs-only or tooling-only pull request; Kani skipped while preserving required check status."
 
       - uses: actions/checkout@v6
-        if: needs.scope.outputs.docs_only != 'true'
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
 
       - name: Install system dependencies
-        if: needs.scope.outputs.docs_only != 'true'
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         run: |
           dnf --disablerepo=fedora-cisco-openh264 install -y \
             gtk4-devel \
@@ -108,11 +119,11 @@ jobs:
             python3
 
       - name: Install Rust toolchain
-        if: needs.scope.outputs.docs_only != 'true'
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         uses: dtolnay/rust-toolchain@1.98.0
 
       - uses: Swatinem/rust-cache@v2
-        if: needs.scope.outputs.docs_only != 'true'
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         with:
           shared-key: fedora-45-kani
           # Only the registry is worth caching here: nothing in this job builds
@@ -126,7 +137,7 @@ jobs:
 
       - name: Restore the Kani install
         id: kani-install
-        if: needs.scope.outputs.docs_only != 'true'
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         uses: actions/cache@v4
         with:
           # `cargo kani setup` unpacks its bundle into ~/.kani and installs the
@@ -140,7 +151,7 @@ jobs:
           key: kani-${{ env.KANI_VERSION }}-fedora-45
 
       - name: Install Kani
-        if: needs.scope.outputs.docs_only != 'true'
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         # The official Kani action assumes an Ubuntu runner; this lane runs in
         # the same Fedora container as every other job, so install directly.
         # A restored install is used only if it runs.
@@ -153,13 +164,13 @@ jobs:
           fi
 
       - name: Run Kani harnesses
-        if: needs.scope.outputs.docs_only != 'true'
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         run: >-
           make kani KANI_VERSION="${KANI_VERSION}" KANI_SHARD="${{ matrix.shard }}"
           KANI_MEASURE="kani-measure-${{ matrix.shard }}.json"
 
       - name: Upload the shard measurement
-        if: always() && needs.scope.outputs.docs_only != 'true'
+        if: always() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: kani-measure-${{ matrix.shard }}

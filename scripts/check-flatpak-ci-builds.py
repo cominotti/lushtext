@@ -39,8 +39,8 @@ SHARED_ACTION = "./.github/actions/flatpak-build"
 CHECKOUT_ACTION = "actions/checkout@"
 
 JOB_RE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$")
-CONTAINER_RE = re.compile(r"^    container:\s*(.*?)\s*(?:#.*)?$")
-IMAGE_RE = re.compile(r"^      image:\s*(.*?)\s*(?:#.*)?$")
+CONTAINER_RE = re.compile(r"^    container:([^\n#]*)(?:#.*)?$")
+IMAGE_RE = re.compile(r"^      image:([^\n#]*)(?:#.*)?$")
 STEPS_RE = re.compile(r"^    steps:\s*(?:#.*)?$")
 STEP_START_RE = re.compile(r"^      -(?:\s|$)")
 USES_RE = re.compile(r"^      (?:-\s+|  )uses:\s*['\"]?([^'\"\s#]+)")
@@ -162,7 +162,7 @@ def parse_jobs(path: Path) -> tuple[list[Job], list[int]]:
             in_steps = False
             container_match = CONTAINER_RE.match(line)
             if container_match:
-                value = container_match.group(1)
+                value = container_match.group(1).strip()
                 if value:
                     current.image = value.strip("'\"")
                 else:
@@ -176,7 +176,7 @@ def parse_jobs(path: Path) -> tuple[list[Job], list[int]]:
         if in_container:
             image_match = IMAGE_RE.match(line)
             if image_match:
-                current.image = image_match.group(1).strip("'\"")
+                current.image = image_match.group(1).strip().strip("'\"")
             continue
 
         if in_steps:

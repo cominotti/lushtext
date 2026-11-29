@@ -476,7 +476,7 @@ def wait_for_atspi_registry(atspi_address: str) -> None:
 
 def internal_run(args: argparse.Namespace) -> int:
     artifact_dir = args.artifact_dir.resolve()
-    runtime_dir = Path(os.environ["XDG_RUNTIME_DIR"])
+    _ = os.environ["XDG_RUNTIME_DIR"]
     processes: list[subprocess.Popen | None] = []
 
     try:
@@ -1196,7 +1196,7 @@ def scan_runtime_warnings(artifact_dir: Path) -> None:
     warning_re = re.compile(
         r"(Gtk|Gdk|GSK|Adwaita|Libadwaita|GIO|GLib|AT-SPI|accessibility|filesystem)"
         r".*(warning|critical|error)|GLib-GObject-CRITICAL|"
-        r"gtk_[a-z0-9_]+.*assertion|gdk_[a-z0-9_]+.*assertion",
+        r"gtk_[a-z0-9_]+[^a-z0-9_\n].*assertion|gdk_[a-z0-9_]+[^a-z0-9_\n].*assertion",
         re.IGNORECASE,
     )
     matches = []

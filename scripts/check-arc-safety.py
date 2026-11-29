@@ -170,7 +170,7 @@ def strip_matching_attr_items(text: str, attr_re: re.Pattern[str]) -> str:
             if (
                 not seen_brace
                 and not has_semi
-                and (stripped.startswith("#[") or stripped.startswith("//") or stripped == "")
+                and (stripped.startswith(("#[", "//")) or stripped == "")
             ):
                 continue
             if (not seen_brace and has_semi) or (seen_brace and depth == 0):

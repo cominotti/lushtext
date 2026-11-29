@@ -22,5 +22,10 @@ if [[ -x ./scripts/precommit-scope.py ]] && ./scripts/precommit-scope.py docs-on
     exec make pre-commit-docs
 fi
 
+if [[ -x ./scripts/precommit-scope.py ]] && ./scripts/precommit-scope.py tooling-only; then
+    echo "Tooling-only commit: rustfmt + zero-compile script policy audits (Clippy skipped: allowlisted scripts only)"
+    exec make pre-commit-tooling
+fi
+
 echo "Running LushText pre-commit checks (rustfmt + all-feature Clippy + policy audits)..."
 exec env LUSHTEXT_PRECOMMIT=1 make pre-commit

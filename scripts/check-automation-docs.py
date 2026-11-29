@@ -467,7 +467,7 @@ def client_exit_code_anchors(source: str) -> list[str]:
         raise ValueError("EXIT_CODES dictionary was not found")
     return [
         f"automation-client-exit-{status}"
-        for status in exit_codes.keys()
+        for status in exit_codes
     ]
 
 

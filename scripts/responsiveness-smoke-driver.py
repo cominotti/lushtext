@@ -4794,15 +4794,17 @@ def derive(rows: list[dict], budgets: dict, slack: int | None, rd_available: boo
     outcome["per_flavor"] = per_flavor
     describe("L_syntax", ".html minus .txt stall at the same length and flavour, phase by phase: scroll <= B_interact, open and background <= B_settle (background in excess of the size-independent first highlight, the smallest total-size document's .html minus .txt background); a capped .html phase fails; the worst flavour decides", outcome, [r["case"] for r in rows if r.get("group") == "paragraph" and not r.get("attrs", {}).get("minimap")])
 
-    minimap_rows = lambda length, _: (
-        [r for w in (True, False) for r in rows_for(rows, "paragraph", length, ext="txt", wrap=w, minimap=True, flavor="css")],
-        [r for w in (True, False) for r in rows_for(rows, "paragraph", length, ext="txt", wrap=w, minimap=False, flavor="css")],
-    )
+    def minimap_rows(length, _):
+        return (
+            [r for w in (True, False) for r in rows_for(rows, "paragraph", length, ext="txt", wrap=w, minimap=True, flavor="css")],
+            [r for w in (True, False) for r in rows_for(rows, "paragraph", length, ext="txt", wrap=w, minimap=False, flavor="css")],
+        )
     outcome = largest_passing(para_lengths, attributable(minimap_rows, ((("scroll",), b_i), (SETTLE_PHASES, b_s))))
     describe("L_minimap", "minimap-on minus minimap-off stall (txt, same wrap): scroll <= B_interact, open and background <= B_settle; a capped minimap-on phase fails", outcome, [r["case"] for r in rows if r.get("group") == "paragraph" and r.get("attrs", {}).get("ext") == "txt"])
 
     inv_lengths = sorted({r["length"] for r in rows if r.get("group") == "invisibles"})
-    invisibles_rows = lambda length, _: (rows_for(rows, "invisibles", length, invisibles="all"), rows_for(rows, "invisibles", length, invisibles="off"))
+    def invisibles_rows(length, _):
+        return (rows_for(rows, "invisibles", length, invisibles="all"), rows_for(rows, "invisibles", length, invisibles="off"))
     outcome = largest_passing(inv_lengths, attributable(invisibles_rows, ((("scroll",), b_i),)))
     describe("L_invisibles", "invisibles on minus off stall while scrolling <= B_interact", outcome, [r["case"] for r in rows if r.get("group") == "invisibles"])
 
@@ -4933,7 +4935,8 @@ def derive(rows: list[dict], budgets: dict, slack: int | None, rd_available: boo
     # Syntax-attributable, like L_syntax: the same short-line bytes as .html
     # and as .txt. Without the subtraction the post-open stall that a
     # 400-byte .txt shows too would fail every size.
-    size_rows = lambda size, _: (rows_for(rows, "total-size", size, ext="html", minimap=None), rows_for(rows, "total-size", size, ext="txt", minimap=None))
+    def size_rows(size, _):
+        return (rows_for(rows, "total-size", size, ext="html", minimap=None), rows_for(rows, "total-size", size, ext="txt", minimap=None))
     size_phases = ("background", "scroll", "pagedown") + CARET_PHASES
     outcome = largest_passing(sizes, attributable(size_rows, ((size_phases, b_i),)))
     describe("S_syntax", "largest short-line total size whose .html minus .txt stall (background highlighting, scroll, Page Down, caret and typing) keeps every dispatch <= B_interact", outcome, [r["case"] for r in rows if r.get("group") == "total-size"])
@@ -5805,7 +5808,8 @@ def task_completion_verdict(rows: list[dict], b_settle_us: int) -> dict[str, Any
     measured = [r for r in rows if r.get("task_completions") and r["task_completions"]["completions"] + r["task_completions"]["handoffs"] + r["task_completions"].get("replays", 0) > 0]
     if not measured:
         return {"verdict": "not measured (no completion spans: a build without the completion observer?)", "rows": 0}
-    worst = lambda key: max((r["task_completions"].get(key) or 0 for r in measured), default=0)
+    def worst(key):
+        return max((r["task_completions"].get(key) or 0 for r in measured), default=0)
     over = [
         f"{r['case']}@{r['variant']}#{r['rep']}"
         for r in measured
@@ -6040,9 +6044,7 @@ def replace_all_judgement(parsed: dict, phases: list[dict], scenario: str | None
             # the staged first rows) owes no growth frame.
             steps = [r for r in parsed["records"]["span"] if r.get("name") == SKIPPED_FILES_GROWTH_STEP_SPAN and dialog[0] <= int(r["start_us"]) <= dialog[1]]
             frames = frame_spans(parsed)
-            if steps and not frames:
-                items.append({"what": "growth frames", "duration_us": None, "dispatch_us": None, "verdict": "not measured"})
-            elif not growth:
+            if (steps and not frames) or not growth:
                 items.append({"what": "growth frames", "duration_us": None, "dispatch_us": None, "verdict": "not measured"})
             for step in steps:
                 # The first frame that ends after the step: matched on the
@@ -6502,7 +6504,7 @@ def preflight(runner: Runner) -> dict[str, Any]:
             # A freshly mapped window may not take focus from the first
             # click; retry until the probe IM has served a request.
             time.sleep(0.5)
-            for attempt in range(4):
+            for attempt in range(4):  # noqa: B007 (read after the loop)
                 runner.editor_click(injections, y_fraction=1 / 3)
                 time.sleep(0.3)
                 runner.rd.tap(ord("a"), injections)

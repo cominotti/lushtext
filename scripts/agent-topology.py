@@ -13,7 +13,6 @@ import sys
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Iterable
 
 
 SCRIPT_PATH = Path(__file__).resolve()
@@ -163,9 +162,19 @@ class WorkspaceTopology:
         pure = PurePosixPath(path)
         name = pure.name
         if (
-            name.endswith((".metainfo.xml", ".metainfo.xml.in", ".desktop", ".desktop.in"))
-            or name.endswith((".Flatpak.json", ".flatpakref", ".flatpakrepo"))
-            or name.endswith((".gschema.xml", ".gresource.xml"))
+            name.endswith(
+                (
+                    ".metainfo.xml",
+                    ".metainfo.xml.in",
+                    ".desktop",
+                    ".desktop.in",
+                    ".Flatpak.json",
+                    ".flatpakref",
+                    ".flatpakrepo",
+                    ".gschema.xml",
+                    ".gresource.xml",
+                )
+            )
             or name in {"meson.build", "meson_options.txt"}
             or "icons" in pure.parts
             or pure.parts[:1] == ("po",)

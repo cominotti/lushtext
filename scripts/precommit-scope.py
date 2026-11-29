@@ -7,6 +7,9 @@ Design D8 of openspec/changes/archive/2026-11-15-reduce-build-disk-writes.
 Usage:
   scripts/precommit-scope.py docs-only                 # exit 0 only for a staged docs-only commit
   scripts/precommit-scope.py docs-only-range BASE HEAD # exit 0 only when BASE...HEAD is non-empty and all docs
+  scripts/precommit-scope.py tooling-only              # exit 0 only for a staged docs/allowlisted-tooling commit
+  scripts/precommit-scope.py verify-scope-range B H    # print docs-only | tooling-only | full (fail-closed)
+  scripts/precommit-scope.py verify-scope-worktree [B] # print docs-only | tooling-only | full (fail-closed)
   scripts/precommit-scope.py gtk-lush-changed          # exit 0 when staged diff touches GTK Lush family crates
   scripts/precommit-scope.py gtk-lush-changed-range B H
   scripts/precommit-scope.py axioms-changed            # exit 0 when staged diff touches GTK axioms or headless runner
@@ -46,6 +49,7 @@ string literals elsewhere, are not build inputs and stay allowed.
 from __future__ import annotations
 
 from collections.abc import Callable
+import importlib.util
 import os
 import re
 import subprocess
@@ -83,11 +87,73 @@ GTK_LUSH_PREFIXES = (
 ) + SHARED_BUILD_PREFIXES
 GTK_LUSH_EXACT = SHARED_BUILD_EXACT | frozenset(
     {
-        "scripts/check-gtk-lush-policy.py",
-        "scripts/check-gtk-lush-adoption.py",
         "scripts/install-cargo-public-api.sh",
     }
 )
+TOOLING_ONLY_CONFIG_EXACT = frozenset(
+    {
+        "sonar-project.properties",
+        "ruff.toml",
+        "ty.toml",
+        "scripts/tooling-pins.toml",
+        "scripts/lint-advisory-policy.toml",
+    }
+)
+TOOLING_ONLY_RUNTIME_ONLY_EXACT = frozenset(
+    {
+        "scripts/sonar-local.sh",
+        "scripts/lint-advisory.py",
+    }
+)
+TOOLING_ONLY_SCRIPT_EXACT = frozenset(
+    {
+        "scripts/agent-locks.sh",
+        "scripts/agent-topology.py",
+        "scripts/check-accessibility-policy.py",
+        "scripts/check-agent-docs.sh",
+        "scripts/check-arc-safety.py",
+        "scripts/check-automation-docs.py",
+        "scripts/check-domain-value-types.py",
+        "scripts/check-end-user-smoke-workflow.py",
+        "scripts/check-error-contracts.py",
+        "scripts/check-explicit-simd.py",
+        "scripts/check-fast-lane.py",
+        "scripts/check-filesystem-boundary.sh",
+        "scripts/check-flatpak-ci-builds.py",
+        "scripts/check-flatpak-permissions.py",
+        "scripts/check-font-zoom-registration.py",
+        "scripts/check-gtk-lush-adoption.py",
+        "scripts/check-gtk-lush-policy.py",
+        "scripts/check-hexagonal-boundaries.py",
+        "scripts/check-idiomatic-state.py",
+        "scripts/check-kill-point-gating.sh",
+        "scripts/check-python-hygiene.py",
+        "scripts/check-session-hygiene.py",
+        "scripts/check-settings-writes.py",
+        "scripts/check-signal-connections.py",
+        "scripts/check-terminology.py",
+        "scripts/check-threshold-kinds.py",
+        "scripts/check-ui-template-contract.py",
+        "scripts/check-workflow-boundaries.py",
+        "scripts/check-workflow-scripts.sh",
+        "scripts/check-workflow-timeouts.py",
+        "scripts/gate-trees.sh",
+        "scripts/impl-slots.sh",
+        "scripts/install-ci-tool.sh",
+        "scripts/proof-strength.py",
+        "scripts/quiet-gate.py",
+        "scripts/test-agent-topology.py",
+        "scripts/test-git-hooks.sh",
+        "scripts/test-gtk-debug-config.py",
+        "scripts/test-validate-agent-skills.py",
+        "scripts/validate-agent-skills.py",
+        "scripts/wait-for.sh",
+    }
+)
+TOOLING_ONLY_EXACT = (
+    TOOLING_ONLY_CONFIG_EXACT | TOOLING_ONLY_RUNTIME_ONLY_EXACT | TOOLING_ONLY_SCRIPT_EXACT
+)
+TOOLING_ONLY_PREFIXES = (".githooks/",)
 AXIOMS_PREFIXES = (
     "crates/gtk-axioms/",
     "crates/gtk-lush/proof-harness/",
@@ -145,7 +211,7 @@ def is_stock_fixtures_path(rel: str) -> bool:
 def allowlisted(rel: str) -> bool:
     """Whether a repository-relative path is on the documentation allowlist."""
     rel = rel.replace("\\", "/")
-    if rel.startswith("../") or rel.startswith("/"):
+    if rel.startswith(("../", "/")):
         return False
     # Runtime smoke helper scripts executed by run-accessibility-smoke.sh and
     # run-visual-smoke.sh must stay off the docs-only allowlist so verify-local
@@ -159,6 +225,28 @@ def allowlisted(rel: str) -> bool:
     if first in ALLOWED_DIRS and "/" in rel:
         return True
     return "/" not in rel and rel.endswith(".md")
+
+
+def tooling_allowlisted(rel: str) -> bool:
+    """Whether `rel` is on the docs-only or exact-path tooling-only allowlist."""
+    norm = rel.replace("\\", "/")
+    if norm.startswith(("../", "/")):
+        return False
+    return allowlisted(norm) or norm in TOOLING_ONLY_EXACT or norm.startswith(TOOLING_ONLY_PREFIXES)
+
+
+def classify_paths(paths: list[str]) -> tuple[str, str]:
+    """Fail-closed 3-tier classification: docs-only, tooling-only, or full."""
+    if not paths:
+        return "full", "diff is empty"
+    if all(allowlisted(p) for p in paths):
+        return "docs-only", f"{len(paths)} changed path(s), all documentation"
+    if all(tooling_allowlisted(p) for p in paths):
+        return "tooling-only", f"{len(paths)} changed path(s), all allowlisted tooling/docs"
+    for p in paths:
+        if not tooling_allowlisted(p):
+            return "full", f"{p} is outside docs-only and tooling-only allowlists"
+    return "full", "fail-closed fallback"
 
 
 def _git_env() -> dict[str, str]:
@@ -222,6 +310,69 @@ def docs_only_range(repo: Path, base_ref: str, head_ref: str) -> tuple[bool, str
     if outside:
         return False, f"{outside[0]} is outside the documentation allowlist"
     return True, f"{len(paths)} changed path(s) in range, all documentation"
+
+
+def tooling_only(repo: Path) -> tuple[bool, str]:
+    """Fail-closed staged check: return True only when every staged path is on the tooling/docs allowlist."""
+    if git(repo, "rev-parse", "--is-inside-work-tree").returncode != 0:
+        return False, "not inside a git work tree"
+    if git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
+        return False, "a merge is in progress"
+    diff = git(repo, "diff", "--cached", "--name-only", "--no-renames", "-z")
+    if diff.returncode != 0:
+        return False, "git diff --cached failed: " + diff.stderr.decode(errors="replace").strip()
+    paths = [os.fsdecode(p) for p in diff.stdout.split(b"\0") if p]
+    if not paths:
+        return False, "nothing is staged"
+    outside = [p for p in paths if not tooling_allowlisted(p)]
+    if outside:
+        return False, f"{outside[0]} is outside the tooling-only allowlist"
+    return True, f"{len(paths)} staged path(s), all allowlisted tooling/docs"
+
+
+def verify_scope_range(repo: Path, base_ref: str, head_ref: str) -> tuple[str, str]:
+    """Fail-closed 3-tier scope classifier for `base_ref...head_ref`."""
+    if not base_ref or not head_ref:
+        return "full", "base and head refs are required"
+    if git(repo, "rev-parse", "--is-inside-work-tree").returncode != 0:
+        return "full", "not inside a git work tree"
+    if git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
+        return "full", "a merge is in progress"
+    if (
+        git(repo, "rev-parse", "-q", "--verify", f"{base_ref}^{{commit}}").returncode != 0
+        or git(repo, "rev-parse", "-q", "--verify", f"{head_ref}^{{commit}}").returncode != 0
+    ):
+        return "full", "base or head commit could not be resolved"
+    diff = git(repo, "diff", "--name-only", "--no-renames", "-z", f"{base_ref}...{head_ref}")
+    if diff.returncode != 0:
+        if git(repo, "merge-base", base_ref, head_ref).returncode != 0:
+            diff = git(repo, "diff", "--name-only", "--no-renames", "-z", base_ref, head_ref)
+    if diff.returncode != 0:
+        return "full", "git diff range failed: " + diff.stderr.decode(errors="replace").strip()
+    paths = [os.fsdecode(p) for p in diff.stdout.split(b"\0") if p]
+    return classify_paths(paths)
+
+
+def verify_scope_worktree(repo: Path, base_ref: str | None = None) -> tuple[str, str]:
+    """Fail-closed 3-tier scope classifier for working tree plus optional `base_ref...HEAD`."""
+    if git(repo, "rev-parse", "--is-inside-work-tree").returncode != 0:
+        return "full", "not inside a git work tree"
+    if git(repo, "rev-parse", "-q", "--verify", "MERGE_HEAD").returncode == 0:
+        return "full", "a merge is in progress"
+    ok_wt, paths = _porcelain_paths(repo)
+    if not ok_wt:
+        return "full", "failed to inspect working tree status"
+    all_paths = list(paths)
+    if base_ref:
+        if git(repo, "rev-parse", "-q", "--verify", f"{base_ref}^{{commit}}").returncode != 0:
+            return "full", f"base ref '{base_ref}' could not be resolved"
+        diff = git(repo, "diff", "--name-only", "--no-renames", "-z", f"{base_ref}...HEAD")
+        if diff.returncode != 0 and git(repo, "merge-base", base_ref, "HEAD").returncode != 0:
+            diff = git(repo, "diff", "--name-only", "--no-renames", "-z", base_ref, "HEAD")
+        if diff.returncode != 0:
+            return "full", "git diff failed"
+        all_paths.extend(os.fsdecode(p) for p in diff.stdout.split(b"\0") if p)
+    return classify_paths(all_paths)
 
 
 def _range_matches(
@@ -508,10 +659,23 @@ def resolve(repo: Path, source: Path, literal: str) -> str | None:
     return None if rel.startswith("..") else rel
 
 
+def _is_tooling_path(rel: str) -> bool:
+    norm = rel.replace("\\", "/")
+    return norm in TOOLING_ONLY_EXACT or norm.startswith(TOOLING_ONLY_PREFIXES)
+
+
+def _strip_leading_rel_segments(literal: str) -> str:
+    norm = literal.replace("\\", "/").lstrip("/")
+    while norm.startswith(("../", "./")):
+        norm = norm[3:] if norm.startswith("../") else norm[2:]
+    return norm
+
+
 def include_findings(repo: Path, source: Path, text: str) -> list[str]:
     findings = []
     toks = tokens(text)
     rel_source = source.relative_to(repo)
+    has_manifest_dir = any(kind in ("ident", "str") and value == "CARGO_MANIFEST_DIR" for kind, value in toks)
     for i, (kind, value) in enumerate(toks):
         # include_str!( ... ), balanced parentheses
         if kind == "ident" and value in INCLUDE_MACROS and toks[i + 1 : i + 3] == [("punct", "!"), ("punct", "(")]:
@@ -527,9 +691,9 @@ def include_findings(repo: Path, source: Path, text: str) -> list[str]:
             literals = [v for k, v in inner if k == "str"]
             if len(inner) == 1 and literals:
                 target = resolve(repo, source, literals[0])
-                if target is not None and allowlisted(target):
+                if target is not None and tooling_allowlisted(target):
                     findings.append(f"{rel_source}: {value}!(\"{literals[0]}\") includes {target}")
-            elif any(names_allowlisted(lit) for lit in literals):
+            elif any(names_allowlisted(lit) or _is_tooling_path(_strip_leading_rel_segments(lit)) for lit in literals):
                 findings.append(
                     f"{rel_source}: {value}! built from {literals} names an allowlisted location and cannot be resolved"
                 )
@@ -548,15 +712,19 @@ def include_findings(repo: Path, source: Path, text: str) -> list[str]:
                 and seq[4] == ("punct", "]")
             ):
                 target = resolve(repo, source, seq[3][1])
-                if target is not None and allowlisted(target):
+                if target is not None and tooling_allowlisted(target):
                     findings.append(f"{rel_source}: #[path = \"{seq[3][1]}\"] names {target}")
+        if has_manifest_dir and kind == "str":
+            candidate = _strip_leading_rel_segments(value)
+            if _is_tooling_path(candidate):
+                findings.append(f"{rel_source}: CARGO_MANIFEST_DIR references tooling-only path \"{value}\"")
     if source.name == "build.rs":
         for kind, value in toks:
             if kind != "str":
                 continue
             literal = re.sub(r"^cargo::?[a-z-]+=", "", value)
             target = resolve(repo, source, literal)
-            if names_allowlisted_dirs(literal) or (target is not None and allowlisted(target)):
+            if names_allowlisted_dirs(literal) or (target is not None and tooling_allowlisted(target)):
                 findings.append(f"{rel_source}: build script names \"{value}\", an allowlisted location")
     return findings
 
@@ -577,10 +745,164 @@ def rust_sources(repo: Path) -> list[Path]:
     return sorted(out)
 
 
+def _load_script_module(path: Path, name: str):
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    if spec is None or spec.loader is None:
+        return None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _extract_rust_str_const(text: str, name: str) -> str | None:
+    m = re.search(rf'\bconst\s+{name}\s*:\s*&str\s*=\s*"([^"]+)";', text)
+    return m.group(1) if m else None
+
+
+def _extract_rust_str_slice(text: str, name: str) -> list[str] | None:
+    m = re.search(rf"\bconst\s+{name}\s*:\s*&\[&str\]\s*=\s*&\[([^\]]*)\];", text, re.S)
+    if not m:
+        return None
+    return re.findall(r'"([^"]+)"', m.group(1))
+
+
+def _policy_rs_visual_sensitive(policy_text: str) -> tuple[Callable[[str], bool] | None, list[str]]:
+    errors: list[str] = []
+    exact: set[str] = set()
+    prefixes: list[str] = []
+    suffixes: list[str] = []
+    for arr_name in ("VISUAL_SENSITIVE_EXACT", "WORKSPACE_TREE_ROW_ANCHOR_EXACT", "FIRST_FRAME_SHELL_EXACT"):
+        vals = _extract_rust_str_slice(policy_text, arr_name)
+        if vals is None:
+            errors.append(f"crates/cargo-gtk-proof/src/policy.rs is missing const {arr_name}")
+        else:
+            exact.update(vals)
+    vals = _extract_rust_str_slice(policy_text, "VISUAL_SENSITIVE_PREFIXES")
+    if vals is None:
+        errors.append("crates/cargo-gtk-proof/src/policy.rs is missing const VISUAL_SENSITIVE_PREFIXES")
+    else:
+        prefixes.extend(vals)
+    vals = _extract_rust_str_slice(policy_text, "VISUAL_SENSITIVE_SUFFIXES")
+    if vals is None:
+        errors.append("crates/cargo-gtk-proof/src/policy.rs is missing const VISUAL_SENSITIVE_SUFFIXES")
+    else:
+        suffixes.extend(vals)
+    for const_name in (
+        "WORKSPACE_TREE_SLICE_BIN_PREFIX",
+        "WORKSPACE_TREE_REVEAL_SCENARIO_PREFIX",
+        "WINDOW_COMPOSITION_ROLE_HOME_PREFIX",
+        "CLIP_BIN_PREFIX",
+        "FIRST_FRAME_SHELL_SCENARIO_PREFIX",
+    ):
+        val = _extract_rust_str_const(policy_text, const_name)
+        if val is None:
+            errors.append(f"crates/cargo-gtk-proof/src/policy.rs is missing const {const_name}")
+        else:
+            prefixes.append(val)
+    if errors:
+        return None, errors
+
+    exact_set = frozenset(exact)
+    prefix_tuple = tuple(prefixes)
+    suffix_tuple = tuple(suffixes)
+
+    def _is_sensitive(rel: str) -> bool:
+        norm = rel.replace("\\", "/")
+        return norm in exact_set or norm.startswith(prefix_tuple) or norm.endswith(suffix_tuple)
+
+    return _is_sensitive, []
+
+
+def _smoke_overlap_findings(repo: Path) -> list[str]:
+    findings: list[str] = []
+    a11y_script = repo / "scripts/accessibility_source_fingerprint.py"
+    policy_rs = repo / "crates/cargo-gtk-proof/src/policy.rs"
+    candidates = sorted(TOOLING_ONLY_EXACT | {".githooks/pre-commit", ".githooks/pre-push"})
+    if a11y_script.is_file():
+        mod = _load_script_module(a11y_script, "_precommit_scope_a11y")
+        is_relevant = getattr(mod, "is_relevant", None)
+        if not callable(is_relevant):
+            findings.append("scripts/accessibility_source_fingerprint.py is missing is_relevant()")
+        else:
+            for rel in candidates:
+                if is_relevant(rel):
+                    findings.append(f"tooling-only path {rel} matches accessibility_source_fingerprint.is_relevant()")
+    if policy_rs.is_file():
+        is_visual_sensitive, parse_errors = _policy_rs_visual_sensitive(policy_rs.read_text(encoding="utf-8"))
+        if parse_errors or is_visual_sensitive is None:
+            findings.extend(parse_errors)
+        else:
+            for rel in candidates:
+                if is_visual_sensitive(rel):
+                    findings.append(f"tooling-only path {rel} matches cargo-gtk-proof/src/policy.rs is_visual_sensitive()")
+    return findings
+
+
+def _parse_makefile_targets(text: str) -> dict[str, tuple[list[str], list[str]]]:
+    targets: dict[str, tuple[list[str], list[str]]] = {}
+    current: str | None = None
+    target_re = re.compile(r"^([A-Za-z0-9_-]+):(.*)$")
+    for line in text.splitlines():
+        if not line.startswith("\t") and not line.lstrip().startswith("#"):
+            m = target_re.match(line)
+            if m and not m.group(2).startswith("="):
+                current = m.group(1)
+                prereqs = [tok for tok in m.group(2).split() if tok and not tok.startswith("#")]
+                targets.setdefault(current, ([], []))[0].extend(prereqs)
+                continue
+        if current is not None and (line.startswith("\t") or line.strip() == ""):
+            targets[current][1].append(line)
+        else:
+            current = None
+    return targets
+
+
+def _makefile_policy_findings(makefile: Path) -> list[str]:
+    findings: list[str] = []
+    targets = _parse_makefile_targets(makefile.read_text(encoding="utf-8"))
+    if "check-policy" not in targets:
+        return ["Makefile is missing check-policy target"]
+    if "check-policy-scripts" not in targets:
+        return ["Makefile is missing check-policy-scripts target"]
+
+    check_policy_deps = set(targets["check-policy"][0])
+    check_policy_scripts_deps = set(targets["check-policy-scripts"][0])
+    excluded_from_scripts = {"check-hakari", "check-visual-proof-policy", "check-blueprint"}
+
+    missing = sorted((check_policy_deps - excluded_from_scripts) - check_policy_scripts_deps)
+    if missing:
+        findings.append(f"Makefile check-policy-scripts is missing check-policy target(s): {', '.join(missing)}")
+    forbidden = sorted(check_policy_scripts_deps & excluded_from_scripts)
+    if forbidden:
+        findings.append(f"Makefile check-policy-scripts must not include Cargo/Blueprint target(s): {', '.join(forbidden)}")
+
+    # Expand transitive recipe lines reachable from check-policy-scripts.
+    seen: set[str] = set()
+    queue = ["check-policy-scripts"]
+    recipe_chunks: list[str] = []
+    while queue:
+        name = queue.pop()
+        if name in seen or name not in targets:
+            continue
+        seen.add(name)
+        deps, lines = targets[name]
+        recipe_chunks.extend(lines)
+        queue.extend(deps)
+    joined_recipes = "\n".join(recipe_chunks)
+    for script in sorted(TOOLING_ONLY_SCRIPT_EXACT):
+        if script not in joined_recipes:
+            findings.append(f"tooling-only script {script} is not exercised by Makefile check-policy-scripts")
+    return findings
+
+
 def check_includes(repo: Path) -> list[str]:
     findings = []
     for source in rust_sources(repo):
         findings += include_findings(repo, source, source.read_text(encoding="utf-8", errors="replace"))
+    findings += _smoke_overlap_findings(repo)
+    makefile = repo / "Makefile"
+    if makefile.is_file():
+        findings += _makefile_policy_findings(makefile)
     return findings
 
 
@@ -914,6 +1236,101 @@ def self_test() -> None:
         ).stdout.strip()
         assert stock_fixtures_changed_range(stamp_repo, head_after_settle, head_after_stock)[0]
 
+        # Failing-first tests for 3-tier verify-scope, tooling-only, and check-includes invariants.
+        scope_repo = fresh(scratch, "scope-tier")
+        head_0 = subprocess.run(
+            ["git", "-C", str(scope_repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        (scope_repo / "docs/a.md").write_text("docs step\n")
+        assert verify_scope_worktree(scope_repo, head_0)[0] == "docs-only"
+        run(scope_repo, "add", "docs/a.md")
+        assert verify_scope_range(scope_repo, head_0, "HEAD")[0] == "full"  # empty range fail-closes
+        run(scope_repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "docs")
+        head_docs = subprocess.run(
+            ["git", "-C", str(scope_repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert verify_scope_range(scope_repo, head_0, head_docs)[0] == "docs-only"
+
+        (scope_repo / "scripts").mkdir(exist_ok=True)
+        (scope_repo / "scripts/proof-strength.py").write_text("#!/usr/bin/env python3\n")
+        run(scope_repo, "add", "scripts/proof-strength.py")
+        assert tooling_only(scope_repo)[0] is True
+        assert verify_scope_worktree(scope_repo, head_0)[0] == "tooling-only"
+        run(scope_repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "tooling")
+        head_tool = subprocess.run(
+            ["git", "-C", str(scope_repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert verify_scope_range(scope_repo, head_docs, head_tool)[0] == "tooling-only"
+        assert verify_scope_range(scope_repo, head_0, head_tool)[0] == "tooling-only"
+
+        # Unlisted script or CI/runner paths ALWAYS fail closed to full.
+        for unlisted in (
+            "scripts/kani-shards.py",
+            "scripts/precommit-scope.py",
+            "Makefile",
+            ".github/workflows/ci.yml",
+            "scripts/unknown-new.py",
+        ):
+            target = scope_repo / unlisted
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("# full\n")
+            assert verify_scope_worktree(scope_repo, head_0)[0] == "full", unlisted
+            target.unlink()
+
+        # MERGE_HEAD and missing refs fail closed to full / False.
+        (scope_repo / "scripts/proof-strength.py").write_text("# updated\n")
+        run(scope_repo, "add", "scripts/proof-strength.py")
+        (scope_repo / ".git/MERGE_HEAD").write_text(head_tool + "\n")
+        assert tooling_only(scope_repo)[0] is False
+        assert verify_scope_worktree(scope_repo, head_0)[0] == "full"
+        (scope_repo / ".git/MERGE_HEAD").unlink()
+        assert verify_scope_range(scope_repo, "missing-ref", head_tool)[0] == "full"
+
+        # CLI outputs and exit codes.
+        scope_cmd = [sys.executable, str(Path(__file__).resolve()), "verify-scope-range", head_0, head_tool]
+        res = subprocess.run(scope_cmd, cwd=scope_repo, capture_output=True, text=True, check=True)
+        assert res.stdout.strip() == "tooling-only", res.stdout
+
+        # check-includes invariants against synthetic Rust + Makefile fixtures.
+        assert not is_gtk_lush_path("scripts/check-gtk-lush-policy.py")
+        assert not is_gtk_lush_path("scripts/check-gtk-lush-adoption.py")
+        tool_src = fixture / "crates/c/manifest_ref.rs"
+        manifest_case = 'fn p() -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/proof-strength.py") }\n'
+        assert include_findings(fixture, tool_src, manifest_case), "CARGO_MANIFEST_DIR reference to tooling-only must fail"
+
+        bad_mk = scratch / "bad_Makefile"
+        bad_mk.write_text("check-policy: check-foo\ncheck-policy-scripts:\n\techo none\n")
+        mk_findings = _makefile_policy_findings(bad_mk)
+        assert any("missing check-policy target(s): check-foo" in msg for msg in mk_findings), mk_findings
+        assert any("is not exercised by Makefile check-policy-scripts" in msg for msg in mk_findings), mk_findings
+
+        bad_smoke = scratch / "bad_smoke"
+        (bad_smoke / "scripts").mkdir(parents=True)
+        (bad_smoke / "scripts/accessibility_source_fingerprint.py").write_text(
+            "def is_relevant(rel: str) -> bool:\n    return rel == 'scripts/proof-strength.py'\n"
+        )
+        (bad_smoke / "crates/cargo-gtk-proof/src").mkdir(parents=True)
+        (bad_smoke / "crates/cargo-gtk-proof/src/policy.rs").write_text(
+            'const VISUAL_SENSITIVE_EXACT: &[&str] = &["scripts/gate-trees.sh"];\n'
+            'const WORKSPACE_TREE_ROW_ANCHOR_EXACT: &[&str] = &[];\n'
+            'const FIRST_FRAME_SHELL_EXACT: &[&str] = &[];\n'
+            'const VISUAL_SENSITIVE_PREFIXES: &[&str] = &[];\n'
+            'const VISUAL_SENSITIVE_SUFFIXES: &[&str] = &[];\n'
+            'const WORKSPACE_TREE_SLICE_BIN_PREFIX: &str = "a/";\n'
+            'const WORKSPACE_TREE_REVEAL_SCENARIO_PREFIX: &str = "b/";\n'
+            'const WINDOW_COMPOSITION_ROLE_HOME_PREFIX: &str = "c/";\n'
+            'const CLIP_BIN_PREFIX: &str = "d/";\n'
+            'const FIRST_FRAME_SHELL_SCENARIO_PREFIX: &str = "e/";\n'
+        )
+        overlap_findings = _smoke_overlap_findings(bad_smoke)
+        assert any("scripts/proof-strength.py" in msg for msg in overlap_findings), overlap_findings
+        assert any("scripts/gate-trees.sh" in msg for msg in overlap_findings), overlap_findings
+        (bad_smoke / "crates/cargo-gtk-proof/src/policy.rs").write_text("// broken\n")
+        assert _smoke_overlap_findings(bad_smoke), "missing policy.rs constants must fail closed"
+
     print("precommit-scope self-test: ok")
 
 
@@ -929,6 +1346,21 @@ def main(argv: list[str]) -> int:
         ok, why = docs_only_range(Path.cwd(), argv[1], argv[2])
         print(f"precommit-scope: {'docs-only' if ok else 'full gate'}: {why}", file=sys.stderr)
         return 0 if ok else 1
+    if argv == ["tooling-only"]:
+        ok, why = tooling_only(Path.cwd())
+        print(f"precommit-scope: {'tooling-only' if ok else 'full gate'}: {why}", file=sys.stderr)
+        return 0 if ok else 1
+    if len(argv) == 3 and argv[0] == "verify-scope-range":
+        scope, why = verify_scope_range(Path.cwd(), argv[1], argv[2])
+        print(f"precommit-scope: {scope}: {why}", file=sys.stderr)
+        print(scope)
+        return 0
+    if argv and argv[0] == "verify-scope-worktree" and len(argv) in (1, 2):
+        base = argv[1] if len(argv) == 2 and argv[1] else None
+        scope, why = verify_scope_worktree(Path.cwd(), base)
+        print(f"precommit-scope: {scope}: {why}", file=sys.stderr)
+        print(scope)
+        return 0
     if len(argv) == 3 and argv[0] == "gtk-lush-changed-range":
         changed, why = gtk_lush_changed_range(Path.cwd(), argv[1], argv[2])
         print(f"precommit-scope: gtk-lush {'changed' if changed else 'unchanged'}: {why}", file=sys.stderr)

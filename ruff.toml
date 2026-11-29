@@ -1,0 +1,8 @@
+target-version = "py312"
+
+[lint]
+# Calibrated to mirror SonarQube Python bug/smell rules (e.g. duplicate branches,
+# unused imports/locals, unclosed/late-binding pitfalls) without breaking intentional
+# sys.path setups or mixed-case CI runner environment variable names.
+select = ["E7", "E9", "F", "W", "B", "SIM101", "SIM114", "SIM117", "SIM118", "SIM300", "N802", "PIE"]
+ignore = ["B905"]
