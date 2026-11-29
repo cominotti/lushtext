@@ -329,7 +329,7 @@ def check_session_tools(profile: str) -> None:
     if result.returncode != 0:
         raise RuntimeError(
             f"The {profile} session is unavailable on this host (exit {result.returncode}): "
-            f"{result.stdout.strip()[-400:]}. Run make dev-tools inside the Toolbx/container."
+            f"{result.stdout.strip()[-400:]}. Run invowk cmd dev tools inside the Toolbx/container."
         )
 
 
@@ -341,7 +341,7 @@ def compositor_command(width: int, height: int, child: list[str]) -> list[str]:
 def require_command(command: str) -> None:
     if shutil.which(command) is None:
         raise RuntimeError(
-            f"Missing required command: {command}. Run make dev-tools inside the Toolbx/container."
+            f"Missing required command: {command}. Run invowk cmd dev tools inside the Toolbx/container."
         )
 
 
@@ -381,7 +381,7 @@ def validate_args(args: argparse.Namespace) -> None:
     if not args.gsettings_schema_dir.is_dir():
         raise RuntimeError(f"GSettings schema directory does not exist: {args.gsettings_schema_dir}")
     if not SYSTEM_PYTHON.is_file():
-        raise RuntimeError("Missing /usr/bin/python3. Run make dev-tools inside the Toolbx/container.")
+        raise RuntimeError("Missing /usr/bin/python3. Run invowk cmd dev tools inside the Toolbx/container.")
     if args.expected_search_matches is not None and args.search is None:
         raise RuntimeError("--expected-search-matches requires --search.")
     for action_spec in args.window_bool_action:
@@ -545,7 +545,7 @@ def outer_run(args: argparse.Namespace) -> int:
 
     if args.enable_atspi or args.atspi_tree_output is not None:
         if not ATSPI_REGISTRYD.is_file():
-            raise RuntimeError("Missing at-spi2-registryd. Run make dev-tools inside the Toolbx/container.")
+            raise RuntimeError("Missing at-spi2-registryd. Run invowk cmd dev tools inside the Toolbx/container.")
         subprocess.run(
             [str(SYSTEM_PYTHON), "-c", "import gi, pyatspi"],
             check=True,

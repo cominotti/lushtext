@@ -81,7 +81,7 @@ pub const PACED_LINES: usize = 8;
 /// preempts the main loop past a frame interval, the frame clock (at
 /// `GDK_PRIORITY_REDRAW`, above the validation idle) runs first and its
 /// `after-paint` adds the next insert to the same invalid region. One
-/// `make gtk-axioms` round under load read five widenings for six inserts
+/// `invowk cmd gtk-axioms` round under load read five widenings for six inserts
 /// (`rust-1-100-adoption`, 2026-11-14); every isolated run reads six. A
 /// toolkit that merged paced inserts would merge them in every round, and
 /// still fail.

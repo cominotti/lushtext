@@ -9,7 +9,7 @@
 //! adapter reads real paragraph lengths from the buffer; these harnesses do
 //! not range over text.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`, shard
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`, shard
 //! `core-post-open-settle`).
 
 use super::{

@@ -22,7 +22,7 @@ smoke-read-faults = ["lushtext-services/smoke-read-faults"]
 # never in release, Meson, Flatpak or Snap builds.
 smoke-list-budgets = ["lushtext-services/smoke-list-budgets"]
 # In-process responsiveness probes (main-loop lateness watchdog, frame and
-# input timing, probe input method) for the `make responsiveness-smoke`
+# input timing, probe input method) for the `invowk cmd smoke responsiveness`
 # measurement build only; see `ui::responsiveness_probe`. Never enabled in
 # release, Meson, Flatpak, or Snap.
 responsiveness-probes = ["gtk-lush-tasks/completion-observer", "lushtext-services/responsiveness-probes"]

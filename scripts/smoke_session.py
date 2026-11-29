@@ -6,7 +6,7 @@
 Every Python lane starts its session through ``scripts/headless-session`` (the
 ``gtk-lush-session`` binary of ``gtk-lush-proof-harness``), never by naming
 the session bus launcher, the compositor or the media daemons itself
-(``make check-session-hygiene`` enforces it). The outer stage is
+(``invowk cmd check session-hygiene`` enforces it). The outer stage is
 ``session --profile <name>``: the session bus, a private monitored system
 bus, quiet media for the screencast and accessibility profiles, and the
 runtime guard, which exits ``SESSION_HYGIENE_EXIT_CODE`` with

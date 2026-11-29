@@ -84,7 +84,7 @@ The smoke summary preserves one direct line for each closeout fixture:
 | 2.23 MiB many-short-line minimap plus mid-scan edit | `minimap-analysis-evidence` and `minimap-cancellation-evidence`: characters per slice, turns, GTK heartbeat, generation/cache identity, cancellation, and terminal publication |
 | 10,000 metadata-dominated note rows | `note-scoring-pruning-evidence`: candidates, bodies examined/pruned, retained results, active/latest ownership, cancellation, and final-query equivalence |
 
-`make performance-smoke` runs the integration and headless proofs above in
+`invowk cmd smoke performance` runs the integration and headless proofs above in
 addition to the capped Notes query, sliced Unicode local-history preview, and
 linear accepted workspace reconciliation. Runtime evidence contains counts and
 booleans only; it exposes no draft body, note text, snapshot identifier, or

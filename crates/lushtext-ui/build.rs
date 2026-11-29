@@ -17,7 +17,7 @@ fn main() {
     let resource_xml = format!("{resource_dir}/dev.cominotti.lushtext.gresource.xml");
     println!("cargo:rerun-if-changed={resource_xml}");
     // Cargo only knows about the manifest unless child resources are listed.
-    // Keep bundled style-scheme edits visible to `make run` without requiring
+    // Keep bundled style-scheme edits visible to `invowk cmd run` without requiring
     // a manual `cargo clean`.
     for style_file in ["Adwaita.xml", "Adwaita-dark.xml"] {
         println!("cargo:rerun-if-changed={resource_dir}/gtksourceview/styles/{style_file}");

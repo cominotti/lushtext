@@ -97,7 +97,7 @@ require_tools() {
   command -v node >/dev/null || missing+=("node (20 or newer)")
   if ((${#missing[@]})); then
     echo "formal-evaluation: missing tools: ${missing[*]}" >&2
-    echo "Run: scripts/formal-evaluation.sh install   (or: make formal-evaluation FORMAL_EVAL_TARGET=install)" >&2
+    echo "Run: scripts/formal-evaluation.sh install   (or: invowk cmd kani formal-eval --target install)" >&2
     exit 2
   fi
 }
@@ -387,7 +387,7 @@ require_verus() {
   fi
   if ((${#missing[@]})); then
     echo "formal-evaluation: missing tools: ${missing[*]}" >&2
-    echo "Run: scripts/formal-evaluation.sh verus-install   (or: make formal-evaluation FORMAL_EVAL_TARGET=verus-install)" >&2
+    echo "Run: scripts/formal-evaluation.sh verus-install   (or: invowk cmd kani formal-eval --target verus-install)" >&2
     exit 2
   fi
 }

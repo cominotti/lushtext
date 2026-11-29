@@ -9,7 +9,7 @@ with `crates/lushtext-services/src/action_catalog/mod.rs`,
 Run:
 
 ```sh
-make check-automation-docs
+invowk cmd check automation-docs
 ```
 
 The check verifies action anchors, D-Bus method/property anchors, snapshot
@@ -27,14 +27,14 @@ anchor, plus every stable AT-SPI anchor used by the accessibility smoke helper.
   snapshot field, field meaning, or action-catalog row changes incompatibly for
   automation consumers.
 - Additive fields are allowed, but they must be documented here and covered by
-  `make check-automation-docs`.
+  `invowk cmd check automation-docs`.
 - Mutating operations stay on normal GTK/GIO actions. The
   `dev.cominotti.lushtext.Automation1` object is read-only except for waiting.
 - `lushtext_model::automation` owns the canonical Automation1 readiness,
   workflow-event, and snapshot types directly. The Automation1 names and
   signatures in this reference remain authoritative.
 - LushText keeps full filesystem permission. Do not describe this automation
-  layer as a portals-only migration. `make check-flatpak-permissions` fails if
+  layer as a portals-only migration. `invowk cmd check flatpak-permissions` fails if
   the Flatpak manifest loses `--filesystem=host`.
 - Snapshot JSON must remain bounded and content-safe. Do not expose document
   text, note bodies, draft bodies, local-history contents, complete search
@@ -90,7 +90,7 @@ and developers that want a stable command-line wrapper around Automation1 and
 `org.gtk.Actions`. It does not add a private mutation channel: the `action`
 command reads `GetActionCatalog`, rejects non-exported or unsupported-gap rows,
 and activates only normal app/window GTK actions with typed GVariant
-parameters. Use `make automation-client-self-test` to validate the client
+parameters. Use `invowk cmd check automation-client` to validate the client
 parser, status envelope, parameter rendering, and artifact-summary reader
 without launching LushText.
 
@@ -220,7 +220,7 @@ status vocabulary.
 | `scripts/run-automation-smoke.sh` | `--binary PATH` | Runs the given LushText binary instead of `target/debug/lushtext`. |
 | `scripts/run-crash-recovery-smoke.sh` | `--artifact-dir DIR` | Writes SIGKILL/relaunch recovery metadata, Automation1 wait and snapshot assertions, AT-SPI recovery diagnostics, warning scan, screenshot, `scenario-manifest.json`, and summary artifacts to `DIR`. |
 | `scripts/run-crash-recovery-smoke.sh` | `--binary PATH` | Runs the given LushText binary instead of `target/debug/lushtext`. |
-| `scripts/run-crash-recovery-smoke.sh` | `--kill-point-binary PATH` | A LushText binary built with the `crash-kill-points` feature (default `target/crash-kill-points/debug/lushtext`, which `make crash-recovery-smoke` builds). The smoke launches it with `LUSHTEXT_KILL_AT` set to abort inside `draft-body-before-commit`, `durable-renamed-before-dirsync@draft`, and `stale-preserved-before-retire`, relaunches the ordinary binary, and requires no lost work; results go to `assertions/kill-points.json` and per-scenario metadata under `kill-points/`. |
+| `scripts/run-crash-recovery-smoke.sh` | `--kill-point-binary PATH` | A LushText binary built with the `crash-kill-points` feature (default `target/crash-kill-points/debug/lushtext`, which `invowk cmd smoke crash-recovery` builds). The smoke launches it with `LUSHTEXT_KILL_AT` set to abort inside `draft-body-before-commit`, `durable-renamed-before-dirsync@draft`, and `stale-preserved-before-retire`, relaunches the ordinary binary, and requires no lost work; results go to `assertions/kill-points.json` and per-scenario metadata under `kill-points/`. |
 | `scripts/run-accessibility-smoke.sh` | `--artifact-dir DIR` | Writes accessibility screenshots, AT-SPI tree/focus artifacts, per-scenario manifests, stable-anchor/focus/text assertions, `accessibility-assertions.jsonl`, warning scan, environment report, `summary.txt`, and `summary.json` artifacts to `DIR`. |
 | `scripts/run-accessibility-smoke.sh` | `--binary PATH` | Runs the given LushText binary instead of `target/debug/lushtext`. |
 | `scripts/run-accessibility-smoke.sh` | `--case PATTERN` | Runs only matching accessibility smoke scenarios; shell-style globs are accepted and the flag may be repeated. |
@@ -228,12 +228,12 @@ status vocabulary.
 | `scripts/run-visual-smoke.sh` | `--artifact-dir DIR` | Writes screenshot, Automation1 snapshot, surface/search/workspace/notes/bookmarks/command-palette assertions, per-capture `*-manifest.json`, warning-scan, capture-session, environment, and summary artifacts to `DIR`. |
 | `scripts/run-visual-smoke.sh` | `--binary PATH` | Runs the given LushText binary instead of `target/debug/lushtext`. |
 | `scripts/run-responsiveness-smoke.sh` | `--artifact-dir DIR` | Writes the long-line responsiveness lane's `run.json`, `environment.txt`, `preflight.json`, `calibration.json`, `fixtures.json` (seeds and SHA-256, never fixture bytes), `integrity.json`, `results.jsonl`, per-case `cases/<case>/<variant>/rep<n>/` probe logs, phases and app logs, `storage/` (`btrfs-stall-report` evidence), `report.json`, `report.md`, and `summary.json` to `DIR` (default `build/smoke/responsiveness`). |
-| `scripts/run-responsiveness-smoke.sh` | `--binary PATH` | Runs the given measurement binary, which must be built with the smoke-only `responsiveness-probes` feature, instead of `target/responsiveness/release/lushtext` (`make responsiveness-build`). |
+| `scripts/run-responsiveness-smoke.sh` | `--binary PATH` | Runs the given measurement binary, which must be built with the smoke-only `responsiveness-probes` feature, instead of `target/responsiveness/release/lushtext` (`invowk cmd smoke responsiveness-build`). |
 | `scripts/run-responsiveness-smoke.sh` | `--tier quick\|full` | `quick` (default, CI): fewer lengths, one repetition, no `install` group, no bisection. `full` (reference machine): every group, three repetitions, a noise re-run, and bounded bisection. Also `RESPONSIVENESS_TIER`. |
 | `scripts/run-responsiveness-smoke.sh` | `--case PATTERN` | Runs only matching case ids (`paragraph/250000/html/wrap-on/minimap-off`), a group prefix (`paragraph/`), or a shell-style glob; may be repeated. Also `RESPONSIVENESS_CASES` (comma-separated). The calibration case always runs. |
-| `scripts/run-responsiveness-smoke.sh` | `--axiom-observations FILE` | Reads `gtk-lush-axioms` observation lines (a `make gtk-axioms` log) so the report can derive `R_batch`, `V_batch` and `N_dense` from A31 and check `N_visible` against A23. Also `RESPONSIVENESS_AXIOM_OBSERVATIONS`. |
+| `scripts/run-responsiveness-smoke.sh` | `--axiom-observations FILE` | Reads `gtk-lush-axioms` observation lines (a `invowk cmd gtk-axioms` log) so the report can derive `R_batch`, `V_batch` and `N_dense` from A31 and check `N_visible` against A23. Also `RESPONSIVENESS_AXIOM_OBSERVATIONS`. |
 | `scripts/run-responsiveness-smoke.sh` | `--list-cases` | Prints the case ids of the selected tier and exits without launching LushText. |
-| `scripts/run-responsiveness-smoke.sh` | `--self-test` | Runs the fixture generator and lane driver self-tests (classification, noise, storage contamination, derivation, failing-first data integrity, key guard) without GTK or a compositor; `make check-responsiveness-lane`. |
+| `scripts/run-responsiveness-smoke.sh` | `--self-test` | Runs the fixture generator and lane driver self-tests (classification, noise, storage contamination, derivation, failing-first data integrity, key guard) without GTK or a compositor; `invowk cmd check responsiveness-lane`. |
 | `scripts/generate-long-line-fixtures.py` | `--kind KIND` | `paragraph`, `minified-html`, `dense`, `short-html`, `session`, `eviction`, `short-code`, `markdown`, `keystroke`, or `short-language` (short-line source of the language `--ext` names: `md`, `rs`, `c`, `py`, `js`, `ts`, `yaml`, `xml`, `css`, `sh`, `json` or `html`; `chunked-highlight-attach`). |
 | `scripts/generate-long-line-fixtures.py` | `--size N` | Characters for `paragraph`, `minified-html` (longest paragraph), `dense` (per line) and `session` (per document); bytes for `short-html` and `eviction` (per document). |
 | `scripts/generate-long-line-fixtures.py` | `--seed N` | Deterministic seed; the same kind, size and seed always give the same SHA-256. |
@@ -542,7 +542,7 @@ sibling files, while each manifest records paths, compact status rows, selected
 environment details, and failure or skip reasons. The canonical shared field
 list is checked against `scripts/automation-smoke-driver.py`; adding, removing,
 or renaming a shared field requires updating this table and rerunning
-`make check-automation-docs`.
+`invowk cmd check automation-docs`.
 
 Accessibility smoke per-case manifests also record matrix row ids, exact
 anchor/focus/text assertion rows, AT-SPI tree/focus artifacts, fixture/public
@@ -639,7 +639,7 @@ Projection does not change any field name, type, or meaning.
 
 #### Evidence Projection Map
 
-`make check-automation-docs` reads this table and fails when a projected
+`invowk cmd check automation-docs` reads this table and fails when a projected
 evidence field is added, removed, or renamed without the table being updated,
 naming both the evidence field and the snapshot field. The authority for "is this
 field projected" is the Rust snapshot function: a field the projection does not

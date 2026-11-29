@@ -88,6 +88,12 @@ jobs:
           install -m 0755 "$RUNNER_TEMP/flatpak-cargo-generator.py" "$HOME/.local/bin/flatpak-cargo-generator"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: ubuntu
+
       - name: Validate release metadata
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -95,7 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$DRY_RUN" == "true" ]]; then
-            make release VERSION="$VERSION" DRY_RUN=1
+            invowk cmd release --release-version "$VERSION" --dry-run
           else
             ./scripts/release.sh validate-tag "$VERSION" 1
           fi
@@ -106,7 +112,7 @@ jobs:
           DRY_RUN: ${{ steps.version.outputs.dry-run }}
         run: |
           set -euo pipefail
-          # A dry run validates an untagged version (make release DRY_RUN=1
+          # A dry run validates an untagged version (invowk cmd release --dry-run
           # refuses an existing tag), so it uses the dispatched commit.
           if [[ "$DRY_RUN" == "true" ]] && ! git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
             source_commit="$(git rev-parse HEAD)"

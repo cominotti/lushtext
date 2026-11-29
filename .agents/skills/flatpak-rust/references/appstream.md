@@ -7,7 +7,7 @@ Use this reference when changing the metainfo, desktop entry, icons, or their Me
 1. Inspect `data/dev.cominotti.lushtext.metainfo.xml.in`, the matching desktop file, `data/meson.build`, installed icons, and current release automation.
 2. Preserve identity agreement among component ID, desktop ID, icon name, executable, and exported Flatpak ID.
 3. Edit the current file; never replace it with a template or synthesize release history.
-4. Validate through the current Meson/Make targets. Use `appstreamcli` or `desktop-file-validate` directly only to diagnose a focused failure.
+4. Validate through the current Meson/Invowk targets (`invowk cmd meson test`). Use `appstreamcli` or `desktop-file-validate` directly only to diagnose a focused failure.
 
 ## Correctness checks
 

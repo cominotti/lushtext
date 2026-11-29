@@ -10,7 +10,7 @@
 //!
 //! This module imports no `gtk4`, `glib`, `gio`, `libadwaita`, or `sourceview5`.
 //! That purity is not decoration: `.cargo/mutants.toml` reaches pure policy
-//! through `ui/**/policy.rs`, and `make check-workflow-boundaries` fails on a
+//! through `ui/**/policy.rs`, and `invowk cmd check workflow-boundaries` fails on a
 //! single such import. Keep the GTK iterators, buffers, and marks on the
 //! coordination side and pass this module numbers and enums.
 //!

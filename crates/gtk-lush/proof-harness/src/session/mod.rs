@@ -91,7 +91,7 @@ const PLAN_ENV: &str = "GTK_LUSH_SESSION_PLAN";
 /// PipeWire and WirePlumber read their fragments from the config home and
 /// WirePlumber writes `default-nodes` and stream state into the state home;
 /// before this helper, every screenshot case rewrote the user's
-/// `~/.local/state/wireplumber`. `make check-session-hygiene` fails if one is
+/// `~/.local/state/wireplumber`. `invowk cmd check session-hygiene` fails if one is
 /// dropped from this list.
 pub const DAEMON_PRIVATE_HOMES: [&str; 3] = ["XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME"];
 
@@ -303,7 +303,7 @@ pub fn find_in_path(command: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
 ///
 /// `cargo build` re-uplifts `target/debug/gtk-lush-session` (a new inode) on
 /// every run, fresh or not, and `scripts/headless-session` builds before
-/// each session. With several sessions starting in one worktree (`make test`
+/// each session. With several sessions starting in one worktree (`invowk cmd test`
 /// starts every widget shard at once), a session's `current_exe()` could name
 /// a file another lane's build had just replaced, `… (deleted)`, and
 /// `dbus-run-session` then failed to exec the inner stage. `/proc/<pid>/exe`

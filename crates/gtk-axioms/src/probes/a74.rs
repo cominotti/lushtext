@@ -16,7 +16,7 @@
 //! large, and each cost is the median over every round, so a change in host
 //! load or a move between performance and efficiency cores during the probe
 //! affects both windows alike. Measured one after the other, a
-//! `make gtk-axioms` under load 4-5 once recorded every small-window frame at
+//! `invowk cmd gtk-axioms` under load 4-5 once recorded every small-window frame at
 //! four times its usual cost (12.9 ms against about 3 ms), and the growth
 //! check failed (`spawn-completion-priority` verification, 2026-11-02).
 //!

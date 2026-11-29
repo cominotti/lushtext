@@ -26,7 +26,7 @@ performance-roots = ["src"]
 workspace = true
 
 [features]
-# Gate proptest cases behind the workspace property lane (`make test-prop`).
+# Gate proptest cases behind the workspace property lane (`invowk cmd test prop`).
 property-tests = []
 
 [dependencies]

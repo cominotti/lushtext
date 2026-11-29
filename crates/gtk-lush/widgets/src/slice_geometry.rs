@@ -53,7 +53,7 @@ pub struct ViewportSlice {
 /// returned slice always lies inside the content (`top >= 0`, `height >= 0`,
 /// `top + height <= max(content_height, 0)`) and always contains the
 /// intersection of the viewport with the content. Both are proved there by
-/// Kani (`make kani`). They are not claimed for arbitrary `f64`: near `1e260`
+/// Kani (`invowk cmd kani`). They are not claimed for arbitrary `f64`: near `1e260`
 /// rounding can make `top + height` exceed the content by one ulp, a
 /// counterexample Kani keeps as a `should_panic` harness.
 #[must_use]

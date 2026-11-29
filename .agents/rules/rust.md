@@ -318,7 +318,7 @@ paragraphs, rows, counts) is a power of two (2, 4, 8, …, 1024, 64 KiB,
   presentation cap if rounding it down can hide, skip, truncate or drop
   anything a user could observe. **User experience first: when in doubt, it is
   a presentation cap.** Its inventory row records the former value as
-  `up from <value>`, which is what `make check-thresholds` compares against.
+  `up from <value>`, which is what `invowk cmd check thresholds` compares against.
   A fixed layout shape (the context lines of an excerpt, the sample lines of
   a peek) is `out: presentation`, not a cap; a count that cuts a list is a
   presentation cap.
@@ -368,7 +368,7 @@ no longer decide whether a cap may be rounded down, because a presentation cap
 never is.
 
 Every integer constant of the production crates has a row in
-`docs/thresholds.md`, and `make check-thresholds` (in `make check-policy`)
+`docs/thresholds.md`, and `invowk cmd check thresholds` (in `invowk cmd check policy`)
 fails on an unlisted constant, a stale row, a value mismatch, an in-scope
 non-power-of-two that is neither derived, an external fact, a measurement
 record nor a recorded exception, a presentation cap whose value is not the
@@ -393,8 +393,8 @@ identifiers, tool data) name their class as `out: <class>`.
 - The workspace Clippy table is curated lint-by-lint after cleanup. Broad groups such as `clippy::restriction`, `clippy::pedantic`, `clippy::nursery`, and `clippy::cargo` are advisory discovery inputs only; do not enable them wholesale as blocking policy.
 - The Clippy lints `manual_option_zip`, `manual_pop_if`, `manual_noop_waker`, `manual_midpoint`, `unchecked_time_subtraction`, `decimal_literal_representation`, `case_sensitive_file_extension_comparisons`, `significant_drop_tightening`, `needless_collect`, `redundant_clone`, `derive_partial_eq_without_eq`, `wildcard_imports`, and `debug_assert_with_mut_call` are denied in the workspace lint table. Prefer the standard helpers those lints point to instead of hand-rolled equivalents. In particular, execute mutations before `debug_assert!` and assert only the captured result so release builds cannot elide required state changes.
 - Clippy no longer has `from_iter_instead_of_collect`, so it is not in the workspace table. A removed lint left in `[workspace.lints.clippy]` prints `renamed_and_removed_lints`, which ignores `-D warnings`; delete the entry rather than letting the warning ride. Write `Result::is_ok_and` rather than `.ok().is_some_and(..)` on a `Result`: Clippy 1.99 rejects the latter, so the next toolchain bump would otherwise start red.
-- `make lint-advisory` runs broad Clippy, selected design-smell Clippy, selected numeric Clippy, and selected rustc probes. Every current category is classified in `scripts/lint-advisory-policy.toml` as `blocking_candidate`, `must_stay_zero`, `accepted_advisory`, `generated_code_noise`, or `resolved_policy_exception`; refresh that policy only after fixing, promoting, or intentionally classifying new output.
-- The root `clippy.toml` holds three policies. The first is the whole-pixel `disallowed-methods` list (float methods that do arithmetic by call — `mul_add`, `powi`, `powf`, `sqrt`, `div_euclid`, `rem_euclid`, `recip`, `hypot`, `midpoint` — for `f64` and `f32`, each with a reason). It is not a global ban: `[workspace.lints.clippy]` sets `disallowed_methods = "allow"`, and only the whole-pixel policy modules raise it (`#![forbid(clippy::float_arithmetic, clippy::disallowed_methods)]`, or `deny`), with the module list held path-aware by rule 10 of `make check-workflow-boundaries` and the "Whole-pixel geometry policy" table in `workflow-convention.md`. The second is the explicit-SIMD `disallowed-macros` list (`std::is_x86_feature_detected`, `std::arch::is_aarch64_feature_detected`), which is **not** allowed workspace-wide: it stays at Clippy's default `warn`, so `-D warnings` makes it blocking everywhere (see "Explicit SIMD" below). The third is `max-struct-bools = 3` (paired with `struct_excessive_bools = "deny"` and `cast_possible_wrap = "deny"` in `Cargo.toml`): keep runtime lifecycle state in algebraic `enum` phases (`RefCell<Phase>` / `Cell<Phase>`), and reserve `#[expect(clippy::struct_excessive_bools, reason = "...")]` strictly for pure read-only `*Evidence`/`*Snapshot`/`*Facts`/`*Presentation` DTOs, orthogonal policy masks, and Kani models. Path-sensitive rules such as filesystem-boundary ownership stay in `scripts/check-filesystem-boundary.sh` and `scripts/check-idiomatic-state.py` (`make check-idiomatic-state`, in `make check-policy`: `imp.rs <= 500` prod lines and `<= 2` `Box<dyn Fn>` slots, no `>= 4`-field mutable state bags, no `reset_*_state` functions, and `-1` sentinels isolated at FFI wrappers annotated with `// ffi-sentinel:`).
+- `invowk cmd lint advisory` runs broad Clippy, selected design-smell Clippy, selected numeric Clippy, and selected rustc probes. Every current category is classified in `scripts/lint-advisory-policy.toml` as `blocking_candidate`, `must_stay_zero`, `accepted_advisory`, `generated_code_noise`, or `resolved_policy_exception`; refresh that policy only after fixing, promoting, or intentionally classifying new output.
+- The root `clippy.toml` holds three policies. The first is the whole-pixel `disallowed-methods` list (float methods that do arithmetic by call — `mul_add`, `powi`, `powf`, `sqrt`, `div_euclid`, `rem_euclid`, `recip`, `hypot`, `midpoint` — for `f64` and `f32`, each with a reason). It is not a global ban: `[workspace.lints.clippy]` sets `disallowed_methods = "allow"`, and only the whole-pixel policy modules raise it (`#![forbid(clippy::float_arithmetic, clippy::disallowed_methods)]`, or `deny`), with the module list held path-aware by rule 10 of `invowk cmd check workflow-boundaries` and the "Whole-pixel geometry policy" table in `workflow-convention.md`. The second is the explicit-SIMD `disallowed-macros` list (`std::is_x86_feature_detected`, `std::arch::is_aarch64_feature_detected`), which is **not** allowed workspace-wide: it stays at Clippy's default `warn`, so `-D warnings` makes it blocking everywhere (see "Explicit SIMD" below). The third is `max-struct-bools = 3` (paired with `struct_excessive_bools = "deny"` and `cast_possible_wrap = "deny"` in `Cargo.toml`): keep runtime lifecycle state in algebraic `enum` phases (`RefCell<Phase>` / `Cell<Phase>`), and reserve `#[expect(clippy::struct_excessive_bools, reason = "...")]` strictly for pure read-only `*Evidence`/`*Snapshot`/`*Facts`/`*Presentation` DTOs, orthogonal policy masks, and Kani models. Path-sensitive rules such as filesystem-boundary ownership stay in `scripts/check-filesystem-boundary.sh` and `scripts/check-idiomatic-state.py` (`invowk cmd check idiomatic-state`, in `invowk cmd check policy`: `imp.rs <= 500` prod lines and `<= 2` `Box<dyn Fn>` slots, no `>= 4`-field mutable state bags, no `reset_*_state` functions, and `-1` sentinels isolated at FFI wrappers annotated with `// ffi-sentinel:`).
 
 ## Explicit SIMD
 
@@ -430,8 +430,8 @@ A **hand-written** SIMD kernel is admitted only when all of these hold
 
 Two mechanical gates hold the policy:
 
-- `scripts/check-explicit-simd.py` (`make check-explicit-simd`, in
-  `make check-policy`) fails on `#[target_feature`, `std::arch`, `core::arch`
+- `scripts/check-explicit-simd.py` (`invowk cmd check explicit-simd`, in
+  `invowk cmd check policy`) fails on `#[target_feature`, `std::arch`, `core::arch`
   or a feature-detection macro in a `crates/` file no row below names, on a
   build-time CPU flag, on a SIMD-dispatch crate (`multiversion`, `pulp`,
   `fearless_simd`) in `Cargo.lock` that no row names, and on `memchr` resolved
@@ -499,7 +499,7 @@ Use the `core::range` value types only when they reduce real range-moving fricti
 When mapping a `Path::file_name()` or `Path::extension()` result, write
 `.and_then(OsStr::to_str)` (with `use std::ffi::OsStr;`) rather than
 `.and_then(|name| name.to_str())`. This one is worth knowing because **a clean
-`make check` does not catch the closure form**: clippy's
+`invowk cmd check` does not catch the closure form**: clippy's
 `redundant_closure_for_method_calls` cannot fire on it, because the closure
 parameter needs an auto-ref adjustment (`&&OsStr` -> `&OsStr`), so the closure
 reaches `main` through a green lint gate and SonarQube reports it there as
@@ -526,7 +526,7 @@ Zero-cost `#[repr(transparent)]`, `Copy`, `const fn` domain value types live in
 module/workflow boundaries (`seams.rs`, `policy.rs`, state structs, and
 unit-carrying threshold constants in `docs/thresholds.md`), leaving local loop
 indices (`usize`), slice indexing, and single-function temporaries as primitives.
-`scripts/check-domain-value-types.py` (in `make check-policy`) gates both the
+`scripts/check-domain-value-types.py` (in `invowk cmd check policy`) gates both the
 layout assertions and boundary field usage.
 
 ## Two-Zone Rust Rule (Hot / Kani / Arena vs Cold / Orchestration)
@@ -539,11 +539,11 @@ LushText separates performance-critical / formally verified Rust from cold UI or
   - Prefer `SharedPath(Arc<Path>)` / `SharedStr(Arc<str>)` / `SharedPaths` (`lushtext-model::values::shared`, isolated from Kani) for cheap `O(1)` cloning of bounded immutable paths, IDs, and labels across GTK closures and `spawn_blocking_then` handoffs — never double-indirected `Arc<PathBuf>`.
   - Document-sized payloads shared with workers (`String`, `Vec<u8>`, `FileIndex`, note/preview snapshots) **must** wrap `Arc<DisposalOwned<T>>` (`ui::plain_disposal`), never naked `Arc<String>` or `Arc<Vec<u8>>`.
   - Box large, rarely populated cold optional/enum state (`Option<Box<T>>`), and convert cold UI generic `<F: Fn*>` helpers to `Box<dyn Fn...>` or thin `<= 8`-line `impl Fn*` facades calling non-generic `fn *_inner(..., Box<dyn Fn...>)` (`<= 25` cold UI generic `Fn` signatures).
-  - Enforced by `scripts/check-arc-safety.py` (`make check-arc-safety`, in `make check-policy`).
+  - Enforced by `scripts/check-arc-safety.py` (`invowk cmd check arc-safety`, in `invowk cmd check policy`).
 
 ## Error Handling
 
-- Services and cross-module UI boundaries return domain-named `thiserror::Error` enums per workflow/domain (per "Error and Literal Ownership" above), never `anyhow::Result` or `Result<_, String>` (`scripts/check-error-contracts.py` and `scripts/check-hexagonal-boundaries.py` enforce this in `make check-policy`). Preserve underlying causes via `#[source]` / `#[from]` where lossless so callers and logs keep structured context without error-string matching or downcasting.
+- Services and cross-module UI boundaries return domain-named `thiserror::Error` enums per workflow/domain (per "Error and Literal Ownership" above), never `anyhow::Result` or `Result<_, String>` (`scripts/check-error-contracts.py` and `scripts/check-hexagonal-boundaries.py` enforce this in `invowk cmd check policy`). Preserve underlying causes via `#[source]` / `#[from]` where lossless so callers and logs keep structured context without error-string matching or downcasting.
 - For file I/O: try the operation and handle errors; avoid preflight existence checks that race with the operation.
 - In GTK signal handlers: log errors with `tracing::error!`, don't panic.
 

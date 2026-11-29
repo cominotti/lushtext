@@ -18,7 +18,7 @@ Usage: scripts/run-crash-recovery-smoke.sh [--artifact-dir DIR] [--binary PATH] 
 Launch LushText in isolated app state, create draft/session recovery state
 through the real GTK process, terminate it with SIGKILL, relaunch, and preserve
 metadata, logs, assertions, and screenshots as artifacts. With a binary built
-with the crash-kill-points feature (make crash-recovery-smoke builds one), it
+with the crash-kill-points feature (invowk cmd smoke crash-recovery builds one), it
 also aborts the real process inside each named protocol window and requires
 the relaunch to lose no work.
 EOF
@@ -57,8 +57,8 @@ smoke_require_command gdbus
 smoke_require_command gsettings
 
 [[ -x /usr/bin/python3 ]] || smoke_skip "/usr/bin/python3 is not available."
-[[ -x "$BINARY" ]] || smoke_skip "LushText debug binary is missing. Run 'make build-debug' first."
-[[ -x "$KILL_POINT_BINARY" ]] || smoke_fail "kill-point binary is missing: $KILL_POINT_BINARY (make crash-recovery-smoke builds it)"
+[[ -x "$BINARY" ]] || smoke_skip "LushText debug binary is missing. Run 'invowk cmd build debug' first."
+[[ -x "$KILL_POINT_BINARY" ]] || smoke_fail "kill-point binary is missing: $KILL_POINT_BINARY (invowk cmd smoke crash-recovery builds it)"
 
 if [[ ! -x /usr/libexec/at-spi2-registryd ]]; then
     smoke_skip "at-spi2-registryd is not available."

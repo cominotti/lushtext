@@ -170,7 +170,7 @@ Before marking any task complete, verify:
 ```bash
 # Example: Commands to run all pre-commit checks (e.g., format, lint, type check, run tests)
 # e.g., for a Node.js project: npm run check
-# e.g., for a Go project: make check (if a Makefile exists)
+# e.g., for a Go project: invowk cmd check (if a `invowkfile.cue` exists)
 ```
 
 ## Testing Requirements

@@ -2,8 +2,8 @@
 
 This is the committed inventory of every integer `const` and `static` in the
 production crates' `src/` trees (`#[cfg(test)]` modules, `kani_proofs.rs` and
-the `gtk-lush-axioms` probe parameters excluded). `make check-thresholds`
-(`scripts/check-threshold-kinds.py`, part of `make check-policy`) fails when a
+the `gtk-lush-axioms` probe parameters excluded). `invowk cmd check thresholds`
+(`scripts/check-threshold-kinds.py`, part of `invowk cmd check policy`) fails when a
 constant has no row, a row has no constant, a value differs from its row, an
 in-scope constant is not a power of two without being `derived`, an
 `external fact`, a `measurement record` or a recorded exception, an

@@ -52,7 +52,7 @@ fi
 
 if [[ ! -x "$binary" ]]; then
     echo "Error: expected debug binary at $binary" >&2
-    echo "Run 'make build-debug' first." >&2
+    echo "Run 'invowk cmd build debug' first." >&2
     exit 1
 fi
 

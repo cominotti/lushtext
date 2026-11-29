@@ -9,10 +9,10 @@ instead of restating it.
 
 | Runbook | Procedure |
 | --- | --- |
-| [responsiveness-lane.md](responsiveness-lane.md) | driving and reading `make responsiveness-smoke` |
+| [responsiveness-lane.md](responsiveness-lane.md) | driving and reading `invowk cmd smoke responsiveness` |
 | [kani-shards.md](kani-shards.md) | recording a Kani shard's budget and fitting a shard that breaks a margin |
 | [gtk-toolkit-update.md](gtk-toolkit-update.md) | the GTK axiom steps of a toolkit version change |
-| [dev-desktop-staging.md](dev-desktop-staging.md) | what `make run` does to the desktop, and cleaning up after it |
+| [dev-desktop-staging.md](dev-desktop-staging.md) | what `invowk cmd run` does to the desktop, and cleaning up after it |
 | [profiling.md](profiling.md) | `perf` and `gdb` on the maintainer's workstation |
 
 Mechanics documented by the scripts themselves: `scripts/with-memory-cap.sh`

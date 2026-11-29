@@ -8,7 +8,7 @@ Usage: run-gtk-debug-session.sh [options]
 Record a live GTK debugging session into an artifact directory.
 
 Options:
-  --cmd COMMAND           Launcher command to run in a PTY (default: make run)
+  --cmd COMMAND           Launcher command to run in a PTY (default: invowk cmd run)
   --out DIR               Artifact directory (default: /tmp/gtk-debug-<timestamp>)
   --pid-pattern PATTERN   regex over full command lines for the target app; prefer an anchored executable match
   --duration SECONDS      Keep monitors alive for N seconds after launcher exit
@@ -18,7 +18,7 @@ Options:
 EOF
 }
 
-command_to_run="make run"
+command_to_run="invowk cmd run"
 out_dir=""
 pid_pattern=""
 duration=0

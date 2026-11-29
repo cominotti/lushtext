@@ -3,7 +3,7 @@
 #
 # Self-test of scripts/rustc-frontend-threads.sh (the parallel front-end
 # rustc-wrapper heavy.sh installs) against fake compilers. Run it as
-# `make check-rustc-frontend-threads`, which also self-tests
+# `invowk cmd check rustc-frontend-threads`, which also self-tests
 # scripts/next-rustc-wrapper.py and shellchecks both shell scripts.
 
 set -euo pipefail

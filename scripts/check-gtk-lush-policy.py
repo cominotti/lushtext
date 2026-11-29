@@ -74,7 +74,7 @@ def run_checks(repo_root: Path = REPO_ROOT) -> list[str]:
 
     family_root = repo_root / "crates" / "gtk-lush"
     members = family_members(errors, family_root=family_root)
-    check_makefile_lists(members, errors, repo_root=repo_root)
+    check_tooling_pins_lists(members, errors, repo_root=repo_root)
     for member, package_name in members.items():
         crate_root = family_root / member
         relative_member = f"crates/gtk-lush/{member}"
@@ -152,79 +152,50 @@ def check_workspace_tools(
             errors.append(f"{member_path}/Cargo.toml must opt into the workspace lint table")
 
 
-def _extract_makefile_var(makefile_text: str, var_name: str) -> str | None:
-    lines = makefile_text.splitlines()
-    prefix_re = re.compile(rf"^{re.escape(var_name)}\s*(?::=|\?=|=)(.*)$")
-    idx = 0
-    while idx < len(lines):
-        match = prefix_re.match(lines[idx])
-        if not match:
-            idx += 1
-            continue
-        parts = [match.group(1)]
-        while parts[-1].rstrip().endswith("\\") and idx + 1 < len(lines):
-            parts[-1] = parts[-1].rstrip()[:-1].rstrip()
-            idx += 1
-            parts.append(lines[idx].strip())
-        return " ".join(part.strip() for part in parts if part.strip())
-    return None
-
-
-def _parse_makefile_packages(raw: str, errors: list[str]) -> set[str]:
-    tokens = raw.split()
-    packages: list[str] = []
-    idx = 0
-    while idx < len(tokens):
-        if tokens[idx] == "-p" and idx + 1 < len(tokens):
-            packages.append(tokens[idx + 1])
-            idx += 2
-        else:
-            errors.append(f"Makefile GTK_LUSH_PACKAGES contains unexpected token {tokens[idx]!r}")
-            idx += 1
-    if len(packages) != len(set(packages)):
-        errors.append("Makefile GTK_LUSH_PACKAGES contains duplicate package entries")
-    return set(packages)
-
-
-def check_makefile_lists(
+def check_tooling_pins_lists(
     members: dict[str, str],
     errors: list[str],
     repo_root: Path = REPO_ROOT,
 ) -> None:
-    makefile_path = repo_root / "Makefile"
-    if not makefile_path.is_file():
-        errors.append("missing Makefile")
+    pins_path = repo_root / "scripts/tooling-pins.toml"
+    pins = load_toml(pins_path, errors, repo_root=repo_root)
+    if not isinstance(pins, dict):
         return
-    text = makefile_path.read_text(encoding="utf-8")
+    gtk_lush = pins.get("gtk_lush")
+    if not isinstance(gtk_lush, dict):
+        errors.append("scripts/tooling-pins.toml missing [gtk_lush] table")
+        return
+
     expected_packages = set(members.values())
     expected_crates = {f"crates/gtk-lush/{member}" for member in members}
 
-    raw_packages = _extract_makefile_var(text, "GTK_LUSH_PACKAGES")
-    if raw_packages is None:
-        errors.append("Makefile missing GTK_LUSH_PACKAGES definition")
+    raw_packages = gtk_lush.get("packages")
+    if not isinstance(raw_packages, list) or not all(isinstance(p, str) for p in raw_packages):
+        errors.append("scripts/tooling-pins.toml [gtk_lush].packages must be a list of strings")
     else:
-        actual_packages = _parse_makefile_packages(raw_packages, errors)
+        if len(raw_packages) != len(set(raw_packages)):
+            errors.append("scripts/tooling-pins.toml [gtk_lush].packages contains duplicate package entries")
+        actual_packages = set(raw_packages)
         missing_pkgs = sorted(expected_packages - actual_packages)
         extra_pkgs = sorted(actual_packages - expected_packages)
         if missing_pkgs or extra_pkgs:
             errors.append(
-                f"Makefile GTK_LUSH_PACKAGES out of sync with crates/gtk-lush/*: "
+                f"scripts/tooling-pins.toml [gtk_lush].packages out of sync with crates/gtk-lush/*: "
                 f"missing={missing_pkgs}, extra={extra_pkgs}"
             )
 
-    raw_crates = _extract_makefile_var(text, "GTK_LUSH_CRATES")
-    if raw_crates is None:
-        errors.append("Makefile missing GTK_LUSH_CRATES definition")
+    raw_crates = gtk_lush.get("crates")
+    if not isinstance(raw_crates, list) or not all(isinstance(c, str) for c in raw_crates):
+        errors.append("scripts/tooling-pins.toml [gtk_lush].crates must be a list of strings")
     else:
-        crate_tokens = raw_crates.split()
-        if len(crate_tokens) != len(set(crate_tokens)):
-            errors.append("Makefile GTK_LUSH_CRATES contains duplicate path entries")
-        actual_crates = set(crate_tokens)
+        if len(raw_crates) != len(set(raw_crates)):
+            errors.append("scripts/tooling-pins.toml [gtk_lush].crates contains duplicate path entries")
+        actual_crates = set(raw_crates)
         missing_crates = sorted(expected_crates - actual_crates)
         extra_crates = sorted(actual_crates - expected_crates)
         if missing_crates or extra_crates:
             errors.append(
-                f"Makefile GTK_LUSH_CRATES out of sync with crates/gtk-lush/*: "
+                f"scripts/tooling-pins.toml [gtk_lush].crates out of sync with crates/gtk-lush/*: "
                 f"missing={missing_crates}, extra={extra_crates}"
             )
 
@@ -513,8 +484,8 @@ def _build_self_test_repo(root: Path) -> None:
         rel = f"crates/gtk-lush/{member}"
         members.append(rel)
         workspace_deps.append(f'{pkg} = {{ path = "{rel}" }}')
-        makefile_pkgs.append(f"-p {pkg}")
-        makefile_crates.append(rel)
+        makefile_pkgs.append(f'"{pkg}"')
+        makefile_crates.append(f'"{rel}"')
 
         crate_dir = root / rel
         (crate_dir / "src").mkdir(parents=True, exist_ok=True)
@@ -548,9 +519,10 @@ def _build_self_test_repo(root: Path) -> None:
         f"[workspace]\nmembers = [\n    {members_toml},\n]\n\n[workspace.dependencies]\n{deps_toml}\n",
         encoding="utf-8",
     )
-    (root / "Makefile").write_text(
-        f"GTK_LUSH_PACKAGES := {' '.join(makefile_pkgs)}\n"
-        f"GTK_LUSH_CRATES := {' '.join(makefile_crates)}\n",
+    (root / "scripts").mkdir(parents=True, exist_ok=True)
+    (root / "scripts/tooling-pins.toml").write_text(
+        f"[gtk_lush]\npackages = [{', '.join(makefile_pkgs)}]\n"
+        f"crates = [{', '.join(makefile_crates)}]\n",
         encoding="utf-8",
     )
     (root / "workspace-hack").mkdir(parents=True, exist_ok=True)
@@ -575,28 +547,28 @@ def run_self_tests() -> None:
         _build_self_test_repo(base)
         assert not run_checks(base), f"valid fixture failed: {run_checks(base)}"
 
-        # Reject Makefile GTK_LUSH_PACKAGES and GTK_LUSH_CRATES drift.
-        drift = Path(tmp) / "makefile_drift"
+        # Reject scripts/tooling-pins.toml [gtk_lush] packages and crates drift.
+        drift = Path(tmp) / "pins_drift"
         drift.mkdir()
         _build_self_test_repo(drift)
-        mk = drift / "Makefile"
-        mk.write_text(mk.read_text(encoding="utf-8").replace(" -p gtk-lush-signals", ""), encoding="utf-8")
+        pins = drift / "scripts/tooling-pins.toml"
+        pins.write_text(pins.read_text(encoding="utf-8").replace('"gtk-lush-signals", ', ""), encoding="utf-8")
         drift_errors = run_checks(drift)
-        assert any("GTK_LUSH_PACKAGES" in err and "gtk-lush-signals" in err for err in drift_errors), (
-            f"expected Makefile GTK_LUSH_PACKAGES drift error, got: {drift_errors}"
+        assert any("[gtk_lush].packages" in err and "gtk-lush-signals" in err for err in drift_errors), (
+            f"expected tooling-pins [gtk_lush].packages drift error, got: {drift_errors}"
         )
 
-        crates_drift = Path(tmp) / "makefile_crates_drift"
+        crates_drift = Path(tmp) / "pins_crates_drift"
         crates_drift.mkdir()
         _build_self_test_repo(crates_drift)
-        mk_crates = crates_drift / "Makefile"
-        mk_crates.write_text(
-            mk_crates.read_text(encoding="utf-8").replace(" crates/gtk-lush/signals", ""),
+        pins_crates = crates_drift / "scripts/tooling-pins.toml"
+        pins_crates.write_text(
+            pins_crates.read_text(encoding="utf-8").replace('"crates/gtk-lush/signals", ', ""),
             encoding="utf-8",
         )
         crates_drift_errors = run_checks(crates_drift)
-        assert any("GTK_LUSH_CRATES" in err and "crates/gtk-lush/signals" in err for err in crates_drift_errors), (
-            f"expected Makefile GTK_LUSH_CRATES drift error, got: {crates_drift_errors}"
+        assert any("[gtk_lush].crates" in err and "crates/gtk-lush/signals" in err for err in crates_drift_errors), (
+            f"expected tooling-pins [gtk_lush].crates drift error, got: {crates_drift_errors}"
         )
 
         # Reject FORBIDDEN_INTERNAL_TOOL_DEPS (workspace-hack at repo root, cargo-gtk-proof, crates/gtk-axioms).

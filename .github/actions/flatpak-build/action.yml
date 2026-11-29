@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # The one way CI builds the LushText Flatpak (enforced by
-# `make check-flatpak-ci-builds`). Use it after `actions/checkout`, in a job
+# `invowk cmd check flatpak-ci-builds`). Use it after `actions/checkout`, in a job
 # whose container is `ghcr.io/flathub-infra/flatpak-github-actions` with
 # `options: --privileged`.
 #

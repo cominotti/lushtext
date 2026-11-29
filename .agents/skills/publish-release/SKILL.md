@@ -1,6 +1,6 @@
 ---
 name: publish-release
-description: "LushText release procedure: semantic diff since the last tag, release notes with the poem stanza, make release, GitHub Release and Cominotti Flatpak publication, every release workflow to green, and recovery. Use when preparing, tagging, publishing, monitoring, repairing or rolling back a release."
+description: "LushText release procedure: semantic diff since the last tag, release notes with the poem stanza, invowk cmd release, GitHub Release and Cominotti Flatpak publication, every release workflow to green, and recovery. Use when preparing, tagging, publishing, monitoring, repairing or rolling back a release."
 ---
 
 # Publish Release
@@ -37,10 +37,10 @@ do not report it or chase `FLATHUB_TOKEN` / `FLATHUB_REPOSITORY`. The Flathub *r
 
 ## Current Local Release Surface
 
-- `make release VERSION=vX.Y.Z RELEASE_NOTES_FILE=/tmp/notes.md [YES=1] [DRY_RUN=1]`
-- `make release-bump TYPE=major|minor|patch [PRERELEASE=alpha|beta|rc] [PROMOTE=1] [YES=1] [DRY_RUN=1]`
-- `make cominotti-flatpak-repo VERSION=vX.Y.Z COMINOTTI_FLATPAK_PUBLIC_KEY=/path/to/public.asc COMINOTTI_FLATPAK_GPG_KEY=<fingerprint-or-keyid>`
-- `make verify-cominotti-flatpak-repo`
+- `invowk cmd release --release-version vX.Y.Z --release-notes-file /tmp/notes.md [YES=1] [DRY_RUN=1]`
+- `invowk cmd release bump --type major|minor|patch [PRERELEASE=alpha|beta|rc] [PROMOTE=1] [YES=1] [DRY_RUN=1]`
+- `invowk cmd cominotti-flatpak repo --release-version vX.Y.Z COMINOTTI_FLATPAK_PUBLIC_KEY=/path/to/public.asc COMINOTTI_FLATPAK_GPG_KEY=<fingerprint-or-keyid>`
+- `invowk cmd cominotti-flatpak verify`
 - `scripts/release.sh` updates version surfaces, inserts AppStream release notes, validates metadata, builds Flatpak, creates the release commit, creates a signed tag, and pushes `main` plus the tag.
 - Run `scripts/agent-topology.py release-workflows` to resolve the required `publication` and `benchmark-report` workflow responsibilities from semantic markers. The publication owner validates `v*` tags, builds the Flatpak, publishes GitHub/Cominotti artifacts when configured, and enforces Pages limits. The benchmark-report owner generates the bounded release-safe report. Treat a cancelled, timed-out, failed, duplicate, or missing required role as an incomplete release regardless of workflow filename or display-name changes.
 - `scripts/generate-cominotti-flatpak-repo.sh`, `scripts/verify-cominotti-flatpak-repo.sh`, `scripts/verify-cominotti-pages-limits.sh`, and `scripts/test-cominotti-flatpak-repo.sh` generate, verify, Pages-preflight, and regression-test the Cominotti-hosted Flatpak repository descriptors and release manifest.

@@ -178,7 +178,7 @@ or removal. Do not report density totals or require comments for every symbol.
 After edits:
 
 1. Re-read each changed comment against the current implementation.
-2. Run `make check-fmt` when Rust doc formatting changed (`make fmt` to apply; bare
+2. Run `invowk cmd check fmt` when Rust doc formatting changed (`invowk cmd fmt` to apply; bare
    `cargo fmt` misses `tests/widget/*.rs`).
 3. Run the narrowest build, lint, or documentation check required by the owning
    project rules.

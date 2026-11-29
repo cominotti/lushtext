@@ -3,7 +3,7 @@
 //! In-process responsiveness instrumentation for the measurement build.
 //!
 //! **cross-cutting instrumentation with no workflow role and no `WFR-*` row**,
-//! like `services::kill_point`. It exists so `make responsiveness-smoke` can
+//! like `services::kill_point`. It exists so `invowk cmd smoke responsiveness` can
 //! measure what the user feels in the real binary: how long the GTK main loop
 //! goes without returning to poll, when frames are presented, how long an
 //! input event waits for its first presented frame, and what an input method

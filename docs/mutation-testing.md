@@ -24,7 +24,7 @@ lives in a `policy.rs` beside the workflow it serves, so that logic keeps
 mutation coverage wherever its owning workflow lives and no new entry is needed
 here when a workflow migrates. The precondition is purity — a `policy.rs` must
 contain no `gtk4`, `glib`, `gio`, `libadwaita`, or `sourceview5` import.
-`make check-workflow-boundaries` enforces three things: policy purity, that
+`invowk cmd check workflow-boundaries` enforces three things: policy purity, that
 every `policy.rs` in the crate is reachable from the glob list, and — because
 membership is decided by *name* — that no GTK-free `ui/` module sits outside the
 convention holding decision logic under some other name while every command
@@ -33,7 +33,7 @@ exits 0. **No hand-listed UI file entries remain.** The last one,
 Markdown preview workflow's `ui/markdown_preview/policy.rs`.
 
 When pure policy relocates, the change must prove mutation parity: run
-`make mutants-diff` for the relocated logic and record the before/after
+`invowk cmd mutants diff` for the relocated logic and record the before/after
 generated and killed mutant counts. A relocation that stops generating mutants
 is a coverage regression, not an acceptable consequence of the move.
 
@@ -61,9 +61,9 @@ the **406** harness-file mutants (297 in `services/draft_service/kani_proofs.rs`
 harnesses sit outside `examine_globs` already). No listed name contains
 `kani_proofs`, and every production file's count is identical in both lists.
 The directory glob matches nothing yet (it removes 0); it keeps a harness
-module's future child files out of scope, and `make check-kani-shards` requires
+module's future child files out of scope, and `invowk cmd check kani-shards` requires
 every `kani_proofs/` directory to sit beside the `cfg(kani)`-gated
-`kani_proofs.rs` that declares it (rule 9 of `make check-workflow-boundaries`
+`kani_proofs.rs` that declares it (rule 9 of `invowk cmd check workflow-boundaries`
 checks that gate).
 
 ## Local Setup
@@ -79,28 +79,28 @@ The wrapper checks for both binaries before running.
 
 ## Commands
 
-Use the Makefile targets for day-to-day work:
+Use the `invowkfile.cue` targets for day-to-day work:
 
 ```sh
-make mutants-smoke
-make mutants-diff
-make mutants-full
-make mutants-list
+invowk cmd mutants smoke
+invowk cmd mutants diff
+invowk cmd mutants full
+invowk cmd mutants list
 ```
 
 Those call `scripts/run-mutants.sh` in **mirror mode** (`MUTANTS_MIRROR=1`),
 which centralizes flags and safety checks. On a workstation shared by agents,
-start them as `scripts/heavy.sh --envelope 36G -- make mutants-smoke` (the
+start them as `scripts/heavy.sh --envelope 36G -- invowk cmd mutants smoke` (the
 envelope equals `MUTANTS_MEMORY_MAX`): the run's memory scope is then
 admitted against the envelope, and `heavy.sh --mem none` is refused at once
 (`.agents/rules/verification-runs.md`, "Shared-machine agent work"). Useful environment overrides:
 
 ```sh
-MUTANTS_TIMEOUT=600 make mutants-full
-MUTANTS_SMOKE_FILE=crates/lushtext-model/src/document_scale.rs make mutants-smoke
-MUTANTS_BASE=origin/main make mutants-diff
-MUTANTS_LOCAL_JOBS=1 MUTANTS_SHARD=0/4 make mutants-full   # one slot running one shard
-MUTANTS_LOCAL_JOBS=2 MUTANTS_TEST_THREADS=3 MUTANTS_BUILD_JOBS=3 make mutants-full   # override local parallelism
+MUTANTS_TIMEOUT=600 invowk cmd mutants full
+MUTANTS_SMOKE_FILE=crates/lushtext-model/src/document_scale.rs invowk cmd mutants smoke
+MUTANTS_BASE=origin/main invowk cmd mutants diff
+MUTANTS_LOCAL_JOBS=1 MUTANTS_SHARD=0/4 invowk cmd mutants full   # one slot running one shard
+MUTANTS_LOCAL_JOBS=2 MUTANTS_TEST_THREADS=3 MUTANTS_BUILD_JOBS=3 invowk cmd mutants full   # override local parallelism
 ```
 
 ### Mirror slots
@@ -139,13 +139,13 @@ nothing deleted.
   (design D3 of `reduce-build-disk-writes`). `MUTANTS_SLOT_INCREMENTAL=0`
   turns it off for a run.
 
-`mutants-smoke` is the fast sanity check for tool installation, config parsing,
+`invowk cmd mutants smoke` is the fast sanity check for tool installation, config parsing,
 and timeout behavior. It runs its one file with `--no-config`, so the
 `exclude_re` entries do not apply. On its default file it therefore reports
 the two `markdown_chunked_cap` mutants in the `cfg(not(test-utils))` arm as
 missed: the workspace test build never compiles that arm, and every
-config-driven lane excludes the pair. `mutants-diff` creates a diff against `origin/main` when
-no diff file is supplied and filters mutants to changed hunks. `mutants-full`
+config-driven lane excludes the pair. `invowk cmd mutants diff` creates a diff against `origin/main` when
+no diff file is supplied and filters mutants to changed hunks. `invowk cmd mutants full`
 runs the configured deterministic scope and can be sharded with `MUTANTS_SHARD`.
 `mutants-list` prints the configured candidates without running tests.
 
@@ -155,14 +155,14 @@ cargo-mutants can only use `cargo test` or nextest as its oracle, so the
 Kani-checked modules have a second lane, `scripts/proof-strength.py`, which
 applies each mutant itself and runs the module's Kani harnesses against it.
 The mutant-to-harness table is `ORACLES` in `scripts/kani-shards.py`, beside
-the shard table, and `make check-kani-shards` checks it.
+the shard table, and `invowk cmd check kani-shards` checks it.
 
 ```sh
-make proof-strength-list                                   # population, floor, harness order; verifies nothing
-make proof-strength                                        # every oracle module, both arms, then the report
-make proof-strength PROOF_STRENGTH_MODULE=crates/lushtext-services/src/filesystem/write_protocol.rs
-make proof-strength PROOF_STRENGTH_TIER=ci                 # the cheap harnesses only
-make proof-strength PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=0/4
+invowk cmd kani proof-strength-list                                   # population, floor, harness order; verifies nothing
+invowk cmd kani proof-strength                                        # every oracle module, both arms, then the report
+invowk cmd kani proof-strength --module crates/lushtext-services/src/filesystem/write_protocol.rs
+invowk cmd kani proof-strength --tier ci                 # the cheap harnesses only
+invowk cmd kani proof-strength --arm kani PROOF_STRENGTH_SHARD=0/4
 ./scripts/proof-strength.py report --markdown build/proof-strength.md
 ./scripts/proof-strength.py report --module-rev <module>=<rev>  # a module measured at an earlier revision
 ./scripts/proof-strength.py clean                          # remove the disposable worktree
@@ -207,7 +207,7 @@ make proof-strength PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=0/4
   `target/proof-strength/results/<rev>/`; a restart with the same revision and
   oracle entry skips finished mutants. A `ci`-tier survivor is re-opened by an
   `all`-tier run, which runs only the harnesses it has not met. `PROOF_STRENGTH_TIER=ci`
-  is the default in both `Makefile` and `scripts/proof-strength.py`; passing
+  is the default in both `invowkfile.cue` and `scripts/proof-strength.py`; passing
   `--tier all` over modules with `local`-tier harnesses in the Kani arm without
   `--shard` is refused unless `PROOF_STRENGTH_ALLOW_UNSHARDED_LOCAL=1` is set
   (for single-purpose unsharded runs).
@@ -217,18 +217,18 @@ make proof-strength PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=0/4
   local-only. Before each Kani run and each tests arm the driver waits for
   14 GiB of available memory, and it caps each Kani run at 12 GiB of address
   space (`PROOF_STRENGTH_MIN_AVAILABLE_GIB`, `PROOF_STRENGTH_MEMORY_LIMIT_GIB`).
-  `make proof-strength` runs the whole driver inside one 16G capped scope
+  `invowk cmd kani proof-strength` runs the whole driver inside one 16G capped scope
   (`PROOF_STRENGTH_MEMORY_MAX`), and the tests arm builds with 4 jobs and runs
   nextest on 2 threads (`PROOF_STRENGTH_TESTS_BUILD_JOBS`,
   `PROOF_STRENGTH_TESTS_THREADS`): at 8 and 8 its `property-tests` build
   outgrew a 12G cap. The Kani arm is serial within one run; to use the
   host-wide budget, run shards of it in parallel, each with its own worktree:
   `PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=1/3
-  PROOF_STRENGTH_WORKTREE="$(scripts/build-cache.sh checkout-path)/proof-strength/wt1" make proof-strength`,
+  PROOF_STRENGTH_WORKTREE="$(scripts/build-cache.sh checkout-path)/proof-strength/wt1" invowk cmd kani proof-strength`,
   and likewise `2/3` and `3/3`. Run the tests arm once, unsharded: its
   cargo-mutants output directory is shared. A relative
   `PROOF_STRENGTH_WORKTREE` resolves against the current directory (the
-  repository root under `make`), so `target/proof-strength/wt1` would put a
+  repository root under `invowk`), so `target/proof-strength/wt1` would put a
   Kani build tree back into the snapshotted checkout; point it at the cache as
   above. The driver only reuses or removes a worktree it created (one under
   `<checkout-cache>/proof-strength/` or `target/proof-strength/`, or one
@@ -251,7 +251,7 @@ make proof-strength PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=0/4
 ## Local Parallelism
 
 cargo-mutants is serial by default — one mutant builds and tests at a time.
-The local Makefile targets (`mutants-smoke`, `mutants-diff`, `mutants-full`)
+The local Invowk commands (`invowk cmd mutants smoke`, `invowk cmd mutants diff`, `invowk cmd mutants full`)
 run the whole pass inside one memory-capped scope (`MUTANTS_MEMORY_MAX`,
 default `36G`, no swap, through `scripts/with-memory-cap.sh`, admitted into the
 host-wide `user-lushtext-heavy.slice` under the user manager's `user.slice`), so memory, not the core count, sets their
@@ -271,7 +271,7 @@ run, never as a new default.
 **Per-test address-space limit.** A runaway mutant is now stopped alone, before
 it reaches the scope cap. Every test process runs through a Cargo target runner,
 `scripts/test-address-space-runner.sh`, which sets `RLIMIT_AS` to
-`LUSHTEXT_TEST_ADDRESS_SPACE` (`4G` by default, set in the Makefile from
+`LUSHTEXT_TEST_ADDRESS_SPACE` (`4G` by default, set in `scripts/mutants-bench-fuzz.sh` from
 the measurement in
 `openspec/changes/archive/2026-11-15-reduce-build-disk-writes/evidence/address-space.md`: twice
 the smallest power-of-two GiB at which the unmutated baselines pass) and execs
@@ -315,13 +315,13 @@ sharded runners keep cargo-mutants' serial default; cross-machine fan-out there
 comes from `MUTANTS_SHARD`, not local jobs.
 
 The wrapper intentionally does not pass `--features property-tests`. The
-dedicated property target runs through `make test-prop` so generated cases do
+dedicated property target runs through `invowk cmd test prop` so generated cases do
 not multiply by every mutant.
 
 ## In-Place Safety
 
 CI uses `--in-place` because the checkout is disposable and a separate nextest
-baseline has already passed. Local runs through the Makefile are in place in a
+baseline has already passed. Local runs through the `invowkfile.cue` are in place in a
 mirror slot, never in the checkout (above). If you call
 `scripts/run-mutants.sh` directly without `MUTANTS_MIRROR=1` and set
 `MUTANTS_IN_PLACE=1` outside CI, it mutates the checkout itself and refuses to
@@ -658,7 +658,7 @@ which the lane's `test-utils` build never compiles) and the drivers
 `sys.rs` and `durable_write.rs` exclusions, several of which were already
 stale on `main`, to the `cfg(not(unix))` twins (and the documented
 durability-only and best-effort wrappers) they always meant, and retired two
-whose fallbacks generate no mutant any more: `make mutants-list` lost exactly
+whose fallbacks generate no mutant any more: `invowk cmd mutants list` lost exactly
 those 26 `sys.rs` mutants (and gained the 2 of the new tapped openers) and the
 non-Unix `MetadataPlan` ones in `durable_write.rs`.
 
@@ -674,7 +674,7 @@ and the deleted `!` in the cancelled test). Focused run on 2026-11-19 (path
 and anchors updated post-Onda-2),
 `scripts/heavy.sh --envelope 36G -- env
 MUTANTS_SMOKE_FILE=crates/lushtext-services/src/content_search/replace/apply.rs
-'MUTANTS_RE=apply\.rs:(656:59|696:25|698:32):' make mutants-smoke` (the
+'MUTANTS_RE=apply\.rs:(656:59|696:25|698:32):' invowk cmd mutants smoke` (the
 mutants' current anchors): 3 mutants, 3 caught, 0 missed.
 
 Do not silence a survivor just because the current test suite misses it. The
@@ -684,14 +684,14 @@ documented exclusion last.
 ## Relation to Other Gates
 
 - `cargo nextest run --workspace` remains the baseline for non-widget Rust tests.
-- `make test-prop` runs bounded property tests for pure deterministic invariants.
+- `invowk cmd test prop` runs bounded property tests for pure deterministic invariants.
 - `scripts/run-widget-tests.sh --headless --retries 1` remains the GTK behavior
   gate for display-server-sensitive code.
 - `cargo bench -p lushtext-ui --features test-utils --no-run` still compile-checks performance
   harnesses without requiring a full benchmark run.
 - `cargo fmt`, Clippy, rustdoc lints, and `cargo deny` keep their existing roles.
 
-- `make kani` proves the Kani harnesses; `make proof-strength` measures how
+- `invowk cmd kani` proves the Kani harnesses; `invowk cmd kani proof-strength` measures how
   much of each Kani-checked module those proofs pin, by running the same
   mutants against the harnesses and against the tests. It is a measurement
   lane, not a gate: no kill-rate threshold fails a build.

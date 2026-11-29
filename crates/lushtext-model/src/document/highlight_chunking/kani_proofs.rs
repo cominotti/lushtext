@@ -10,7 +10,7 @@
 //! document hold), under every base budget the installers cut with. The
 //! paragraph scanner is `paragraph_boundary`'s, pinned elsewhere (C1).
 //!
-//! Compiled only under `cfg(kani)` (`make kani`, shard
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`, shard
 //! `core-post-open-settle`).
 
 use super::{

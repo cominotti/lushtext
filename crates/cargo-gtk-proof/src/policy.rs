@@ -3,7 +3,8 @@
 //! Visual proof policy checks for the Rust proof tool.
 //!
 //! The Rust policy checker owns the visual-sensitive mapping used by both the
-//! Makefile gate and the proof runner's current-diff metadata. Keeping that
+//! Current-tree policy gate for the visual-geometry smoke lane (`invowk cmd check visual-proof-policy` / `smoke visual-geometry`).
+//! Keeping that
 //! logic in one module prevents summaries from drifting away from enforcement.
 
 use std::fs;
@@ -454,7 +455,9 @@ pub(crate) fn check_policy(
                 detail: visual_failure_detail(
                     "Visual-sensitive changes require same-session visual geometry proof.",
                     &visual_changes,
-                    &format!("{error}\nRun `make visual-geometry-smoke` and rerun this check."),
+                    &format!(
+                        "{error}\nRun `invowk cmd smoke visual-geometry` and rerun this check."
+                    ),
                     &summary_path,
                 ),
             };

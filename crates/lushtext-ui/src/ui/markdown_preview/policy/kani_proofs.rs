@@ -8,7 +8,7 @@
 //! integer-only, so the one-third bound is the exact comparison
 //! `3 * result <= available`, computed in `i64`.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`); ordinary builds and tests
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`); ordinary builds and tests
 //! never see this module. The harnesses check the function that ships.
 
 use lushtext_model::values::Sp;

@@ -95,7 +95,7 @@
 //! allocation reaches, and every step derives its layout once (`Shell::step`,
 //! justified by the step lemma); both keep each harness to a few GiB.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`); ordinary builds and tests
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`); ordinary builds and tests
 //! never see this module.
 
 use lushtext_model::values::Sp;

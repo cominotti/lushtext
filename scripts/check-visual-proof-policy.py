@@ -108,7 +108,7 @@ def _normalize_argv(argv: list[str]) -> list[str]:
 
 def _translate_query_required_exit(rc: int) -> tuple[int, str]:
     # Only an explicit Rust exit 1 ("not-required") skips visual-geometry-smoke;
-    # exit 0 and every error code fail closed to exit 0 ("required") for Makefile.
+    # exit 0 and every error code fail closed to exit 0 ("required") for Invowk.
     if rc == 1:
         return 1, "not-required"
     return 0, "required"

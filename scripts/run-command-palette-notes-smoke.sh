@@ -54,7 +54,7 @@ smoke_require_command gsettings
 smoke_require_command gst-launch-1.0
 
 [[ -x /usr/bin/python3 ]] || smoke_skip "/usr/bin/python3 is not available."
-[[ -x "$BINARY" ]] || smoke_skip "LushText debug binary is missing. Run 'make build-debug' first."
+[[ -x "$BINARY" ]] || smoke_skip "LushText debug binary is missing. Run 'invowk cmd build debug' first."
 
 ARTIFACT_DIR="$(smoke_artifact_dir "$ARTIFACT_DIR")"
 CAPTURE_NAME="command-palette-notes-all"

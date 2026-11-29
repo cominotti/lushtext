@@ -162,7 +162,7 @@ pub fn is_flat(costs: &[u128]) -> bool {
 /// sample and above `NOISE_FLOOR_US`.
 ///
 /// The start of a run is the cheap end, so preemption there inflates its
-/// median the most: one `make gtk-axioms` round on a loaded host read a
+/// median the most: one `invowk cmd gtk-axioms` round on a loaded host read a
 /// first-window median of 1,955 µs against about 600 µs in isolation, and the
 /// control failed (`rust-1-100-adoption`, 2026-11-14). Preemption only adds
 /// time, so the window's minimum is its cost. Repeating the run instead is not

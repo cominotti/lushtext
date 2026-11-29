@@ -260,7 +260,7 @@ add a new one before calling the work complete.
   metadata presence: the harness runs with `GTK_A11Y=test`, which keeps
   accessible state queryable without an AT-SPI bus. Real focus paths,
   accessible tree shape, and editor text behavior still need
-  `make accessibility-smoke` or a documented manual screen-reader check.
+  `invowk cmd smoke accessibility` or a documented manual screen-reader check.
 
 ## Transient Shell Surfaces
 
@@ -348,14 +348,14 @@ accessible names and focus-restoration proof.
 - Compiled by `glib-build-tools` in `build.rs` for dev builds.
 - Template `class` attribute must exactly match `ObjectSubclass::NAME`.
 - Do not hand-edit generated `.ui` files. Edit the `.blp`, run
-  `make blueprint-generate`, then run `make check-blueprint`. For
+  `invowk cmd blueprint generate`, then run `invowk cmd check blueprint`. For
   geometry-sensitive edits, also run the relevant widget and visual smoke lanes.
   Blueprint drift checks prove generated XML/source fidelity; they do not
   replace widget allocation assertions or same-session visual invariant proof
   when a template edit changes screenshot-visible geometry.
 - Blueprint compile warnings are blocking unless a spec-backed policy explicitly
   classifies the warning family. Blueprint lint is a curated advisory gate; use
-  `make lint-blueprint` to keep promoted diagnostics clean, bound accepted
+  `invowk cmd blueprint lint` to keep promoted diagnostics clean, bound accepted
   findings by rule and file, and classify geometry-sensitive suggestions before
   changing layout.
 - For UI source-format migrations, preserve a pre-change baseline and compare it
@@ -370,7 +370,7 @@ accessible names and focus-restoration proof.
   touched template contains Libadwaita-only types, record the expected
   standalone limitation and validate the template through the widget harness,
   which initializes Libadwaita before constructing widgets.
-- Runtime builder diagnostics belong in `make builder-diagnostics-smoke`.
+- Runtime builder diagnostics belong in `invowk cmd smoke builder-diagnostics`.
   The lane scopes `GTK_DEBUG=builder,builder-objects`, uses a debug-capable GTK
   host or reusable debug-runtime container, records explicit template coverage,
   and classifies standalone-tool limitations before failing on actionable
@@ -478,7 +478,7 @@ Editor preferences use GSettings (`dev.cominotti.lushtext` schema) with `gio::Se
   `ui::settings_writes::shared()`, one delayed `gio::Settings` per process, and
   every imperative write goes through `settings_writes::set_*` / `reset`. Never
   create `gio::Settings::new(APP_ID)` elsewhere and never call `set_*`/`reset`
-  on a settings object directly (`make check-settings-writes` fails on both).
+  on a settings object directly (`invowk cmd check settings-writes` fails on both).
   Under the keyfile backend (the shipped Flatpak's) each backend write replaces
   and `fsync`s the settings file on the calling thread (ledger A38), so no
   backend write may run during window construction, before the first presented
@@ -495,7 +495,7 @@ Editor preferences use GSettings (`dev.cominotti.lushtext` schema) with `gio::Se
 - **Mapped bindings** for pure setting projections whose property type differs, such as `word-wrap` (bool -> `GtkWrapMode`) and `minimap-width` (integer -> clamped `width-request`). Keep separate `connect_changed()` handlers only for side effects such as minimap geometry or marker refresh.
 - **Manual formatting handlers** for the editor page's tab width (key `tab-width`), spaces-for-tabs (key `insert-spaces-instead-of-tabs`) and indent width (no key; EditorConfig only), because EditorConfig overrides take priority over the GSettings fallback.
 - **Color scheme**: stored as base ID string, dark variant appended automatically. Combo row uses manual wiring (position ↔ string ID).
-- **Font customization and zoom**: `ui/theme.rs` resolves the base font and zoom from `use-system-font`, `custom-font`, `zoom-level` and the desktop `monospace-font-name`, and hands them to `ui/font_zoom.rs`. The font rules live on two display providers, one generation per base font, a rule set per zoom level keyed by the class `lushtext-font-<g>-zoom-<z>` (ledger A86: any provider reload revalidates every widget). A zoom step swaps the class on the registered widgets and loads nothing; a base-font change loads the next generation, then swaps after the next paint. Every widget that renders the editor font registers: the editor surface with `font_zoom::follow_editor_font`, and any `.monospace` widget only through `font_zoom::follow_editor_font_monospace` (never `add_css_class("monospace")`, `set_monospace(true)`, a builder's `.monospace(true)`, `set_property("monospace", true)` or Blueprint `monospace: true` / `styles ["monospace"]` without a mapped registration; `make check-font-zoom-registration`). The file tree uses the default font. **Display providers are installed once per process**: `theme::load_css` adds the application CSS, the tab-content transparency provider and the font providers for the display, with their settings handlers, at the first startup only (`theme::display_providers_added` counts them), because every display provider takes part in every style lookup of every widget and a widget-test process starts an application per fixture; a copy per startup made each restyle slower the more fixtures a process had run.
+- **Font customization and zoom**: `ui/theme.rs` resolves the base font and zoom from `use-system-font`, `custom-font`, `zoom-level` and the desktop `monospace-font-name`, and hands them to `ui/font_zoom.rs`. The font rules live on two display providers, one generation per base font, a rule set per zoom level keyed by the class `lushtext-font-<g>-zoom-<z>` (ledger A86: any provider reload revalidates every widget). A zoom step swaps the class on the registered widgets and loads nothing; a base-font change loads the next generation, then swaps after the next paint. Every widget that renders the editor font registers: the editor surface with `font_zoom::follow_editor_font`, and any `.monospace` widget only through `font_zoom::follow_editor_font_monospace` (never `add_css_class("monospace")`, `set_monospace(true)`, a builder's `.monospace(true)`, `set_property("monospace", true)` or Blueprint `monospace: true` / `styles ["monospace"]` without a mapped registration; `invowk cmd check font-zoom-registration`). The file tree uses the default font. **Display providers are installed once per process**: `theme::load_css` adds the application CSS, the tab-content transparency provider and the font providers for the display, with their settings handlers, at the first startup only (`theme::display_providers_added` counts them), because every display provider takes part in every style lookup of every widget and a widget-test process starts an application per fixture; a copy per startup made each restyle slower the more fixtures a process had run.
 - **Word wrap default**: enabled (`true`). Maps to `WrapMode::Word`.
 
 ## Window State Persistence

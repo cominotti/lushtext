@@ -32,8 +32,8 @@
 #    returned. Memory before locks: no admission ever waits for memory under
 #    LOCK (.agents/rules/verification-runs.md).
 #
-# `--envelope <size>` is for commands that admit their own scopes (`make
-# test`, `make mutants-*`, `make kani`, `make proof-strength`): step 4 runs
+# `--envelope <size>` is for commands that admit their own scopes (`invowk cmd
+# test`, `invowk cmd mutants *`, `invowk cmd kani`, `invowk cmd kani proof-strength`): step 4 runs
 # `with-memory-cap.sh --envelope <size>`, which reserves <size> on the host
 # once and runs the command in a sub-slice of that size, where its capped
 # calls get scopes of their own admitted against the envelope. Under
@@ -492,7 +492,7 @@ self_test() {
     export LUSHTEXT_AGENT_LOCK_DIR=$dir
     agent_lock_paths
     # Whatever started the self-test (a `heavy.sh -- git commit` whose hook
-    # runs check-policy, a capped `make`) must not leak its markers into the
+    # runs check policy, a capped `invowk`) must not leak its markers into the
     # cases below.
     unset LUSHTEXT_AGENT_LOCK_HELD LUSHTEXT_MEMORY_CAP_KIB LUSHTEXT_ADMISSION_NOWAIT
     # Nor the parallelism an enclosing heavy.sh exported.

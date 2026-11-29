@@ -39,4 +39,4 @@ This crate owns the application's GTK driving adapters, and consumes `lushtext-m
 - Update `AGENTS.md` and `README.md` module-layout sections whenever modules are added, removed, or materially reorganized.
 - When an exported action, D-Bus automation member, snapshot field, readiness
   predicate/blocker, or scenario-helper flag changes, update `docs/automation.md` plus
-  `docs/automation-reference.md` and run `make check-automation-docs`.
+  `docs/automation-reference.md` and run `invowk cmd check automation-docs`.

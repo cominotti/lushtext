@@ -98,7 +98,7 @@ check_required_tools() {
   if (( ${#missing[@]} > 0 )); then
     echo "Missing required tool(s): ${missing[*]}" >&2
     echo "Install them before interacting with or snapshotting LushText." >&2
-    echo "For this repo, try: make dev-tools" >&2
+    echo "For this repo, try: invowk cmd dev tools" >&2
     exit 2
   fi
 
@@ -112,7 +112,7 @@ check_required_tools() {
       if [[ ! -S "$ydotool_socket" ]] ||
         ! YDOTOOL_SOCKET="$ydotool_socket" ydotool type "" >/dev/null 2>&1; then
         echo "ydotool is installed but its daemon is not usable at ${ydotool_socket}." >&2
-        echo "Run make dev-tools before using ydotool-driven input." >&2
+        echo "Run invowk cmd dev tools before using ydotool-driven input." >&2
         exit 2
       fi
     fi

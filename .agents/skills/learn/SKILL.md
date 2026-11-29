@@ -14,7 +14,7 @@ invocation is a review gate, not blanket permission to expand the change.
 2. Read the relevant files under `.agents/rules/` and `.agents/skills/` plus repository hooks or validation scripts directly affected by the completed work.
 3. Inspect the final task-owned diff and test evidence. Extract only lessons that are durable, non-obvious, repository-specific, and likely to prevent repeated mistakes.
 4. Check each candidate against existing guidance for duplication, contradiction, obsolete paths/commands, excessive specificity, and the correct owning document.
-5. Run `make check-agent-docs` when guidance was changed or when the completed work could expose stale guidance.
+5. Run `invowk cmd check agent-docs` when guidance was changed or when the completed work could expose stale guidance.
 
 Define scope before reviewing:
 

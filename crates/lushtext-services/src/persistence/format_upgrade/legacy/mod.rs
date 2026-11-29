@@ -69,7 +69,7 @@ pub enum FormatConverterError {
 /// Manual-test switch that registers a synthetic v0 session converter.
 ///
 /// This is compiled only with `test-utils`, so release builds do not learn any
-/// fake old format while `make run-format-upgrade-older-manual-test` can still
+/// fake old format while `invowk cmd dev manual-format-upgrade --mode older` can still
 /// exercise the startup Convert path in a real GUI session.
 #[cfg(any(test, feature = "test-utils"))]
 const MANUAL_SESSION_V0_FIXTURE_ENV: &str = "LUSHTEXT_FORMAT_UPGRADE_MANUAL_SESSION_V0";

@@ -23,7 +23,7 @@ gitignore = true
 # serves, and that module must contain no `gtk4`, `glib`, `gio`, `libadwaita`,
 # or `sourceview5` import. Including it by convention is what lets pure policy
 # be co-located with its consumer without losing mutation coverage, so no new
-# entry is needed here when a workflow migrates. `make check-workflow-boundaries`
+# entry is needed here when a workflow migrates. `invowk cmd check workflow-boundaries`
 # enforces three things: policy purity, that every `policy.rs` in the crate is
 # reachable from this glob list, and -- because membership is decided by *name*
 # -- that no GTK-free `ui/` module holds decision logic outside the convention
@@ -127,7 +127,7 @@ exclude_globs = [
     # `.agents/rules/build.md`, Formal Verification), so this glob cannot drift
     # when a new harness is added. The directory form covers a harness module's
     # own child files (`kani_proofs/model.rs` beside `kani_proofs.rs`); none exist
-    # yet, and `make check-kani-shards` requires every such directory to sit
+    # yet, and `invowk cmd check kani-shards` requires every such directory to sit
     # beside the gated `kani_proofs.rs`. The measured effect of both globs (which
     # mutants they remove, and that no production file's count changes) is in
     # docs/mutation-testing.md, "Harness code is excluded, measured from the tool".
@@ -285,7 +285,7 @@ exclude_re = [
     # preview workflow's fuzz and property-test entry points, and every one of them
     # is behind `#[cfg(any(feature = "property-tests", feature = "fuzzing"))]`. The
     # default mutation lane deliberately runs with neither feature (property cases
-    # belong to `make test-prop`, so that mutants are not multiplied by generated
+    # belong to `invowk cmd test prop`, so that mutants are not multiplied by generated
     # cases), so this code is not compiled and no mutation of it can change any
     # test result. Listing them without excluding them would report 11 permanent
     # survivors that no test could ever kill.

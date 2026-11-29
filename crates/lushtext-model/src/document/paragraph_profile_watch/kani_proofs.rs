@@ -46,7 +46,7 @@
 //! `\n` ([`Doc::cr_any_lf`]), with any line structure after its delimiters
 //! and any state satisfying the invariant.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`).
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`).
 
 use super::{
     DeleteFacts, InsertFacts, ProfileWatchState, WatchPlan, complete, plan_delete, plan_insert,

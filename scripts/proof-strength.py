@@ -114,7 +114,7 @@ MIN_AVAILABLE_GIB = float(os.environ.get("PROOF_STRENGTH_MIN_AVAILABLE_GIB", "14
 MEMORY_LIMIT_GIB = float(os.environ.get("PROOF_STRENGTH_MEMORY_LIMIT_GIB", "12"))
 # The tests arm builds and runs nextest with `--features property-tests`; at 8
 # build jobs and 8 (and even 4) test threads it outgrew a 12G cap (2026-10-20).
-# The defaults fit the `make proof-strength` scope; override per run only.
+# The defaults fit the `invowk cmd kani proof-strength` scope; override per run only.
 TESTS_BUILD_JOBS = int(os.environ.get("PROOF_STRENGTH_TESTS_BUILD_JOBS", "4"))
 TESTS_THREADS = int(os.environ.get("PROOF_STRENGTH_TESTS_THREADS", "2"))
 
@@ -566,7 +566,7 @@ def tests_env(worktree: Path) -> dict[str, str]:
     `rustc-passthrough.sh`, a path that stays the same across runs, since Cargo
     hashes the workspace wrapper into every member's units), and each test
     process under the per-test address-space limit. The CPU caps fit the
-    `make proof-strength` scope."""
+    `invowk cmd kani proof-strength` scope."""
     env = {
         **os.environ,
         "CARGO_BUILD_BUILD_DIR": str(worktree / "target/tests-build"),

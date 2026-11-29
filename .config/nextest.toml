@@ -12,10 +12,10 @@ slow-timeout = { period = "60s", terminate-after = 2 }
 
 # Widget execution is owned by scripts/run-widget-tests.sh or by the widget
 # binary's self-supervised headless path under plain Cargo. Keep it outside
-# nextest's default run so `make test` does not duplicate widget coverage or
+# nextest's default run so `invowk cmd test` does not duplicate widget coverage or
 # shard it into many compositor sessions.
 #
 # The gtk-lush-axioms probe runner (`crates/gtk-axioms`'s `axiom_probes`)
 # self-supervises into its own private compositor in the same way; it runs
-# through `make gtk-axioms` and the CI `gtk-axioms` job, never in this lane,
+# through `invowk cmd gtk-axioms` and the CI `gtk-axioms` job, never in this lane,
 # which has no `mutter`.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Long-line responsiveness lane (`make responsiveness-smoke`).
+# Long-line responsiveness lane (`invowk cmd smoke responsiveness`).
 #
 # Runs the measurement build of LushText (built with the smoke-only
 # `responsiveness-probes` feature into target/responsiveness/, never the
@@ -119,7 +119,7 @@ smoke_require_command gdbus
 SESSION_PROFILE="$("$PYTHON" "$DRIVER" session-profile)"
 smoke_require_session "$SESSION_PROFILE" --media off
 "$PYTHON" -c 'import gi; gi.require_version("Gio", "2.0")' 2>/dev/null || smoke_skip "PyGObject is not available."
-[[ -x "$BINARY" ]] || smoke_fail "measurement binary is missing: $BINARY (make responsiveness-build builds it)"
+[[ -x "$BINARY" ]] || smoke_fail "measurement binary is missing: $BINARY (invowk cmd smoke responsiveness-build builds it)"
 
 # Never reach the live desktop: every GUI process below runs inside the
 # private session this script creates, with these variables cleared.

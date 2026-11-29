@@ -12,7 +12,7 @@
 //! retired byte-only classification's shape with the tiers
 //! `power-of-two-thresholds` set), not with production code.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`).
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`).
 
 use super::{
     DocumentScale, LocalHistoryAvailability, MODEL_MARKDOWN_CAP, ProfileSummary, ReductionReason,

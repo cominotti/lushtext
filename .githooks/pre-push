@@ -20,9 +20,18 @@ if [ "$needs_check" -eq 0 ]; then
     exit 0
 fi
 
+[[ -f ./invowkfile.cue ]] || {
+    echo "pre-push: missing $repo_root/invowkfile.cue" >&2
+    exit 1
+}
+command -v invowk >/dev/null 2>&1 || {
+    echo "pre-push: invowk CLI not found on PATH (run ./scripts/install-ci-tool.sh invowk)" >&2
+    exit 1
+}
+
 base_ref="${SMOKE_PROOF_BASE_REF-origin/main}"
-if ! make check-smoke-proof SMOKE_PROOF_BASE_REF="$base_ref"; then
+if ! env -C "$repo_root" SMOKE_PROOF_BASE_REF="$base_ref" invowk cmd check smoke-proof; then
     echo "pre-push: UI smoke proof is missing, stale, or failed relative to '${base_ref:-<worktree>}'." >&2
-    echo "pre-push: Run 'make smoke-ui' and retry git push." >&2
+    echo "pre-push: Run 'invowk cmd smoke ui' and retry git push." >&2
     exit 1
 fi

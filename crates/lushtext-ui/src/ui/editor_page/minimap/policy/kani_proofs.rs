@@ -37,7 +37,7 @@
 //! [`skipped_line_crosses_no_threshold_per_character`] steps the
 //! per-character count itself for up to four scalars.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`); ordinary builds and tests
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`); ordinary builds and tests
 //! never see this module. The harnesses check the functions that ship.
 
 use super::{

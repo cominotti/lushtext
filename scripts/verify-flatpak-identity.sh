@@ -79,7 +79,7 @@ find_flatpak_export() {
 }
 
 # The ref the exported launcher runs. With several branches installed (a local
-# `make flatpak-install` build, `master`, beside the published `stable`) a bare
+# `invowk cmd flatpak install` build, `master`, beside the published `stable`) a bare
 # app id is ambiguous to `flatpak info`, so take the branch the active export's
 # `Exec=... --branch=<b>` names; LUSHTEXT_FLATPAK_BRANCH overrides it.
 app_ref="$app_id"

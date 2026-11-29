@@ -11,7 +11,7 @@ use std::fmt;
 /// `pipewiresrc` consumer, and no `hardware.*` feature: no ALSA, bluez, v4l2
 /// or libcamera monitor touches the host's devices. `main` (WirePlumber's
 /// default) and `video-only` (keeps `hardware.video-capture`) were rejected.
-/// `make check-session-hygiene` fails if this drifts.
+/// `invowk cmd check session-hygiene` fails if this drifts.
 pub const WIREPLUMBER_PROFILE: &str = "policy";
 
 /// Whether the session's applications reach an AT-SPI accessibility bus.

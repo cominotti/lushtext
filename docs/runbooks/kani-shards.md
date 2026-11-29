@@ -9,7 +9,7 @@ change) are in [`.agents/rules/build.md`](../../.agents/rules/build.md),
 
 ## Measuring
 
-- Measurement mode, `make kani KANI_MEASURE=<json>` (`kani-shards.py run
+- Measurement mode, `invowk cmd kani --measure <json>` (`kani-shards.py run
   --measure`), records each shard's wall time, the peak resident memory of its
   largest descendant (CBMC), and every harness's `Verification Time:`.
 - `.github/workflows/kani.yml` always runs in measurement mode and uploads one

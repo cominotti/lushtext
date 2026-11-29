@@ -16,7 +16,7 @@ Do not copy a generic dual-resource strategy or wrapper. Confirm how `crates/lus
 Use the repository command:
 
 ```bash
-make cargo-sources
+invowk cmd flatpak cargo-sources
 ```
 
 Run it after dependency, feature, source, or lockfile changes. Review and commit the generated

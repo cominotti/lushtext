@@ -55,7 +55,7 @@ production API.
 Run the bounded local lane:
 
 ```sh
-make test-prop
+invowk cmd test prop
 ```
 
 That expands to:
@@ -69,8 +69,8 @@ cargo nextest run -p gtk-lush-settle --features property-tests --lib --profile p
 Run a deeper opt-in pass:
 
 ```sh
-make test-prop-deep
-make test-prop-deep PROPTEST_DEEP_CASES=1024
+invowk cmd test prop-deep
+invowk cmd test prop-deep --cases 1024
 ```
 
 The property targets are guarded by `required-features = ["property-tests"]` (or

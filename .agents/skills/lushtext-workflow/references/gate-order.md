@@ -28,12 +28,12 @@ git add -N $(git ls-files --others --exclude-standard)
 Run these in order; each is cheap relative to the next.
 
 ```bash
-make fmt                       # NOT bare `cargo fmt --all` -- that misses tests/widget/
-make check                     # fmt check + all-feature Clippy + fast policy audits
+invowk cmd fmt                       # NOT bare `cargo fmt --all` -- that misses tests/widget/
+invowk cmd check                     # fmt check + all-feature Clippy + fast policy audits
 cargo check -p lushtext --bins --locked   # default features
 ```
 
-The default-feature check is not redundant with `make check`, whose
+The default-feature check is not redundant with `invowk cmd check`, whose
 all-feature Clippy hides `unused_imports` and dead-code gate mismatches.
 
 Run the rustdoc lint gate from testing.md for every new facade or role home: a
@@ -43,7 +43,7 @@ every one is a `private_intra_doc_links` error. The fix is always to drop the
 link and keep the name in backticks.
 
 ```bash
-make check-workflow-boundaries   # also inside make check-policy
+invowk cmd check workflow-boundaries   # also inside invowk cmd check policy
 ```
 
 Fails on: policy impurity, a `policy.rs` the mutation scope cannot reach, a
@@ -54,7 +54,7 @@ reachable `*_for_test` count above the recorded figure, and matrix/ledger
 disagreement.
 
 ```bash
-make test        # or a narrower nextest filter while iterating
+invowk cmd test        # or a narrower nextest filter while iterating
 ```
 
 ## Mutation parity, when policy moves
@@ -63,7 +63,7 @@ Required evidence, not optional, whenever pure policy relocates between
 directories:
 
 ```bash
-make mutants-diff
+invowk cmd mutants diff
 ```
 
 Record generated and killed counts **before and after** the move, measured from
@@ -80,20 +80,20 @@ summaries.** Those gates key on the **directory prefix**, not on `*.rs`, so even
 a module-layout `AGENTS.md` under `ui/` invalidates all three (while edits solely
 under `crates/lushtext/tests/widget/` are excluded from smoke fingerprints per
 Decision 7 and remain verified by static accessibility checks +
-`make test-widget-headless`). Run the three smokes **last** — after code review
+`invowk cmd test widget-headless`). Run the three smokes **last** — after code review
 fixes (**Review-Before-Smoke**) — via one parallel invocation from clean
 artifact roots (or individually in sequence):
 
 ```bash
-make smoke-ui
+invowk cmd smoke ui
 ```
 
 Or sequentially:
 
 ```bash
-rm -rf build/smoke/visual-geometry && make visual-geometry-smoke
-rm -rf build/smoke/accessibility  && make accessibility-smoke
-rm -rf build/smoke/visual         && make visual-smoke
+rm -rf build/smoke/visual-geometry && invowk cmd smoke visual-geometry
+rm -rf build/smoke/accessibility  && invowk cmd smoke accessibility
+rm -rf build/smoke/visual         && invowk cmd smoke visual
 ```
 
 An early `SKIP:` (the visual smoke's missing-binary check, for example) exits
@@ -104,18 +104,18 @@ name-only, or rectangle-only visual-geometry run does not count as proof.
 ## At ship time
 
 `changed_files_digest` unions `origin/main...HEAD` with working-tree status, so
-a `make smoke-ui` pass survives `git add` and `git commit` as long as file bytes
+a `invowk cmd smoke ui` pass survives `git add` and `git commit` as long as file bytes
 remain unchanged. Commit locally as static checkpoints (`pre-commit` enforces
 static checks only and reuses a clean-worktree tree stamp), then run
-`make check-smoke-proof` and `make verify-local` (or push, which triggers
-`.githooks/pre-push` -> `make check-smoke-proof`). If `make check-smoke-proof`
-fails after adding or staging files, re-run `make smoke-ui` against the final
+`invowk cmd check smoke-proof` and `invowk cmd verify local` (or push, which triggers
+`.githooks/pre-push` -> `invowk cmd check smoke-proof`). If `invowk cmd check smoke-proof`
+fails after adding or staging files, re-run `invowk cmd smoke ui` against the final
 tree — do not unstage to recover the earlier green. Commit through
 `scripts/heavy.sh`, and never with `--no-verify` or `-c commit.gpgsign=false`
 (`testing.md`, "Gate Order Before a Commit"; `git.md`).
 
 Two acceptance gates cannot be discharged headlessly and are **user-gated**: the
-live `make run` walkthrough against restored workspaces, watching stderr for
+live `invowk cmd run` walkthrough against restored workspaces, watching stderr for
 `Trying to measure GtkBox ...`, `pixman_region32_init_rect`, `Gtk-CRITICAL`, and
 `GLib-GObject-WARNING`; and the manual Orca check in
 `docs/accessibility-orca-checklist.md`. State the gap and whose decision it

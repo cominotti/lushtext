@@ -78,7 +78,7 @@ expected standalone limitations rather than template defects.
 When validating those templates, prefer the automated LushText diagnostics lane:
 
 ```sh
-make builder-diagnostics-smoke
+invowk cmd smoke builder-diagnostics
 ```
 
 It runs standalone validation, manifest-backed runtime widget probes, and a

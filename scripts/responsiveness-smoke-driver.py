@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Long-line responsiveness lane driver (`make responsiveness-smoke`).
+"""Long-line responsiveness lane driver (`invowk cmd smoke responsiveness`).
 
 Drives the measurement build of LushText (built with the smoke-only
 `responsiveness-probes` feature) inside a private headless session and turns
@@ -6526,7 +6526,7 @@ def preflight(runner: Runner) -> dict[str, Any]:
         runner.drop_fixtures(files)
     parsed = parse_probe_log(log_path.read_text(encoding="utf-8", errors="replace").splitlines()) if log_path.exists() else None
     if parsed is None:
-        result.update({"ok": False, "reason": "no probe log: is the binary built with --features responsiveness-probes (make responsiveness-build)?"})
+        result.update({"ok": False, "reason": "no probe log: is the binary built with --features responsiveness-probes (invowk cmd smoke responsiveness-build)?"})
         return result
     counts = {kind: len(parsed["records"][kind]) for kind in KNOWN_KINDS}
     result["counts"] = counts

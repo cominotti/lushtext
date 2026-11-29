@@ -1,9 +1,9 @@
 name: Kani
 
-# Formal verification lane: every `#[kani::proof]` harness via `make kani`,
+# Formal verification lane: every `#[kani::proof]` harness via `invowk cmd kani`,
 # one shard of scripts/kani-shards.py per matrix job, because the whole lane
-# takes longer than the 30-minute job cap. The shard table and the Makefile's
-# pinned KANI_VERSION are the only sources of truth: the `shards` job checks the
+# takes longer than the 30-minute job cap. The shard table and
+# scripts/tooling-pins.toml's pinned kani_version are the only sources of truth: the `shards` job checks the
 # table (membership and each shard's measured runner budget) and hands both to
 # the matrix. Pull requests and pushes to main run only the shards the table
 # gates `pull-request` (measured at most 15 minutes on this runner); the weekly
@@ -111,12 +111,22 @@ jobs:
             gtk4-devel \
             libadwaita-devel \
             gtksourceview5-devel \
+            curl \
             gcc \
             gcc-c++ \
             gettext \
             git \
             glib2-devel \
-            python3
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install Rust toolchain
         if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
@@ -166,8 +176,9 @@ jobs:
       - name: Run Kani harnesses
         if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         run: >-
-          make kani KANI_VERSION="${KANI_VERSION}" KANI_SHARD="${{ matrix.shard }}"
-          KANI_MEASURE="kani-measure-${{ matrix.shard }}.json"
+          KANI_VERSION="${KANI_VERSION}" invowk cmd kani
+          --shard "${{ matrix.shard }}"
+          --measure "kani-measure-${{ matrix.shard }}.json"
 
       - name: Upload the shard measurement
         if: always() && needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'

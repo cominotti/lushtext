@@ -5,7 +5,7 @@
 //! Tests run against lushtext-ui directly (pure filesystem operations,
 //! no display server needed). Split into submodules for parallel compilation.
 //!
-//! Run with: `cargo test --test integration` or `make test-int`
+//! Run with: `cargo test --test integration` or `invowk cmd test int`
 
 #[path = "integration/common.rs"]
 mod common;

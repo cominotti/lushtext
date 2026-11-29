@@ -37,10 +37,20 @@ jobs:
             gtk4-devel \
             libadwaita-devel \
             gtksourceview5-devel \
+            curl \
             gcc \
             gcc-c++ \
             gettext \
-            git
+            git \
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install nightly Rust toolchain
         uses: dtolnay/rust-toolchain@nightly
@@ -53,7 +63,7 @@ jobs:
         run: cargo install --locked cargo-fuzz --version "${CARGO_FUZZ_VERSION}"
 
       - name: Run bounded fuzz smoke
-        # `make fuzz-smoke` supplies target, run, time, and max-input bounds.
+        # `invowk cmd fuzz smoke` supplies target, run, time, and max-input bounds.
         # The operation-script target also caps script length and operation
         # count in `lushtext-ui::fuzzing` so scheduled discovery stays small.
-        run: make fuzz-smoke
+        run: invowk cmd fuzz smoke

@@ -17,7 +17,7 @@
 # space than they use.
 #
 # The limit is LUSHTEXT_TEST_ADDRESS_SPACE: a size with a K, M, G or T suffix
-# (powers of 1024), or `none`. The Makefile sets the derived default; without
+# (powers of 1024), or `none`. `invowkfile.cue` / scripts set the derived default; without
 # it the runner applies none. The runner `exec`s the binary, so its arguments,
 # exit status and signals pass through unchanged.
 

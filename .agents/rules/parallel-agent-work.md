@@ -46,7 +46,7 @@ Change worktrees live in `.claude/worktrees/<change>`.
   (`scripts/build-cache.sh root`; `LUSHTEXT_BUILD_CACHE` overrides it): the
   mutation slots under `mutants/`, each checkout's proof-strength worktree and
   Flatpak builder state under `checkouts/<name>-<hash>/`. Agents use it through
-  the repo's targets; `make build-cache-prune` removes the directories of
+  the repo's targets; `invowk cmd cache prune` removes the directories of
   checkouts that no longer exist. A slot is in use only while its `lock` is
   held, so never delete a slot another run holds.
 - An agent never changes host-owned state. It writes the request into
@@ -68,8 +68,8 @@ Change worktrees live in `.claude/worktrees/<change>`.
   A refused run is not a verdict; queue it.
 - Size parallelism by memory, never by `nproc`. Give each heavy command a
   `--mem` cap that fits its measured peak at its job and thread counts.
-  A command that admits its own scopes (`make test`, `make mutants-*`,
-  `make kani`, `make proof-strength`) gets an `--envelope` instead, sized by
+  A command that admits its own scopes (`invowk cmd test`, `invowk cmd mutants *`,
+  `invowk cmd kani`, `invowk cmd kani proof-strength`) gets an `--envelope` instead, sized by
   the inner caps that run at once (`verification-runs.md`, "Shared-machine
   agent work", has the per-lane sizes). Admission then decides how many run
   at once, in arrival order: the slice budget, and MemAvailable at least cap
@@ -196,8 +196,8 @@ Change worktrees live in `.claude/worktrees/<change>`.
 
 - **Merge on local evidence.** The maintainer authorized this on 2026-11-14 for
   programme changes and extended it to authorized `/goal` and standalone agent
-  workflows when every required local gate (including `make verify-local` and
-  `make check-smoke-proof` for UI-relevant branches) is recorded on the exact
+  workflows when every required local gate (including `invowk cmd verify local` and
+  `invowk cmd check smoke-proof` for UI-relevant branches) is recorded on the exact
   final `HEAD^{tree}` via `scripts/gate-trees.sh record`.
 - A failure already seen locally, or known on `main`, still blocks the merge,
   or gets its own change in the ledger. For CI, only results nobody has read
@@ -232,8 +232,8 @@ Change worktrees live in `.claude/worktrees/<change>`.
   figures (or changes whose `tasks.md` states `Kani: none`), sync delta specs
   and archive the OpenSpec change (`openspec-archive-change`) directly on the PR
   branch as a docs-only commit *after* final code review fixes and *before* the
-  single final `make verify-local GATE_TREES_CHANGE=<change>`
-  gate pass (`VERIFY_RUN_SMOKES=auto` default runs `smoke-ui` whenever any
+  single final `invowk cmd verify local --change <change>`
+  gate pass (`VERIFY_RUN_SMOKES=auto` default runs `invowk cmd smoke ui` whenever any
   smoke-relevant file changed and skips smokes otherwise) recorded on that
   exact post-archive `HEAD^{tree}`. That eliminates a separate post-merge
   archive PR and its CI cycle while preserving the exact-tree gate invariant
@@ -249,36 +249,35 @@ Change worktrees live in `.claude/worktrees/<change>`.
      - **A merge that made no commit reruns only a gate with no pass on
        record.** The tree is the one the gates ran on: classify the branch
        scope via `scripts/precommit-scope.py verify-scope-range origin/main HEAD`:
-       for `docs-only`, check `make pre-commit-docs` (or `make check`); for
-       `tooling-only`, check `make pre-commit-tooling` (or `make check`); for
-       `full`, check `make check` and `make test`, each in a lookup of its own
+       for `docs-only`, check `invowk cmd verify pre-commit-docs` (or `invowk cmd check`); for
+       `tooling-only`, check `invowk cmd verify pre-commit-tooling` (or `invowk cmd check`); for
+       `full`, check `invowk cmd check` and `invowk cmd test`, each in a lookup of its own
        (one call with several `--gate` values passes on any one of them), name
        the line `scripts/gate-trees.sh lookup <wt> --gate '<gate>'` finds on
        this exact `HEAD^{tree}`, and run the gate when it finds none (a full
-       `make test` record covers any subset of tests: pass `--gate 'make test'`
+       `invowk cmd test` record covers any subset of tests: pass `--gate 'invowk cmd test'`
        as well). Because `.githooks/pre-commit` runs static checks only and live
        smoke freshness is enforced at branch scope by `.githooks/pre-push` and
-       `make check-smoke-proof` over `origin/main...HEAD`, every `full` branch
-       with `is_relevant` changes owes `make accessibility-smoke` and
-       `make visual-smoke`, and every `full` branch with `any_visual_sensitive`/
-       `crates/cargo-gtk-proof/` changes owes `make visual-geometry-smoke` on
+       `invowk cmd check smoke-proof` over `origin/main...HEAD`, every `full` branch
+       with `is_relevant` changes owes `invowk cmd smoke accessibility` and
+       `invowk cmd smoke visual`, and every `full` branch with `any_visual_sensitive`/
+       `crates/cargo-gtk-proof/` changes owes `invowk cmd smoke visual-geometry` on
        `HEAD^{tree}`, checked before the merge stage ("Stages after
        implementation" 3).
      - **A merge that made a commit reruns the gates owed by the stricter of
        the branch (`MC^1..MC^2`) and merged-in (`AH..MC^2` when `AH != MC^2`)
        scopes on the post-merge tree** (maintainer, 2026-11-19), through
-       `heavy.sh`: `make pre-commit-docs` when the union scope is `docs-only`,
-       `make pre-commit-tooling` when the union scope is `tooling-only`, or on
-       `full`, `make check`, the full `make test` (plus `make verify-local-fast`
-       when running `make verify-local`), and the owed smoke lane(s) (`make
-       accessibility-smoke` + `make visual-smoke` when `is_relevant` matches,
-       `make visual-geometry-smoke` when `any_visual_sensitive`/
-       `crates/cargo-gtk-proof/` matches, or `make smoke-ui
+       `heavy.sh`: `invowk cmd verify pre-commit-docs` when the union scope is `docs-only`,
+       `invowk cmd verify pre-commit-tooling` when the union scope is `tooling-only`, or on
+       `full`, `invowk cmd check`, the full `invowk cmd test` (plus `invowk cmd verify fast`
+       when running `invowk cmd verify local`), and the owed smoke lane(s) (`invowk cmd smoke accessibility` + `invowk cmd smoke visual` when `is_relevant` matches,
+       `invowk cmd smoke visual-geometry` when `any_visual_sensitive`/
+       `crates/cargo-gtk-proof/` matches, or `invowk cmd smoke ui
        GATE_TREES_CHANGE=<change>` when both match) on the union of branch and
        merged-in commits. A docs-only merge commit on a `full` branch is no exception.
      - Record each gate you run with
-       `scripts/gate-trees.sh record <wt> --gate '<gate>' -- scripts/heavy.sh … -- make <gate>`.
-       Only that helper writes `gate-trees.log` (under `flock` so `make smoke-ui`
+       `scripts/gate-trees.sh record <wt> --gate '<gate>' -- scripts/heavy.sh … -- invowk cmd <gate>`.
+       Only that helper writes `gate-trees.log` (under `flock` so `invowk cmd smoke ui`
        parallel lanes never interleave), and it never deletes a line.
        It records nothing for a dirty or changing worktree, or for a gate
        that never ran (exit 75, 78, 126 or 127). It records a failing run as
@@ -290,7 +289,7 @@ Change worktrees live in `.claude/worktrees/<change>`.
        flake.
      - **Voiding a fail, append-only.** When a fail line's log shows that
        the gate never ran (a wrapper's usage refusal exits 2, as a failing
-       `make` does), the coordinator, and no stage agent, appends a void:
+       `invowk` does), the coordinator, and no stage agent, appends a void:
        `scripts/gate-trees.sh void <checkout> --change <change> --line
        <the fail line's timestamp> --gate '<gate>' --log <that log> --reason
        '<why>'`. It names exactly one fail line, the fail line stays, and
@@ -299,7 +298,7 @@ Change worktrees live in `.claude/worktrees/<change>`.
        subcommand existed reads a void or interrupted line as a fail until
        it merges `main`, which the prepare stage does.
      - `git push origin HEAD`, to the branch of the same name (never
-       `HEAD:main`; `.githooks/pre-push` verifies `make check-smoke-proof`).
+       `HEAD:main`; `.githooks/pre-push` verifies `invowk cmd check smoke-proof`).
   3. `git fetch --prune origin`, then `git merge-base --is-ancestor origin/main HEAD`.
      If it fails, `main` moved since step 2: repeat step 2. If it holds,
      GitHub's merge commit gets the tree the gates ran on. Then merge with
@@ -311,7 +310,7 @@ Change worktrees live in `.claude/worktrees/<change>`.
      that one commit with `git push origin HEAD:main`, under the same
      authorization. An archive that still owes Kani figures follows in a second
      `MERGE-LOCK` hold, as above; the archive commit's hook then runs the full
-     `make check`, because `scripts/kani-shards.py` is not docs-only.
+     `invowk cmd check`, because `scripts/kani-shards.py` is not docs-only.
   5. Once the archive is on `origin/main`, release the lock only if it is
      yours:
      `[ "$(head -n1 "${H:?}/MERGE-LOCK/owner.txt")" = "${C:?}" ] && rm -rf "${H:?}/MERGE-LOCK"`.
@@ -327,17 +326,17 @@ Change worktrees live in `.claude/worktrees/<change>`.
 ## Durability
 
 - Push per task group or stable phase (`verification-runs.md`, "Checkpoints");
-  note that `.githooks/pre-push` enforces `make check-smoke-proof` once the
+  note that `.githooks/pre-push` enforces `invowk cmd check smoke-proof` once the
   branch touches UI smoke-relevant paths against `origin/main`.
 - **Review-Before-Smoke:** batch UI edits locally without intermediate
-  smokes; `.githooks/pre-commit` enforces static checks only (`make pre-commit`
+  smokes; `.githooks/pre-commit` enforces static checks only (`invowk cmd verify pre-commit`
   or the 30-minute clean-worktree `git write-tree` stamp), never Mutter smokes.
   Run `/swarm` 3-lens code review + `data-safety`/perf reviews and apply all
-  confirmed fixes **before** running the single final `make smoke-ui` +
-  `make verify-local` pass on the final committed (and, when standalone,
+  confirmed fixes **before** running the single final `invowk cmd smoke ui` +
+  `invowk cmd verify local` pass on the final committed (and, when standalone,
   in-PR-archived) `HEAD^{tree}`.
-- Run non-visual gates first during iteration (`make verify-local-fast`), and
-  run `make smoke-ui GATE_TREES_CHANGE=<change>` plus `make verify-local` once
+- Run non-visual gates first during iteration (`invowk cmd verify fast`), and
+  run `invowk cmd smoke ui --change <change>` plus `invowk cmd verify local` once
   at the end before pushing/merging.
 - After an `origin/main` merge under `MERGE-LOCK` that made a commit, the
   three smokes rerun when the branch or the merged-in commits touch a
@@ -380,7 +379,7 @@ Change worktrees live in `.claude/worktrees/<change>`.
   lists the other arguments. Host details (the push command, the gh account) go in
   `args.local`, free text the coordinator keeps outside the repository;
   nothing host-specific is written into the script. Its prompts cite rule
-  sections and never copy them (`make check-workflow-scripts`), so a rule
+  sections and never copy them (`invowk cmd check workflow-scripts`), so a rule
   edit reaches every later run. Each script has a stub-agent harness beside
   it, `<name>.test.mjs`, which the same target runs; a change to a script's
   control flow changes its harness in the same commit.
@@ -390,7 +389,7 @@ Change worktrees live in `.claude/worktrees/<change>`.
   - reads `$H/<change>/COORDINATOR-NOTE.txt` at the start and before each
     heavy command group; the coordinator steers a running stage only through
     that file;
-  - works headless: never `make run`, never the live desktop, never the
+  - works headless: never `invowk cmd run`, never the live desktop, never the
     real application data or `~/.config`;
   - writes commit messages to a file and commits with `git commit -F`
     through `heavy.sh`, which forwards no stdin;
@@ -433,7 +432,7 @@ Change worktrees live in `.claude/worktrees/<change>`.
   - `declare`: agent guidance (rules, skill text, `AGENTS.md`, `SOUL.md`,
     `CLAUDE.md`).
   - Everything else is not eligible: shipped code, proofs, tests, gate
-    implementations (the `Makefile` among them, since it wires every gate),
+    implementations (`invowkfile.cue` among them, since it wires every gate),
     packaging, CI, the workflow scripts, any new directory,
     and the two change-delivery rules, this file and `verification-runs.md`,
     whose edits always get a spec review ("Running a change").
@@ -556,7 +555,7 @@ script, and inside a workflow both skills below run their single-pass forms.
      With neither flag, `code-review` runs alone. A domain lens returns
      `status: ran` with a non-empty `examined` list (files read, checklist
      sections applied), or it is a failed lens.
-     `scripts/agent-topology.py validate` (in `make check-agent-skills`)
+     `scripts/agent-topology.py validate` (in `invowk cmd check agent-skills`)
      checks the selector against the skills' trigger text in both
      directions: every path and keyword the `data-safety` description names
      is selected and every selected one is named, and the same for the areas
@@ -579,8 +578,8 @@ script, and inside a workflow both skills below run their single-pass forms.
    confirmed ones in the worktree and records the rejected ones with reasons,
    marking those a lens raised as correctness bugs. It commits `/simplify`'s
    edits and its own together locally **before** any long gate, runs the full
-   gates once on the result (`make check`, the full `make test`, and
-   `make smoke-ui GATE_TREES_CHANGE=<change>` or individual smokes when the
+   gates once on the result (`invowk cmd check`, the full `invowk cmd test`, and
+   `invowk cmd smoke ui --change <change>` or individual smokes when the
    branch touches `is_relevant` or `is_visual_sensitive`/`crates/cargo-gtk-proof/`
    files against `origin/main`), each through
    `scripts/gate-trees.sh record`, re-dispatches a Kani budget run its edits
@@ -588,11 +587,11 @@ script, and inside a workflow both skills below run their single-pass forms.
    last agent that edits code. A read-only agent then checks, in the shell,
    that the worktree is clean, that `HEAD` and `HEAD^{tree}` are the ones the
    apply agent returned and are pushed, that `scripts/gate-trees.sh lookup`
-   finds the scope-appropriate passes (`make pre-commit-docs` for `docs-only`,
-   `make pre-commit-tooling` for `tooling-only`, or `make check` and, in a
-   lookup of its own, `make test` for `full`) for that tree, and the owed
-   smoke passes (`accessibility-smoke` + `visual-smoke` for `is_relevant`,
-   `visual-geometry-smoke` for `any_visual_sensitive`/`cargo-gtk-proof`) whenever
+   finds the scope-appropriate passes (`invowk cmd verify pre-commit-docs` for `docs-only`,
+   `invowk cmd verify pre-commit-tooling` for `tooling-only`, or `invowk cmd check` and, in a
+   lookup of its own, `invowk cmd test` for `full`) for that tree, and the owed
+   smoke passes (`invowk cmd smoke accessibility` + `invowk cmd smoke visual` for `is_relevant`,
+   `invowk cmd smoke visual-geometry` for `any_visual_sensitive`/`cargo-gtk-proof`) whenever
    `origin/main...HEAD` is `full`; the script stops on any difference, before
    the merge stage.
 4. **The final review, merge and archive agent edits nothing.** It reviews
@@ -623,14 +622,14 @@ script, and inside a workflow both skills below run their single-pass forms.
    `any_visual_sensitive`/`crates/cargo-gtk-proof/` of
    `scripts/check-visual-proof-policy.py`) read from `origin/main`, using
    the stricter of `MC^1..MC^2` and (when `AH != MC^2`) `AH..MC^2`:
-   `make pre-commit-docs` for `docs-only`, `make pre-commit-tooling` for
-   `tooling-only`, or `make check` and `make test` for `full` (plus the owed
+   `invowk cmd verify pre-commit-docs` for `docs-only`, `invowk cmd verify pre-commit-tooling` for
+   `tooling-only`, or `invowk cmd check` and `invowk cmd test` for `full` (plus the owed
    smoke lane(s) when the `origin/main` merge brought commits in and either side
    is `is_relevant` or `any_visual_sensitive`/`cargo-gtk-proof`, or, after a
    merge that made no commit, when the apply tree owed them as records). Every stage that records
    gates is given the one set of gate strings this check looks up (each the
-   bare make target, or `'make check'` as a superset of `'make pre-commit-docs'`
-   and `'make pre-commit-tooling'`), and the merge stage returns full hashes,
+   bare make target, or `'invowk cmd check'` as a superset of `'invowk cmd verify pre-commit-docs'`
+   and `'invowk cmd verify pre-commit-tooling'`), and the merge stage returns full hashes,
    which the reading resolves again in the shell. After a merge that made no
    commit, the tree must be the apply tree. A helper missing from
    `origin/main`, a failed classifier or a missing record is a failure, never a

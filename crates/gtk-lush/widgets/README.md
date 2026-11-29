@@ -80,7 +80,7 @@ Neither function panics for any `f64`. Their geometric guarantees — the slice
 lies inside the content and covers the visible intersection, and a honoured
 request lands exactly on the child's value — hold on the whole-pixel domain GTK
 produces (integer values in the `i32` range), where in-tree Kani harnesses
-prove them (`make kani` in the LushText workspace). They are deliberately not
+prove them (`invowk cmd kani` in the LushText workspace). They are deliberately not
 claimed for arbitrary `f64`: Kani keeps the counterexamples as `should_panic`
 harnesses.
 
@@ -116,8 +116,7 @@ refers to the live child weakly, so a caller that retires the child (unparents
 and drops it) gets it finalized; `live_child()` returns `None` after that.
 
 **Visual proof limits:** `RenderHoldOverlay` only preserves already-rendered
-native pixels temporarily across a transition. Screenshot/pixel proof (`make
-visual-geometry-smoke` / `make smoke-ui`) is still required for toolkit-rendered
+native pixels temporarily across a transition. Screenshot/pixel proof (`invowk cmd smoke visual-geometry` / `invowk cmd smoke ui`) is still required for toolkit-rendered
 effects, HiDPI capture fidelity, and `ClipBin` first-frame shell chrome.
 
 The crate does not schedule reflow timing, own readiness predicates, or encode

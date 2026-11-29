@@ -142,7 +142,7 @@ Scope: initial `0.0.0` placeholder packages for `gtk-lush-signals` and
       syntax surface.
 - [x] No state, message, or component system. The placeholders contain only
       crate documentation.
-- [x] Leaf crates only. `make check-gtk-lush-policy` rejects runtime
+- [x] Leaf crates only. `invowk cmd check gtk-lush-policy` rejects runtime
       dependencies on LushText crates or other GTK Lush crates.
 - [x] Adwaita remains authoritative. No adaptive behavior is implemented or
       replaced in this foundation change.
@@ -227,19 +227,19 @@ Exceptions: none until explicitly recorded above.
 
 Verification evidence:
 
-- `make check-gtk-lush-policy`
-- `make gtk-lush-doctests`
-- `make gtk-lush-examples`
-- `make gtk-lush-msrv`
-- `make gtk-lush-api-advisory`
-- `make gtk-lush-adoption-lab`
-- `make gtk-lush-stock-fixtures`
-- `make gtk-lush-adoption-matrix`
+- `invowk cmd check gtk-lush-policy`
+- `invowk cmd gtk-lush doctests`
+- `invowk cmd gtk-lush examples`
+- `invowk cmd gtk-lush msrv`
+- `invowk cmd gtk-lush api-advisory`
+- `invowk cmd gtk-lush adoption-lab`
+- `invowk cmd gtk-lush stock-fixtures`
+- `invowk cmd gtk-lush matrix`
 - `cargo test -p lushtext --test widget gtk_lush_adoption`
-- `make test-widget-headless`
-- `make visual-geometry-smoke`
-- `make check-visual-proof-policy`
-- `make check`
+- `invowk cmd test widget-headless`
+- `invowk cmd smoke visual-geometry`
+- `invowk cmd check visual-proof-policy`
+- `invowk cmd check`
 - OpenSpec strict validation for the change, all changes, specs, and all
 
 Publication posture: this phase may reshape breaking `0.0.0` APIs based on
@@ -296,7 +296,7 @@ repository graduation, and broad upstreaming explicit dormant tracks.
 - [x] Adwaita remains authoritative. No adaptive behavior changes.
 - [x] Pixels and contracts over claims. The verification surface remains local
       OpenSpec validation, GTK Lush policy/adoption checks, agent-doc checks,
-      `make check`, and `git diff --check`.
+      `invowk cmd check`, and `git diff --check`.
 
 Exceptions: none.
 
@@ -327,7 +327,7 @@ publication work.
 - [x] Pixels and contracts over claims. The closeout records corpus parity,
       PNG/crop/rendered-anchor tests, animation-stream evidence, warning scans,
       Automation1 artifact-summary checks, Rust policy checks, and the migrated
-      `make visual-geometry-smoke` wrapper.
+      `invowk cmd smoke visual-geometry` wrapper.
 
 Exceptions: none.
 
@@ -402,8 +402,8 @@ probe. The headless probe runner is a test target of the adoption lab.
 - [x] Adwaita remains authoritative. The probes observe GTK and Adwaita
       behaviour; they reimplement none of it.
 - [x] Pixels and contracts over claims. Each probe records every measured
-      value and the running toolkit versions; `make gtk-axioms` runs every
-      probe and sample headless in CI; `make check-gtk-axioms` keeps the
+      value and the running toolkit versions; `invowk cmd gtk-axioms` runs every
+      probe and sample headless in CI; `invowk cmd check gtk-axioms` keeps the
       ledger, catalogue, probes, and samples in agreement. The moved probes
       measured identical values before and after the move on GTK 4.22.5 /
       Libadwaita 1.9.3.
@@ -431,24 +431,24 @@ Migration and wire compatibility:
   unifying envelope validation.
 - The `Automation1` D-Bus contract in `lushtext-model` and `ui/automation.rs`
   remains unchanged; only the unused `to_proof_*` test-only glue was removed.
-- Family lists (`Cargo.toml`, `Makefile`, `crates/gtk-lush/README.md`,
+- Family lists (`Cargo.toml`, `invowkfile.cue` / `scripts/tooling-pins.toml`, `crates/gtk-lush/README.md`,
   `scripts/check-gtk-lush-{policy,adoption}.py`, `crates/gtk-lush-adoption-lab`,
   and `docs/gtk-lush-adoption/matrix.toml`) now govern the 6 remaining family
   crates (`signals`, `settle`, `tasks`, `viewport`, `widgets`, `proof-harness`).
-- Wrapper migration status: `make visual-geometry-smoke` continues to invoke
+- Wrapper migration status: `invowk cmd smoke visual-geometry` continues to invoke
   `cargo gtk-proof run` directly without `gtk-lush-proof-spine`.
 
 Verification gates:
 
-- `make check-gtk-lush-policy`
-- `make check-gtk-lush-adoption`
-- `make gtk-lush-adoption-matrix`
-- `make check-thresholds`
-- `make check-automation-docs`
-- `make check-visual-proof-policy`
-- `make check-agent-docs`
-- `make check`
-- `make verify-local`
+- `invowk cmd check gtk-lush-policy`
+- `invowk cmd gtk-lush adoption`
+- `invowk cmd gtk-lush matrix`
+- `invowk cmd check thresholds`
+- `invowk cmd check automation-docs`
+- `invowk cmd check visual-proof-policy`
+- `invowk cmd check agent-docs`
+- `invowk cmd check`
+- `invowk cmd verify local`
 - `cargo test -p cargo-gtk-proof -p lushtext-model -p gtk-lush-adoption-lab`
 - `cargo run -q -p cargo-gtk-proof -- corpus --parity`
 - `openspec validate --type spec`

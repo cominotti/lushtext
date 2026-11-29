@@ -11,57 +11,58 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github/workflows/end-user-smoke.yml"
-MAKEFILE = REPO_ROOT / "Makefile"
+INVOWKFILE = REPO_ROOT / "invowkfile.cue"
+SMOKE_DRIVER = REPO_ROOT / "scripts/smoke-ui.sh"
 
 RUST_VISUAL_GEOMETRY_COMMAND = (
-    'cargo run -q -p cargo-gtk-proof -- run --artifact-dir '
-    '"$(SMOKE_ARTIFACT_DIR)/visual-geometry" --scenario-dir '
-    'scripts/visual-geometry-scenarios --binary "$(CURDIR)/target/debug/lushtext"'
+    'cargo run -q -p cargo-gtk-proof -- run --artifact-dir "$artifact_dir/visual-geometry" '
+    '--scenario-dir scripts/visual-geometry-scenarios --binary "$repo_root/target/debug/lushtext" '
+    '--composition-hold-binary "$repo_root/target/composition-hold/debug/lushtext"'
 )
 EDITOR_GLYPH_COMMAND = (
-    './scripts/editor-glyph-live-smoke.py --artifact-dir '
-    '"$(SMOKE_ARTIFACT_DIR)/editor-glyph-live" --binary "$(CURDIR)/target/debug/lushtext"'
+    './scripts/editor-glyph-live-smoke.py --artifact-dir "$artifact_dir/editor-glyph-live" '
+    '--binary "$repo_root/target/debug/lushtext"'
 )
 
 EXPECTED_LANES: dict[str, tuple[str, str]] = {
     "automation": (
-        "make automation-smoke SMOKE_ARTIFACT_DIR=build/smoke",
+        "invowk cmd smoke automation --artifact-dir build/smoke",
         "build/smoke/automation",
     ),
     "builder-diagnostics": (
-        "make builder-diagnostics-smoke SMOKE_ARTIFACT_DIR=build/smoke LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=host LUSHTEXT_BUILDER_DIAGNOSTICS_REQUIRED=1",
+        "LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=host LUSHTEXT_BUILDER_DIAGNOSTICS_REQUIRED=1 invowk cmd smoke builder-diagnostics --artifact-dir build/smoke",
         "build/smoke/builder-diagnostics",
     ),
     "visual-geometry": (
-        "make visual-geometry-smoke SMOKE_ARTIFACT_DIR=build/smoke",
+        "invowk cmd smoke visual-geometry --artifact-dir build/smoke",
         "build/smoke/visual-geometry",
     ),
     "visual": (
-        "make visual-smoke SMOKE_ARTIFACT_DIR=build/smoke",
+        "invowk cmd smoke visual --artifact-dir build/smoke",
         "build/smoke/visual",
     ),
     "editor-glyph-live": (
-        "make editor-glyph-live-smoke SMOKE_ARTIFACT_DIR=build/smoke",
+        "invowk cmd smoke editor-glyph-live --artifact-dir build/smoke",
         "build/smoke/editor-glyph-live",
     ),
     "crash-recovery": (
-        "make crash-recovery-smoke SMOKE_ARTIFACT_DIR=build/smoke",
+        "invowk cmd smoke crash-recovery --artifact-dir build/smoke",
         "build/smoke/crash-recovery",
     ),
     "portal-sandbox": (
-        "make portal-sandbox-smoke SMOKE_ARTIFACT_DIR=build/smoke",
+        "invowk cmd smoke portal-sandbox --artifact-dir build/smoke",
         "build/smoke/portal-sandbox",
     ),
     "accessibility": (
-        "make accessibility-smoke SMOKE_ARTIFACT_DIR=build/smoke",
+        "invowk cmd smoke accessibility --artifact-dir build/smoke",
         "build/smoke/accessibility",
     ),
     "performance-search-index": (
-        "make performance-smoke SMOKE_ARTIFACT_DIR=build/smoke PERFORMANCE_SMOKE_GROUP=search-index",
+        "invowk cmd smoke performance --artifact-dir build/smoke --group search-index",
         "build/smoke/performance-search-index",
     ),
     "performance-io-recovery": (
-        "make performance-smoke SMOKE_ARTIFACT_DIR=build/smoke PERFORMANCE_SMOKE_GROUP=io-recovery",
+        "invowk cmd smoke performance --artifact-dir build/smoke --group io-recovery",
         "build/smoke/performance-io-recovery",
     ),
 }
@@ -124,38 +125,59 @@ def check_workflow(workflow: str) -> list[str]:
     return findings
 
 
-def check_makefile(makefile: str) -> list[str]:
-    """Return drift findings for local smoke entry points mirrored in CI."""
+def _smoke_driver_case(driver: str, lane: str) -> str:
+    marker = f"    {lane})"
+    if marker not in driver:
+        return ""
+    rest = driver.split(marker, 1)[1]
+    return rest.split("\n        ;;", 1)[0]
+
+
+def check_invowk(invowkfile: str, driver: str) -> list[str]:
+    """Return drift findings for local Invowk/smoke-ui entry points mirrored in CI."""
     findings: list[str] = []
-    required_terms = [
-        "visual-geometry-smoke: build-debug",
-        RUST_VISUAL_GEOMETRY_COMMAND,
-        "editor-glyph-live-smoke: build-debug",
-        EDITOR_GLYPH_COMMAND,
-    ]
-    findings.extend(
-        f"Makefile is missing required term `{term}`"
-        for term in required_terms
-        if term not in makefile
-    )
-    if "visual-geometry-oracle-smoke" in makefile:
-        findings.append("Makefile must not retain retired visual-geometry-oracle-smoke target")
-    default_target = makefile.split("visual-geometry-smoke: build-debug", 1)[-1].split(
-        "editor-glyph-live-smoke: build-debug",
-        1,
-    )[0]
-    if "scripts/visual-geometry-smoke.py" in default_target or "--oracle python" in default_target:
-        findings.append("visual-geometry-smoke default must not call the retired Python oracle")
-    end_user_target = makefile.split("end-user-smoke:", 1)[-1].split("\n", 1)[0]
-    if "editor-glyph-live-smoke" not in end_user_target:
-        findings.append("end-user-smoke must include editor-glyph-live-smoke")
+    for required in (
+        'name:        "smoke visual-geometry"',
+        "./scripts/smoke-ui.sh visual-geometry",
+        'name:        "smoke editor-glyph-live"',
+        "./scripts/smoke-ui.sh editor-glyph-live",
+        'name:        "smoke end-user"',
+        "./scripts/smoke-ui.sh end-user",
+    ):
+        if required not in invowkfile:
+            findings.append(f"invowkfile.cue is missing required term `{required}`")
+    if "visual-geometry-oracle-smoke" in invowkfile or "visual-geometry-oracle" in invowkfile:
+        findings.append("invowkfile.cue must not retain retired visual-geometry-oracle target")
+
+    normalized_driver = " ".join(driver.replace("\\\n", " ").split())
+    for term in (RUST_VISUAL_GEOMETRY_COMMAND, EDITOR_GLYPH_COMMAND):
+        if term not in normalized_driver:
+            findings.append(f"scripts/smoke-ui.sh is missing required command `{term}`")
+
+    vg_case = _smoke_driver_case(driver, "visual-geometry")
+    if "scripts/visual-geometry-smoke.py" in vg_case or "--oracle python" in vg_case:
+        findings.append("smoke-ui.sh visual-geometry must not call the retired Python oracle")
+
+    end_user_case = _smoke_driver_case(driver, "end-user")
+    if "editor-glyph-live" not in end_user_case:
+        findings.append("smoke-ui.sh end-user must include editor-glyph-live")
     return findings
 
 
 def main() -> int:
+    if not WORKFLOW.is_file():
+        print(f"missing {WORKFLOW}", file=sys.stderr)
+        return 1
+    if not INVOWKFILE.is_file():
+        print(f"missing {INVOWKFILE}", file=sys.stderr)
+        return 1
+    if not SMOKE_DRIVER.is_file():
+        print(f"missing {SMOKE_DRIVER}", file=sys.stderr)
+        return 1
     workflow = WORKFLOW.read_text(encoding="utf-8")
-    makefile = MAKEFILE.read_text(encoding="utf-8")
-    findings = [*check_workflow(workflow), *check_makefile(makefile)]
+    invowkfile = INVOWKFILE.read_text(encoding="utf-8")
+    driver = SMOKE_DRIVER.read_text(encoding="utf-8")
+    findings = [*check_workflow(workflow), *check_invowk(invowkfile, driver)]
     if findings:
         print("end-user smoke workflow drift detected:")
         for finding in findings:

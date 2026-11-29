@@ -5,7 +5,7 @@
 Compatibility bridges still need to mention old sidecar and payload names,
 but ordinary code, resources, fixtures, and docs must speak in folder terms.
 Zero-Cargo replacement for crates/lushtext-ui/tests/workspace_terminology.rs so
-both `make check-policy` and `make check-policy-docs` enforce it without
+both `invowk cmd check policy` and `invowk cmd check policy-docs` enforce it without
 compiling Rust.
 """
 

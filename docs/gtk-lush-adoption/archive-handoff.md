@@ -12,9 +12,9 @@ Baseline evidence:
 - unrelated-project spike notes
 - API review decisions
 - local adoption checks:
-  `make gtk-lush-adoption-matrix`,
-  `make gtk-lush-adoption-lab`,
-  `make gtk-lush-stock-fixtures`
+  `invowk cmd gtk-lush matrix`,
+  `invowk cmd gtk-lush adoption-lab`,
+  `invowk cmd gtk-lush stock-fixtures`
 - headless adoption widget proof:
   `cargo test -p lushtext --test widget gtk_lush_adoption`
 

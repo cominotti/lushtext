@@ -131,7 +131,7 @@ pub(crate) fn control_prerequisite<'a>(
 ) -> Result<&'a Path, &'static str> {
     let helper = helper.ok_or(
         "control: the enclosing session exports GTK_LUSH_SESSION_BIN (run through \
-         scripts/headless-session, as make gtk-axioms does)",
+         scripts/headless-session, as invowk cmd gtk-axioms does)",
     )?;
     if !service_file_present(name, data_dirs) {
         return Err("control: the session bus has a service file for the name");

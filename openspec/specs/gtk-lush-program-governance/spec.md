@@ -436,7 +436,7 @@ the Rust live runner, wrappers, and automation-client delegation.
 actual Phase 4 result. It MUST distinguish proof family crates from the cargo
 workspace tool, record whether Python remains only as an oracle or diagnostic
 compatibility path, state that Rust owns default live visual proof after
-parity, and keep adoption and dormant publication/upstreaming scope separate.
+parity, and keep adoption and dormant publication/upstreaming scope separate. `scripts/check-gtk-lush-policy.py` SHALL validate GTK Lush family package and crate lists against `scripts/tooling-pins.toml` (`[gtk_lush]`) rather than `Makefile`.
 
 #### Scenario: Tool placement changes the vision document
 - **WHEN** `cargo-gtk-proof` is added or promoted outside `crates/gtk-lush/`
@@ -446,7 +446,7 @@ parity, and keep adoption and dormant publication/upstreaming scope separate.
 
 #### Scenario: Python retirement status is documented
 - **WHEN** the phase ends
-- **THEN** the vision document states whether the default Makefile path uses
+- **THEN** the vision document states whether the default visual-geometry runner path uses
   Rust, whether Python remains as a compatibility oracle or diagnostic helper,
   and what evidence justified the transition
 

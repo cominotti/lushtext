@@ -199,14 +199,14 @@ fn bench_open_tab_paths(index: &FileIndex) -> HashSet<PathBuf> {
 /// (`file_index_scale`, `file_index_scale_rebuild`,
 /// `palette_pipeline_hardening_1048576`). Their setup runs in the group
 /// function, before Criterion's filter, so without the gate every filtered
-/// run (`make performance-smoke` runs one per filter) would build a
+/// run (`invowk cmd smoke performance` runs one per filter) would build a
 /// 2^20-file index and write the D9 tree to disk.
 const SCALE_BENCH_ENV: &str = "LUSHTEXT_BENCH_SCALE";
 
 fn scale_benches_enabled(group: &str) -> bool {
     let enabled = std::env::var_os(SCALE_BENCH_ENV).is_some_and(|value| value == "1");
     if !enabled {
-        eprintln!("skipping {group}: set {SCALE_BENCH_ENV}=1 (make bench) to run it");
+        eprintln!("skipping {group}: set {SCALE_BENCH_ENV}=1 (invowk cmd bench) to run it");
     }
     enabled
 }
@@ -319,7 +319,7 @@ fn bench_palette_categories(c: &mut Criterion) {
 }
 
 /// `scale-file-index` task 4.1: the 2^20-file index, run only when
-/// [`SCALE_BENCH_ENV`] is `1` (`make bench` sets it), because its setup builds
+/// [`SCALE_BENCH_ENV`] is `1` (`invowk cmd bench` sets it), because its setup builds
 /// the index and writes a million files before Criterion applies its filter. One query, the
 /// empty query, no match and 32 open tabs; the base clone and each mutation
 /// kind of the incremental worker; the category view's ranking at the row

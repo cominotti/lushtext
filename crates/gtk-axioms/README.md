@@ -50,18 +50,18 @@ verification envelope that cites the id first.
 Probes open windows, so they run only in a private headless session:
 
 ```sh
-make gtk-axioms                          # axiom_probes + representative sample --check smokes
-make gtk-axiom-sample AXIOM=A9 CHECK=1   # one sample's headless verdict
-make gtk-axiom-sample AXIOM=A9           # one sample, interactive, on your desktop
+invowk cmd gtk-axioms                          # axiom_probes + representative sample --check smokes
+invowk cmd gtk-axioms sample --axiom A9 --check   # one sample's headless verdict
+invowk cmd gtk-axioms sample --axiom A9           # one sample, interactive, on your desktop
 ```
 
-`make gtk-axioms` runs the probe runner (`tests/axiom_probes.rs`, one isolated
+`invowk cmd gtk-axioms` runs the probe runner (`tests/axiom_probes.rs`, one isolated
 child process per probe under `gtk-lush-proof-harness`) and representative
 `sample --check` smoke invocations under `dbus-run-session -- mutter --headless`.
 A sample's `--check` exits `0`
 (holds), `1` (violated), or `2` (fixture invalid), and refuses with `77`,
 before touching GTK, unless `GTK_LUSH_AXIOMS_HEADLESS=1` is set.
-With `GTK_LUSH_AXIOMS_SANDBOX=1` (set only by `make gtk-axioms-runtimes`
+With `GTK_LUSH_AXIOMS_SANDBOX=1` (set only by `invowk cmd gtk-axioms runtimes`
 inside a GNOME SDK sandbox, which has no session bus), a sample whose probe
 drives the compositor's RemoteDesktop (`REMOTE_INPUT_AXIOMS`: A59–A61, A64,
 A97) prints `skipped (needs RemoteDesktop): <id>` and exits `0` before
@@ -129,7 +129,7 @@ button. The unified `sample` binary prints its usage on `--help`/`-h` and
 refuses an unknown argument before GTK starts via `support::dispatch(registry::SAMPLES)`;
 a custom sample submodule with its own modes declares `pub(super) const FLAGS: SampleFlags`
 and `pub(super) fn run_mode(args: &[String]) -> ExitCode` and wires them into
-`examples/sample/registry.rs` (`make check-gtk-axioms` checks it). Never run a sample without
+`examples/sample/registry.rs` (`invowk cmd check gtk-axioms` checks it). Never run a sample without
 `--check` outside a private headless session: it opens its window on the
 current desktop.
 A59–A66 (a capture-phase press claim,
@@ -176,7 +176,7 @@ axiom is **version-qualified** instead of rewritten: set the catalogue entry's
 (`VersionBound::gtk(4, 24, 0)`, `VersionBound::sourceview(5, 22, 0)`), branch
 the probe on `version::catalogued_bound(recorder, id)?.reached()`, asserting
 each side's statement, and state both ranges in the ledger row
-(`GTK < 4.24` / `GTK ≥ 4.24`); `make check-gtk-axioms` requires both. A7,
+(`GTK < 4.24` / `GTK ≥ 4.24`); `invowk cmd check gtk-axioms` requires both. A7,
 A20, A32 and A103–A106 are written this way.
 
 1. **Ledger row.** Add the row to the ledger table with the next unused id
@@ -205,7 +205,7 @@ A20, A32 and A103–A106 are written this way.
    `FLAGS`/`run_mode` if custom CLI modes are needed), where `build` calls
    `set_fixture`, `add_control` for each trigger, and `set_readout` with the
    values the probe measures.
-5. **Run it.** `make gtk-axioms` (the probe runner picks the new probe up
+5. **Run it.** `invowk cmd gtk-axioms` (the probe runner picks the new probe up
    from the catalogue with no edit), then run the new probe five times in
    isolation, for example
    `cargo test -p gtk-lush-axioms --test axiom_probes -- --exact aNN_<slug>`.
@@ -219,7 +219,7 @@ A20, A32 and A103–A106 are written this way.
    `gtk_lush_axioms::probe_aNN`` plus the measured values and the LushText
    consumer tests), "Verified against" (copied from the printed `gtk`/`adw`
    fields, with where it ran), and "Sample" (`` `sample --axiom ANN` ``).
-   `make check-gtk-axioms` fails until the ledger, catalogue, probe, and
+   `invowk cmd check gtk-axioms` fails until the ledger, catalogue, probe, and
    sample registry agree.
 
 ## Text fixtures
@@ -266,9 +266,9 @@ and the private session runs no PipeWire.
 if the pull-request `GTK Axioms` job would otherwise approach its
 `timeout-minutes`; never raise the timeout instead. Runners skip a slow probe
 unless `GTK_LUSH_AXIOMS_INCLUDE_SLOW=1` and print `skipped (slow): <id>`:
-local `make gtk-axioms` sets it, the pull-request job passes `0`, and the
+local `invowk cmd gtk-axioms` sets it, the pull-request job passes `0`, and the
 nightly responsiveness workflow runs every probe. A slow entry's ledger row
-says `**slow**` and that it runs nightly; `make check-gtk-axioms` enforces it.
+says `**slow**` and that it runs nightly; `invowk cmd check gtk-axioms` enforces it.
 A92 is marked slow today (`AdwSidebar` builds 16,384 `GtkListBoxRow`s, taking
 seconds).
 

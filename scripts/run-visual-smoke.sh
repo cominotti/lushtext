@@ -10,7 +10,7 @@ source "$REPO_ROOT/scripts/smoke-common.sh"
 ARTIFACT_DIR="${LUSHTEXT_SMOKE_ARTIFACT_DIR:-build/smoke/visual}"
 BINARY="$REPO_ROOT/target/debug/lushtext"
 # Debug binary built with the smoke-only `smoke-read-faults` feature
-# (`make visual-smoke` builds it into target/smoke-read-faults). The
+# (`invowk cmd smoke visual` builds it into target/smoke-read-faults). The
 # preview-mode-document-alert captures run it with LUSHTEXT_DENY_READ naming
 # their fixture, so the load fails with "Permission denied" whatever the
 # privileges: a mode-000 file is still readable by root, and the scheduled
@@ -165,7 +165,7 @@ smoke_require_command gsettings
 smoke_require_command gst-launch-1.0
 
 [[ -x /usr/bin/python3 ]] || smoke_skip "/usr/bin/python3 is not available."
-[[ -x "$BINARY" ]] || smoke_skip "LushText debug binary is missing. Run 'make build-debug' first."
+[[ -x "$BINARY" ]] || smoke_skip "LushText debug binary is missing. Run 'invowk cmd build debug' first."
 
 ARTIFACT_DIR="$(smoke_artifact_dir "$ARTIFACT_DIR")"
 VISUAL_CASE_FILTERS="$(selected_case_description)"
@@ -1884,7 +1884,7 @@ run_selected_capture "constrained-preview" "$MARKDOWN_FIXTURE" "$ARTIFACT_DIR/sc
 # READ_FAULT_BINARY above), so it holds when the lane runs as root.
 DEFAULT_BINARY="$BINARY"
 if case_selected preview-mode-document-alert || case_selected preview-mode-document-alert-dark || case_selected preview-mode-document-alert-transparent; then
-    [[ -x "$READ_FAULT_BINARY" ]] || smoke_fail "read-fault binary is missing: $READ_FAULT_BINARY (make visual-smoke builds it)"
+    [[ -x "$READ_FAULT_BINARY" ]] || smoke_fail "read-fault binary is missing: $READ_FAULT_BINARY (invowk cmd smoke visual builds it)"
     BINARY="$READ_FAULT_BINARY"
     export LUSHTEXT_DENY_READ="$PREVIEW_ALERT_FIXTURE"
 fi

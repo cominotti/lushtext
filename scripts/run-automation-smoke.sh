@@ -48,7 +48,7 @@ smoke_require_command gsettings
 
 [[ -x /usr/bin/python3 ]] || smoke_skip "/usr/bin/python3 is not available."
 /usr/bin/python3 -c 'import gi' >/dev/null 2>&1 || smoke_skip "system Python lacks PyGObject gi bindings."
-[[ -x "$BINARY" ]] || smoke_skip "LushText debug binary is missing. Run 'make build-debug' first."
+[[ -x "$BINARY" ]] || smoke_skip "LushText debug binary is missing. Run 'invowk cmd build debug' first."
 
 ARTIFACT_DIR="$(smoke_artifact_dir "$ARTIFACT_DIR")"
 rm -rf "$ARTIFACT_DIR/assertions" "$ARTIFACT_DIR/fixtures" "$ARTIFACT_DIR/logs" "$ARTIFACT_DIR/state"

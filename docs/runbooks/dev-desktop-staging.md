@@ -1,14 +1,14 @@
 # Development desktop staging
 
-What `make run` (`scripts/run-dev-app.sh`) does to the GNOME desktop, how
+What `invowk cmd run` (`scripts/run-dev-app.sh`) does to the GNOME desktop, how
 icon and MIME changes reach it, and how to clean up after a live run. The
 rules (non-production staging ID, stale code never activated, MIME allowlist,
-`clear-lushtext-xdg` never run speculatively) are in
+`invowk cmd dev clear-xdg` never run speculatively) are in
 [`.agents/rules/build.md`](../../.agents/rules/build.md), "Dev Builds".
 
 ## What the launcher does
 
-On GNOME Shell, `make run` asks any already-running `dev.cominotti.lushtext`
+On GNOME Shell, `invowk cmd run` asks any already-running `dev.cominotti.lushtext`
 owner to quit before staging a development-only desktop file plus matching
 development `hicolor` icons and launching the freshly built debug binary. If
 the existing owner refuses to close, the launcher fails instead of activating
@@ -34,7 +34,7 @@ and `gio mime` see current handler metadata.
 Changing `data/icons/dev.cominotti.lushtext.svg` alone is not enough to refresh
 every icon surface. The fixed-size PNG fallbacks must be regenerated, and an
 already-running dev session still needs a fresh Shell app object. Run
-`make refresh-dock-icon` after icon asset changes: it regenerates the PNG
+`invowk cmd dev refresh-icon` after icon asset changes: it regenerates the PNG
 fallbacks from the canonical SVG and then replaces the running dev instance so
 the dock rebuilds from the fresh file-backed icon.
 
@@ -47,15 +47,15 @@ LushText does not explicitly advertise those types.
 
 ## Installed-state verification
 
-After Flatpak or desktop-entry work, run `make flatpak-install` immediately
-before `make verify-flatpak-identity`; together they confirm the exported
+After Flatpak or desktop-entry work, run `invowk cmd flatpak install` immediately
+before `invowk cmd flatpak verify-identity`; together they confirm the exported
 desktop entry has `X-Flatpak=dev.cominotti.lushtext`, no same-ID dev shadow
 exists, effective Flatpak permissions are reported, and required MIME handlers
 remain registered.
 
 ## Cleaning up
 
-`make clear-lushtext-xdg` removes stale development launchers and development
+`invowk cmd dev clear-xdg` removes stale development launchers and development
 icon staging along with the app's XDG data when a live desktop run leaves
 leftovers behind. It lists the paths it will delete, refuses to delete anything
 when stdin is not a TTY unless `ASSUME_YES=1` (script flag `--yes`) is given,

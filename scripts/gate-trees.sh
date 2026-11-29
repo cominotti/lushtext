@@ -10,7 +10,7 @@
 #   scripts/gate-trees.sh --self-test
 #
 # `record` reads the worktree's `git status --porcelain` and `HEAD^{tree}`, runs
-# the command as its child (normally `scripts/heavy.sh ... -- make <target>`),
+# the command as its child (normally `scripts/heavy.sh ... -- invowk cmd <cmd>`),
 # reads both again, and appends one line to <handoffs>/<change>/gate-trees.log
 # when the status was empty before and after and the tree did not change in
 # between: result=pass when the command exited 0, result=interrupted when it
@@ -30,7 +30,7 @@
 #
 # naming exactly one fail line (its timestamp and gate) and the log that shows
 # that gate never ran (a wrapper's usage refusal, which exits 2 like a failing
-# `make`). lookup then ignores that fail line, and only that one. It refuses a
+# `invowk`). lookup then ignores that fail line, and only that one. It refuses a
 # missing or empty log, an empty reason, and a timestamp and gate that match no
 # fail line, more than one, or one already voided.
 #
@@ -45,12 +45,12 @@
 # failed on one tree is a flake, a blocker (preexisting-blockers.md), and
 # reuse would hide it. A line with any other result also refuses. Pass several
 # --gate values when a broader gate covers the one owed, for example
-# `--gate 'make test-widget-shard WIDGET_SHARD=x' --gate 'make test'`.
+# `--gate 'invowk cmd test widget-shard --shard x' --gate 'invowk cmd test'`.
 # With --tree, the tree is the given full hash instead of a worktree's HEAD
 # (a merged change whose worktree is gone); <checkout> then only locates the
 # handoff directory, and --change is required.
 #
-# <gate> is the make target with its variables, without the heavy.sh wrapper.
+# <gate> is the canonical `invowk cmd ...` gate with its flags, without the heavy.sh wrapper.
 # <change> defaults to the worktree's branch name. The handoff directory is
 # the main checkout's .claude/handoffs (from git's common dir);
 # LUSHTEXT_HANDOFF_DIR overrides it.
@@ -330,28 +330,28 @@ self_test() {
     log="$LUSHTEXT_HANDOFF_DIR/fixture/gate-trees.log"
     count() { [ -f "$log" ] && wc -l <"$log" || echo 0; }
 
-    cmd_record "$wt" --gate 'make check' -- true >/dev/null 2>&1 || self_test_fail "a clean pass returned non-zero"
+    cmd_record "$wt" --gate 'invowk cmd check' -- true >/dev/null 2>&1 || self_test_fail "a clean pass returned non-zero"
     [ "$(count)" -eq 1 ] || self_test_fail "a clean pass recorded $(count) lines"
-    out=$(cmd_lookup "$wt" --gate 'make check') || self_test_fail "lookup missed the recorded gate"
-    case "$out" in *"tree=$(tree_of "$wt")"*"gate=make check") ;; *) self_test_fail "lookup printed '$out'" ;; esac
-    rc=0; cmd_lookup "$wt" --gate 'make check-policy' >/dev/null 2>&1 || rc=$?
+    out=$(cmd_lookup "$wt" --gate 'invowk cmd check') || self_test_fail "lookup missed the recorded gate"
+    case "$out" in *"tree=$(tree_of "$wt")"*"gate=invowk cmd check") ;; *) self_test_fail "lookup printed '$out'" ;; esac
+    rc=0; cmd_lookup "$wt" --gate 'invowk cmd check policy' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "lookup matched another gate string"
-    rc=0; cmd_lookup "$wt" --gate 'make' >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_lookup "$wt" --gate 'invowk' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "lookup matched a gate prefix"
-    cmd_lookup "$wt" --gate 'make test-widget-shard WIDGET_SHARD=x' --gate 'make check' >/dev/null \
+    cmd_lookup "$wt" --gate 'invowk cmd test widget-shard --shard x' --gate 'invowk cmd check' >/dev/null \
         || self_test_fail "lookup with a covering gate missed"
 
     # A failing run on a clean, unchanged tree is recorded as a fail, and a
     # fail of any named gate on that tree voids the reuse: a gate that passed
     # and failed on one tree is a flake (preexisting-blockers.md).
-    rc=0; cmd_record "$wt" --gate 'make test' -- sh -c 'exit 3' >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_record "$wt" --gate 'invowk cmd test' -- sh -c 'exit 3' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 3 ] || self_test_fail "a failing command returned $rc, expected 3"
     [ "$(count)" -eq 2 ] || self_test_fail "a failing run on a clean tree recorded $(count) lines, expected 2"
-    case "$(tail -n1 "$log")" in *"result=fail"*"gate=make test") ;; *) self_test_fail "the fail line reads '$(tail -n1 "$log")'" ;; esac
-    rc=0; cmd_lookup "$wt" --gate 'make test' >/dev/null 2>&1 || rc=$?
+    case "$(tail -n1 "$log")" in *"result=fail"*"gate=invowk cmd test") ;; *) self_test_fail "the fail line reads '$(tail -n1 "$log")'" ;; esac
+    rc=0; cmd_lookup "$wt" --gate 'invowk cmd test' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "lookup answered for a gate with only a fail record"
-    cmd_lookup "$wt" --gate 'make check' >/dev/null || self_test_fail "a fail of another gate voided 'make check'"
-    rc=0; cmd_lookup "$wt" --gate 'make check' --gate 'make test' >/dev/null 2>&1 || rc=$?
+    cmd_lookup "$wt" --gate 'invowk cmd check' >/dev/null || self_test_fail "a fail of another gate voided 'invowk cmd check'"
+    rc=0; cmd_lookup "$wt" --gate 'invowk cmd check' --gate 'invowk cmd test' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "a fail of one named gate did not void the covering lookup"
     # A gate that never ran (busy 75, off its CPUs 78, not executable 126,
     # not found 127) records nothing. One that started and did not finish
@@ -360,127 +360,127 @@ self_test() {
     local code n
     n=$(count)
     for code in 75 78 126 127; do
-        rc=0; cmd_record "$wt" --gate 'make check' -- sh -c "exit $code" >/dev/null 2>&1 || rc=$?
+        rc=0; cmd_record "$wt" --gate 'invowk cmd check' -- sh -c "exit $code" >/dev/null 2>&1 || rc=$?
         [ "$rc" = "$code" ] || self_test_fail "a run that never started returned $rc, expected $code"
         [ "$(count)" -eq "$n" ] || self_test_fail "a run that never started (exit $code) recorded a line"
     done
-    rc=0; cmd_record "$wt" --gate 'make check' -- "$tmp/no-such-command" >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_record "$wt" --gate 'invowk cmd check' -- "$tmp/no-such-command" >/dev/null 2>&1 || rc=$?
     [ "$rc" = 127 ] || self_test_fail "a missing command returned $rc, expected 127"
     [ "$(count)" -eq "$n" ] || self_test_fail "a command that could not start recorded a line"
     for code in 124 137 143; do
-        rc=0; cmd_record "$wt" --gate 'make check' -- sh -c "exit $code" >/dev/null 2>&1 || rc=$?
+        rc=0; cmd_record "$wt" --gate 'invowk cmd check' -- sh -c "exit $code" >/dev/null 2>&1 || rc=$?
         [ "$rc" = "$code" ] || self_test_fail "an interrupted run returned $rc, expected $code"
         n=$((n + 1))
         [ "$(count)" -eq "$n" ] || self_test_fail "an interrupted run (exit $code) recorded $(count) lines, expected $n"
-        case "$(tail -n1 "$log")" in *$'\t'"result=interrupted"$'\t'*"gate=make check") ;; *) self_test_fail "the interrupted line reads '$(tail -n1 "$log")'" ;; esac
+        case "$(tail -n1 "$log")" in *$'\t'"result=interrupted"$'\t'*"gate=invowk cmd check") ;; *) self_test_fail "the interrupted line reads '$(tail -n1 "$log")'" ;; esac
     done
-    out=$(cmd_lookup "$wt" --gate 'make check' 2>"$tmp/err") || self_test_fail "an interrupted run voided 'make check'"
+    out=$(cmd_lookup "$wt" --gate 'invowk cmd check' 2>"$tmp/err") || self_test_fail "an interrupted run voided 'invowk cmd check'"
     grep -q 'interrupted run' "$tmp/err" || self_test_fail "lookup did not name the interrupted runs on stderr"
-    cmd_record "$wt" --gate 'make test' -- true >/dev/null 2>&1 || self_test_fail "a pass after a fail returned non-zero"
+    cmd_record "$wt" --gate 'invowk cmd test' -- true >/dev/null 2>&1 || self_test_fail "a pass after a fail returned non-zero"
     n=$((n + 1))
     [ "$(count)" -eq "$n" ] || self_test_fail "a pass after a fail recorded $(count) lines, expected $n"
-    rc=0; cmd_lookup "$wt" --gate 'make test' >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_lookup "$wt" --gate 'invowk cmd test' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "a pass after a fail on the same tree hid the flake"
 
     # The coordinator's void: append-only, one named fail line, with the log
     # that shows the gate never ran; lookup then ignores that line only.
     local fail_ts evidence="$tmp/refusal.log"
-    fail_ts=$(awk -F'\t' '$3 == "result=fail" && $5 == "gate=make test" { print $1 }' "$log")
-    [ "$(printf '%s\n' "$fail_ts" | wc -l)" -eq 1 ] || self_test_fail "expected one make test fail line, found '$fail_ts'"
+    fail_ts=$(awk -F'\t' '$3 == "result=fail" && $5 == "gate=invowk cmd test" { print $1 }' "$log")
+    [ "$(printf '%s\n' "$fail_ts" | wc -l)" -eq 1 ] || self_test_fail "expected one invowk cmd test fail line, found '$fail_ts'"
     : >"$evidence"
-    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'make test' --log "$evidence" --reason 'usage refusal' ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'invowk cmd test' --log "$evidence" --reason 'usage refusal' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "void accepted an empty evidence log (exit $rc)"
     echo 'heavy: usage: --mem none is refused for this recipe' >"$evidence"
-    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'make test' --log "$tmp/missing.log" --reason 'usage refusal' ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'invowk cmd test' --log "$tmp/missing.log" --reason 'usage refusal' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "void accepted a missing evidence log (exit $rc)"
-    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'make test' --log "$evidence" ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'invowk cmd test' --log "$evidence" ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "void accepted no reason (exit $rc)"
-    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'make check' --log "$evidence" --reason 'usage refusal' ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'invowk cmd check' --log "$evidence" --reason 'usage refusal' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "void named a gate with no fail line at that time (exit $rc)"
-    rc=0; ( cmd_void "$wt" --change fixture --line '2000-01-01T00:00:00+00:00' --gate 'make test' --log "$evidence" --reason 'usage refusal' ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_void "$wt" --change fixture --line '2000-01-01T00:00:00+00:00' --gate 'invowk cmd test' --log "$evidence" --reason 'usage refusal' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "void named a timestamp with no fail line (exit $rc)"
     [ "$(count)" -eq "$n" ] || self_test_fail "a refused void wrote a line"
-    cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'make test' --log "$evidence" --reason 'usage refusal' >/dev/null \
+    cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'invowk cmd test' --log "$evidence" --reason 'usage refusal' >/dev/null \
         || self_test_fail "void of the one fail line failed"
     n=$((n + 1))
     [ "$(count)" -eq "$n" ] || self_test_fail "void wrote $(count) lines, expected $n"
-    grep -q "result=fail.*gate=make test" "$log" || self_test_fail "void deleted the fail line"
-    case "$(tail -n1 "$log")" in *$'\t'"result=void"$'\t'"log=$evidence"$'\t'"voids=$fail_ts"$'\t'"reason=usage refusal"$'\t'"gate=make test") ;;
+    grep -q "result=fail.*gate=invowk cmd test" "$log" || self_test_fail "void deleted the fail line"
+    case "$(tail -n1 "$log")" in *$'\t'"result=void"$'\t'"log=$evidence"$'\t'"voids=$fail_ts"$'\t'"reason=usage refusal"$'\t'"gate=invowk cmd test") ;;
         *) self_test_fail "the void line reads '$(tail -n1 "$log")'" ;; esac
-    cmd_lookup "$wt" --gate 'make test' >/dev/null 2>&1 || self_test_fail "lookup still refused after the fail was voided"
-    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'make test' --log "$evidence" --reason 'again' ) >/dev/null 2>&1 || rc=$?
+    cmd_lookup "$wt" --gate 'invowk cmd test' >/dev/null 2>&1 || self_test_fail "lookup still refused after the fail was voided"
+    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'invowk cmd test' --log "$evidence" --reason 'again' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "void voided the same fail line twice (exit $rc)"
     # A later fail on the same tree still blocks: the void named one line.
-    rc=0; cmd_record "$wt" --gate 'make test' -- false >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_record "$wt" --gate 'invowk cmd test' -- false >/dev/null 2>&1 || rc=$?
     n=$((n + 1))
-    rc=0; cmd_lookup "$wt" --gate 'make test' >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_lookup "$wt" --gate 'invowk cmd test' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "a fail after a void did not refuse the reuse"
     # A fail line can only be voided when exactly one line matches.
     awk -F'\t' '$3 == "result=fail" { last = $0 } END { print last }' "$log" >>"$log.dup" && cat "$log.dup" >>"$log" && rm -f "$log.dup"
     n=$((n + 1))
     local dup_ts
     dup_ts=$(tail -n1 "$log" | cut -f1)
-    rc=0; ( cmd_void "$wt" --change fixture --line "$dup_ts" --gate 'make test' --log "$evidence" --reason 'ambiguous' ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_void "$wt" --change fixture --line "$dup_ts" --gate 'invowk cmd test' --log "$evidence" --reason 'ambiguous' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "void accepted a timestamp matching two fail lines (exit $rc)"
 
     # lookup --tree reads a given tree, with no worktree HEAD (a merged change).
     local first_tree
     first_tree=$(tree_of "$wt")
-    out=$(cmd_lookup "$tmp" --tree "$first_tree" --change fixture --gate 'make check' 2>/dev/null) \
+    out=$(cmd_lookup "$tmp" --tree "$first_tree" --change fixture --gate 'invowk cmd check' 2>/dev/null) \
         || self_test_fail "lookup --tree missed a recorded pass"
-    case "$out" in *"tree=$first_tree"*"gate=make check") ;; *) self_test_fail "lookup --tree printed '$out'" ;; esac
-    rc=0; ( cmd_lookup "$wt" --tree "$first_tree" --gate 'make check' ) >/dev/null 2>&1 || rc=$?
+    case "$out" in *"tree=$first_tree"*"gate=invowk cmd check") ;; *) self_test_fail "lookup --tree printed '$out'" ;; esac
+    rc=0; ( cmd_lookup "$wt" --tree "$first_tree" --gate 'invowk cmd check' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "lookup --tree accepted no --change (exit $rc)"
-    rc=0; ( cmd_lookup "$wt" --tree "${first_tree:0:12}" --change fixture --gate 'make check' ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_lookup "$wt" --tree "${first_tree:0:12}" --change fixture --gate 'invowk cmd check' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "lookup --tree accepted an abbreviated hash (exit $rc)"
-    rc=0; cmd_lookup "$wt" --tree "$first_tree" --change fixture --gate 'make test' >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_lookup "$wt" --tree "$first_tree" --change fixture --gate 'invowk cmd test' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "lookup --tree hid the recorded fail"
 
     : >"$wt/dirty"
-    cmd_record "$wt" --gate 'make test' -- true >/dev/null 2>&1 || self_test_fail "dirty-before pass returned non-zero"
-    rc=0; cmd_record "$wt" --gate 'make test' -- false >/dev/null 2>&1 || rc=$?
+    cmd_record "$wt" --gate 'invowk cmd test' -- true >/dev/null 2>&1 || self_test_fail "dirty-before pass returned non-zero"
+    rc=0; cmd_record "$wt" --gate 'invowk cmd test' -- false >/dev/null 2>&1 || rc=$?
     [ "$(count)" -eq "$n" ] || self_test_fail "a dirty-before run recorded a line"
-    rc=0; cmd_lookup "$wt" --gate 'make check' >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_lookup "$wt" --gate 'invowk cmd check' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "lookup answered for a dirty worktree"
-    cmd_lookup "$wt" --tree "$first_tree" --change fixture --gate 'make check' >/dev/null 2>&1 \
+    cmd_lookup "$wt" --tree "$first_tree" --change fixture --gate 'invowk cmd check' >/dev/null 2>&1 \
         || self_test_fail "lookup --tree read the checkout's dirty state"
     rm -f "$wt/dirty"
 
-    cmd_record "$wt" --gate 'make test' -- touch "$wt/made" >/dev/null 2>&1 || self_test_fail "dirty-after pass returned non-zero"
+    cmd_record "$wt" --gate 'invowk cmd test' -- touch "$wt/made" >/dev/null 2>&1 || self_test_fail "dirty-after pass returned non-zero"
     [ "$(count)" -eq "$n" ] || self_test_fail "a dirty-after run recorded a line"
     rm -f "$wt/made"
 
     # shellcheck disable=SC2016 # the inner sh expands its own $1
-    cmd_record "$wt" --gate 'make test' -- sh -c '
+    cmd_record "$wt" --gate 'invowk cmd test' -- sh -c '
         echo x >"$1/f" && git -C "$1" add f &&
         git -C "$1" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid \
             -c commit.gpgsign=false commit -q -m change' sh "$wt" >/dev/null 2>&1 \
         || self_test_fail "tree-changing pass returned non-zero"
     [ "$(count)" -eq "$n" ] || self_test_fail "a tree-changing run recorded a line"
-    rc=0; cmd_lookup "$wt" --gate 'make check' >/dev/null 2>&1 || rc=$?
+    rc=0; cmd_lookup "$wt" --gate 'invowk cmd check' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "lookup matched a record of another tree"
 
-    cmd_record "$wt" --gate 'make test' --log-ref /x/test.log -- true >/dev/null 2>&1
+    cmd_record "$wt" --gate 'invowk cmd test' --log-ref /x/test.log -- true >/dev/null 2>&1
     n=$((n + 1))
-    out=$(cmd_lookup "$wt" --gate 'make test') || self_test_fail "lookup missed the new tree's record"
+    out=$(cmd_lookup "$wt" --gate 'invowk cmd test') || self_test_fail "lookup missed the new tree's record"
     case "$out" in *"log=/x/test.log"*) ;; *) self_test_fail "log reference not recorded: '$out'" ;; esac
 
     # Every field of a record is one line without tabs.
-    rc=0; ( cmd_record "$wt" --log-ref $'/x/a\tb' --gate 'make test' -- true ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_record "$wt" --log-ref $'/x/a\tb' --gate 'invowk cmd test' -- true ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "record accepted --log-ref with a tab (exit $rc)"
-    rc=0; ( cmd_record "$wt" --log-ref $'/x/a\nb' --gate 'make test' -- true ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_record "$wt" --log-ref $'/x/a\nb' --gate 'invowk cmd test' -- true ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "record accepted --log-ref with a newline (exit $rc)"
-    rc=0; ( cmd_record "$wt" --change $'a\nb' --gate 'make test' -- true ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_record "$wt" --change $'a\nb' --gate 'invowk cmd test' -- true ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "record accepted --change with a newline (exit $rc)"
-    rc=0; ( cmd_lookup "$wt" --gate 'make test' --change $'a\tb' ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_lookup "$wt" --gate 'invowk cmd test' --change $'a\tb' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "lookup accepted --change with a tab (exit $rc)"
-    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'make test' --log "$evidence" --reason $'a\tb' ) >/dev/null 2>&1 || rc=$?
+    rc=0; ( cmd_void "$wt" --change fixture --line "$fail_ts" --gate 'invowk cmd test' --log "$evidence" --reason $'a\tb' ) >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || self_test_fail "void accepted --reason with a tab (exit $rc)"
     [ "$(count)" -eq "$n" ] || self_test_fail "a refused record wrote a line"
 
     # A line with a result the helper does not know refuses the reuse.
-    printf '%s\ttree=%s\tresult=skipped\tlog=-\tgate=make test\n' "$(date -Is)" "$(tree_of "$wt")" >>"$log"
-    rc=0; cmd_lookup "$wt" --gate 'make test' >/dev/null 2>&1 || rc=$?
+    printf '%s\ttree=%s\tresult=skipped\tlog=-\tgate=invowk cmd test\n' "$(date -Is)" "$(tree_of "$wt")" >>"$log"
+    rc=0; cmd_lookup "$wt" --gate 'invowk cmd test' >/dev/null 2>&1 || rc=$?
     [ "$rc" = 1 ] || self_test_fail "lookup reused a tree with an unknown result line"
     sed -i '$d' "$log"
 
@@ -488,12 +488,12 @@ self_test() {
     local seen="$tmp/locale-seen" saved_set=$CALLER_LC_ALL_SET saved=$CALLER_LC_ALL
     CALLER_LC_ALL_SET=0
     # shellcheck disable=SC2016 # the probe expands LC_ALL in its own shell
-    cmd_record "$wt" --gate 'make locale' -- sh -c 'printf %s "${LC_ALL-unset}" >"$1"' _ "$seen" >/dev/null 2>&1 \
+    cmd_record "$wt" --gate 'invowk cmd check locale' -- sh -c 'printf %s "${LC_ALL-unset}" >"$1"' _ "$seen" >/dev/null 2>&1 \
         || self_test_fail "a locale probe failed"
     [ "$(cat "$seen")" = unset ] || self_test_fail "the command saw LC_ALL=$(cat "$seen") for a caller without one"
     CALLER_LC_ALL_SET=1 CALLER_LC_ALL=C.UTF-8
     # shellcheck disable=SC2016 # the probe expands LC_ALL in its own shell
-    cmd_record "$wt" --gate 'make locale' -- sh -c 'printf %s "${LC_ALL-unset}" >"$1"' _ "$seen" >/dev/null 2>&1 \
+    cmd_record "$wt" --gate 'invowk cmd check locale' -- sh -c 'printf %s "${LC_ALL-unset}" >"$1"' _ "$seen" >/dev/null 2>&1 \
         || self_test_fail "a locale probe failed"
     [ "$(cat "$seen")" = C.UTF-8 ] || self_test_fail "the command saw LC_ALL=$(cat "$seen"), not the caller's C.UTF-8"
     # shellcheck disable=SC2031 # the subshell's LC_ALL must not reach here
@@ -504,7 +504,7 @@ self_test() {
     local decoy="$tmp/decoy"
     git init -q "$decoy"
     out=$(GIT_DIR="$decoy/.git" GIT_WORK_TREE="$decoy" GIT_INDEX_FILE="$decoy/.git/index" \
-        "$0" lookup "$wt" --gate 'make test') || self_test_fail "lookup under a decoy GIT_DIR missed"
+        "$0" lookup "$wt" --gate 'invowk cmd test') || self_test_fail "lookup under a decoy GIT_DIR missed"
     echo "gate-trees self-test: ok (clean pass recorded; a clean fail recorded and voiding reuse of that gate on that tree; dirty-before, dirty-after and tree-changing runs record nothing; runs that never started record nothing, timed-out and killed runs record result=interrupted that lookup ignores but names; the coordinator void appends, names one fail line with its evidence log and never deletes; lookup --tree reads a given tree and needs --change; unknown results refuse; tabs and newlines refused in every field; exact gate match, covering gates, dirty lookup refused; the gated command runs in the caller's locale; decoy GIT_DIR ignored)"
 }
 

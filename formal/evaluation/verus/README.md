@@ -15,7 +15,7 @@ depends on it.
 
 Two sibling standalone Cargo packages, each with its own empty `[workspace]`
 table and `Cargo.lock`, both listed in the root `Cargo.toml` `exclude`, so
-`cargo deny`, hakari, Clippy, nextest, and `make fmt` never see them. Both
+`cargo deny`, hakari, Clippy, nextest, and `invowk cmd fmt` never see them. Both
 build into the gitignored `build/formal-evaluation/`.
 
 - `proofs/` — the Verus copies and proofs, built with **Verus's** pinned rustc
@@ -51,11 +51,11 @@ Local only, never a gate. Run the targets directly, never inside one
 its own `heavy.sh` call.
 
 ```
-make formal-evaluation FORMAL_EVAL_TARGET=verus-install   # Verus, z3, Verus's rustc
-make formal-evaluation FORMAL_EVAL_TARGET=verus-versions
-make formal-evaluation FORMAL_EVAL_TARGET=verus-drift     # the table exchange
-make formal-evaluation FORMAL_EVAL_TARGET=verus-v1        # V1 and its mutant
-make formal-evaluation FORMAL_EVAL_TARGET=report-data     # the results table
+invowk cmd kani formal-eval --target verus-install   # Verus, z3, Verus's rustc
+invowk cmd kani formal-eval --target verus-versions
+invowk cmd kani formal-eval --target verus-drift     # the table exchange
+invowk cmd kani formal-eval --target verus-v1        # V1 and its mutant
+invowk cmd kani formal-eval --target report-data     # the results table
 ```
 
 Results append to `build/formal-evaluation/runs/results.tsv` with wall time,

@@ -48,7 +48,7 @@ mode (the shell equivalent of ``grep -E -v`` against the shared patterns). A
 runner that builds one ``grep -E`` expression reads a family with
 ``--print-regex <family>`` (POSIX ERE) and its self-test samples with
 ``--print-samples <family>``, so no runner embeds a copy of a family line
-(``make check-session-hygiene`` fails on such a copy). Families:
+(``invowk cmd check session-hygiene`` fails on such a copy). Families:
 ``headless-session-services`` and ``gdk-broken-pipe``.
 """
 

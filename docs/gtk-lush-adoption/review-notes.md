@@ -30,14 +30,14 @@ were marked complete.
   horizontal scrollbar, real `TextView` scrollable adjustments observed by
   `ViewportObserver`, and `gtk-lush-tasks` main-loop completion. Focused proof:
   `cargo test -p lushtext --test widget gtk_lush_adoption`; broad proof:
-  `make test-widget-headless`.
+  `invowk cmd test widget-headless`.
 - GTK testing/runtime: proof-harness lab originally demonstrated the values
   but did not execute through LushText's registered harness. Accepted with the
   new widget module because the project-level harness registers and runs the
   GTK Lush adoption checks as ordinary non-LushText widget flows.
 - Performance/responsiveness: stock fixture initially used its own fixture
   target directory, duplicating build artifacts. Fixed by running fixture
-  checks with the repository `target/` through `make gtk-lush-stock-fixtures`.
+  checks with the repository `target/` through `invowk cmd gtk-lush stock-fixtures`.
 - Performance/responsiveness: lab task buttons could enqueue repeated workers.
   Fixed with a local pending-work guard that collapses extra worker and
   panic-safe requests while one job is in flight.
@@ -50,8 +50,8 @@ were marked complete.
   `/.claude/worktrees/`, removing the docs-local external checkout residue, and
   teaching `scripts/check-gtk-lush-adoption.py` to reject docs-local residue.
 - Visual proof policy: the new widget adoption test is visual-sensitive, so
-  `make visual-geometry-smoke` refreshed `build/smoke/visual-geometry/summary.json`
-  and `make check-visual-proof-policy` verified the digest against the current
+  `invowk cmd smoke visual-geometry` refreshed `build/smoke/visual-geometry/summary.json`
+  and `invowk cmd check visual-proof-policy` verified the digest against the current
   diff.
 - Data safety/privacy: adoption journals remain bounded command/friction
   summaries. They do not include document bodies, private user content,

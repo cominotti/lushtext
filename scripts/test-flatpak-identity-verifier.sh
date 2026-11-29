@@ -154,7 +154,7 @@ for options in no-enumerate,no-gpg-verify disabled,no-enumerate,no-gpg-verify; d
     fi
     grep -q "the Flatpak remote 'lushtext-origin'" "$tmpdir/origin.log"
     grep -Fq "file://$tmpdir/deleted-worktree/.flatpak-builder/cache" "$tmpdir/origin.log"
-    grep -q "make flatpak-install" "$tmpdir/origin.log"
+    grep -q "invowk cmd flatpak install" "$tmpdir/origin.log"
 done
 unset STUB_FLATPAK_REMOTES
 

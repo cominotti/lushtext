@@ -129,7 +129,7 @@ Coarse smoke thresholds:
 - quality_gap_scale: draft repair must reach a complete multi-page inventory before cleanup authority and preserve every body across two startups; session restore must create at most four pages per GTK turn with two file-plan permits and one terminal projection publication; weighted disposal must reject capacity immediately, retain only compact retry requests, pre-admit document-sized GTK owners, prove their nested final destruction off GTK, and drain within two workers, eight reserved drop slots, and 128 MiB ordinary retained weight; minimap analysis must inspect at most 32,768 characters per GTK turn and reject stale generations; note scoring must retain at most 500 rows while optimized and final-query reference results agree; Notes query ownership must remain one active plus one latest, preview ownership must retain one accepted payload and install in 256 KiB UTF-8-safe slices, raw watcher ingress must stay capped, per-store scans must stay at one active plus one weak latest request with mirror capture only at admission, and terminal cache operations must stay at or below eight times old-plus-new rows
 - recovery_performance: malformed metadata, pending migration, duplicate sidecar, local-history lineage, and first-dirty autosave fixtures must complete every smoke sample successfully; investigate multi-second recovery timings before shipping startup or close-flow reliability changes
 
-Use make bench-report or make bench-report-full for enforceable release analysis.
+Use invowk cmd bench report or invowk cmd bench report-full for enforceable release analysis.
 EOF
 
 cat >"$ARTIFACT_DIR/recovery-fixtures.txt" <<'EOF'

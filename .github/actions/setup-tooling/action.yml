@@ -1,0 +1,28 @@
+name: Setup Pinned Tooling
+description: Cache and install checksum-pinned CI tools (invowk, ruff, ty) from scripts/tooling-pins.toml.
+inputs:
+  tools:
+    description: Space-separated tool names defined under [tools.*] in scripts/tooling-pins.toml
+    required: false
+    default: invowk
+  cache-key-os:
+    description: OS/container label included in the cache key so container and ubuntu caches stay disjoint
+    required: false
+    default: ubuntu
+runs:
+  using: composite
+  steps:
+    - name: Restore cached pinned tooling binaries
+      uses: actions/cache@v4
+      with:
+        path: ~/.local/bin
+        key: tooling-${{ inputs.cache-key-os }}-${{ runner.arch }}-${{ hashFiles('scripts/tooling-pins.toml', 'scripts/install-ci-tool.sh') }}
+
+    - name: Install missing or mismatched pinned tooling binaries
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.local/bin"
+        # shellcheck disable=SC2086 # inputs.tools intentionally splits space-separated tool names
+        ./scripts/install-ci-tool.sh ${{ inputs.tools }}
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"

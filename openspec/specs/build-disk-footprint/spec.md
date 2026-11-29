@@ -6,7 +6,7 @@ Keep the build state that the repository's own lanes create out of the snapshott
 ## Requirements
 
 ### Requirement: A single helper resolves the build cache root
-The repository SHALL compute its build cache root in one helper. The root SHALL be `LUSHTEXT_BUILD_CACHE` when that is set, otherwise `lushtext-build` under `XDG_CACHE_HOME`, otherwise `lushtext-build` under `$HOME/.cache`. No repository script or Makefile target other than the helper SHALL compute the build cache root or name a build-cache location under the home directory. A policy audit SHALL fail when one does.
+The repository SHALL compute its build cache root in one helper. The root SHALL be `LUSHTEXT_BUILD_CACHE` when that is set, otherwise `lushtext-build` under `XDG_CACHE_HOME`, otherwise `lushtext-build` under `$HOME/.cache`. No repository script, `invowkfile.cue` command, or driver target other than the helper SHALL compute the build cache root or name a build-cache location under the home directory. A policy audit (`scripts/build-cache.sh audit`) SHALL fail closed when `invowkfile.cue` is missing or when any audited file violates this rule.
 
 #### Scenario: The cache root follows the environment
 - **WHEN** `LUSHTEXT_BUILD_CACHE` is unset and `XDG_CACHE_HOME` is set
@@ -16,6 +16,10 @@ The repository SHALL compute its build cache root in one helper. The root SHALL 
 #### Scenario: Resolving a location creates nothing
 - **WHEN** a caller asks the helper for a checkout's directory path without asking it to create the directory
 - **THEN** the path is printed and no directory or file is created under the root
+
+#### Scenario: Missing invowkfile fails build-cache audit closed
+- **WHEN** `scripts/build-cache.sh audit <dir>` runs on a checkout missing `invowkfile.cue`
+- **THEN** the audit exits non-zero rather than silently skipping task-runner checks
 
 ### Requirement: Each checkout gets its own recorded cache directory
 The helper SHALL give each checkout a directory under the root, named after the checkout's basename and a hash of its real path. The directory SHALL record that real path and SHALL carry a `CACHEDIR.TAG`.
@@ -105,10 +109,10 @@ The local mutation slots and both proof-strength arms SHALL build with increment
 - **THEN** no incremental compilation directory is written under the slot, unless the recorded decision kept incremental for that lane
 
 ### Requirement: Shared build directories keep their incremental setting
-A lane whose compilation units coincide with those of ordinary builds in a shared build directory SHALL NOT change `CARGO_INCREMENTAL`. A policy audit SHALL fail when the widget, test, Clippy or dev-build targets set it.
+A lane whose compilation units coincide with those of ordinary builds in a shared build directory SHALL NOT change `CARGO_INCREMENTAL`. A policy audit (`scripts/build-cache.sh audit`) SHALL parse `invowkfile.cue` command blocks via a structured CUE/JSON helper (never line-based Makefile colons) and fail if any shared-build-dir command (`build`, `build debug`, `run`, `test*`, `check clippy`, `check clippy-pkg`, `check pkg`, `check`, `verify *`) or shared-build-dir script (`scripts/run-widget-tests.sh`, `scripts/widget-shards.py`, `scripts/verify-local.sh`, `scripts/check-policy.sh`, `scripts/smoke-ui.sh`, `scripts/test-tasks.sh`, `scripts/dev-tasks.sh`) sets `CARGO_INCREMENTAL`.
 
 #### Scenario: The ordinary lanes do not toggle incremental
-- **WHEN** the widget tests, Clippy or the ordinary test lane build in the checkout's build directory
+- **WHEN** the widget tests, Clippy, or the ordinary test lane build in the checkout's build directory
 - **THEN** none of them changes `CARGO_INCREMENTAL`, so none forces a recompilation of workspace members
 
 ### Requirement: Mutated workspace crates bypass the compiler cache
@@ -126,10 +130,10 @@ The proof-strength driver's default disposable worktree, and the Kani build dire
 - **THEN** its worktree and every build directory it uses are under the build cache root, its results are under `target/proof-strength/results`, and no new build directory is left elsewhere
 
 ### Requirement: Flatpak builder state lives in the cache root
-Every repository `flatpak-builder` invocation SHALL pass an explicit state directory on the same mount and subvolume as its app directory. The Makefile's Flatpak targets and the release validation build SHALL place both under the checkout's directory in the build cache root. The Cominotti repository generator SHALL place its state directory beside its app directory, under its output directory.
+Every repository `flatpak-builder` invocation SHALL pass an explicit state directory on the same mount and subvolume as its app directory. The Invowk `flatpak` commands (`invowk cmd flatpak build`, `invowk cmd flatpak install`) and the release validation build SHALL place both under the checkout's directory in the build cache root. The Cominotti repository generator SHALL place its state directory beside its app directory, under its output directory.
 
 #### Scenario: A Flatpak build keeps no state in the checkout
-- **WHEN** a maintainer runs `make flatpak`
+- **WHEN** a maintainer runs `invowk cmd flatpak build`
 - **THEN** no `.flatpak-builder` directory is created or grown inside the checkout, and the build succeeds without cross-device link errors
 
 #### Scenario: The repository generator keeps its state beside its app dir

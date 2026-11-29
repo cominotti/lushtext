@@ -44,7 +44,7 @@ here, and Replace All's apply, undo and journal-shrink shells) calls
 `Copy` action runs a whole durable write, a `drive` nested inside the move's.
 A source check (`no_shell_steps_its_core_outside_protocol_advance`) fails if a
 shell steps its core in a loop of its own. Because the core
-is finite and I/O-free, Kani (`make kani`) explores every outcome sequence and
+is finite and I/O-free, Kani (`invowk cmd kani`) explores every outcome sequence and
 every crash point of the real core against a model disk with POSIX crash
 semantics, and proves:
 

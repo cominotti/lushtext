@@ -210,7 +210,7 @@ crash-recovery, portal/sandbox, accessibility, and performance smoke lanes.
 #### Scenario: Automation lane is present in scheduled smoke matrix
 - **WHEN** maintainers inspect the end-user smoke workflow
 - **THEN** the smoke-lanes matrix includes an `automation` lane
-- **AND** that lane runs `make automation-smoke SMOKE_ARTIFACT_DIR=build/smoke`
+- **AND** that lane runs `invowk cmd smoke automation --artifact-dir build/smoke`
 - **AND** it uploads `build/smoke/automation` as the lane artifact path
 
 #### Scenario: Automation lane preserves artifacts on failure
@@ -230,7 +230,7 @@ crash-recovery, portal/sandbox, accessibility, and performance smoke lanes.
 
 #### Scenario: Documentation names automation scheduled coverage
 - **WHEN** maintainers read end-user coverage or automation documentation
-- **THEN** it identifies `automation-smoke` as a scheduled/manual real-process
+- **THEN** it identifies `invowk cmd smoke automation` as a scheduled/manual real-process
   D-Bus lane
 - **AND** it explains that unsupported compositor, D-Bus, or host-tooling
   environments must report clear skip or failure artifacts instead of false
@@ -315,11 +315,11 @@ unsupported-host semantics.
   frames when produced, and skip or failure reasons
 
 ### Requirement: End-user visual geometry smoke uses the extracted toolchain
-The end-user visual-geometry smoke lane SHALL run LushText's visual invariants exclusively through `cargo gtk-proof run`. `cargo gtk-proof run` SHALL own schema validation, live same-session capture, pixel-anchor comparison, animation-frame proof, warning scans, policy-ready summaries, and bounded artifact generation without retaining `visual-geometry-oracle-smoke`, `scripts/visual-geometry-smoke.py`, or `--oracle python`. The scheduled/manual smoke workflow, `make visual-geometry-smoke` target, artifact directory, pass/fail/skip/unsupported-host semantics, and reviewable evidence layout MUST remain stable.
+The end-user visual-geometry smoke lane SHALL run LushText's visual invariants exclusively through `cargo gtk-proof run`. `cargo gtk-proof run` SHALL own schema validation, live same-session capture, pixel-anchor comparison, animation-frame proof, warning scans, policy-ready summaries, and bounded artifact generation without retaining `visual-geometry-oracle-smoke`, `scripts/visual-geometry-smoke.py`, or `--oracle python`. The scheduled/manual smoke workflow, `invowk cmd smoke visual-geometry` command, artifact directory, pass/fail/skip/unsupported-host semantics, and reviewable evidence layout MUST remain stable.
 
 #### Scenario: Scheduled visual-geometry lane still uploads evidence
 - **WHEN** the scheduled or manually dispatched end-user smoke workflow runs the visual-geometry matrix lane
-- **THEN** it executes `make visual-geometry-smoke` backed by `cargo gtk-proof run`
+- **THEN** it executes `invowk cmd smoke visual-geometry --artifact-dir build/smoke` backed by `cargo gtk-proof run`
 - **AND** it uploads the documented bounded visual-geometry artifact root
 
 #### Scenario: Unsupported host does not count as coverage
@@ -328,7 +328,7 @@ The end-user visual-geometry smoke lane SHALL run LushText's visual invariants e
 - **AND** proof policy and smoke summaries do not count the skipped invariant as verified
 
 #### Scenario: Local command shape remains stable
-- **WHEN** a developer runs `make visual-geometry-smoke` with existing artifact directory flags
+- **WHEN** a developer runs `invowk cmd smoke visual-geometry` with `--artifact-dir` (and optional `--base-ref`) flags
 - **THEN** the command invokes `cargo gtk-proof run` cleanly without Python-oracle fallback targets
 
 ### Requirement: Smoke artifacts remain bounded and schema-valid
@@ -346,24 +346,24 @@ Visual smoke artifacts produced through `cargo-gtk-proof` SHALL remain bounded, 
 
 #### Scenario: Parity smoke records oracle comparison
 - **WHEN** maintainers inspect frozen `fixtures/proof-corpus/` historical parity fixtures alongside live smoke artifacts
-- **THEN** frozen compatibility fixtures remain tested deterministically by `cargo gtk-proof corpus --parity` without implying live Python-oracle execution during `make visual-geometry-smoke`
+- **THEN** frozen compatibility fixtures remain tested deterministically by `cargo gtk-proof corpus --parity` without implying live Python-oracle execution during `invowk cmd smoke visual-geometry`
 
 ### Requirement: Smoke workflow checks cover the new proof tool
-Workflow and policy checks SHALL enforce that the end-user smoke workflow, `Makefile`, and proof-policy gates stay aligned with `cargo-gtk-proof` and forbid retired legacy Python visual-runner references (`visual-geometry-oracle-smoke`, `scripts/visual-geometry-smoke.py`, `scripts/visual_geometry_png.py`, and `--oracle python`).
+Workflow and policy checks SHALL enforce that the end-user smoke workflow, `invowkfile.cue`, `scripts/smoke-ui.sh`, and proof-policy gates stay aligned with `cargo-gtk-proof` and forbid retired legacy Python visual-runner references (`visual-geometry-oracle-smoke`, `scripts/visual-geometry-smoke.py`, `scripts/visual_geometry_png.py`, and `--oracle python`).
 
 #### Scenario: Smoke workflow matrix remains documented
-- **WHEN** `make check-end-user-smoke-workflow` runs
-- **THEN** it accepts the visual-geometry lane command only if it matches `make visual-geometry-smoke` or `cargo gtk-proof run`
-- **AND** it fails if `visual-geometry-oracle-smoke`, `scripts/visual-geometry-smoke.py`, or `--oracle python` appears
+- **WHEN** `invowk cmd check end-user-smoke-workflow` runs
+- **THEN** it accepts the visual-geometry lane command only if it matches `invowk cmd smoke visual-geometry --artifact-dir build/smoke`
+- **AND** it verifies all matrix lanes against `invowkfile.cue` and fails if `visual-geometry-oracle-smoke`, `scripts/visual-geometry-smoke.py`, or `--oracle python` appears
 
 #### Scenario: Local policy target matches smoke artifact shape
-- **WHEN** `make check-visual-proof-policy` or `make check-smoke-proof` validates local visual-sensitive changes
+- **WHEN** `invowk cmd check visual-proof-policy` or `invowk cmd check smoke-proof` validates local visual-sensitive changes
 - **THEN** `scripts/check-visual-proof-policy.py` delegates to `cargo-gtk-proof policy` reading the `cargo gtk-proof run` summary shape
 - **AND** it rejects stale, missing, skipped, unsupported, or incomplete smoke evidence
 
 #### Scenario: Workflow check preserves Python oracle discoverability
-- **WHEN** `make check-end-user-smoke-workflow` inspects `Makefile`, `.github/workflows/end-user-smoke.yml`, and `scripts/check-end-user-smoke-workflow.py`
-- **THEN** no `visual-geometry-oracle-smoke` target, `scripts/visual-geometry-smoke.py`, or `--oracle python` diagnostic alias exists, and `make visual-geometry-smoke` remains the sole default live lane
+- **WHEN** `invowk cmd check end-user-smoke-workflow` inspects `invowkfile.cue`, `scripts/smoke-ui.sh`, `.github/workflows/end-user-smoke.yml`, and `scripts/check-end-user-smoke-workflow.py`
+- **THEN** no `visual-geometry-oracle-smoke` command, `scripts/visual-geometry-smoke.py`, or `--oracle python` diagnostic alias exists, and `invowk cmd smoke visual-geometry` remains the sole default live lane
 
 ### Requirement: Visual smoke SHALL cover accessibility-relevant desktop variants
 The desktop visual smoke lane SHALL include reviewable coverage for visual accessibility variants where host support exists, including focus indication, high contrast, large text, reduced motion, color-not-only state communication, and readability under transparency.

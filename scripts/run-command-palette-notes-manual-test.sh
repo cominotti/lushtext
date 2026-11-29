@@ -64,7 +64,7 @@ done
 [[ -x /usr/bin/python3 ]] || fail "/usr/bin/python3 is not available."
 command -v gtk-launch >/dev/null 2>&1 || fail "gtk-launch is required for the live manual test."
 command -v gdbus >/dev/null 2>&1 || fail "gdbus is required to pre-open the Notes palette."
-[[ -x "$REPO_ROOT/target/debug/lushtext" ]] || fail "debug binary is missing. Run 'make build-debug' first."
+[[ -x "$REPO_ROOT/target/debug/lushtext" ]] || fail "debug binary is missing. Run 'invowk cmd build debug' first."
 
 STATE_ROOT="${STATE_ROOT%/}"
 [[ -n "$STATE_ROOT" && "$STATE_ROOT" != "/" ]] || fail "unsafe state directory: $STATE_ROOT"
@@ -139,6 +139,6 @@ if ! drive_palette; then
     echo "Open the command palette manually and switch to Notes to inspect the seeded fixture." >&2
 fi
 
-echo "Manual Notes palette fixture is ready. Close LushText to finish this make target."
+echo "Manual Notes palette fixture is ready. Close LushText to finish this manual command."
 wait "$launcher_pid"
 trap - EXIT INT TERM

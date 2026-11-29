@@ -13,7 +13,7 @@ limit). This gate keeps that from coming back.
 It scans every tracked file (`git ls-files`), classified by kind, not by
 directory, so a new lane under a new path is scanned the day it is added:
 
-- shell (`.sh`/`.bash`, a `sh`/`bash` shebang, `.githooks/*`), Makefile recipe
+- shell (`.sh`/`.bash`, a `sh`/`bash` shebang, `.githooks/*`), `invowkfile.cue` scripts
   lines and variable values, GitHub workflow `run:` blocks, and
   `Containerfile`/`Dockerfile` `RUN`/`CMD`/`ENTRYPOINT` instructions. The
   shell rule is fail-closed: a word equal to a forbidden name, or a path
@@ -622,24 +622,32 @@ def scan_shell(path: str, text: str, line_map=None) -> list[Finding]:
 
 
 # ---------------------------------------------------------------------------
-# Embedded shell: Makefile, workflows, container builds
+# Embedded shell: invowkfile.cue, workflows, container builds
 
 
-def makefile_shell(text: str) -> str:
-    """Recipe lines and variable values as shell; other lines blank."""
+def invowkfile_shell(text: str) -> str:
+    """CUE `content:` script bodies as shell; other lines blank."""
 
-    out = []
-    for line in text.split("\n"):
-        if line.startswith("\t"):
-            body = line[1:].lstrip()
-            body = body.lstrip("@-+")
-            out.append(body.replace("$$", "$"))
+    lines = text.split("\n")
+    out = [""] * len(lines)
+    in_multiline = False
+    for idx, line in enumerate(lines):
+        if in_multiline:
+            if line.strip() == '"""':
+                in_multiline = False
+            else:
+                out[idx] = line.lstrip("\t ")
             continue
-        match = re.match(r"^[A-Za-z_][A-Za-z0-9_.]*\s*(?::=|\?=|\+=|=|::=)([^\n]*)$", line)
-        if match and not line.lstrip().startswith("#"):
-            out.append(match.group(1).lstrip().replace("$$", "$"))
+        if re.search(r'\bcontent:\s*"""\s*$', line):
+            in_multiline = True
             continue
-        out.append("")
+        match = re.search(r'\bcontent:\s*"((?:[^"\\]|\\.)*)"', line)
+        if match:
+            try:
+                decoded = json.loads(f'"{match.group(1)}"')
+            except json.JSONDecodeError:
+                decoded = match.group(1)
+            out[idx] = decoded
     return "\n".join(out)
 
 
@@ -833,8 +841,8 @@ def file_kind(path: str, text: str) -> str | None:
         return None
     if path.endswith((".sh", ".bash")) or path.startswith(".githooks/"):
         return "shell"
-    if name == "Makefile" or name.endswith(".mk"):
-        return "make"
+    if name == "invowkfile.cue":
+        return "invowk"
     if path.startswith(".github/") and path.endswith((".yml", ".yaml")):
         return "workflow"
     if name.startswith(("Containerfile", "Dockerfile")):
@@ -866,8 +874,8 @@ def scan_file(path: str, text: str) -> list[Finding]:
     kind = file_kind(path, text)
     if kind == "shell":
         return scan_shell(path, text)
-    if kind == "make":
-        return scan_shell(path, makefile_shell(text))
+    if kind == "invowk":
+        return scan_shell(path, invowkfile_shell(text))
     if kind == "workflow":
         return scan_shell(path, workflow_shell(text))
     if kind == "container":
@@ -1118,6 +1126,8 @@ def scan_repo() -> list[Finding]:
         findings.append(Finding(CLASSIFIER_MODULE, 1, family_error))
     if not (REPO_ROOT / GATE_PATH).is_file():
         findings.append(Finding(GATE_PATH, 1, "the gate is not at its keyed path"))
+    if not (REPO_ROOT / "invowkfile.cue").is_file():
+        findings.append(Finding("invowkfile.cue", 1, "missing invowkfile.cue"))
     for path in tracked_files():
         absolute = REPO_ROOT / path
         if not absolute.is_file() or absolute.is_symlink():
@@ -1154,8 +1164,7 @@ SPAWN_FIXTURES = (
     ("lanes/o", "#!/usr/bin/env bash\nnohup pipewire-pulse &\n", "pipewire-pulse"),
     ("lanes/p.sh", "case $x in\n  a) wireplumber ;;\nesac\n", "wireplumber"),
     ("lanes/q.sh", "cat <<EOF\n$(dbus-launch)\nEOF\n", "dbus-launch"),
-    ("Makefile", "run:\n\t@dbus-run-session -- mutter --headless -- x\n", "dbus-run-session"),
-    ("sub/rules.mk", "X := mutter\n", "mutter"),
+    ("invowkfile.cue", 'cmds: [{name: "run", implementations: [{script: {content: "dbus-run-session -- mutter --headless -- x"}}]}]\n', "dbus-run-session"),
     (".github/workflows/w.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          wireplumber &\n", "wireplumber"),
     (".github/workflows/v.yml", "jobs:\n  a:\n    steps:\n      - name: x\n        run: mutter --headless\n", "mutter"),
     ("build-aux/x/Containerfile", "FROM fedora\nRUN mutter --headless --version\n", "mutter"),
@@ -1193,8 +1202,8 @@ BENIGN_FIXTURES = (
     ("lanes/b10.sh", 'die "missing required command: mutter"\n'),
     ("lanes/b11.sh", "cat <<'EOF'\n$(mutter --headless)\nEOF\n"),
     ("lanes/b12.sh", "run --mutter-child x\n"),
-    ("Makefile", "test:\n\t@echo \"Running widget tests under mutter --headless...\"\n"),
-    (".github/workflows/ok.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          dnf install -y \\\n            dbus-daemon \\\n            mutter \\\n            wireplumber\n          make test\n"),
+    ("invowkfile.cue", 'cmds: [{name: "test", implementations: [{script: {content: "echo \\"Running widget tests under mutter --headless...\\""}}]}]\n'),
+    (".github/workflows/ok.yml", "jobs:\n  a:\n    steps:\n      - run: |\n          dnf install -y \\\n            dbus-daemon \\\n            mutter \\\n            wireplumber\n          invowk cmd test\n"),
     ("build-aux/z/Containerfile", "FROM fedora\nRUN dnf install -y \\\n    mutter \\\n    pipewire \\\n && dnf clean all\n"),
     ("tools/ok.py", '"""Runs mutter --headless."""\nimport sys\nprint("missing required command: mutter")\nX = "pipewiresrc"\nY = "pipewire.log"\nZ = f"{n} mutter processes"\n# mutter\n'),
     ("crates/x/src/ok.rs", '//! Runs `mutter --headless`.\n/// dbus-run-session docs\nfn f() { let _ = "missing mutter"; let _ = "--mutter-child"; /* "mutter" */ }\n'),

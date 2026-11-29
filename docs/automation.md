@@ -140,7 +140,7 @@ evidence surfaces: internal high-water counters, worker-lane job counts,
 retirement backlog detail, queued-byte counters, the index queue's declared
 ceilings, and test-gated cancellation counters are not part of the exported
 contract and are not serialized. Field names, types, and meanings are unchanged
-by the projection, and `make check-automation-docs` fails when a projected
+by the projection, and `invowk cmd check automation-docs` fails when a projected
 evidence field drifts from the documented mapping.
 Screenshot scenario helpers should use
 `visual-geometry-settled` before capture so layout, adaptive shell state,
@@ -271,7 +271,7 @@ gdbus call --session \
 For a real-process proof that does not require screenshots or AT-SPI, run:
 
 ```sh
-make automation-smoke
+invowk cmd smoke automation
 ```
 
 The smoke lane launches the debug binary under an isolated `dbus-run-session`
@@ -307,7 +307,7 @@ manifest embeds only bounded text and relative artifact paths.
 For screenshot-backed state, run:
 
 ```sh
-make visual-smoke
+invowk cmd smoke visual
 ```
 
 The visual lane uses the same isolated headless Mutter helper, drives exported
@@ -338,7 +338,7 @@ chrome, dark style, and recovery startup diagnostics.
 For same-session pixel invariants, run:
 
 ```sh
-make visual-geometry-smoke
+invowk cmd smoke visual-geometry
 ```
 
 The visual geometry lane launches each scenario in one isolated headless Mutter
@@ -407,17 +407,17 @@ theme, word wrap, fixture kind, direction, or viewport position cannot be
 inferred, it exits with `missing-field` and asks for explicit overrides.
 Optional portal screenshots are context-only; invariant proof is the
 Automation1 snapshot plus the generated headless visual-geometry replay.
-`make check-visual-proof-policy` is the fast policy gate (delegating `--self-test`
+`invowk cmd check visual-proof-policy` is the fast policy gate (delegating `--self-test`
 via the `scripts/check-visual-proof-policy.py` shim to `cargo-gtk-proof`, with
 `LUSHTEXT_PRECOMMIT=1` skipping the Cargo half during pre-commit when neither
-`policy.rs` nor the shim changed), while `make check-smoke-proof` (enforced by
-`.githooks/pre-push` and `make verify-local`) checks branch-level live proof:
+`policy.rs` nor the shim changed), while `invowk cmd check smoke-proof` (enforced by
+`.githooks/pre-push` and `invowk cmd verify local`) checks branch-level live proof:
 when visual-sensitive files changed against `origin/main` or locally
 (`crates/lushtext/tests/widget/` excluded per Decision 7), it requires a passing
 unfiltered `build/smoke/visual-geometry/summary.json` whose recorded
 visual-sensitive diff fingerprint still matches the branch + worktree and whose
 `pixel_verified_invariant_ids` cover any named pixel invariants required by the
-changed files. `make check-smoke-proof` runs `scripts/check-visual-proof-policy.py`
+changed files. `invowk cmd check smoke-proof` runs `scripts/check-visual-proof-policy.py`
 which delegates directly to `cargo gtk-proof policy --base-ref ...`.
 
 The crash-recovery lane also uses Automation1 after relaunch: it waits for
@@ -433,7 +433,7 @@ AT-SPI recovery tree, warning scan, screenshot, and skip/failure reason.
 For accessibility-backed anchors, run:
 
 ```sh
-make accessibility-smoke
+invowk cmd smoke accessibility
 ```
 
 This lane keeps the accessibility bridge enabled, captures shell, editor,
@@ -452,7 +452,7 @@ host-runtime reason when AT-SPI support is unavailable, and action or D-Bus
 assertions do not count as accessibility coverage on their own. The stable
 anchors are documented in
 `docs/automation-reference.md` and checked by
-`make check-automation-docs`.
+`invowk cmd check automation-docs`.
 
 For focused debugging, list scenario names and run one surface or a glob:
 
@@ -464,15 +464,15 @@ scripts/run-accessibility-smoke.sh --case open-popover-*
 For long-line responsiveness measurement, run:
 
 ```sh
-make responsiveness-smoke                       # quick tier
-make responsiveness-smoke RESPONSIVENESS_TIER=full
+invowk cmd smoke responsiveness                       # quick tier
+invowk cmd smoke responsiveness --tier full
 scripts/run-responsiveness-smoke.sh --list-cases
 scripts/run-responsiveness-smoke.sh --case paragraph/ --case 'session/*'
 ```
 
 This lane builds a separate measurement binary with the smoke-only
 `responsiveness-probes` feature into `target/responsiveness/`
-(`make responsiveness-build`; `target/debug/lushtext` never carries it), then
+(`invowk cmd smoke responsiveness-build`; `target/debug/lushtext` never carries it), then
 drives it under a private `dbus-run-session` and `mutter --headless
 --virtual-monitor 1280x800@120`, on at most 16 CPUs taken from the inherited
 affinity mask. It uses only existing automation surfaces: fixtures open as CLI
@@ -508,7 +508,7 @@ is a finding with its owner, while the warning of a blocker the programme has
 fixed (the editor scrollbar's `GtkGizmo` snapshot warning, ledger A37) is a
 regression that fails the lane; the lane is nightly and manual only
 (`.github/workflows/responsiveness-smoke.yml`) and is not part of
-`make end-user-smoke`.
+`invowk cmd smoke end-user`.
 
 Scenarios that need interleaved action/readiness/action sequences, such as
 workspace Replace All preview followed by confirmation, use the capture helper's
@@ -676,10 +676,10 @@ warnings. Treat those as runtime diagnostics and correlate them with
 `WaitForReady`, `WaitForIdle`, and `GetSnapshot`; do not infer that LushText has
 migrated to a portals-only model.
 
-Flatpak permission drift is guarded separately. `make check-flatpak-permissions`
+Flatpak permission drift is guarded separately. `invowk cmd check flatpak-permissions`
 parses `build-aux/dev.cominotti.lushtext.Flatpak.json` and fails if the
 intentional `--filesystem=host` permission disappears.
-`make portal-sandbox-smoke` also writes `permission-posture.txt`,
+`invowk cmd smoke portal-sandbox` also writes `permission-posture.txt`,
 `portal-names.txt`, `session-bus-names.txt`, `flatpak-permissions.txt` when an
 installed Flatpak exists, and `summary.txt` fields that keep
 `permission_posture=full-filesystem` and `portals_only_migration=false`
@@ -716,11 +716,11 @@ artifact meaning must update this guide and
 Run the drift gate before review:
 
 ```sh
-make check-automation-docs
-make check-flatpak-permissions
-make automation-smoke
+invowk cmd check automation-docs
+invowk cmd check flatpak-permissions
+invowk cmd smoke automation
 ```
 
-`make check-policy`, `make pre-commit`, and `make check` include these gates so
+`invowk cmd check policy`, `invowk cmd verify pre-commit`, and `invowk cmd check` include these gates so
 documentation drift and Flatpak permission drift are caught with the normal fast
 policy checks.

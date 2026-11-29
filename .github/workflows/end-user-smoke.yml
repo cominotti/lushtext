@@ -32,45 +32,45 @@ jobs:
         include:
           - lane: automation
             container_image: registry.fedoraproject.org/fedora:45
-            command: make automation-smoke SMOKE_ARTIFACT_DIR=build/smoke
+            command: invowk cmd smoke automation --artifact-dir build/smoke
             artifact_path: build/smoke/automation
           - lane: builder-diagnostics
             container_image: ghcr.io/cominotti/lushtext-builder-diagnostics-runtime:gnome-51-debug
-            command: make builder-diagnostics-smoke SMOKE_ARTIFACT_DIR=build/smoke LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=host LUSHTEXT_BUILDER_DIAGNOSTICS_REQUIRED=1
+            command: LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=host LUSHTEXT_BUILDER_DIAGNOSTICS_REQUIRED=1 invowk cmd smoke builder-diagnostics --artifact-dir build/smoke
             artifact_path: build/smoke/builder-diagnostics
           - lane: visual-geometry
             container_image: registry.fedoraproject.org/fedora:45
-            command: make visual-geometry-smoke SMOKE_ARTIFACT_DIR=build/smoke
+            command: invowk cmd smoke visual-geometry --artifact-dir build/smoke
             artifact_path: build/smoke/visual-geometry
           - lane: visual
             container_image: registry.fedoraproject.org/fedora:45
-            command: make visual-smoke SMOKE_ARTIFACT_DIR=build/smoke
+            command: invowk cmd smoke visual --artifact-dir build/smoke
             artifact_path: build/smoke/visual
           - lane: editor-glyph-live
             container_image: registry.fedoraproject.org/fedora:45
-            command: make editor-glyph-live-smoke SMOKE_ARTIFACT_DIR=build/smoke
+            command: invowk cmd smoke editor-glyph-live --artifact-dir build/smoke
             artifact_path: build/smoke/editor-glyph-live
           - lane: crash-recovery
             container_image: registry.fedoraproject.org/fedora:45
-            command: make crash-recovery-smoke SMOKE_ARTIFACT_DIR=build/smoke
+            command: invowk cmd smoke crash-recovery --artifact-dir build/smoke
             artifact_path: build/smoke/crash-recovery
           - lane: portal-sandbox
             container_image: registry.fedoraproject.org/fedora:45
-            command: make portal-sandbox-smoke SMOKE_ARTIFACT_DIR=build/smoke
+            command: invowk cmd smoke portal-sandbox --artifact-dir build/smoke
             artifact_path: build/smoke/portal-sandbox
           - lane: accessibility
             container_image: registry.fedoraproject.org/fedora:45
-            command: make accessibility-smoke SMOKE_ARTIFACT_DIR=build/smoke
+            command: invowk cmd smoke accessibility --artifact-dir build/smoke
             artifact_path: build/smoke/accessibility
           # The performance smoke ran past the 30-minute job ceiling as one
           # job, so it runs as two halves of its filter set.
           - lane: performance-search-index
             container_image: registry.fedoraproject.org/fedora:45
-            command: make performance-smoke SMOKE_ARTIFACT_DIR=build/smoke PERFORMANCE_SMOKE_GROUP=search-index
+            command: invowk cmd smoke performance --artifact-dir build/smoke --group search-index
             artifact_path: build/smoke/performance-search-index
           - lane: performance-io-recovery
             container_image: registry.fedoraproject.org/fedora:45
-            command: make performance-smoke SMOKE_ARTIFACT_DIR=build/smoke PERFORMANCE_SMOKE_GROUP=io-recovery
+            command: invowk cmd smoke performance --artifact-dir build/smoke --group io-recovery
             artifact_path: build/smoke/performance-io-recovery
 
     steps:
@@ -90,9 +90,11 @@ jobs:
             gettext \
             git \
             curl \
+            gzip \
             jq \
             file \
             flatpak \
+            tar \
             dbus-daemon \
             dbus-tools \
             glib2 \
@@ -108,6 +110,12 @@ jobs:
             python3-gobject \
             python3-pyatspi \
             at-spi2-core
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install editor glyph smoke dependencies
         if: ${{ matrix.lane == 'editor-glyph-live' }}

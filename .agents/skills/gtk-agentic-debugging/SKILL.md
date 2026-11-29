@@ -1,6 +1,6 @@
 ---
 name: gtk-agentic-debugging
-description: "Reproduce and observe a running LushText: headless-Mutter captures, live sessions kept in a PTY, journal and D-Bus logs, AT-SPI input and portal screenshots. Use for bugs that only appear while the app runs (live warnings from make run, visual, focus, sizing, animation, portal or compositor issues); hand toolkit-contract questions to gtk4-libadwaita-internals."
+description: "Reproduce and observe a running LushText: headless-Mutter captures, live sessions kept in a PTY, journal and D-Bus logs, AT-SPI input and portal screenshots. Use for bugs that only appear while the app runs (live warnings from invowk cmd run, visual, focus, sizing, animation, portal or compositor issues); hand toolkit-contract questions to gtk4-libadwaita-internals."
 ---
 
 # GTK Agentic Debugging
@@ -47,7 +47,7 @@ For the human's live session, record a capture session instead of ad hoc command
 
 ```bash
 .agents/skills/gtk-agentic-debugging/scripts/run-gtk-debug-session.sh \
-  --cmd "make run" \
+  --cmd "invowk cmd run" \
   --pid-pattern '(^| )target/debug/lushtext($| )'
 ```
 
@@ -63,13 +63,13 @@ Before interacting with the window or taking a screenshot, prove the app is aliv
   --require-tool gdbus
 ```
 
-Add the exact tool you are about to use to the same check, for example `--require-tool ydotool` before input injection or `--require-tool gnome-screenshot --require-tool python3` before snapshot capture. If this check fails because LushText is not running, the PID is not proven to belong to the debug launch, or a required tool is missing, pause and ask the human to install the tool, run `make dev-tools`, relaunch the debug session, or provide different instructions.
+Add the exact tool you are about to use to the same check, for example `--require-tool ydotool` before input injection or `--require-tool gnome-screenshot --require-tool python3` before snapshot capture. If this check fails because LushText is not running, the PID is not proven to belong to the debug launch, or a required tool is missing, pause and ask the human to install the tool, run `invowk cmd dev tools`, relaunch the debug session, or provide different instructions.
 
 If headless Mutter is unavailable, `scripts/capture-lushtext-xvfb.sh` is the lower-fidelity isolated fallback. After the reproduction, inspect the generated `summary.md`, then open the raw `app.typescript`, `dbus.log`, and `journal.log` files only as needed.
 
 ## Choose the Right Mode
 
-- **Fresh launch**: Use when stdout and stderr from startup matter. First check whether the app is already running because `make run` intentionally asks the existing LushText owner to quit before relaunching the fresh debug binary, and fails if that owner refuses to close. Do not treat `cargo run` printing `Running target/debug/...` as proof that a new GUI process or a new window was created.
+- **Fresh launch**: Use when stdout and stderr from startup matter. First check whether the app is already running because `invowk cmd run` intentionally asks the existing LushText owner to quit before relaunching the fresh debug binary, and fails if that owner refuses to close. Do not treat `cargo run` printing `Running target/debug/...` as proof that a new GUI process or a new window was created.
 - **Existing instance watch**: Use when the app is already open and the user can reproduce the bug in that window. This is usually the safer and more truthful mode for single-instance GTK apps. Keep the capture session open, collect journal and D-Bus output, and let the human drive the UI.
 - **Screenshot assist**: Use when you need to confirm what the human sees on screen. For agent-owned repros, first try `scripts/capture-lushtext-mutter.py` so focus, portal approval, and Shell UI cannot interfere. For the human's live desktop, run `check-lushtext-live.sh` first with `--require-tool gnome-screenshot --require-tool python3`; if anything is missing, stop and ask for installation or alternative instructions. Then run `scripts/capture-screenshot.py` and be ready for a desktop permission prompt or timeout.
 - **Log triage only**: Use `scripts/summarize-runtime-logs.py` on an existing artifact directory when the session has already been recorded.
@@ -105,8 +105,8 @@ Session and evidence:
   roots. PipeWire and Wayland sockets hit Unix socket path limits before the
   app launches, so a deep case directory can invalidate an otherwise-good
   visual proof run.
-- Tell the human before starting a fresh capture if an existing app instance may need to be closed. `make run` is a fresh-run path that asks the existing LushText instance to quit and refuses to activate stale code (mechanics: `docs/runbooks/dev-desktop-staging.md`); use an existing-instance watch instead when the human has unsaved work.
-- If a required interaction or screenshot tool is missing, stop the live-debug flow and ask the human to install it, run `make dev-tools`, or give alternate instructions. Do not silently fall back to a weaker interaction path after discovering a missing tool.
+- Tell the human before starting a fresh capture if an existing app instance may need to be closed. `invowk cmd run` is a fresh-run path that asks the existing LushText instance to quit and refuses to activate stale code (mechanics: `docs/runbooks/dev-desktop-staging.md`); use an existing-instance watch instead when the human has unsaved work.
+- If a required interaction or screenshot tool is missing, stop the live-debug flow and ask the human to install it, run `invowk cmd dev tools`, or give alternate instructions. Do not silently fall back to a weaker interaction path after discovering a missing tool.
 - Treat `pid-pattern` choice as part of the evidence chain. A bad pattern can make a single-instance handoff look like a fresh launch, or can make the helper appear to be the target process; process snapshots listing the helper or `pgrep` void the heuristic (Workflow step 5).
 - Prefer human-driven reproduction over synthetic action triggering when the user can reproduce the issue reliably. Synthetic actions are useful for narrowing once the live symptom is already understood, not as the default first proof.
 - Add tracing surgically and remove it after the question it answered is settled. Good traces expose widget pointers, measured minima, allocation widths, or wrapper identity without turning the whole session into noise.
@@ -127,7 +127,7 @@ Screenshots:
 - Before screenshot capture, tell the human a GNOME/portal prompt may appear as a blank or white dialog for a few seconds and ask them to approve it if it appears. Treat a timeout after that as a capture permission failure, not as proof of app behavior.
 - Before screenshot capture, present the debug-owned instance over D-Bus and ask the human to keep it focused: a portal prompt can flash or miss AT-SPI discovery when another window owns focus. Agent approval of a portal prompt is UI automation, never a D-Bus permission bypass (playbook, "Screenshot Strategy").
 - When the symptom happens during an animation, require stream-frame evidence with mapped intermediate frames; a final settled screenshot can miss it.
-- A screenshot file existing is not evidence by itself: open the PNG and check the human-visible result. Pixel invariants, the state matrix and live-size capture follow `.agents/rules/testing.md`, "Proof Obligations of a Change" (visual proof), `widget-wiring.md`, "State-extreme coverage", and `ui.md`, "State Extremes And Visibility Matrix" (prefer `make visual-geometry-smoke`, and `scripts/lushtext-automation.py visual-geometry-capture` for a live-only geometry bug).
+- A screenshot file existing is not evidence by itself: open the PNG and check the human-visible result. Pixel invariants, the state matrix and live-size capture follow `.agents/rules/testing.md`, "Proof Obligations of a Change" (visual proof), `widget-wiring.md`, "State-extreme coverage", and `ui.md`, "State Extremes And Visibility Matrix" (prefer `invowk cmd smoke visual-geometry`, and `scripts/lushtext-automation.py visual-geometry-capture` for a live-only geometry bug).
 - For installed-Flatpak animation smoothness bugs, separate package freshness from frame-budget churn: first confirm the running/installed Flatpak commit, then inspect live logs and the allocation hot path (`widget-wiring.md`, "Size-Dependent Constraints"); a low-refresh effect can come from per-frame allocation work with no warning at all.
 - For geometry warnings, pointer-match the warned widget against the live tree before deciding which widget is wrong; the warned widget is often only where GTK noticed the invalid width (geometry reference, "Snapshot Surfaces Used As Paned Children").
 

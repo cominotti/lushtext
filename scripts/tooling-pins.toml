@@ -1,6 +1,16 @@
-# Pinned external CLI tools used by CI and local static parity gates.
+# Pinned external CLI tools, Rust toolchain versions, and GTK Lush crate lists.
 # Every binary download is verified fail-closed against its SHA-256 checksum
 # before extraction (`scripts/install-ci-tool.sh`).
+
+[tools.invowk]
+version = "0.19.0"
+binary = "invowk"
+version_flag = "--version"
+version_prefix = "invowk version 0.19.0"
+url_x86_64 = "https://github.com/invowk/invowk/releases/download/v0.19.0/invowk_0.19.0_linux_amd64.tar.gz"
+sha256_x86_64 = "69253a4e6c68142d5a0095be9dbbdfaad873bfd6f12da9bebfbbce05c8a8a4a8"
+url_aarch64 = "https://github.com/invowk/invowk/releases/download/v0.19.0/invowk_0.19.0_linux_arm64.tar.gz"
+sha256_aarch64 = "de9862e2680d52b72e927d2f925ae1ca8ba2d02350d0d49a1b2121d18fc971f9"
 
 [tools.ruff]
 version = "0.17.6"
@@ -21,3 +31,33 @@ url_x86_64 = "https://github.com/astral-sh/ty/releases/download/0.0.112/ty-x86_6
 sha256_x86_64 = "660b429933023f19f3c02516e58efbcc81745702a235a209030318e0629eaa25"
 url_aarch64 = "https://github.com/astral-sh/ty/releases/download/0.0.112/ty-aarch64-unknown-linux-gnu.tar.gz"
 sha256_aarch64 = "ebf30609c29fdf1198fe86b99206ca1c469c3fbe17e1e42f06ddc2d77f7824eb"
+
+[rust]
+kani_version = "0.68.0"
+cargo_nextest_version = "0.9.151"
+cargo_deny_version = "0.19.8"
+cranelift_toolchain = "nightly-2026-08-21"
+update_deps_cooldown_toolchain = "1.100.0"
+update_deps_cooldown_age = "7 days"
+
+[gtk_lush]
+packages = [
+    "gtk-lush-signals",
+    "gtk-lush-settle",
+    "gtk-lush-tasks",
+    "gtk-lush-viewport",
+    "gtk-lush-widgets",
+    "gtk-lush-proof-harness",
+]
+crates = [
+    "crates/gtk-lush/signals",
+    "crates/gtk-lush/settle",
+    "crates/gtk-lush/tasks",
+    "crates/gtk-lush/viewport",
+    "crates/gtk-lush/widgets",
+    "crates/gtk-lush/proof-harness",
+]
+adoption_lab_package = "gtk-lush-adoption-lab"
+stock_fixtures = ["fixtures/gtk-lush-adoption/stock-settle"]
+msrv = "1.98.0"
+public_api_toolchain = "nightly-2026-06-01"

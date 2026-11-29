@@ -393,7 +393,7 @@ def self_test() -> int:
     ]
     slow_ledger = GOOD_LEDGER.replace(
         "**probe**: `gtk_lush_axioms::probe_a01`",
-        "**probe**: `gtk_lush_axioms::probe_a01`, **slow**: runs in local `make gtk-axioms` and the nightly workflow",
+        "**probe**: `gtk_lush_axioms::probe_a01`, **slow**: runs in local `invowk cmd gtk-axioms` and the nightly workflow",
     )
     slow_catalogue = GOOD_CATALOGUE.replace('name: "a01_one",', 'name: "a01_one",\n        slow: true,')
     baseline = check(GOOD_LEDGER, GOOD_CATALOGUE, GOOD_REGISTRY)

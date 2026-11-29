@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Classification policy for `make lint-advisory`.
+# Classification policy for `invowk cmd lint advisory`.
 # Broad Clippy groups stay advisory; only named, cleaned lints belong in the
 # blocking workspace lint table.
 
@@ -364,7 +364,7 @@ path_globs = ["crates/lushtext-model/src/workspace/workspace_search.rs"]
 max_count = 1
 rationale = "`WorkspaceSearchRootIndex::canonical_candidate` returns `Option<Option<PathBuf>>` because the two layers report different facts: the outer `None` means the walked path is not under that traversal root, and the inner `None` means the traversal root itself has no canonical identity. Both callers consume them differently — `?` on the outer, a `match` arm on the inner — so flattening would make a non-member path indistinguishable from a member whose root has no canonical form, which is exactly the confusion that produced duplicate search results. The nesting is documented at the definition and this classification is scoped to that one file so a new occurrence elsewhere still fails the lane."
 
-# Rust 1.98.1 bump (2026-10-30): categories `make lint-advisory` reports under the
+# Rust 1.98.1 bump (2026-10-30): categories `invowk cmd lint advisory` reports under the
 # 1.98.1 toolchain that had no classification, and generated widget-registry findings that a cargo
 # `build.build-dir` outside `target/` used to hide from the `<generated>` mapping.
 
@@ -434,7 +434,7 @@ path_globs = ["<generated>/**"]
 rationale = "Widget registry code is generated and normalized separately from hand-written lint policy."
 
 # rust-1-100-adoption (2026-11-14): categories later changes added without a
-# classification, found when that change ran `make lint-advisory` (task 4.3).
+# classification, found when that change ran `invowk cmd lint advisory` (task 4.3).
 # `manual_assert_eq` (widget test), `match_wild_err_arm` (content-search test)
 # and `missing_fields_in_debug` (`FoldedTextSurface`, `NoteBody`:
 # `finish_non_exhaustive`) were fixed in code instead. The sites below are in

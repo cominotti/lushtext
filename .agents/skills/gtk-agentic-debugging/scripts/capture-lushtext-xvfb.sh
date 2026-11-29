@@ -144,7 +144,7 @@ gsettings_schema_dir="${gsettings_schema_dir:-$repo_root/data}"
 require_command() {
     if ! command -v "$1" >/dev/null 2>&1; then
         echo "Missing required command: $1" >&2
-        echo "Run make dev-tools inside the Toolbx/container." >&2
+        echo "Run invowk cmd dev tools inside the Toolbx/container." >&2
         exit 1
     fi
 }
@@ -167,7 +167,7 @@ validate_args() {
 
     if [[ ! -x "$binary_path" ]]; then
         echo "LushText binary is not executable: $binary_path" >&2
-        echo "Run make build-debug first, or pass --binary." >&2
+        echo "Run invowk cmd build debug first, or pass --binary." >&2
         exit 1
     fi
 }
