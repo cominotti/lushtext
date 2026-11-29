@@ -191,11 +191,14 @@ a helper a test must remember to call first
   `make check` / `make pre-commit` keep fast static iteration (fmt, Clippy,
   `check-policy`); `make verify-local-fast` adds `cargo check -p lushtext
   --bins --locked`, the `rustdoc` gate above, and `cargo bench --no-run`;
-  `make verify-local` defaults to `VERIFY_RUN_SMOKES=auto` (short-circuiting
-  clean docs-only branches to `make pre-commit-docs` unless `VERIFY_FORCE_FULL=1`,
-  else running `verify-local-fast`, `cargo deny`, `make test`, `make test-prop`,
-  `make fuzz-corpus-replay`, conditional GTK Lush checks via `precommit-scope.py`,
-  only the smoke lane(s) needed by the diff, and `make check-smoke-proof`). Run
+  `make verify-local` defaults to `VERIFY_RUN_SMOKES=auto` (classifying diffs
+  via `precommit-scope.py verify-scope-worktree` to short-circuit clean
+  `docs-only` branches to `make pre-commit-docs` or `tooling-only` diffs to
+  `make pre-commit-tooling` + `make check-smoke-proof` unless
+  `VERIFY_FORCE_FULL=1`, else running `verify-local-fast`, `cargo deny`,
+  `make test`, `make test-prop`, `make fuzz-corpus-replay`, conditional GTK Lush
+  checks via `precommit-scope.py`, only the smoke lane(s) needed by the diff,
+  and `make check-smoke-proof`). Run
   `make verify-local-fast` before opening or updating a PR, and
   `make verify-local` before merging. Public module docs must never
   intra-doc-link private items — drop the link and keep the name in
@@ -262,7 +265,10 @@ a helper a test must remember to call first
 - Filesystem-sensitive changes pass `make check-agent-docs`;
   automation-surface changes pass `make check-automation-docs`, and a change to
   `scripts/lushtext-automation.py` also `make automation-client-self-test`;
-  Python script changes pass `make check-python-hygiene` (all in
+  Python script changes pass `make check-python-hygiene` (zero-dependency
+  Sonar-parity AST + regex checks plus pinned `ruff` and `ty` configured in
+  `ruff.toml`, `ty.toml`, and `scripts/tooling-pins.toml`; fails closed on
+  missing tools in CI or whenever Python/config files changed; all in
   `make check-policy`).
 - **Path-keyed gates.** A gate is path-keyed when a configuration file or policy
   implementation selects what it protects by naming files literally (exact

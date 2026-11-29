@@ -1245,7 +1245,7 @@ HARNESS_START_RE = re.compile(r"^Checking harness (\S+?)\.\.\.$")
 HARNESS_VERDICT_RE = re.compile(r"^VERIFICATION:- (\S+)")
 HARNESS_TIME_RE = re.compile(r"^Verification Time: ([0-9.]+)s$")
 
-PROOF_RE = re.compile(r"#\[kani::proof\][^\n]*\n(?:\s*#\[[^\n]*\n)*\s*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)")
+PROOF_RE = re.compile(r"#\[kani::proof\][^\n]*\n(?:[ \t]*#\[[^\n]*\n)*[ \t]*(?:pub(?:\([^)]*\))?\s+)?fn\s+(\w+)")
 
 
 def module_path(source_root: Path, path: Path) -> str:
@@ -1405,7 +1405,7 @@ def oracle_problems(
     for module in not_modules:
         if module in oracles:
             problems.append(f"module {module} is both an oracle and NOT_ORACLE_MODULES")
-    for package, source_root in PACKAGES.items():
+    for _package, source_root in PACKAGES.items():
         source_root = root / source_root.relative_to(REPO_ROOT)
         for path in sorted(source_root.rglob("kani_proofs.rs")):
             for module in sorted(imported_modules(path, source_root)):

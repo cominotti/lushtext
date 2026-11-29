@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only || 'false' }}
+      tooling_only: ${{ steps.classify.outputs.tooling_only || 'false' }}
     steps:
       - uses: actions/checkout@v6
         if: github.event_name == 'pull_request'
@@ -27,16 +28,26 @@ jobs:
         id: classify
         if: github.event_name == 'pull_request'
         run: |
-          if ./scripts/precommit-scope.py docs-only-range "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"; then
-            echo "docs_only=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "docs_only=false" >> "$GITHUB_OUTPUT"
-          fi
+          tier="$(./scripts/precommit-scope.py verify-scope-range "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}")"
+          case "$tier" in
+            docs-only)
+              echo "docs_only=true" >> "$GITHUB_OUTPUT"
+              echo "tooling_only=false" >> "$GITHUB_OUTPUT"
+              ;;
+            tooling-only)
+              echo "docs_only=false" >> "$GITHUB_OUTPUT"
+              echo "tooling_only=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "docs_only=false" >> "$GITHUB_OUTPUT"
+              echo "tooling_only=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
   flatpak:
     name: Flatpak Build
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Docker Hub (bilelmoussaoui/) stopped at gnome-47.

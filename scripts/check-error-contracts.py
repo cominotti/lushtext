@@ -119,7 +119,7 @@ def strip_cfg_test_items(text: str) -> str:
                 if (
                     not seen_brace
                     and not semi0
-                    and (stripped.startswith("#[") or stripped.startswith("//") or stripped == "")
+                    and (stripped.startswith(("#[", "//")) or stripped == "")
                 ):
                     continue
                 if semi0 or (seen_brace and depth == 0):

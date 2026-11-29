@@ -58,7 +58,7 @@ def repo_root(start: Path) -> Path:
 
 def heading_positions(text: str) -> dict[str, tuple[int, int]]:
     positions: dict[str, tuple[int, int]] = {}
-    pattern = re.compile(r"(?m)^(#{1,6})\s+(.+?)\s*$")
+    pattern = re.compile(r"(?m)^(#{1,6})[ \t]+(\S[^\n]*)$")
     for match in pattern.finditer(text):
         title = match.group(2).strip()
         for required in REQUIRED_HEADINGS:
@@ -197,9 +197,7 @@ def local_history_matches(root: Path, notes_path: Path, stanza: str) -> list[str
             if not text:
                 continue
             other = extract_poetic_opening(text)
-            if other and other == stanza:
-                matches.append(f"{source_ref}:{path}")
-            elif stanza and stanza in normalize_for_compare(text):
+            if (other and other == stanza) or (stanza and stanza in normalize_for_compare(text)):
                 matches.append(f"{source_ref}:{path}")
     return matches
 

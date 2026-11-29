@@ -106,19 +106,25 @@ pre-commit hook, CI, and contributor docs:
   `origin/main...HEAD` (enforced by `.githooks/pre-push` and `make verify-local`,
   closing S7(b));
 - `make verify-local-fast` and `make verify-local` — full local CI parity
-  (`VERIFY_RUN_SMOKES=auto` default short-circuits clean non-`GATE_TREES_CHANGE`
-  docs-only branches to `make pre-commit-docs` unless `VERIFY_FORCE_FULL=1`, and
-  otherwise runs default-feature bin check, strict `rustdoc` gate, `cargo bench
-  --no-run`, `cargo deny`, unit/integration/property tests, fuzz corpus replay,
-  conditional GTK Lush checks via `precommit-scope.py` (scoping
-  `gtk-lush-stock-fixtures` to `crates/gtk-lush/settle/` and
-  `fixtures/gtk-lush-adoption/stock-settle/` via `stock-fixtures-changed-worktree`,
-  with `VERIFY_ALL_GTK_LUSH=1` to force all), auto-selected smoke
-  lanes, and `check-smoke-proof`; setting `GATE_TREES_CHANGE=<C>` records
-  `make check`, `make test`, and all three `smoke-ui` lanes when any smoke
-  predicate matches);
+  (`VERIFY_RUN_SMOKES=auto` default classifies via `precommit-scope.py verify-scope-worktree`
+  to short-circuit clean `docs-only` branches to `make pre-commit-docs` or
+  allowlisted `tooling-only` branches to `make pre-commit-tooling` +
+  `check-smoke-proof` unless `VERIFY_FORCE_FULL=1`; on `full`, runs
+  default-feature bin check, strict `rustdoc` gate, `cargo bench --no-run`,
+  `cargo deny`, unit/integration/property tests, fuzz corpus replay, conditional
+  GTK Lush checks via `precommit-scope.py` with `VERIFY_ALL_GTK_LUSH=1` to
+  force all, auto-selected single or full smoke lanes, and `check-smoke-proof`;
+  setting `GATE_TREES_CHANGE=<C>` records `'make pre-commit-docs'`,
+  `'make pre-commit-tooling'`, or `'make check'`, `'make test'`, and each
+  executed smoke lane under its canonical gate string);
 - `make check-policy-docs` — pure-script subset of `check-policy` (zero Cargo
   compilation) shared by `make pre-commit-docs` and CI `Lint (Docs-only)`;
+- `make check-policy-scripts` / `make pre-commit-tooling` — pure-script
+  super-audit of `check-policy` (minus `check-hakari`, `check-visual-proof-policy`,
+  and `check-blueprint`, substituting `check-ui-template-contract`,
+  `LUSHTEXT_PRECOMMIT=1 ./scripts/check-visual-proof-policy.py --self-test`, and
+  `./scripts/install-ci-tool.sh --self-test`) shared by `.githooks/pre-commit`,
+  `verify-local`, and CI `Lint (Tooling-only)`;
 - `make smoke-ui` — single pre-build + parallel execution (`SMOKE_PARALLEL=1`,
   `0` for serial) of `accessibility-smoke`, `visual-smoke`, and
   `visual-geometry-smoke` (with optional `GATE_TREES_CHANGE=<change>` to record
@@ -139,12 +145,17 @@ The pre-commit hook reuses the tree stamp first via
 `scripts/precommit-scope.py stamp-valid` (requiring a clean working tree whose
 `git write-tree` matches the stamped working-tree hash within 1800 s, zero
 untracked files, no `MERGE_HEAD`, and `LUSHTEXT_SKIP_PRECOMMIT_STAMP != 1`),
-else on a **docs-only commit** (when `scripts/precommit-scope.py docs-only` finds
-no merge and every staged path is under `docs/`, `openspec/`, `.claude/` or
-`.agents/`, or is a `*.md` at the repository root) runs `make pre-commit-docs`
-(`check-fmt` and zero-compile `check-policy-docs`, ~3 s), and otherwise runs
-`make pre-commit`. Anything else, including an empty commit, a merge, `*.md`
-under `crates/`, and any git error, runs the full gate, so the skip fails closed. `.githooks/pre-push` runs
+else on a **docs-only commit** (`scripts/precommit-scope.py docs-only`) runs
+`make pre-commit-docs` (`check-fmt` and zero-compile `check-policy-docs`, ~3 s),
+else on an allowlisted **tooling-only commit** (`scripts/precommit-scope.py
+tooling-only`: docs plus exact allowlisted policy/audit scripts, `.githooks/`,
+`sonar-project.properties`, `ruff.toml`, `ty.toml`, `scripts/tooling-pins.toml`,
+and `scripts/lint-advisory-policy.toml`; never `Makefile`, `.github/**`,
+`scripts/kani-shards.py`, `scripts/precommit-scope.py`, crates, or smoke/build
+runners) runs `make pre-commit-tooling` (`check-fmt` + zero-compile
+`check-policy-scripts`), and otherwise runs `make pre-commit`. Anything else,
+including an empty commit, a merge, `*.md` under `crates/`, and any git error,
+runs the full gate, so every skip fails closed. `.githooks/pre-push` runs
 `make check-smoke-proof` on non-delete, non-tag pushes so smoke-relevant branch
 diffs cannot reach remote branches without fresh smokes. `make
 check-precommit-scope` (in `make check-policy`) keeps the allowlist honest: it
@@ -1146,12 +1157,16 @@ measurement and lint jobs run `fedora:45` (the shipped GNOME 51 toolkit); only
 floor's toolkit behaviour stays pinned by the axioms. The Snap change must run
 the widget suite on its platform first.
 
-- `.github/workflows/ci.yml` — `Scope` (`scripts/precommit-scope.py docs-only-range`,
-  `gtk-lush-changed-range`, `axioms-changed-range`, and
-  `stock-fixtures-changed-range`, plus comparing `GTK_LUSH_MSRV` against
-  `rust-toolchain.toml`), `Lint (Docs-only)` (`make check-policy-docs`),
+- `.github/workflows/ci.yml` — `Scope` (`scripts/precommit-scope.py verify-scope-range`
+  setting `docs_only` and `tooling_only`, plus `gtk-lush-changed-range`, `axioms-changed-range`, and
+  `stock-fixtures-changed-range`, and comparing `GTK_LUSH_MSRV` against
+  `rust-toolchain.toml`), `Lint (Docs-only)` (`LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 make check-policy-docs`
+  with cached pinned `ruff`/`ty`), `Lint (Tooling-only)` on `ubuntu-latest`
+  with Rust `1.98.0` (`rustfmt`), cached pinned `ruff`/`ty`, and
+  `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 make pre-commit-tooling`,
   `Lint` (`make check-fmt` including widget tests, all-targets/all-features
-  Clippy, filesystem-boundary audit, workflow-timeout policy, Python hygiene,
+  Clippy, filesystem-boundary audit, workflow-timeout policy, Python hygiene with
+  cached pinned `ruff` + `ty` and `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1`,
   Blueprint drift and contract, `make check-gtk-axioms`,
   `make check-session-hygiene`, `make check-cargo-public-api-install`, the
   rustdoc gate, and the default-feature
@@ -1164,14 +1179,15 @@ the widget suite on its platform first.
   `GTK Lush API Advisory` (scheduled/manual triggers), `GTK Axioms`
   and `GTK Axioms (GNOME 50 floor)` (two jobs rather than a matrix, so the
   shipped-runtime check keeps its name; both short-circuit heavy steps on
-  docs-only or non-`axioms_changed` PRs while still emitting green `Success` for Ruleset `23911547`),
+  `docs_only`, `tooling_only`, or non-`axioms_changed` PRs while still emitting green `Success` for Ruleset `23911547`),
   `Widget Shard Table`, `Widget Tests (<shard>)`, `Property Tests` (keep it
   separate from the non-widget and mutation jobs), `Bench Compile`, and
   `Dependency Policy` (`cargo deny check advisories bans sources licenses`).
   `.github/workflows/kani.yml` also guards `scope` similarly (keeping its three
-  ruleset-required matrix jobs emitting green `Success` on docs-only PRs), and
-  `flatpak.yml`, `snap.yml`, and `sonarqube.yml` skip heavy build/analysis jobs
-  on docs-only PRs. Required checks on `main` include `GTK Axioms`, `GTK Axioms
+  ruleset-required matrix jobs emitting green `Success` on `docs_only` and
+  `tooling_only` PRs), `flatpak.yml` and `snap.yml` skip build/validation jobs on
+  `docs_only` and `tooling_only` PRs, and `sonarqube.yml` keeps running on
+  `tooling_only` PRs (skipping only `docs_only`). Required checks on `main` include `GTK Axioms`, `GTK Axioms
   (GNOME 50 floor)` and the Kani `widgets-geometry`, `core-geometry-policies`
   and `core-minimap-fit` shards.
 - **Widget shards.** `scripts/widget-shards.py` is the single source of truth

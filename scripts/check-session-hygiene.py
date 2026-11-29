@@ -56,7 +56,6 @@ import importlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -392,9 +391,12 @@ class ShellScanner:
                 op = char
                 if self.text.startswith(";;&", i):
                     op = ";;&"
-                elif self.text.startswith(";;", i) or self.text.startswith(";&", i):
-                    op = self.text[i : i + 2]
-                elif self.text.startswith("&&", i) or self.text.startswith("||", i):
+                elif (
+                    self.text.startswith(";;", i)
+                    or self.text.startswith(";&", i)
+                    or self.text.startswith("&&", i)
+                    or self.text.startswith("||", i)
+                ):
                     op = self.text[i : i + 2]
                 finish_command(op)
                 i += len(op)
@@ -633,9 +635,9 @@ def makefile_shell(text: str) -> str:
             body = body.lstrip("@-+")
             out.append(body.replace("$$", "$"))
             continue
-        match = re.match(r"^[A-Za-z_][A-Za-z0-9_.]*\s*(?::=|\?=|\+=|=|::=)\s*(.*)$", line)
+        match = re.match(r"^[A-Za-z_][A-Za-z0-9_.]*\s*(?::=|\?=|\+=|=|::=)([^\n]*)$", line)
         if match and not line.lstrip().startswith("#"):
-            out.append(match.group(1).replace("$$", "$"))
+            out.append(match.group(1).lstrip().replace("$$", "$"))
             continue
         out.append("")
     return "\n".join(out)
@@ -647,7 +649,7 @@ def workflow_shell(text: str) -> str:
     i = 0
     while i < len(lines):
         line = lines[i]
-        match = re.match(r"^(\s*)(?:-\s+)?run:\s*(.*)$", line)
+        match = re.match(r"^(\s*)(?:-\s+)?run:([^\n]*)$", line)
         if not match:
             i += 1
             continue
@@ -686,11 +688,11 @@ def containerfile_parts(text: str) -> tuple[str, list[tuple[int, str]]]:
     exec_words: list[tuple[int, str]] = []
     i = 0
     while i < len(lines):
-        match = re.match(r"^\s*(RUN|CMD|ENTRYPOINT)\s+(.*)$", lines[i], re.IGNORECASE)
+        match = re.match(r"^\s*(RUN|CMD|ENTRYPOINT)(?:[ \t]+([^\n]*))?$", lines[i], re.IGNORECASE)
         if not match:
             i += 1
             continue
-        body = match.group(2)
+        body = match.group(2) or ""
         if body.lstrip().startswith("["):
             try:
                 for item in json.loads(body):

@@ -38,7 +38,7 @@ RAW_INT_TY_RE = re.compile(
     r"|u64|u32|usize|i64|i32)$"
 )
 STRUCT_RE = re.compile(r"\bstruct\s+(\w+)(?:<[^>]*>)?\s*\{([^}]*)\}")
-FIELD_RE = re.compile(r"\b((?:[a-z_]+_)?generation|editor_id)\s*:\s*([^,}\n]+)")
+FIELD_RE = re.compile(r"\b((?:[a-z_]+_)?generation|editor_id)\s*:\s*([^\s,}][^\n,}]*)")
 REPR_TRANSPARENT_STRUCT_RE = re.compile(
     r"#\[repr\(\s*transparent\s*\)\](?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?struct\s+(\w+)"
 )
@@ -128,7 +128,7 @@ def strip_cfg_test_items(text: str) -> str:
                 )
                 i += 1
                 if not seen_brace and not semi0 and (
-                    stripped.startswith("#[") or stripped.startswith("//") or stripped == ""
+                    stripped.startswith(("#[", "//")) or stripped == ""
                 ):
                     continue
                 if semi0 or (seen_brace and depth == 0):
@@ -276,9 +276,9 @@ def self_test() -> None:
         assert any("Sp" in f and "size_of::<Sp>()" in f for f in findings), findings
         missing_assert.unlink()
 
-        # 3. Raw generation and editor_id fields in seams.rs / policy.rs / *State fail.
+        # 3. Raw generation and editor_id fields in seams.rs / policy.rs / *State fail (single-line and multiline).
         seams.write_text(
-            "pub struct BrokenTicket { pub load_generation: u64, pub editor_id: usize }\n",
+            "pub struct BrokenTicket {\n    pub load_generation: u64,\n    pub editor_id:\n        usize,\n}\n",
             encoding="utf-8",
         )
         state = root / "crates/lushtext-ui/src/ui/window/state.rs"

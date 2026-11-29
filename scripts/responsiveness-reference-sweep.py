@@ -240,7 +240,7 @@ class Sweep:
                     case = pattern.format(L=length)
                     if case not in bucket[1]:
                         bucket[1].append(case)
-        for index, (phases, (group_lengths, patterns)) in enumerate(sorted(by_phases.items())):
+        for _index, (phases, (group_lengths, patterns)) in enumerate(sorted(by_phases.items())):
             kind = {LAYOUT: "layout", FIND: "find", CARET: "caret", ALL_BUT_FIND: "total", DENSE: "dense"}[phases]
             # Split by cap class so a 1.9M open never runs under the 5 s cap
             # and small lengths never wait under the 10 s one.

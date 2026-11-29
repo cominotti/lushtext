@@ -800,7 +800,7 @@ def wait_for_atspi_registry(atspi_address: str) -> None:
 
 def internal_run(args: argparse.Namespace) -> int:
     artifact_dir = Path(os.environ["LUSHTEXT_MUTTER_ARTIFACT_DIR"])
-    runtime_dir = Path(os.environ["XDG_RUNTIME_DIR"])
+    _ = os.environ["XDG_RUNTIME_DIR"]
     processes: list[subprocess.Popen | None] = []
     atspi_address: str | None = None
 

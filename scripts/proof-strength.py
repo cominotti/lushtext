@@ -1078,7 +1078,7 @@ def self_test() -> None:
     # The default worktree is in this checkout's build-cache directory, and
     # Kani's build output stays in the worktree whatever the user's Cargo config.
     assert WORKTREE == CACHE_STATE / "wt" or os.environ.get("PROOF_STRENGTH_WORKTREE"), WORKTREE
-    assert CACHE_STATE == checkout_cache() / "proof-strength"
+    assert checkout_cache() / "proof-strength" == CACHE_STATE
     pinned = kani_env(CACHE_STATE / "wt")["CARGO_BUILD_BUILD_DIR"]
     assert pinned == str(CACHE_STATE / "wt/target/kani/kani"), pinned
     # The tests arm: build and target dirs pinned in the worktree, D3-D5.

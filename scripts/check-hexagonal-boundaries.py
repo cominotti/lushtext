@@ -232,7 +232,7 @@ def production_line_count(path: Path) -> int:
                 stripped = lines[i].strip()
                 depth, seen_brace, semi0, blk = _scan_rust_delimiters(lines[i], depth, seen_brace, blk)
                 i += 1
-                if not seen_brace and not semi0 and (stripped.startswith("#[") or stripped.startswith("//") or stripped == ""):
+                if not seen_brace and not semi0 and (stripped.startswith(("#[", "//")) or stripped == ""):
                     continue
                 if semi0:
                     break

@@ -191,7 +191,10 @@ they are not default PR gates:
 - `make check-visual-proof-policy` runs the visual proof policy self-tests
   (via the `scripts/check-visual-proof-policy.py` shim delegating to
   `cargo-gtk-proof`) in `make check-policy`, while `make check-smoke-proof`
-  (enforced by `.githooks/pre-push` and `make verify-local`) checks branch-level
+  (enforced by `.githooks/pre-push` and `make verify-local`, which short-circuits
+  `docs-only` to `pre-commit-docs` and allowlisted `tooling-only` to
+  `pre-commit-tooling` + `check-smoke-proof`, and on `full` runs only the
+  needed smoke lane(s) under `VERIFY_RUN_SMOKES=auto`) checks branch-level
   live smoke freshness across `origin/main...HEAD` unioned with working-tree
   status: if UI Rust (`crates/lushtext-ui/src/ui/`), Blueprint/UI templates,
   CSS, or visual smoke tooling changed on the branch (`crates/lushtext/tests/widget/`

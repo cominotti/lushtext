@@ -102,7 +102,7 @@
 #   make help        - Show available targets
 
 .PHONY: fmt build build-debug build-fast run run-format-upgrade-manual-test run-format-upgrade-newer-manual-test run-format-upgrade-older-manual-test run-command-palette-notes-manual-test refresh-dock-icon clear-lushtext-xdg test test-unit test-pkg test-fast test-int test-prop test-prop-deep fuzz-list fuzz-corpus-replay fuzz-smoke fuzz-operation-smoke kani proof-strength proof-strength-list check-kani-shards check-settings-writes check-font-zoom-registration check-signal-connections check-thresholds formal-evaluation check-widget-shards check-temp-scope test-widget test-widget-headless test-widget-shard test-search-retirement-release test-workspace-row-states build-cache-prune build-cache-status check-build-cache-helpers check-rustc-frontend-threads check-precommit-scope check-policy-docs pre-commit-docs automation-smoke builder-diagnostics-smoke command-palette-notes-smoke visual-smoke smoke-read-faults-build visual-geometry-smoke editor-glyph-live-smoke crash-recovery-smoke portal-sandbox-smoke accessibility-smoke smoke-ui check-smoke-proof verify-local verify-local-fast performance-smoke end-user-smoke responsiveness-build responsiveness-smoke check-responsiveness-lane check-agent-helpers check-workflow-scripts mutants-smoke mutants-diff mutants-full mutants-list composition-hold-build \
-       check-fmt check-clippy clippy-pkg check-pkg check-filesystem-boundary check-blueprint check-ui-template-contract lint-blueprint check-flatpak-permissions check-end-user-smoke-workflow check-workflow-timeouts check-flatpak-ci-builds check-explicit-simd check-session-hygiene check-workflow-boundaries check-accessibility-policy check-visual-proof-policy check-python-hygiene check-hakari check-gtk-lush-policy check-cargo-public-api-install check-terminology check-kill-point-gating check-gtk-lush-adoption gtk-lush-adoption-lab gtk-lush-stock-fixtures gtk-lush-adoption-matrix gtk-lush-doctests gtk-lush-examples gtk-lush-msrv gtk-lush-api-advisory gtk-lush-semver-advisory gtk-lush-public-api-advisory gtk-axioms gtk-axiom-sample gtk-axioms-runtimes check-gtk-axioms automation-client-self-test check-policy lint-advisory sonar-local check check-agent-skills check-agent-docs check-automation-docs pre-commit dev-tools install-git-hooks clean help \
+       check-fmt check-clippy clippy-pkg check-pkg check-filesystem-boundary check-blueprint check-ui-template-contract lint-blueprint check-flatpak-permissions check-end-user-smoke-workflow check-workflow-timeouts check-flatpak-ci-builds check-explicit-simd check-session-hygiene check-workflow-boundaries check-accessibility-policy check-visual-proof-policy check-python-hygiene check-hakari check-gtk-lush-policy check-cargo-public-api-install check-terminology check-kill-point-gating check-gtk-lush-adoption gtk-lush-adoption-lab gtk-lush-stock-fixtures gtk-lush-adoption-matrix gtk-lush-doctests gtk-lush-examples gtk-lush-msrv gtk-lush-api-advisory gtk-lush-semver-advisory gtk-lush-public-api-advisory gtk-axioms gtk-axiom-sample gtk-axioms-runtimes check-gtk-axioms automation-client-self-test check-policy check-policy-scripts lint-advisory sonar-local check check-agent-skills check-agent-docs check-automation-docs pre-commit pre-commit-tooling dev-tools install-git-hooks clean help \
        blueprint-generate \
        meson-build meson-test flatpak-deps flatpak flatpak-install cargo-sources update-deps-cooldown verify-flatpak-identity test-flatpak-identity-verifier test-flatpak-install-origin check-flatpak-source-tree test-dev-desktop-staging \
        flathub-manifest verify-flathub-manifest verify-flathub-domain \
@@ -1042,6 +1042,7 @@ check-blueprint:
 check-ui-template-contract:
 	@echo "Checking generated UI template contract..."
 	./scripts/blueprint-templates.sh audit
+	python3 ./scripts/check-ui-template-contract.py
 
 # Advisory lint triage for Blueprint templates. This groups current diagnostics
 # and fails only when a rule is unclassified or escalates to an error.
@@ -1109,17 +1110,69 @@ check-visual-proof-policy:
 # Branch-level smoke proof gate enforced at pre-push and verify-local (closes S7(b)).
 check-smoke-proof:
 	@echo "Checking accessibility and visual smoke proof against $(SMOKE_PROOF_BASE_REF)..."
-	@base_flag=""; \
+	@set -eu; \
+	base_flag=""; \
 	if [ -n "$(SMOKE_PROOF_BASE_REF)" ]; then \
 		base_flag="--base-ref $(SMOKE_PROOF_BASE_REF)"; \
 	fi; \
-	./scripts/check-accessibility-policy.py --strict-current-tree $$base_flag && \
-	./scripts/check-visual-proof-policy.py --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual-geometry" $$base_flag
+	./scripts/check-accessibility-policy.py --strict-current-tree $$base_flag; \
+	scope=$$(./scripts/precommit-scope.py verify-scope-worktree "$(SMOKE_PROOF_BASE_REF)"); \
+	case "$$scope" in \
+		docs-only|tooling-only) \
+			echo "Scope '$$scope' cannot alter visual-sensitive paths; skipping Cargo visual-proof shim check." ;; \
+		*) \
+			./scripts/check-visual-proof-policy.py --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual-geometry" $$base_flag ;; \
+	esac
 
-# Static Python hygiene gate (syntax, bare except, duplicate dict keys, redundant regexes).
+# Static Python hygiene gate (zero-dep Sonar rules + pinned ruff and ty when present/required).
 check-python-hygiene:
 	@echo "Checking Python script hygiene..."
 	./scripts/check-python-hygiene.py --self-test
+	@set -eu; \
+	need_tools=0; \
+	if [ "$${CI:-false}" = "true" ] || [ "$${LUSHTEXT_REQUIRE_PYTHON_TOOLS:-0}" = "1" ]; then \
+		need_tools=1; \
+	fi; \
+	base_ref="$(SMOKE_PROOF_BASE_REF)"; \
+	if [ -n "$$base_ref" ]; then \
+		git rev-parse --verify --quiet "$$base_ref^{commit}" >/dev/null 2>&1 || { echo "SMOKE_PROOF_BASE_REF '$$base_ref' could not be resolved" >&2; exit 1; }; \
+	fi; \
+	if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then \
+		st=$$(git status --porcelain=v1 --untracked-files=all -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml') || { echo "git status failed in check-python-hygiene" >&2; exit 1; }; \
+		if [ -n "$$st" ]; then need_tools=1; fi; \
+		if [ -n "$$base_ref" ]; then \
+			if git merge-base "$$base_ref" HEAD >/dev/null 2>&1; then \
+				df=$$(git diff --name-only --no-renames "$$base_ref...HEAD" -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml'); \
+			else \
+				df=$$(git diff --name-only --no-renames "$$base_ref" HEAD -- '*.py' 'ruff.toml' 'ty.toml' 'scripts/tooling-pins.toml'); \
+			fi; \
+			if [ -n "$$df" ]; then need_tools=1; fi; \
+		fi; \
+	fi; \
+	ruff_prefix=$$(python3 -c 'import tomllib; f=open("scripts/tooling-pins.toml", "rb"); data=tomllib.load(f); f.close(); print(data["tools"]["ruff"]["version_prefix"])'); \
+	ty_prefix=$$(python3 -c 'import tomllib; f=open("scripts/tooling-pins.toml", "rb"); data=tomllib.load(f); f.close(); print(data["tools"]["ty"]["version_prefix"])'); \
+	bad=""; \
+	if ! command -v ruff >/dev/null 2>&1; then \
+		bad="ruff (missing)"; \
+	else \
+		rv=$$(ruff --version 2>/dev/null || true); \
+		case "$$rv" in "$$ruff_prefix"*) ;; *) bad="ruff (got '$${rv:-unknown}', want '$$ruff_prefix*')" ;; esac; \
+	fi; \
+	if ! command -v ty >/dev/null 2>&1; then \
+		bad="$${bad:+$${bad}, }ty (missing)"; \
+	else \
+		tv=$$(ty --version 2>/dev/null || true); \
+		case "$$tv" in "$$ty_prefix"*) ;; *) bad="$${bad:+$${bad}, }ty (got '$${tv:-unknown}', want '$$ty_prefix*')" ;; esac; \
+	fi; \
+	if [ -z "$$bad" ]; then \
+		ruff check scripts build-aux .agents/skills; \
+		ty check scripts build-aux .agents/skills; \
+	elif [ "$$need_tools" -eq 1 ]; then \
+		echo "Missing/mismatched required Python Sonar-parity tool(s): $$bad. Run ./scripts/install-ci-tool.sh ruff ty" >&2; \
+		exit 1; \
+	else \
+		echo "WARNING: skipping ruff/ty checks ($$bad; no Python diff). Install via ./scripts/install-ci-tool.sh ruff ty"; \
+	fi
 
 # Validate the reusable agent/developer client without needing a live D-Bus app.
 automation-client-self-test:
@@ -1241,7 +1294,13 @@ check-hakari:
 	fi
 
 # Aggregate policy target for fast audits that sit beside rustfmt and Clippy.
-check-policy: check-filesystem-boundary check-hexagonal-boundaries check-domain-value-types check-error-contracts check-idiomatic-state check-arc-safety check-temp-scope check-rustc-frontend-threads test-flatpak-install-origin check-flatpak-source-tree check-agent-helpers check-build-cache-helpers check-precommit-scope check-python-hygiene check-hakari check-session-hygiene check-cargo-public-api-install check-settings-writes check-font-zoom-registration check-signal-connections check-thresholds check-responsiveness-lane check-kani-shards check-widget-shards check-gtk-axioms check-blueprint check-automation-docs check-flatpak-permissions check-end-user-smoke-workflow check-workflow-timeouts check-flatpak-ci-builds check-explicit-simd check-workflow-boundaries check-accessibility-policy check-visual-proof-policy check-gtk-lush-policy gtk-lush-adoption-matrix automation-client-self-test check-terminology check-kill-point-gating check-workflow-scripts
+check-policy: check-filesystem-boundary check-hexagonal-boundaries check-domain-value-types check-error-contracts check-idiomatic-state check-arc-safety check-temp-scope check-rustc-frontend-threads test-flatpak-install-origin check-flatpak-source-tree check-agent-helpers check-build-cache-helpers check-precommit-scope check-python-hygiene check-hakari check-session-hygiene check-cargo-public-api-install check-settings-writes check-font-zoom-registration check-signal-connections check-thresholds check-responsiveness-lane check-kani-shards check-widget-shards check-gtk-axioms check-blueprint check-automation-docs check-flatpak-permissions check-end-user-smoke-workflow check-workflow-timeouts check-flatpak-ci-builds check-explicit-simd check-workflow-boundaries check-accessibility-policy check-visual-proof-policy check-gtk-lush-policy gtk-lush-adoption-matrix automation-client-self-test check-terminology check-kill-point-gating check-workflow-scripts check-agent-docs
+
+# Zero-Cargo / zero-blueprint-compiler script & static policy suite for tooling-only hooks and CI.
+check-policy-scripts: check-filesystem-boundary check-hexagonal-boundaries check-domain-value-types check-error-contracts check-idiomatic-state check-arc-safety check-temp-scope check-rustc-frontend-threads test-flatpak-install-origin check-flatpak-source-tree check-agent-helpers check-build-cache-helpers check-precommit-scope check-python-hygiene check-session-hygiene check-cargo-public-api-install check-settings-writes check-font-zoom-registration check-signal-connections check-thresholds check-responsiveness-lane check-kani-shards check-widget-shards check-gtk-axioms check-ui-template-contract check-automation-docs check-flatpak-permissions check-end-user-smoke-workflow check-workflow-timeouts check-flatpak-ci-builds check-explicit-simd check-workflow-boundaries check-accessibility-policy check-gtk-lush-policy gtk-lush-adoption-matrix automation-client-self-test check-terminology check-kill-point-gating check-workflow-scripts check-agent-docs check-agent-skills
+	@echo "Checking pure-script visual-proof policy shim and CI tool installer..."
+	./scripts/check-visual-proof-policy.py --self-test --shim-only
+	./scripts/install-ci-tool.sh --self-test
 
 # Pure-script subset of check-policy (zero Cargo builds) for docs-only hooks and CI.
 check-policy-docs: check-workflow-scripts check-agent-docs check-agent-skills check-workflow-timeouts check-flatpak-ci-builds check-precommit-scope check-python-hygiene check-terminology check-thresholds check-filesystem-boundary check-accessibility-policy check-automation-docs check-end-user-smoke-workflow check-workflow-boundaries check-gtk-axioms check-gtk-lush-policy gtk-lush-adoption-matrix
@@ -1313,6 +1372,11 @@ pre-commit: check-fmt check-clippy check-policy
 # Cargo test builds). `pre-commit` and `check` keep Clippy and full `check-policy`.
 pre-commit-docs: check-fmt check-policy-docs
 
+# The gate for an allowlisted tooling-only diff (`scripts/precommit-scope.py
+# tooling-only`): `check-fmt` plus pure-script `check-policy-scripts` (no Clippy,
+# Cargo test builds, or widget/smoke runs).
+pre-commit-tooling: check-fmt check-policy-scripts
+
 # Lint + format + fast policy check, then write working-tree pre-commit stamp.
 check: pre-commit
 	@if [ -x ./scripts/precommit-scope.py ]; then ./scripts/precommit-scope.py stamp-write; fi
@@ -1343,10 +1407,31 @@ verify-local:
 	if [ -n "$$base_ref" ]; then \
 		git rev-parse --verify --quiet "$$base_ref^{commit}" >/dev/null 2>&1 || { echo "SMOKE_PROOF_BASE_REF '$$base_ref' could not be resolved" >&2; exit 1; }; \
 	fi; \
-	if [ "$(VERIFY_FORCE_FULL)" != "1" ] && [ -z "$(GATE_TREES_CHANGE)" ] && [ -n "$$base_ref" ] && [ -z "$$(git status --porcelain=v1 --untracked-files=all)" ] && ./scripts/precommit-scope.py docs-only-range "$$base_ref" HEAD; then \
-		echo "Docs-only branch relative to $$base_ref; running zero-Cargo verify-local docs gate..."; \
-		$(MAKE) pre-commit-docs; \
-		exit 0; \
+	if [ "$(VERIFY_FORCE_FULL)" != "1" ]; then \
+		scope=$$(./scripts/precommit-scope.py verify-scope-worktree "$$base_ref"); \
+		case "$$scope" in \
+			docs-only) \
+				if [ -z "$$(git status --porcelain=v1 --untracked-files=all)" ]; then \
+					echo "Docs-only branch relative to $$base_ref; running zero-Cargo verify-local docs gate..."; \
+					if [ -n "$(GATE_TREES_CHANGE)" ]; then \
+						./scripts/gate-trees.sh record . --change "$(GATE_TREES_CHANGE)" --gate 'make pre-commit-docs' -- $(MAKE) pre-commit-docs; \
+					else \
+						$(MAKE) pre-commit-docs; \
+					fi; \
+					exit 0; \
+				fi ;; \
+			tooling-only) \
+				echo "Tooling-only scope relative to $${base_ref:-worktree}; running zero-compile verify-local tooling gate..."; \
+				if [ -n "$(GATE_TREES_CHANGE)" ]; then \
+					./scripts/gate-trees.sh record . --change "$(GATE_TREES_CHANGE)" --gate 'make pre-commit-tooling' -- $(MAKE) pre-commit-tooling; \
+				else \
+					$(MAKE) pre-commit-tooling; \
+				fi; \
+				$(MAKE) check-smoke-proof; \
+				exit 0 ;; \
+			full) ;; \
+			*) echo "unexpected verify-scope output '$$scope'" >&2; exit 1 ;; \
+		esac; \
 	fi; \
 	$(MAKE) verify-local-fast GATE_TREES_CHANGE="$(GATE_TREES_CHANGE)"; \
 	echo "Running full local CI parity checks..."; \
@@ -1388,29 +1473,35 @@ verify-local:
 			if ./scripts/check-visual-proof-policy.py --query-required $$base_flag >/dev/null; then run_vg=1; fi ;; \
 		*) echo "invalid VERIFY_RUN_SMOKES='$(VERIFY_RUN_SMOKES)' (expected auto, 1, or 0)" >&2; exit 2 ;; \
 	esac; \
+	run_lane() { \
+		gate="$$1"; shift; \
+		if [ -n "$(GATE_TREES_CHANGE)" ]; then \
+			./scripts/gate-trees.sh record . --change "$(GATE_TREES_CHANGE)" --gate "$$gate" -- "$$@"; \
+		else \
+			"$$@"; \
+		fi; \
+	}; \
 	if [ "$$run_a11y" -eq 1 ] && [ "$$run_vg" -eq 1 ]; then \
-		$(MAKE) smoke-ui GATE_TREES_CHANGE="$(GATE_TREES_CHANGE)"; \
-	elif [ -n "$(GATE_TREES_CHANGE)" ] && ( [ "$$run_a11y" -eq 1 ] || [ "$$run_vg" -eq 1 ] ); then \
 		$(MAKE) smoke-ui GATE_TREES_CHANGE="$(GATE_TREES_CHANGE)"; \
 	elif [ "$$run_vg" -eq 1 ]; then \
 		$(MAKE) build-debug composition-hold-build; \
 		cargo build -q -p cargo-gtk-proof; \
-		$(TEMP_SCOPE) vg -- cargo run -q -p cargo-gtk-proof -- run --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual-geometry" --scenario-dir scripts/visual-geometry-scenarios --binary "$(CURDIR)/target/debug/lushtext" --composition-hold-binary "$(CURDIR)/target/composition-hold/debug/lushtext" $$base_flag; \
+		run_lane 'make visual-geometry-smoke' $(TEMP_SCOPE) vg -- cargo run -q -p cargo-gtk-proof -- run --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual-geometry" --scenario-dir scripts/visual-geometry-scenarios --binary "$(CURDIR)/target/debug/lushtext" --composition-hold-binary "$(CURDIR)/target/composition-hold/debug/lushtext" $$base_flag; \
 	elif [ "$$run_a11y" -eq 1 ]; then \
 		$(MAKE) build-debug smoke-read-faults-build; \
 		if [ "$(SMOKE_PARALLEL)" = "1" ]; then \
 			p1=""; p2=""; \
 			trap 'kill -TERM "$$p1" "$$p2" 2>/dev/null || true' INT TERM; \
-			$(TEMP_SCOPE) accessibility -- ./scripts/run-accessibility-smoke.sh --artifact-dir "$(SMOKE_ARTIFACT_DIR)/accessibility" --read-fault-binary "$(CURDIR)/target/smoke-read-faults/debug/lushtext" & p1=$$!; \
-			$(TEMP_SCOPE) visual -- ./scripts/run-visual-smoke.sh --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual" --read-fault-binary "$(CURDIR)/target/smoke-read-faults/debug/lushtext" & p2=$$!; \
+			run_lane 'make accessibility-smoke' $(TEMP_SCOPE) accessibility -- ./scripts/run-accessibility-smoke.sh --artifact-dir "$(SMOKE_ARTIFACT_DIR)/accessibility" --read-fault-binary "$(CURDIR)/target/smoke-read-faults/debug/lushtext" & p1=$$!; \
+			run_lane 'make visual-smoke' $(TEMP_SCOPE) visual -- ./scripts/run-visual-smoke.sh --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual" --read-fault-binary "$(CURDIR)/target/smoke-read-faults/debug/lushtext" & p2=$$!; \
 			rc=0; \
 			wait "$$p1" || { code=$$?; if [ "$$rc" -eq 0 ]; then rc=$$code; fi; }; \
 			wait "$$p2" || { code=$$?; if [ "$$rc" -eq 0 ]; then rc=$$code; fi; }; \
 			trap - INT TERM; \
 			[ "$$rc" -eq 0 ] || exit "$$rc"; \
 		else \
-			$(TEMP_SCOPE) accessibility -- ./scripts/run-accessibility-smoke.sh --artifact-dir "$(SMOKE_ARTIFACT_DIR)/accessibility" --read-fault-binary "$(CURDIR)/target/smoke-read-faults/debug/lushtext"; \
-			$(TEMP_SCOPE) visual -- ./scripts/run-visual-smoke.sh --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual" --read-fault-binary "$(CURDIR)/target/smoke-read-faults/debug/lushtext"; \
+			run_lane 'make accessibility-smoke' $(TEMP_SCOPE) accessibility -- ./scripts/run-accessibility-smoke.sh --artifact-dir "$(SMOKE_ARTIFACT_DIR)/accessibility" --read-fault-binary "$(CURDIR)/target/smoke-read-faults/debug/lushtext"; \
+			run_lane 'make visual-smoke' $(TEMP_SCOPE) visual -- ./scripts/run-visual-smoke.sh --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual" --read-fault-binary "$(CURDIR)/target/smoke-read-faults/debug/lushtext"; \
 		fi; \
 	else \
 		echo "No smoke-relevant changes detected; skipping UI smoke lanes."; \
