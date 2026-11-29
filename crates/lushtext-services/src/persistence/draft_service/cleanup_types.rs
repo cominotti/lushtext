@@ -9,17 +9,17 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::filesystem::PathStatus;
-use lushtext_model::persistence::draft::{DraftCleanupContinuation, DraftEntry, DraftManifest};
+use lushtext_model::persistence::draft::{
+    DraftCleanupContinuation, DraftEntry, DraftManifest, DraftOrigin,
+};
 
 /// Exact manifest-entry generation captured during orphan inspection.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DraftEntryFingerprint {
     /// Stable draft identifier shared by the manifest entry and body filename.
     pub draft_id: String,
-    /// Backing document path captured with the inspected manifest entry.
-    pub original_path: Option<PathBuf>,
-    /// Backing document mtime captured by the inspected autosave generation.
-    pub original_mtime_secs: Option<u64>,
+    /// Backing origin and mtime captured by the inspected autosave generation.
+    pub origin: DraftOrigin,
     /// Persisted generation timestamp used to distinguish same-ID autosaves.
     pub saved_at_secs: u64,
 }
@@ -30,8 +30,7 @@ impl DraftEntryFingerprint {
     pub fn from_entry(entry: &DraftEntry) -> Self {
         Self {
             draft_id: entry.draft_id.clone(),
-            original_path: entry.original_path.clone(),
-            original_mtime_secs: entry.original_mtime_secs,
+            origin: entry.origin.clone(),
             saved_at_secs: entry.saved_at_secs,
         }
     }
@@ -40,8 +39,7 @@ impl DraftEntryFingerprint {
     #[must_use]
     pub fn matches(&self, entry: &DraftEntry) -> bool {
         self.draft_id == entry.draft_id
-            && self.original_path == entry.original_path
-            && self.original_mtime_secs == entry.original_mtime_secs
+            && self.origin == entry.origin
             && self.saved_at_secs == entry.saved_at_secs
     }
 }
@@ -267,17 +265,18 @@ pub(super) const fn saturating_confirmed_cleanup_count(deleted: usize, removed: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lushtext_model::persistence::draft::BackingMtime;
 
     /// Build a manifest entry whose generation fields all derive from
     /// `saved_at_secs`, so two entries sharing an ID differ in every field a
     /// fingerprint compares.
     fn entry(id: &str, saved_at_secs: u64) -> DraftEntry {
-        DraftEntry {
-            draft_id: id.to_string(),
-            original_path: Some(PathBuf::from(format!("/{id}.rs"))),
-            original_mtime_secs: Some(saved_at_secs),
+        DraftEntry::file_backed(
+            id,
+            format!("/{id}.rs"),
+            BackingMtime::Known(saved_at_secs),
             saved_at_secs,
-        }
+        )
     }
 
     fn fingerprints(entries: &[DraftEntry]) -> HashMap<String, DraftEntryFingerprint> {
@@ -344,12 +343,18 @@ mod tests {
         for (label, live) in [
             ("mtime", {
                 let mut e = committed.clone();
-                e.original_mtime_secs = Some(99);
+                e.origin = DraftOrigin::FileBacked {
+                    original_path: PathBuf::from("/draft.rs"),
+                    backing_mtime: BackingMtime::Known(99),
+                };
                 e
             }),
             ("path", {
                 let mut e = committed.clone();
-                e.original_path = Some(PathBuf::from("/renamed.rs"));
+                e.origin = DraftOrigin::FileBacked {
+                    original_path: PathBuf::from("/renamed.rs"),
+                    backing_mtime: BackingMtime::Known(1),
+                };
                 e
             }),
             ("saved_at", {

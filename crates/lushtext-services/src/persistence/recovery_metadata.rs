@@ -126,7 +126,7 @@ pub enum RecoveryProblem {
     /// The JSON envelope used the right kind but an unsupported version.
     UnsupportedVersion {
         /// Version found in the file.
-        version: u32,
+        version: u64,
         /// Supported version list used in diagnostics.
         supported_versions: String,
     },
@@ -186,8 +186,13 @@ pub enum RecoveryPreservation {
         /// App-owned quarantine path containing the original metadata.
         path: PathBuf,
     },
-    /// The original bytes were copied into quarantine while the source remains.
+    /// The original bytes were copied into quarantine during move-fallback so callers may replace.
     CopiedToQuarantine {
+        /// App-owned quarantine path containing the copied metadata bytes.
+        path: PathBuf,
+    },
+    /// The original bytes were copied into quarantine while the original stays in place (replacement disallowed).
+    CopiedKeepingOriginal {
         /// App-owned quarantine path containing the copied metadata bytes.
         path: PathBuf,
     },
@@ -205,7 +210,9 @@ impl RecoveryPreservation {
     #[must_use]
     pub fn quarantine_path(&self) -> Option<&Path> {
         match self {
-            Self::Quarantined { path } | Self::CopiedToQuarantine { path } => Some(path),
+            Self::Quarantined { path }
+            | Self::CopiedToQuarantine { path }
+            | Self::CopiedKeepingOriginal { path } => Some(path),
             Self::NotNeeded | Self::PreservedInPlace | Self::Failed { .. } => None,
         }
     }
@@ -231,11 +238,15 @@ pub struct RecoveryDiagnostic {
     pub problem: RecoveryProblem,
     /// Preservation outcome for the original evidence.
     pub preservation: RecoveryPreservation,
-    /// Whether callers may safely replace the original metadata path.
-    pub replacement_allowed: bool,
 }
 
 impl RecoveryDiagnostic {
+    /// Whether callers may safely replace the original metadata path.
+    #[must_use]
+    pub const fn replacement_allowed(&self) -> bool {
+        self.preservation.allows_replacement()
+    }
+
     /// Return heap bytes retained by this diagnostic's owned evidence.
     #[must_use]
     pub fn retained_heap_byte_weight(&self) -> u64 {
@@ -252,7 +263,8 @@ impl RecoveryDiagnostic {
         };
         let preservation = match &self.preservation {
             RecoveryPreservation::Quarantined { path }
-            | RecoveryPreservation::CopiedToQuarantine { path } => path.capacity(),
+            | RecoveryPreservation::CopiedToQuarantine { path }
+            | RecoveryPreservation::CopiedKeepingOriginal { path } => path.capacity(),
             RecoveryPreservation::Failed { detail } => detail.capacity(),
             RecoveryPreservation::NotNeeded | RecoveryPreservation::PreservedInPlace => 0,
         };
@@ -273,13 +285,11 @@ impl RecoveryDiagnostic {
         problem: RecoveryProblem,
         preservation: RecoveryPreservation,
     ) -> Self {
-        let replacement_allowed = preservation.allows_replacement();
         Self {
             class,
             original_path: original_path.into(),
             problem,
             preservation,
-            replacement_allowed,
         }
     }
 
@@ -297,7 +307,6 @@ impl RecoveryDiagnostic {
                 detail: detail.into(),
             },
             preservation: RecoveryPreservation::NotNeeded,
-            replacement_allowed: true,
         }
     }
 
@@ -315,7 +324,6 @@ impl RecoveryDiagnostic {
                 detail: detail.into(),
             },
             preservation: RecoveryPreservation::PreservedInPlace,
-            replacement_allowed: false,
         }
     }
 
@@ -368,7 +376,7 @@ impl<T> RecoveryLoad<T> {
     pub fn replacement_allowed(&self) -> bool {
         self.diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.replacement_allowed)
+            .all(RecoveryDiagnostic::replacement_allowed)
     }
 }
 
@@ -1113,13 +1121,7 @@ pub fn copy_into_quarantine(
     problem: RecoveryProblem,
 ) -> RecoveryDiagnostic {
     let preservation = copy_original_into_quarantine(config, &problem);
-    RecoveryDiagnostic {
-        class: config.class,
-        original_path: config.path.to_path_buf(),
-        problem,
-        preservation,
-        replacement_allowed: false,
-    }
+    RecoveryDiagnostic::with_preservation(config.class, config.path, problem, preservation)
 }
 
 fn copy_original_into_quarantine(
@@ -1156,7 +1158,7 @@ fn copy_original_into_quarantine(
         }
     };
     match fs_write::atomic_replace(&quarantine_path, WriteLabel::RECOVERY_QUARANTINE, &bytes) {
-        Ok(()) => RecoveryPreservation::CopiedToQuarantine {
+        Ok(()) => RecoveryPreservation::CopiedKeepingOriginal {
             path: quarantine_path,
         },
         Err(error) => RecoveryPreservation::Failed {
@@ -1767,5 +1769,28 @@ mod tests {
             error,
             RecoveryMetadataError::UnsafeReplacement { .. }
         ));
+    }
+
+    #[test]
+    fn copy_into_quarantine_preserves_original_and_disallows_replacement() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("journal-entry.json");
+        fixture::write_text(&path, "original evidence");
+        let cfg = config(dir.path(), &path);
+
+        let diag = copy_into_quarantine(
+            &cfg,
+            RecoveryProblem::Malformed {
+                detail: "corrupt entry".to_string(),
+            },
+        );
+
+        assert!(!diag.replacement_allowed());
+        assert!(matches!(
+            diag.preservation,
+            RecoveryPreservation::CopiedKeepingOriginal { .. }
+        ));
+        assert!(diag.preservation.quarantine_path().is_some());
+        assert_eq!(fixture::read_text(&path), "original evidence");
     }
 }

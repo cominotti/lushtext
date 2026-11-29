@@ -273,12 +273,12 @@ fn test_startup_restore_load_preserves_temporarily_unavailable_file_tabs() {
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: real_draft_id.clone(),
-                original_path: Some(real_file.clone()),
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::file_backed(
+                real_draft_id.clone(),
+                real_file.clone(),
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                1,
+            )],
             cleanup_continuation: None,
         },
     )
@@ -318,12 +318,12 @@ fn test_startup_restore_load_marks_stale_file_backed_drafts_and_removes_them() {
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(stale_mtime),
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::file_backed(
+                draft_id.clone(),
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )
@@ -362,12 +362,7 @@ fn test_startup_restore_reports_corrupt_session_json_without_deleting_drafts() {
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.to_string(),
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::untitled(draft_id, 1)],
             cleanup_continuation: None,
         },
     )

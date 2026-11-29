@@ -6,7 +6,7 @@
 //! file parsing, section matching, and multi-level override merging.
 
 use super::common::TestContext;
-use lushtext_model::document::encoding::{DocumentEncoding, LineEnding};
+use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
 use lushtext_model::document::formatting_overrides::IndentWidthSetting;
 use lushtext_services::workspace::editorconfig;
 
@@ -94,7 +94,7 @@ fn save_policy_properties_resolve_from_editorconfig() {
     let md = ctx.write_file("notes.md", "");
     let result = editorconfig::resolve_for_path(&md);
 
-    assert_eq!(result.line_ending, Some(LineEnding::Crlf));
+    assert_eq!(result.line_ending, Some(SaveLineEnding::Crlf));
     assert_eq!(result.save_encoding, Some(DocumentEncoding::Utf8Bom));
     assert_eq!(result.trim_trailing_whitespace, Some(true));
     assert_eq!(result.insert_final_newline, Some(true));

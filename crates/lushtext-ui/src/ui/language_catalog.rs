@@ -123,17 +123,31 @@ pub fn is_ready() -> bool {
 /// Run `callback` once the catalog is ready: now when it is, otherwise when
 /// its idle has run (starting it if nothing has).
 pub fn when_ready(callback: impl FnOnce() + 'static) {
-    start();
-    let callback: Box<dyn FnOnce()> = Box::new(callback);
-    let ready_now = CATALOG.with(|state| match &mut *state.borrow_mut() {
-        CatalogState::Building(waiting) => {
-            waiting.push(callback);
-            None
+    let mut pending = Some(callback);
+    let ready_now = CATALOG.with(|state| {
+        let mut state = state.borrow_mut();
+        match &mut *state {
+            CatalogState::NotStarted => {
+                let Some(cb) = pending.take() else {
+                    return false;
+                };
+                *state = CatalogState::Building(vec![Box::new(cb)]);
+                glib::idle_add_local_full(catalog_build_priority(), || {
+                    build();
+                    glib::ControlFlow::Break
+                });
+                false
+            }
+            CatalogState::Building(waiting) => {
+                if let Some(cb) = pending.take() {
+                    waiting.push(Box::new(cb));
+                }
+                false
+            }
+            CatalogState::Ready { .. } => true,
         }
-        CatalogState::Ready { .. } => Some(callback),
-        CatalogState::NotStarted => unreachable!("start() left the catalog unstarted"),
     });
-    if let Some(callback) = ready_now {
+    if ready_now && let Some(callback) = pending {
         callback();
     }
 }

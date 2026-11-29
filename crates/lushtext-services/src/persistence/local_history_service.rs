@@ -946,7 +946,7 @@ fn load_document_for_identity_recovering(
 
     if !diagnostics
         .iter()
-        .all(|diagnostic| diagnostic.replacement_allowed)
+        .all(RecoveryDiagnostic::replacement_allowed)
     {
         diagnostics.push(RecoveryDiagnostic::repair_skipped(
             RecoveryMetadataClass::LocalHistoryIndex,

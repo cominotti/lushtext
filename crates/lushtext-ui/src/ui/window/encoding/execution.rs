@@ -31,7 +31,8 @@ use crate::ui::editor_page::LushtextEditorPage;
 use crate::ui::editor_page::ProtectedAction;
 use crate::ui::status_bar::MessageKind;
 use lushtext_model::document::encoding::{
-    DocumentEncoding, FileHealthFindingKind, InvisibleCharactersMode, LineEnding,
+    DetectedLineEnding, DocumentEncoding, FileHealthFindingKind, InvisibleCharactersMode,
+    SaveLineEnding,
 };
 use lushtext_model::values::{DraftGeneration, LossyAnalysisGeneration};
 use lushtext_services::editor_io::{self, LossyEncodingPreview};
@@ -271,7 +272,7 @@ fn confirm_lossy_encoding_change(
 /// Choosing a style on a mixed document also *resolves* the mixed state: the
 /// detected value is rewritten and the mixed-line-ending finding is retired, so
 /// the warning the user just answered does not reappear.
-pub(super) fn apply_line_ending(window: &LushtextWindow, line_ending: LineEnding) {
+pub(super) fn apply_line_ending(window: &LushtextWindow, line_ending: SaveLineEnding) {
     let Some(editor) = window.active_editor() else {
         return;
     };
@@ -283,9 +284,9 @@ pub(super) fn apply_line_ending(window: &LushtextWindow, line_ending: LineEnding
     }
 
     editor.set_save_line_ending(line_ending);
-    if editor.detected_line_ending() == LineEnding::Mixed {
+    if editor.detected_line_ending().is_mixed() {
         let mut state = editor.document_encoding_state();
-        state.detected_line_ending = line_ending;
+        state.detected_line_ending = DetectedLineEnding::Uniform(line_ending);
         editor.set_document_encoding_state(state);
         editor.set_file_health(
             editor

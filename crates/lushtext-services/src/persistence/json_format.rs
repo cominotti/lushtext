@@ -87,7 +87,7 @@ pub enum JsonFormatError {
     UnsupportedFormat { detail: String },
     /// The document kind is recognized, but the version is not supported.
     UnsupportedVersion {
-        version: u32,
+        version: u64,
         supported_versions: String,
     },
 }
@@ -129,57 +129,56 @@ pub fn parse_v1_payload_accepting<T>(
 where
     T: DeserializeOwned,
 {
-    let value: serde_json::Value =
+    let mut value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|error| JsonFormatError::Malformed {
             detail: error.to_string(),
         })?;
 
     let object = value
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| JsonFormatError::UnsupportedFormat {
             detail: format!("expected v1 envelope object for {expected_kind}"),
         })?;
 
-    let Some(kind) = object.get("kind").and_then(serde_json::Value::as_str) else {
-        return Err(JsonFormatError::UnsupportedFormat {
-            detail: format!("missing string kind for {expected_kind}"),
-        });
-    };
-    let kind_accepted = kind == expected_kind || accepted_legacy_kinds.contains(&kind);
-    if !kind_accepted {
-        let accepted_detail = if accepted_legacy_kinds.is_empty() {
-            expected_kind.to_string()
-        } else {
-            format!("{expected_kind} or {}", accepted_legacy_kinds.join(", "))
+    let version = {
+        let Some(kind) = object.get("kind").and_then(serde_json::Value::as_str) else {
+            return Err(JsonFormatError::UnsupportedFormat {
+                detail: format!("missing string kind for {expected_kind}"),
+            });
         };
-        return Err(JsonFormatError::UnsupportedFormat {
-            detail: format!("expected kind {accepted_detail}, found {kind}"),
-        });
-    }
+        let kind_accepted = kind == expected_kind || accepted_legacy_kinds.contains(&kind);
+        if !kind_accepted {
+            let accepted_detail = if accepted_legacy_kinds.is_empty() {
+                expected_kind.to_string()
+            } else {
+                format!("{expected_kind} or {}", accepted_legacy_kinds.join(", "))
+            };
+            return Err(JsonFormatError::UnsupportedFormat {
+                detail: format!("expected kind {accepted_detail}, found {kind}"),
+            });
+        }
 
-    let Some(version) = object.get("version").and_then(serde_json::Value::as_u64) else {
-        return Err(JsonFormatError::UnsupportedFormat {
-            detail: format!("missing integer version for {expected_kind}"),
-        });
+        let Some(version) = object.get("version").and_then(serde_json::Value::as_u64) else {
+            return Err(JsonFormatError::UnsupportedFormat {
+                detail: format!("missing integer version for {expected_kind}"),
+            });
+        };
+        if version != u64::from(SUPPORTED_JSON_VERSION) {
+            return Err(JsonFormatError::UnsupportedVersion {
+                version,
+                supported_versions: SUPPORTED_JSON_VERSION.to_string(),
+            });
+        }
+        version
     };
-    let version = u32::try_from(version).map_err(|_| JsonFormatError::UnsupportedVersion {
-        version: u32::MAX,
-        supported_versions: SUPPORTED_JSON_VERSION.to_string(),
-    })?;
-    if version != SUPPORTED_JSON_VERSION {
-        return Err(JsonFormatError::UnsupportedVersion {
-            version,
-            supported_versions: SUPPORTED_JSON_VERSION.to_string(),
-        });
-    }
 
-    let Some(data) = object.get("data") else {
+    let Some(data) = object.remove("data") else {
         return Err(JsonFormatError::UnsupportedFormat {
             detail: format!("missing data payload for {expected_kind}"),
         });
     };
 
-    serde_json::from_value(data.clone()).map_err(|error| JsonFormatError::UnsupportedFormat {
+    serde_json::from_value(data).map_err(|error| JsonFormatError::UnsupportedFormat {
         detail: format!("payload for {expected_kind} v{version} is unsupported: {error}"),
     })
 }
@@ -235,6 +234,19 @@ mod tests {
         assert!(matches!(
             error,
             JsonFormatError::UnsupportedVersion { version: 2, .. }
+        ));
+
+        let large_version_error = parse_v1_payload::<FixturePayload>(
+            br#"{"kind":"dev.cominotti.lushtext.session","version":5000000000,"data":{"name":"future"}}"#,
+            KIND_SESSION,
+        )
+        .expect_err("version > u32::MAX must preserve full u64 version");
+        assert!(matches!(
+            large_version_error,
+            JsonFormatError::UnsupportedVersion {
+                version: 5_000_000_000,
+                ..
+            }
         ));
     }
 

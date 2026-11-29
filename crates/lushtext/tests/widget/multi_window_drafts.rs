@@ -258,18 +258,19 @@ fn test_the_same_file_opened_in_two_windows_keeps_one_editor() {
 }
 
 fn seed_manifest_and_session(data_dir: &Path, path: &Path, draft_id: &str) {
-    use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
+    use lushtext_model::persistence::draft::{BackingMtime, DraftEntry, DraftManifest};
     use lushtext_model::persistence::session::{SessionData, SessionTab};
     use lushtext_services::{editor_io, persistence::session_service};
     draft_service::save_manifest(
         data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.to_string(),
-                original_path: Some(path.to_path_buf()),
-                original_mtime_secs: editor_io::mtime_secs(path),
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::file_backed(
+                draft_id,
+                path,
+                editor_io::mtime_secs(path)
+                    .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )

@@ -191,7 +191,7 @@ pub(crate) fn capture_node_png(
         log_path,
         GST_CAPTURE_TIMEOUT,
     )?;
-    let status = if !result.timed_out && result.exit_code == Some(0) && output.is_file() {
+    let status = if result.exit.is_success() && output.is_file() {
         "captured"
     } else {
         "failed"
@@ -203,8 +203,8 @@ pub(crate) fn capture_node_png(
         node_id,
         output: artifacts::safe_display_path(output),
         log: artifacts::safe_display_path(log_path),
-        timed_out: result.timed_out,
-        exit_code: result.exit_code,
+        timed_out: result.exit.is_timed_out(),
+        exit_code: result.exit.exit_code(),
     })
 }
 

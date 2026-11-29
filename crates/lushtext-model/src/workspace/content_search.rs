@@ -322,11 +322,8 @@ impl SearchQuerySpec {
     /// Truncate the query for compact list-row display without losing Unicode boundaries.
     #[must_use]
     pub fn display_query(&self, max_chars: usize) -> String {
-        if self.query.len() > max_chars {
-            format!(
-                "{}…",
-                &self.query[..self.query.floor_char_boundary(max_chars)]
-            )
+        if let Some((byte_idx, _)) = self.query.char_indices().nth(max_chars) {
+            format!("{}…", &self.query[..byte_idx])
         } else {
             self.query.clone()
         }
@@ -1131,9 +1128,17 @@ mod tests {
         let spec = SearchQuerySpec::new("abcdéfg", ContentSearchOptions::default());
 
         assert_eq!(spec.display_query(4), "abcd…");
-        assert_eq!(spec.display_query(5), "abcd…");
-        assert_eq!(spec.display_query(6), "abcdé…");
+        assert_eq!(spec.display_query(5), "abcdé…");
+        assert_eq!(spec.display_query(6), "abcdéf…");
+        assert_eq!(spec.display_query(7), "abcdéfg");
         assert_eq!(spec.display_query(8), "abcdéfg");
+
+        let history = SearchHistoryEntry::from_spec(SearchQuerySpec::new(
+            "🦀é日本語abc",
+            ContentSearchOptions::default(),
+        ));
+        assert_eq!(history.display_query(3), "🦀é日…");
+        assert_eq!(history.display_query(0), "…");
     }
 
     #[test]

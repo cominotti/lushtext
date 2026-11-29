@@ -53,7 +53,8 @@ use glib::Object;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use lushtext_model::document::encoding::{
-    DocumentEncoding, DocumentEncodingState, FileHealthFinding, InvisibleCharactersMode, LineEnding,
+    DetectedLineEnding, DocumentEncoding, DocumentEncodingState, FileHealthFinding,
+    InvisibleCharactersMode, SaveLineEnding,
 };
 use lushtext_model::document::formatting_overrides::FormattingOverrides;
 use lushtext_model::persistence::bookmark::BookmarkRecord;
@@ -308,18 +309,18 @@ impl LushtextEditorPage {
 
     /// Current line-ending state detected during the last load.
     #[must_use]
-    pub fn detected_line_ending(&self) -> LineEnding {
+    pub fn detected_line_ending(&self) -> DetectedLineEnding {
         self.document_encoding_state().detected_line_ending
     }
 
     /// Current line-ending style selected for the next save.
     #[must_use]
-    pub fn save_line_ending(&self) -> LineEnding {
+    pub fn save_line_ending(&self) -> SaveLineEnding {
         self.document_encoding_state().save_line_ending
     }
 
     /// Update the next-save line-ending policy while keeping other metadata.
-    pub fn set_save_line_ending(&self, save_line_ending: LineEnding) {
+    pub fn set_save_line_ending(&self, save_line_ending: SaveLineEnding) {
         let mut state = self.document_encoding_state();
         state.save_line_ending = save_line_ending;
         self.set_document_encoding_state(state);
@@ -767,7 +768,7 @@ impl LushtextEditorPage {
 
     /// Register a callback fired when bookmark state changes and should be persisted.
     pub fn connect_bookmarks_changed<F: Fn() + 'static>(&self, f: F) {
-        *self.imp().bookmarks.changed_callback.borrow_mut() = Some(Box::new(f));
+        *self.imp().bookmarks.changed_callback.borrow_mut() = Some(std::rc::Rc::new(f));
     }
 
     /// Register a callback fired when the user activates a bookmark gutter mark.

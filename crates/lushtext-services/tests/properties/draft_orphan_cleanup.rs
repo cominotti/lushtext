@@ -23,12 +23,7 @@ enum GeneratedCleanupCase {
 }
 
 fn entry(id: &str) -> DraftEntry {
-    DraftEntry {
-        draft_id: id.to_string(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    }
+    DraftEntry::untitled(id, 1)
 }
 
 #[test]

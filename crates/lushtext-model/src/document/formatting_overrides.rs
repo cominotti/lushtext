@@ -6,7 +6,7 @@
 //! override, so the editor falls back to its loaded-document state or global
 //! preferences depending on the setting.
 
-use crate::document::encoding::{DocumentEncoding, LineEnding};
+use crate::document::encoding::{DocumentEncoding, SaveLineEnding};
 
 /// Domain override for per-file indent width (`EditorConfig` `indent_size`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +31,7 @@ pub struct FormattingOverrides {
     /// Override for GtkSourceView `indent-width` property.
     pub indent_width: Option<IndentWidthSetting>,
     /// Save-time line ending requested by EditorConfig `end_of_line`.
-    pub line_ending: Option<LineEnding>,
+    pub line_ending: Option<SaveLineEnding>,
     /// Save-time encoding requested by EditorConfig `charset`.
     ///
     /// Unsupported EditorConfig charsets are ignored instead of approximated,
@@ -87,7 +87,7 @@ mod tests {
         assert!(!o.is_empty());
 
         let o = FormattingOverrides {
-            line_ending: Some(LineEnding::Crlf),
+            line_ending: Some(SaveLineEnding::Crlf),
             ..Default::default()
         };
         assert!(!o.is_empty());
@@ -117,7 +117,7 @@ mod tests {
             tab_width: Some(4),
             insert_spaces: Some(true),
             indent_width: Some(IndentWidthSetting::Spaces(2)),
-            line_ending: Some(LineEnding::Lf),
+            line_ending: Some(SaveLineEnding::Lf),
             save_encoding: Some(DocumentEncoding::Utf8),
             trim_trailing_whitespace: Some(true),
             insert_final_newline: Some(true),

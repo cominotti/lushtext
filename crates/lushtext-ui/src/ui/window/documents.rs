@@ -36,6 +36,7 @@ use crate::ui::responsiveness_probe::PostOpenSpan;
 use crate::ui::sidebar::seams::SidebarFileRowStateSnapshot;
 use crate::ui::status_bar::MessageKind;
 use lushtext_services::coordination::notifications::InlineActionNotification;
+use lushtext_services::coordination::notifications::InlineAlertAction;
 use lushtext_services::filesystem::metadata as fs_metadata;
 use lushtext_services::persistence::draft_service::journal_core;
 use lushtext_services::workspace::editorconfig;
@@ -78,6 +79,22 @@ impl OpenDocumentIntent {
 
     fn bypasses_failed_placeholder(self) -> bool {
         matches!(self, Self::ExternalActivation)
+    }
+}
+
+/// Outcome of opening a document page for session restore or interactive open.
+pub(super) enum RestoredDocumentOpen {
+    /// A new tab was appended and started an asynchronous file load.
+    StartedLoad(libadwaita::TabPage),
+    /// The file was already open in this window and selected synchronously.
+    AlreadyOpen(libadwaita::TabPage),
+    /// Opening was delegated to another window or did not open in this one.
+    NotOpened,
+}
+
+impl RestoredDocumentOpen {
+    fn is_opened(&self) -> bool {
+        !matches!(self, Self::NotOpened)
     }
 }
 
@@ -196,7 +213,7 @@ impl LushtextWindow {
         &self,
         path: &Path,
         on_planning_terminal: F,
-    ) -> Option<(libadwaita::TabPage, bool)>
+    ) -> RestoredDocumentOpen
     where
         F: FnOnce() + 'static,
     {
@@ -217,7 +234,7 @@ impl LushtextWindow {
     fn open_document_with_intent(&self, path: &Path, intent: OpenDocumentIntent) -> bool {
         crate::ui::responsiveness_probe::span("open_document", || {
             self.open_document_with_intent_and_planning_terminal(path, intent, None)
-                .is_some()
+                .is_opened()
         })
     }
 
@@ -226,7 +243,7 @@ impl LushtextWindow {
         path: &Path,
         intent: OpenDocumentIntent,
         planning_terminal: Option<Box<dyn FnOnce()>>,
-    ) -> Option<(libadwaita::TabPage, bool)> {
+    ) -> RestoredDocumentOpen {
         let _span = PostOpenSpan::begin("post_open_activation");
         let tab_view = &self.imp().tab_view;
         let key = open_path_key(path);
@@ -237,7 +254,7 @@ impl LushtextWindow {
             {
                 self.record_recent_open_for_editor(editor, path);
             }
-            return Some((page, false));
+            return RestoredDocumentOpen::AlreadyOpen(page);
         }
         // The draft id derives from the path, so a second editor for a file
         // another window has open would share that window's draft: present
@@ -264,7 +281,7 @@ impl LushtextWindow {
             {
                 owner.record_recent_open_for_editor(editor, path);
             }
-            return None;
+            return RestoredDocumentOpen::NotOpened;
         }
 
         self.imp().open_paths.borrow_mut().insert(key);
@@ -394,7 +411,7 @@ impl LushtextWindow {
         } else {
             editor_page.load_file_async(path);
         }
-        Some((page, true))
+        RestoredDocumentOpen::StartedLoad(page)
     }
 
     fn find_open_document_page(
@@ -803,90 +820,76 @@ impl LushtextWindow {
 
         let editor_weak = editor.downgrade();
         let window_weak = self.downgrade();
-        editor.info_bar().connect_retry(move || {
-            if let Some(editor) = editor_weak.upgrade() {
-                if let Some(window) = window_weak.upgrade() {
-                    window.dismiss_editor_notifications(&editor);
+        editor.info_bar().connect_action(move |action| {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            match action {
+                InlineAlertAction::Retry => {
+                    if let Some(editor) = editor_weak.upgrade() {
+                        window.dismiss_editor_notifications(&editor);
+                        if let Some(ref path) = editor.file_path() {
+                            editor.load_file_async(path);
+                        }
+                    }
                 }
-                if let Some(ref path) = editor.file_path() {
-                    editor.load_file_async(path);
-                }
-            }
-        });
-
-        let window_weak = self.downgrade();
-        let editor_weak = editor.downgrade();
-        editor.info_bar().connect_discard(move || {
-            if let Some(editor) = editor_weak.upgrade() {
-                match editor.pending_warning_action() {
-                    Some(crate::ui::editor_page::PendingWarningAction::NormalizeLineEndings) => {
-                        if let Some(window) = window_weak.upgrade() {
+                InlineAlertAction::Primary => {
+                    let Some(editor) = editor_weak.upgrade() else {
+                        return;
+                    };
+                    match editor.pending_warning_action() {
+                        Some(
+                            crate::ui::editor_page::PendingWarningAction::NormalizeLineEndings,
+                        ) => {
                             window.show_line_ending_controls_dialog();
+                            return;
                         }
-                        return;
-                    }
-                    Some(crate::ui::editor_page::PendingWarningAction::UndoLocalHistoryRestore) => {
-                        if let Some(window) = window_weak.upgrade() {
+                        Some(
+                            crate::ui::editor_page::PendingWarningAction::UndoLocalHistoryRestore,
+                        ) => {
                             window.undo_local_history_restore(&editor);
+                            return;
                         }
-                        return;
-                    }
-                    Some(crate::ui::editor_page::PendingWarningAction::InspectLine) => {
-                        editor.open_line_inspector_at_viewport();
-                        return;
-                    }
-                    Some(crate::ui::editor_page::PendingWarningAction::UndoProtectedEntry) => {
-                        if editor.undo_protected_entry()
-                            && let Some(window) = window_weak.upgrade()
-                        {
-                            window.dismiss_editor_notifications(&editor);
+                        Some(crate::ui::editor_page::PendingWarningAction::InspectLine) => {
+                            editor.open_line_inspector_at_viewport();
+                            return;
                         }
-                        return;
-                    }
-                    Some(crate::ui::editor_page::PendingWarningAction::ShowLocalHistory) => {
-                        if let Some(window) = window_weak.upgrade() {
+                        Some(crate::ui::editor_page::PendingWarningAction::UndoProtectedEntry) => {
+                            if editor.undo_protected_entry() {
+                                window.dismiss_editor_notifications(&editor);
+                            }
+                            return;
+                        }
+                        Some(crate::ui::editor_page::PendingWarningAction::ShowLocalHistory) => {
                             window.dismiss_editor_notifications(&editor);
                             if let Some(path) = editor.file_path() {
                                 window.show_local_history_for_path(&path);
                             }
+                            return;
                         }
-                        return;
+                        None => {}
                     }
-                    None => {}
-                }
-                if editor.is_draft_restored() {
-                    if let Some(window) = window_weak.upgrade() {
+                    if editor.is_draft_restored() {
                         if let Some(draft_id) = editor.draft_id() {
                             window.delete_draft_by_id(&draft_id);
                         } else if let Some(ref path) = editor.file_path() {
                             window.delete_draft_for_path(path);
                         }
+                        editor.set_draft_restored(false);
                     }
-                    editor.set_draft_restored(false);
-                }
-                if let Some(window) = window_weak.upgrade() {
                     window.dismiss_editor_notifications(&editor);
+                    if let Some(ref path) = editor.file_path() {
+                        editor.reload_preserving_position(path);
+                    }
                 }
-                if let Some(ref path) = editor.file_path() {
-                    editor.reload_preserving_position(path);
+                InlineAlertAction::Secondary => {
+                    window.save_current();
                 }
-            }
-        });
-
-        let window_weak = self.downgrade();
-        editor.info_bar().connect_save(move || {
-            if let Some(window) = window_weak.upgrade() {
-                window.save_current();
-            }
-        });
-
-        let window_weak = self.downgrade();
-        let editor_weak = editor.downgrade();
-        editor.info_bar().connect_dismissed(move || {
-            if let Some(window) = window_weak.upgrade()
-                && let Some(editor) = editor_weak.upgrade()
-            {
-                window.dismiss_editor_notifications(&editor);
+                InlineAlertAction::Dismiss => {
+                    if let Some(editor) = editor_weak.upgrade() {
+                        window.dismiss_editor_notifications(&editor);
+                    }
+                }
             }
         });
     }
@@ -980,9 +983,7 @@ impl LushtextWindow {
             imp.status_bar.set_editorconfig_active(ec_active);
             imp.status_bar
                 .set_encoding_label(e.opened_encoding().label());
-            let line_ending_label = if e.detected_line_ending()
-                == lushtext_model::document::encoding::LineEnding::Mixed
-            {
+            let line_ending_label = if e.detected_line_ending().is_mixed() {
                 "Mixed"
             } else {
                 e.save_line_ending().label()

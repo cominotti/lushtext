@@ -2227,8 +2227,9 @@ fn a_crash_between_the_fourth_body_and_its_entry_keeps_undo_for_the_first_three(
     )));
 
     let recovered = search_backup::load_recovering(crashed.path());
-    assert!(recovered.active, "an orphan body never costs Undo");
-    let backup = recovered.active_backup();
+    let backup = recovered
+        .active_backup
+        .expect("an orphan body never costs Undo");
     assert_eq!(
         backup.keys().cloned().collect::<Vec<_>>(),
         files[..3].to_vec()
@@ -2287,7 +2288,10 @@ fn a_truncated_body_costs_the_runs_undo_and_never_a_files_bytes() {
     fixture::write_bytes(&truncated, b"need");
 
     let first = search_backup::load_recovering(journal.path());
-    assert!(!first.active, "no Undo for a run with a damaged body");
+    assert!(
+        first.active_backup.is_none(),
+        "no Undo for a run with a damaged body"
+    );
     assert!(
         first.diagnostics.iter().any(|diagnostic| diagnostic
             .preservation
@@ -2296,13 +2300,15 @@ fn a_truncated_body_costs_the_runs_undo_and_never_a_files_bytes() {
         "the damaged entry is preserved in quarantine: {:?}",
         first.diagnostics
     );
-    assert!(first.active_backup().is_empty());
     assert!(fs_metadata::exists(
         &search_backup::journal_dir(journal.path()).join("cleanup-in-progress.json")
     ));
 
     let relaunch = search_backup::load_recovering(journal.path());
-    assert!(!relaunch.active, "a relaunch before cleanup offers no Undo");
+    assert!(
+        relaunch.active_backup.is_none(),
+        "a relaunch before cleanup offers no Undo"
+    );
 
     assert!(
         search_backup::cleanup_stale(journal.path())
@@ -2381,8 +2387,7 @@ fn a_cancelled_file_whose_entry_removal_fails_keeps_both_and_undo_retires_them()
     );
 
     let recovered = search_backup::load_recovering(journal.path());
-    assert!(recovered.active);
-    let backup = recovered.active_backup();
+    let backup = recovered.active_backup.expect("recovered active backup");
     assert!(backup.contains_key(&a) && backup.contains_key(&b));
 
     let undone = undo_replacements(&backup);
@@ -2414,8 +2419,9 @@ fn a_cancelled_file_whose_body_removal_fails_leaves_only_an_orphan_body() {
     );
 
     let recovered = search_backup::load_recovering(journal.path());
-    assert!(recovered.active, "an orphan body never costs Undo");
-    let backup = recovered.active_backup();
+    let backup = recovered
+        .active_backup
+        .expect("an orphan body never costs Undo");
     assert_eq!(backup.keys().cloned().collect::<Vec<_>>(), vec![a]);
     search_backup::shrink_journal_to(journal.path(), &backup).expect("shrink");
     assert!(

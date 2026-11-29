@@ -57,8 +57,7 @@ proptest! {
 
         let recovery = search_backup::load_recovering(dir.path());
 
-        prop_assert!(!recovery.active);
-        prop_assert!(recovery.backup.is_empty());
+        prop_assert!(recovery.active_backup.is_none());
         prop_assert!(!recovery.diagnostics.is_empty());
         prop_assert!(
             search_backup::load(dir.path())
@@ -79,8 +78,8 @@ proptest! {
 
         let recovery = search_backup::load_recovering(dir.path());
 
-        prop_assert!(recovery.active);
-        prop_assert!(!recovery.backup.is_empty());
+        let backup = recovery.active_backup.as_ref().expect("active backup");
+        prop_assert!(!backup.is_empty());
         prop_assert!(!recovery.diagnostics.is_empty());
     }
 
@@ -99,8 +98,8 @@ proptest! {
 
         let recovery = search_backup::load_recovering(dir.path());
 
-        prop_assert!(recovery.active);
-        prop_assert_eq!(recovery.backup.len(), entries.len());
+        let backup = recovery.active_backup.as_ref().expect("active backup");
+        prop_assert_eq!(backup.len(), entries.len());
         prop_assert!(recovery.diagnostics.is_empty());
     }
 

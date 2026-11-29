@@ -35,10 +35,10 @@ const SET_ASIDE_LIST_MAX_HEIGHT: i32 = 320;
 
 /// Title for one preserved set-aside draft row.
 fn set_aside_row_title(draft: &draft_service::SetAsideDraft) -> String {
-    match (&draft.original_path, draft.untitled) {
-        (Some(path), _) => path.display().to_string(),
-        (None, true) => "Untitled document".to_string(),
-        (None, false) => "Unknown file".to_string(),
+    match &draft.origin {
+        draft_service::SetAsideOrigin::File(path) => path.display().to_string(),
+        draft_service::SetAsideOrigin::Untitled => "Untitled document".to_string(),
+        draft_service::SetAsideOrigin::UnknownFile => "Unknown file".to_string(),
     }
 }
 

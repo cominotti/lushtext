@@ -77,12 +77,12 @@ fn draft_lifecycle_create_detect_delete() {
 fn manifest_persist_and_restore() {
     let ctx = TestContext::new();
 
-    let entry = DraftEntry {
-        draft_id: "abc123".into(),
-        original_path: Some(PathBuf::from("/project/main.rs")),
-        original_mtime_secs: Some(1_700_000_000),
-        saved_at_secs: 1_700_000_030,
-    };
+    let entry = DraftEntry::file_backed(
+        "abc123",
+        PathBuf::from("/project/main.rs"),
+        lushtext_model::persistence::draft::BackingMtime::Known(1_700_000_000),
+        1_700_000_030,
+    );
 
     let mut manifest = DraftManifest::default();
     manifest.upsert(entry.clone());
@@ -99,22 +99,22 @@ fn manifest_persist_and_restore() {
 fn manifest_upsert_updates_existing() {
     let ctx = TestContext::new();
 
-    let entry1 = DraftEntry {
-        draft_id: "abc".into(),
-        original_path: Some(PathBuf::from("/a.rs")),
-        original_mtime_secs: Some(1000),
-        saved_at_secs: 2000,
-    };
+    let entry1 = DraftEntry::file_backed(
+        "abc",
+        PathBuf::from("/a.rs"),
+        lushtext_model::persistence::draft::BackingMtime::Known(1000),
+        2000,
+    );
 
     let mut manifest = DraftManifest::default();
     manifest.upsert(entry1);
 
-    let entry2 = DraftEntry {
-        draft_id: "abc".into(),
-        original_path: Some(PathBuf::from("/a.rs")),
-        original_mtime_secs: Some(3000),
-        saved_at_secs: 4000,
-    };
+    let entry2 = DraftEntry::file_backed(
+        "abc",
+        PathBuf::from("/a.rs"),
+        lushtext_model::persistence::draft::BackingMtime::Known(3000),
+        4000,
+    );
     manifest.upsert(entry2);
 
     draft_service::save_manifest(ctx.data_dir(), &manifest).expect("expected operation to succeed");
@@ -132,12 +132,12 @@ fn cleanup_removes_manifest_entries_without_draft_files() {
     let ctx = TestContext::new();
 
     let manifest = DraftManifest {
-        drafts: vec![DraftEntry {
-            draft_id: "ghost".into(),
-            original_path: Some(PathBuf::from("/gone.rs")),
-            original_mtime_secs: None,
-            saved_at_secs: 1000,
-        }],
+        drafts: vec![DraftEntry::file_backed(
+            "ghost",
+            PathBuf::from("/gone.rs"),
+            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            1000,
+        )],
         cleanup_continuation: None,
     };
 
@@ -185,12 +185,12 @@ fn cleanup_preserves_valid_drafts() {
     draft_service::fixture::write_body(ctx.data_dir(), "valid", "content")
         .expect("expected operation to succeed");
     let manifest = DraftManifest {
-        drafts: vec![DraftEntry {
-            draft_id: "valid".into(),
-            original_path: Some(PathBuf::from("/a.rs")),
-            original_mtime_secs: None,
-            saved_at_secs: 1000,
-        }],
+        drafts: vec![DraftEntry::file_backed(
+            "valid",
+            PathBuf::from("/a.rs"),
+            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            1000,
+        )],
         cleanup_continuation: None,
     };
 
@@ -242,24 +242,19 @@ fn write_draft_with_unicode_content() {
 fn manifest_find_by_path_with_multiple_entries() {
     let manifest = DraftManifest {
         drafts: vec![
-            DraftEntry {
-                draft_id: "id1".into(),
-                original_path: Some(PathBuf::from("/a.rs")),
-                original_mtime_secs: None,
-                saved_at_secs: 1000,
-            },
-            DraftEntry {
-                draft_id: "id2".into(),
-                original_path: Some(PathBuf::from("/b.rs")),
-                original_mtime_secs: None,
-                saved_at_secs: 2000,
-            },
-            DraftEntry {
-                draft_id: "id3".into(),
-                original_path: None, // untitled
-                original_mtime_secs: None,
-                saved_at_secs: 3000,
-            },
+            DraftEntry::file_backed(
+                "id1",
+                PathBuf::from("/a.rs"),
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                1000,
+            ),
+            DraftEntry::file_backed(
+                "id2",
+                PathBuf::from("/b.rs"),
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                2000,
+            ),
+            DraftEntry::untitled("id3", 3000),
         ],
         cleanup_continuation: None,
     };
@@ -282,18 +277,18 @@ fn manifest_find_by_path_with_multiple_entries() {
 fn manifest_remove_by_path_leaves_others_intact() {
     let mut manifest = DraftManifest {
         drafts: vec![
-            DraftEntry {
-                draft_id: "id1".into(),
-                original_path: Some(PathBuf::from("/a.rs")),
-                original_mtime_secs: None,
-                saved_at_secs: 1000,
-            },
-            DraftEntry {
-                draft_id: "id2".into(),
-                original_path: Some(PathBuf::from("/b.rs")),
-                original_mtime_secs: None,
-                saved_at_secs: 2000,
-            },
+            DraftEntry::file_backed(
+                "id1",
+                PathBuf::from("/a.rs"),
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                1000,
+            ),
+            DraftEntry::file_backed(
+                "id2",
+                PathBuf::from("/b.rs"),
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                2000,
+            ),
         ],
         cleanup_continuation: None,
     };
@@ -319,12 +314,12 @@ fn cleanup_preserves_body_when_manifest_entry_appears_after_inspection() {
         .expect("write orphan candidate");
     let plan = draft_service::inspect_orphan_cleanup(ctx.data_dir(), &DraftManifest::default())
         .expect("inspection should succeed");
-    let new_entry = DraftEntry {
-        draft_id: "orphan".into(),
-        original_path: Some(PathBuf::from("/new.rs")),
-        original_mtime_secs: None,
-        saved_at_secs: 2000,
-    };
+    let new_entry = DraftEntry::file_backed(
+        "orphan",
+        PathBuf::from("/new.rs"),
+        lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+        2000,
+    );
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
@@ -376,12 +371,7 @@ fn cleanup_preserves_new_orphan_body_generation_written_after_inspection() {
 #[test]
 fn cleanup_preserves_manifest_when_body_reappears_after_inspection() {
     let ctx = TestContext::new();
-    let entry = DraftEntry {
-        draft_id: "reappeared".into(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1000,
-    };
+    let entry = DraftEntry::untitled("reappeared", 1000);
     let manifest = DraftManifest {
         drafts: vec![entry.clone()],
         cleanup_continuation: None,
@@ -406,18 +396,18 @@ fn cleanup_preserves_manifest_when_body_reappears_after_inspection() {
 #[test]
 fn cleanup_preserves_newer_same_id_generation() {
     let ctx = TestContext::new();
-    let old = DraftEntry {
-        draft_id: "same".into(),
-        original_path: Some(PathBuf::from("/old.rs")),
-        original_mtime_secs: Some(1),
-        saved_at_secs: 1,
-    };
-    let newer = DraftEntry {
-        draft_id: "same".into(),
-        original_path: Some(PathBuf::from("/new.rs")),
-        original_mtime_secs: Some(2),
-        saved_at_secs: 2,
-    };
+    let old = DraftEntry::file_backed(
+        "same",
+        PathBuf::from("/old.rs"),
+        lushtext_model::persistence::draft::BackingMtime::Known(1),
+        1,
+    );
+    let newer = DraftEntry::file_backed(
+        "same",
+        PathBuf::from("/new.rs"),
+        lushtext_model::persistence::draft::BackingMtime::Known(2),
+        2,
+    );
     let old_manifest = DraftManifest {
         drafts: vec![old],
         cleanup_continuation: None,
@@ -513,12 +503,7 @@ fn cleanup_reports_delete_failure_and_preserves_body() {
 #[test]
 fn cleanup_reports_manifest_write_failure_without_committing_removal() {
     let ctx = TestContext::new();
-    let entry = DraftEntry {
-        draft_id: "ghost".into(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::untitled("ghost", 1);
     let manifest = DraftManifest {
         drafts: vec![entry.clone()],
         cleanup_continuation: None,
@@ -565,18 +550,18 @@ fn batch_preload_reads_matching_drafts() {
 
     let manifest = DraftManifest {
         drafts: vec![
-            DraftEntry {
-                draft_id: id_a.clone(),
-                original_path: Some(path_a),
-                original_mtime_secs: None,
-                saved_at_secs: 1000,
-            },
-            DraftEntry {
-                draft_id: id_b.clone(),
-                original_path: Some(path_b),
-                original_mtime_secs: None,
-                saved_at_secs: 1000,
-            },
+            DraftEntry::file_backed(
+                id_a.clone(),
+                path_a,
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                1000,
+            ),
+            DraftEntry::file_backed(
+                id_b.clone(),
+                path_b,
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                1000,
+            ),
         ],
         cleanup_continuation: None,
     };
@@ -603,12 +588,12 @@ fn batch_preload_skips_missing_draft_files() {
     let id = draft_service::draft_id_for_path(&path);
 
     let manifest = DraftManifest {
-        drafts: vec![DraftEntry {
-            draft_id: id,
-            original_path: Some(path),
-            original_mtime_secs: None,
-            saved_at_secs: 1000,
-        }],
+        drafts: vec![DraftEntry::file_backed(
+            id,
+            path,
+            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            1000,
+        )],
         cleanup_continuation: None,
     };
 
@@ -636,12 +621,7 @@ fn multi_start_manifest_repair_preserves_every_body_through_all_cleanup_pages() 
             "recovery body",
         );
         if index < draft_service::MAX_MANIFEST_REPAIR_PAGE_ENTRIES {
-            legacy_first_page.push(DraftEntry {
-                draft_id,
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            });
+            legacy_first_page.push(DraftEntry::untitled(draft_id, 1));
         }
     }
     draft_service::save_manifest(
@@ -769,10 +749,10 @@ fn unregistered_path_hash_body_is_attributed_from_session_and_journal_stays_trus
         .manifest
         .find_by_id(&draft_id)
         .expect("reconciliation attributes the body to the session tab");
-    assert_eq!(entry.original_path.as_deref(), Some(file_path.as_path()));
+    assert_eq!(entry.original_path(), Some(file_path.as_path()));
     assert_eq!(
-        entry.original_mtime_secs,
-        Some(lushtext_model::persistence::draft::UNPROVEN_BACKING_MTIME_SECS)
+        entry.backing_mtime(),
+        Some(lushtext_model::persistence::draft::BackingMtime::UnprovenLeftover)
     );
 
     // Unprovable freshness never restores over the file; the edits are kept in
@@ -866,12 +846,14 @@ fn stale_file_draft_is_preserved_as_periodic_local_history_snapshot() {
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime.saturating_sub(1)),
+            drafts: vec![DraftEntry::file_backed(
+                draft_id.clone(),
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(
+                    current_mtime.saturating_sub(1),
+                ),
                 saved_at_secs,
-            }],
+            )],
             cleanup_continuation: None,
         },
     )
@@ -927,12 +909,14 @@ fn stale_draft_for_file_outside_local_history_policy_is_set_aside() {
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime.saturating_sub(1)),
-                saved_at_secs: 1_700_000_030,
-            }],
+            drafts: vec![DraftEntry::file_backed(
+                draft_id.clone(),
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(
+                    current_mtime.saturating_sub(1),
+                ),
+                1_700_000_030,
+            )],
             cleanup_continuation: None,
         },
     )

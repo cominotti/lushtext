@@ -2135,12 +2135,12 @@ fn run_live_process_sessions(
     for case in cases {
         let case_json = artifact_dir.join(&case.case_id).join("case.json");
         let result = live::run_case_session(&case_json, Duration::from_secs(180))?;
-        let status = live::session_status(result.exit_code, result.timed_out);
+        let status = live::session_status(result.exit);
         results.push(json!({
             "case_id": case.case_id,
             "status": status,
-            "exit_code": result.exit_code,
-            "timed_out": result.timed_out,
+            "exit_code": result.exit.exit_code(),
+            "timed_out": result.exit.is_timed_out(),
             "process_report": artifacts::safe_display_path(&result.report_path),
         }));
     }

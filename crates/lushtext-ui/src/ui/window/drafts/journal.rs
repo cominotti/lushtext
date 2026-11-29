@@ -31,7 +31,7 @@ use gtk4::prelude::*;
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_model::persistence::draft::{
-    DraftEntry, DraftManifestAuthority, PreloadedDraftRestore, StaleDraftPreservation,
+    BackingMtime, DraftEntry, DraftManifestAuthority, PreloadedDraftRestore, StaleDraftPreservation,
 };
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::persistence::draft_service::journal_core;
@@ -385,11 +385,14 @@ impl LushtextWindow {
                 == journal_core::BodyWriteDecision::RegisterFirst
             {
                 let session = self.collect_session_for_draft_reconciliation();
-                let entry = DraftEntry {
-                    draft_id: draft_id.clone(),
-                    original_path: original_path.clone(),
-                    original_mtime_secs: mtime,
-                    saved_at_secs: now,
+                let entry = match &original_path {
+                    Some(path) => DraftEntry::file_backed(
+                        draft_id.clone(),
+                        path.clone(),
+                        mtime.map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
+                        now,
+                    ),
+                    None => DraftEntry::untitled(draft_id.clone(), now),
                 };
                 let result = draft_service::register_draft_entries(
                     &data_dir,
@@ -416,11 +419,14 @@ impl LushtextWindow {
                 write_errors.push(format!("{draft_id}: {e}"));
                 continue;
             }
-            manifest_updates.push(DraftEntry {
-                draft_id,
-                original_path,
-                original_mtime_secs: mtime,
-                saved_at_secs: now,
+            manifest_updates.push(match original_path {
+                Some(path) => DraftEntry::file_backed(
+                    draft_id,
+                    path,
+                    mtime.map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
+                    now,
+                ),
+                None => DraftEntry::untitled(draft_id, now),
             });
         }
         let had_manifest_updates = !manifest_updates.is_empty();

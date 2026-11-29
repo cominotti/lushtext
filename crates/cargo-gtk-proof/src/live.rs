@@ -89,10 +89,8 @@ const REVEAL_REST_SNAPSHOT_DELAY: Duration = Duration::from_millis(250);
 /// Result of a top-level per-case Rust session launch.
 #[derive(Debug)]
 pub(crate) struct CaseSessionResult {
-    /// Exit status of the internal session child when it exited normally.
-    pub(crate) exit_code: Option<i32>,
-    /// Whether the internal session exceeded its timeout and was killed.
-    pub(crate) timed_out: bool,
+    /// Termination outcome of the internal session child.
+    pub(crate) exit: process::ProcessExit,
     /// Process report artifact for the case.
     pub(crate) report_path: PathBuf,
 }
@@ -151,7 +149,7 @@ pub(crate) fn run_case_session(
         &case_dir.join("session-retry.json"),
         &serde_json::json!({
             "schema_version": model::SUPPORTED_SCHEMA_VERSION,
-            "status": if second.exit_code == Some(0) && !second.timed_out {
+            "status": if second.exit.is_success() {
                 "recovered"
             } else {
                 "failed"
@@ -159,14 +157,14 @@ pub(crate) fn run_case_session(
             "reason": "transient-atspi-registry-startup",
             "attempt_count": 2,
             "first_attempt": {
-                "exit_code": first.exit_code,
-                "timed_out": first.timed_out,
+                "exit_code": first.exit.exit_code(),
+                "timed_out": first.exit.is_timed_out(),
                 "session_log": "session-attempt-1.log",
                 "process_report": "process-report-attempt-1.json"
             },
             "second_attempt": {
-                "exit_code": second.exit_code,
-                "timed_out": second.timed_out,
+                "exit_code": second.exit.exit_code(),
+                "timed_out": second.exit.is_timed_out(),
                 "session_log": "session.log",
                 "process_report": "process-report.json"
             }
@@ -181,9 +179,9 @@ fn case_session_needs_atspi_startup_retry(
 ) -> Result<bool, String> {
     // A session-hygiene exit is never retried: a second session would touch
     // the host again (the widget runner's rule too).
-    if result.timed_out
-        || result.exit_code == Some(0)
-        || result.exit_code == Some(i32::from(SESSION_HYGIENE_EXIT_CODE))
+    if result.exit.is_timed_out()
+        || result.exit.is_success()
+        || result.exit == process::ProcessExit::Exited(i32::from(SESSION_HYGIENE_EXIT_CODE))
     {
         return Ok(false);
     }
@@ -234,37 +232,35 @@ fn run_case_session_with_programs(
     );
     let result = process::run_logged(command, &session_log, timeout)?;
     let cleanup = runtime.cleanup_runtime_dir();
-    let status = session_status(result.exit_code, result.timed_out);
+    let status = session_status(result.exit);
     let report = ProcessReport {
         schema_version: model::SUPPORTED_SCHEMA_VERSION,
         status,
         stage: "session",
         detail: process_detail(status),
-        exit_code: result.exit_code,
-        timed_out: result.timed_out,
+        exit_code: result.exit.exit_code(),
+        timed_out: result.exit.is_timed_out(),
         logs: vec![artifacts::safe_display_path(&session_log)],
         runtime_cleanup: Some(cleanup),
     };
     let report_path = case_dir.join("process-report.json");
     artifacts::write_json(&report_path, &report)?;
     Ok(CaseSessionResult {
-        exit_code: result.exit_code,
-        timed_out: result.timed_out,
+        exit: result.exit,
         report_path,
     })
 }
 
 /// Public status of a case session: a session-hygiene exit is its own class,
 /// so the case fails and verifies nothing from it.
-pub(crate) fn session_status(exit_code: Option<i32>, timed_out: bool) -> &'static str {
-    if timed_out {
-        "timed-out"
-    } else if exit_code == Some(0) {
-        "launched"
-    } else if exit_code == Some(i32::from(SESSION_HYGIENE_EXIT_CODE)) {
-        SESSION_HYGIENE_STATUS
-    } else {
-        "failed"
+pub(crate) fn session_status(exit: process::ProcessExit) -> &'static str {
+    match exit {
+        process::ProcessExit::TimedOut => "timed-out",
+        process::ProcessExit::Exited(0) => "launched",
+        process::ProcessExit::Exited(code) if code == i32::from(SESSION_HYGIENE_EXIT_CODE) => {
+            SESSION_HYGIENE_STATUS
+        }
+        process::ProcessExit::Exited(_) | process::ProcessExit::TerminatedBySignal => "failed",
     }
 }
 
@@ -2358,13 +2354,13 @@ fn run_compositor_for_case(
         &case_dir.join("mutter-child.log"),
         MUTTER_CHILD_TIMEOUT,
     )?;
-    if result.timed_out {
+    if result.exit.is_timed_out() {
         return Err("headless compositor child timed out".to_string());
     }
-    if result.exit_code != Some(0) {
+    if !result.exit.is_success() {
         return Err(format!(
-            "headless compositor child exited with status {:?}",
-            result.exit_code
+            "headless compositor child exited with {:?}",
+            result.exit
         ));
     }
     Ok(())
@@ -2393,7 +2389,7 @@ fn apply_gsettings(case: &Value, programs: &LivePrograms, case_dir: &Path) -> Re
             &log_path,
             Duration::from_secs(5),
         )?;
-        if result.timed_out || result.exit_code != Some(0) {
+        if !result.exit.is_success() {
             return Err(format!("gsettings set {key} failed"));
         }
     }
@@ -2742,11 +2738,17 @@ mod tests {
 
     #[test]
     fn a_session_hygiene_exit_is_its_own_status() {
-        assert_eq!(session_status(Some(0), false), "launched");
-        assert_eq!(session_status(Some(1), false), "failed");
-        assert_eq!(session_status(Some(93), true), "timed-out");
+        assert_eq!(session_status(process::ProcessExit::Exited(0)), "launched");
+        assert_eq!(session_status(process::ProcessExit::Exited(1)), "failed");
         assert_eq!(
-            session_status(Some(i32::from(SESSION_HYGIENE_EXIT_CODE)), false),
+            session_status(process::ProcessExit::TerminatedBySignal),
+            "failed"
+        );
+        assert_eq!(session_status(process::ProcessExit::TimedOut), "timed-out");
+        assert_eq!(
+            session_status(process::ProcessExit::Exited(i32::from(
+                SESSION_HYGIENE_EXIT_CODE
+            ))),
             SESSION_HYGIENE_STATUS
         );
         assert!(process_detail(SESSION_HYGIENE_STATUS).contains("SESSION-HYGIENE"));
@@ -2786,8 +2788,7 @@ mod tests {
         )
         .expect("session log");
         let failed = CaseSessionResult {
-            exit_code: Some(1),
-            timed_out: false,
+            exit: process::ProcessExit::Exited(1),
             report_path: tempdir.path().join("process-report.json"),
         };
 
@@ -2806,8 +2807,7 @@ mod tests {
         )
         .expect("session log");
         let hygiene = CaseSessionResult {
-            exit_code: Some(i32::from(SESSION_HYGIENE_EXIT_CODE)),
-            timed_out: false,
+            exit: process::ProcessExit::Exited(i32::from(SESSION_HYGIENE_EXIT_CODE)),
             report_path: tempdir.path().join("process-report.json"),
         };
         assert!(
@@ -2816,8 +2816,8 @@ mod tests {
         );
 
         let timed_out = CaseSessionResult {
-            timed_out: true,
-            ..failed
+            exit: process::ProcessExit::TimedOut,
+            report_path: failed.report_path,
         };
         assert!(!case_session_needs_atspi_startup_retry(&case_json, &timed_out).expect("classify"));
     }

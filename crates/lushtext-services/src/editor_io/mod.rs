@@ -14,8 +14,8 @@ use encoding_rs::EncoderResult;
 use lushtext_model::budgets::size_units::iec_size;
 use lushtext_model::document::document_scale::{DocumentScale, REFUSE_TO_OPEN};
 use lushtext_model::document::encoding::{
-    DecodeConfidence, DocumentEncoding, DocumentEncodingState, FileHealthFinding,
-    FileHealthFindingKind, FileHealthSeverity, LineEnding,
+    DecodeConfidence, DetectedLineEnding, DocumentEncoding, DocumentEncodingState,
+    FileHealthFinding, FileHealthFindingKind, FileHealthSeverity, SaveLineEnding,
 };
 use lushtext_model::document::file_load::transient_load_weight;
 use lushtext_model::document::formatting_overrides::FormattingOverrides;
@@ -409,8 +409,6 @@ pub enum EditorSaveError {
         issue_count: usize,
         preview: LossyEncodingPreview,
     },
-    #[error("Mixed line endings must be normalized before save")]
-    MixedLineEndings,
     #[error("Failed to write {path}: {source}")]
     WriteTemp {
         path: PathBuf,
@@ -788,7 +786,13 @@ pub fn write_snapshot_to_path(
     path: &Path,
     text: &str,
 ) -> Result<EditorWriteResult, EditorSaveError> {
-    write_document_to_path(path, text, DocumentEncoding::Utf8, LineEnding::Lf, false)
+    write_document_to_path(
+        path,
+        text,
+        DocumentEncoding::Utf8,
+        SaveLineEnding::Lf,
+        false,
+    )
 }
 
 /// Outcome of a successful editor document write.
@@ -810,17 +814,17 @@ pub struct EditorWriteResult {
 ///
 /// # Errors
 ///
-/// Returns an error if the conversion is lossy without confirmation, if the
-/// requested line-ending policy is still mixed, or if the temp-file write fails.
+/// Returns an error if the conversion is lossy without confirmation or if the
+/// temp-file write fails.
 pub fn write_document_to_path(
     path: &Path,
     text: &str,
     encoding: DocumentEncoding,
-    line_ending: LineEnding,
+    line_ending: SaveLineEnding,
     allow_lossy: bool,
 ) -> Result<EditorWriteResult, EditorSaveError> {
     delay_save_write_for_test();
-    let normalized = normalize_line_endings(text, line_ending)?;
+    let normalized = normalize_line_endings(text, line_ending);
     write_encoded_document(path, normalized.as_ref(), encoding, allow_lossy)
 }
 
@@ -1108,8 +1112,8 @@ struct DecodedPayload {
 
 /// Line-ending and character evidence from one bounded pass over decoded text.
 struct DecodedContentAnalysis {
-    detected_line_ending: LineEnding,
-    suggested_line_ending: LineEnding,
+    detected_line_ending: DetectedLineEnding,
+    suggested_line_ending: SaveLineEnding,
     nbsp_count: usize,
     zero_width_count: usize,
     /// GTK paragraph profile of the decoded text, from the same pass.
@@ -1487,7 +1491,7 @@ impl LineEndingTally {
 /// established byte-search dependency, while every candidate remains an ASCII
 /// byte and therefore cannot split a UTF-8 scalar.
 #[must_use]
-pub fn detect_line_endings(text: &str) -> (LineEnding, LineEnding) {
+pub fn detect_line_endings(text: &str) -> (DetectedLineEnding, SaveLineEnding) {
     let mut tally = LineEndingTally::default();
     tally.scan_slice(text.as_bytes());
     let (crlf_count, lf_count, cr_count) = tally.finish();
@@ -1499,23 +1503,23 @@ fn classify_line_ending_counts(
     crlf_count: usize,
     lf_count: usize,
     cr_count: usize,
-) -> (LineEnding, LineEnding) {
+) -> (DetectedLineEnding, SaveLineEnding) {
     let distinct_styles =
         usize::from(crlf_count > 0) + usize::from(lf_count > 0) + usize::from(cr_count > 0);
 
     let detected = match distinct_styles {
-        1 if crlf_count > 0 => LineEnding::Crlf,
-        1 if cr_count > 0 => LineEnding::Cr,
-        0 | 1 => LineEnding::Lf,
-        _ => LineEnding::Mixed,
+        1 if crlf_count > 0 => DetectedLineEnding::Uniform(SaveLineEnding::Crlf),
+        1 if cr_count > 0 => DetectedLineEnding::Uniform(SaveLineEnding::Cr),
+        0 | 1 => DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+        _ => DetectedLineEnding::Mixed,
     };
 
     let suggested = if crlf_count >= lf_count && crlf_count >= cr_count {
-        LineEnding::Crlf
+        SaveLineEnding::Crlf
     } else if cr_count >= lf_count {
-        LineEnding::Cr
+        SaveLineEnding::Cr
     } else {
-        LineEnding::Lf
+        SaveLineEnding::Lf
     };
 
     (detected, suggested)
@@ -1618,20 +1622,18 @@ pub fn bench_trim(text: &str) -> usize {
 }
 
 /// Benchmark hook: the save-time line-ending normalization, returning the
-/// normalized length (`None` for the refused `Mixed` policy).
+/// normalized length.
 #[cfg(feature = "test-utils")]
 #[must_use]
-pub fn bench_normalize(text: &str, line_ending: LineEnding) -> Option<usize> {
-    normalize_line_endings(text, line_ending)
-        .ok()
-        .map(|normalized| normalized.len())
+pub fn bench_normalize(text: &str, line_ending: SaveLineEnding) -> usize {
+    normalize_line_endings(text, line_ending).len()
 }
 
 /// Benchmark hook: whether the text is already in CRLF form.
 #[cfg(feature = "test-utils")]
 #[must_use]
 pub fn bench_crlf_check(text: &str) -> bool {
-    text_scans::line_endings_already_normalized(text, LineEnding::Crlf)
+    text_scans::line_endings_already_normalized(text, SaveLineEnding::Crlf)
 }
 
 /// Build surfaced file-health findings from the decoded document snapshot.
@@ -1655,7 +1657,7 @@ fn build_file_health(
         });
     }
 
-    if decoded.encoding_state.detected_line_ending == LineEnding::Mixed {
+    if decoded.encoding_state.detected_line_ending.is_mixed() {
         findings.push(FileHealthFinding {
             kind: FileHealthFindingKind::MixedLineEndings,
             severity: FileHealthSeverity::Warning,
@@ -1719,11 +1721,8 @@ fn build_file_health(
 }
 
 /// Normalize text to the selected save-time line ending.
-fn normalize_line_endings(
-    text: &str,
-    line_ending: LineEnding,
-) -> Result<Cow<'_, str>, EditorSaveError> {
-    text_scans::normalize_line_endings(text, line_ending).ok_or(EditorSaveError::MixedLineEndings)
+fn normalize_line_endings(text: &str, line_ending: SaveLineEnding) -> Cow<'_, str> {
+    text_scans::normalize_line_endings(text, line_ending)
 }
 
 /// Encode normalized text bytes for the requested save encoding.
@@ -2140,7 +2139,7 @@ mod tests {
         );
         assert_eq!(
             result.metadata.encoding_state.detected_line_ending,
-            LineEnding::Lf
+            DetectedLineEnding::Uniform(SaveLineEnding::Lf)
         );
         assert!(
             result.metadata.mtime.is_some(),
@@ -2163,7 +2162,7 @@ mod tests {
         );
         assert_eq!(
             result.metadata.encoding_state.detected_line_ending,
-            LineEnding::Crlf
+            DetectedLineEnding::Uniform(SaveLineEnding::Crlf)
         );
         assert!(result.metadata.has_bom);
         assert!(
@@ -2331,7 +2330,7 @@ mod tests {
 
         assert_eq!(
             result.metadata.encoding_state.detected_line_ending,
-            LineEnding::Mixed
+            DetectedLineEnding::Mixed
         );
         assert!(
             result
@@ -2344,34 +2343,49 @@ mod tests {
 
     #[test]
     fn detect_line_endings_classifies_single_styles_and_suggests_majority() {
-        assert_eq!(detect_line_endings(""), (LineEnding::Lf, LineEnding::Crlf));
+        assert_eq!(
+            detect_line_endings(""),
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+                SaveLineEnding::Crlf
+            )
+        );
         assert_eq!(
             detect_line_endings("a\nb\n"),
-            (LineEnding::Lf, LineEnding::Lf)
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+                SaveLineEnding::Lf
+            )
         );
         assert_eq!(
             detect_line_endings("a\r\nb\r\n"),
-            (LineEnding::Crlf, LineEnding::Crlf)
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Crlf),
+                SaveLineEnding::Crlf
+            )
         );
         assert_eq!(
             detect_line_endings("a\rb\r"),
-            (LineEnding::Cr, LineEnding::Cr)
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Cr),
+                SaveLineEnding::Cr
+            )
         );
         assert_eq!(
             detect_line_endings("a\r\nb\r\nc\n"),
-            (LineEnding::Mixed, LineEnding::Crlf)
+            (DetectedLineEnding::Mixed, SaveLineEnding::Crlf)
         );
         assert_eq!(
             detect_line_endings("a\rb\rc\n"),
-            (LineEnding::Mixed, LineEnding::Cr)
+            (DetectedLineEnding::Mixed, SaveLineEnding::Cr)
         );
         assert_eq!(
             detect_line_endings("\r\nstart\nend\r\n"),
-            (LineEnding::Mixed, LineEnding::Crlf)
+            (DetectedLineEnding::Mixed, SaveLineEnding::Crlf)
         );
     }
 
-    fn detect_line_endings_scalar(text: &str) -> (LineEnding, LineEnding) {
+    fn detect_line_endings_scalar(text: &str) -> (DetectedLineEnding, SaveLineEnding) {
         let bytes = text.as_bytes();
         let mut index = 0usize;
         let mut crlf_count = 0usize;
@@ -2397,17 +2411,17 @@ mod tests {
         let distinct_styles =
             usize::from(crlf_count > 0) + usize::from(lf_count > 0) + usize::from(cr_count > 0);
         let detected = match distinct_styles {
-            1 if crlf_count > 0 => LineEnding::Crlf,
-            1 if cr_count > 0 => LineEnding::Cr,
-            0 | 1 => LineEnding::Lf,
-            _ => LineEnding::Mixed,
+            1 if crlf_count > 0 => DetectedLineEnding::Uniform(SaveLineEnding::Crlf),
+            1 if cr_count > 0 => DetectedLineEnding::Uniform(SaveLineEnding::Cr),
+            0 | 1 => DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+            _ => DetectedLineEnding::Mixed,
         };
         let suggested = if crlf_count >= lf_count && crlf_count >= cr_count {
-            LineEnding::Crlf
+            SaveLineEnding::Crlf
         } else if cr_count >= lf_count {
-            LineEnding::Cr
+            SaveLineEnding::Cr
         } else {
-            LineEnding::Lf
+            SaveLineEnding::Lf
         };
         (detected, suggested)
     }
@@ -2717,7 +2731,7 @@ mod tests {
         let mixed = large_body("one\r\ntwo\nthree\rfour\n");
         let result = loaded(mixed.as_bytes());
         let (reference_detected, reference_suggested) = detect_line_endings(&mixed);
-        assert_eq!(reference_detected, LineEnding::Mixed);
+        assert_eq!(reference_detected, DetectedLineEnding::Mixed);
         assert_eq!(
             result.metadata.encoding_state.detected_line_ending,
             reference_detected
@@ -3132,7 +3146,7 @@ mod tests {
             &path,
             "saved\ntext",
             DocumentEncoding::Utf8,
-            LineEnding::Crlf,
+            SaveLineEnding::Crlf,
             false,
         )
         .expect("expected operation to succeed");
@@ -3191,7 +3205,7 @@ mod tests {
             &link,
             "new target",
             DocumentEncoding::Utf8,
-            LineEnding::Lf,
+            SaveLineEnding::Lf,
             false,
         )
         .expect("save through symlink");
@@ -3215,7 +3229,7 @@ mod tests {
             &link,
             "new target",
             DocumentEncoding::Utf8,
-            LineEnding::Lf,
+            SaveLineEnding::Lf,
             false,
         );
 
@@ -3237,7 +3251,7 @@ mod tests {
             &utf8_path,
             "A",
             DocumentEncoding::Utf8Bom,
-            LineEnding::Lf,
+            SaveLineEnding::Lf,
             false,
         )
         .expect("expected operation to succeed");
@@ -3245,7 +3259,7 @@ mod tests {
             &utf16le_path,
             "A",
             DocumentEncoding::Utf16Le,
-            LineEnding::Lf,
+            SaveLineEnding::Lf,
             false,
         )
         .expect("expected operation to succeed");
@@ -3253,7 +3267,7 @@ mod tests {
             &utf16be_path,
             "A",
             DocumentEncoding::Utf16Be,
-            LineEnding::Lf,
+            SaveLineEnding::Lf,
             false,
         )
         .expect("expected operation to succeed");
@@ -3290,19 +3304,20 @@ mod tests {
     }
 
     #[test]
-    fn write_document_to_path_blocks_mixed_line_endings_policy() {
+    fn write_document_to_path_normalizes_mixed_input_under_save_style() {
         let dir = tempfile::tempdir().expect("expected operation to succeed");
         let path = dir.path().join("file.txt");
 
-        let result = write_document_to_path(
+        write_document_to_path(
             &path,
-            "saved",
+            "a\r\nb\nc\rd",
             DocumentEncoding::Utf8,
-            LineEnding::Mixed,
+            SaveLineEnding::Lf,
             false,
-        );
+        )
+        .expect("mixed input must normalize cleanly for any SaveLineEnding");
 
-        assert_matches!(result, Err(EditorSaveError::MixedLineEndings));
+        assert_eq!(fixture::read_text(&path), "a\nb\nc\nd");
     }
 
     #[test]
@@ -3313,8 +3328,8 @@ mod tests {
             Cow::Borrowed(_)
         ));
         assert!(matches!(
-            normalize_line_endings(text, LineEnding::Lf),
-            Ok(Cow::Borrowed(_))
+            normalize_line_endings(text, SaveLineEnding::Lf),
+            Cow::Borrowed(_)
         ));
         assert!(matches!(
             encode_text(text, DocumentEncoding::Utf8, false),
@@ -3322,8 +3337,8 @@ mod tests {
         ));
 
         assert!(matches!(
-            normalize_line_endings(text, LineEnding::Crlf),
-            Ok(Cow::Owned(_))
+            normalize_line_endings(text, SaveLineEnding::Crlf),
+            Cow::Owned(_)
         ));
         assert!(matches!(
             apply_save_formatting_overrides_borrowed(
@@ -3366,7 +3381,7 @@ mod tests {
         );
         assert!(matches!(formatted, Cow::Borrowed(_)));
         assert!(std::ptr::eq(formatted.as_ref(), text));
-        let normalized = normalize_line_endings(&formatted, LineEnding::Crlf).expect("CRLF");
+        let normalized = normalize_line_endings(&formatted, SaveLineEnding::Crlf);
         assert!(std::ptr::eq(normalized.as_ref(), text));
     }
 
@@ -3427,7 +3442,7 @@ mod tests {
             &path,
             "emoji 😀",
             DocumentEncoding::Windows1252,
-            LineEnding::Lf,
+            SaveLineEnding::Lf,
             false,
         );
 
@@ -3467,7 +3482,7 @@ mod tests {
             &private,
             "new",
             DocumentEncoding::Utf8,
-            LineEnding::Lf,
+            SaveLineEnding::Lf,
             false,
         )
         .expect("save private file");
@@ -3484,7 +3499,7 @@ mod tests {
             &script,
             "#!/bin/sh\necho new\n",
             DocumentEncoding::Utf8,
-            LineEnding::Lf,
+            SaveLineEnding::Lf,
             false,
         )
         .expect("save script");

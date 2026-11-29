@@ -262,7 +262,7 @@ pub enum FormatClassification {
     /// The item was created by a newer LushText and must not be downgraded.
     FutureVersion {
         /// Version found in the envelope.
-        version: u32,
+        version: u64,
         /// Latest version supported by this binary.
         supported_version: u32,
     },

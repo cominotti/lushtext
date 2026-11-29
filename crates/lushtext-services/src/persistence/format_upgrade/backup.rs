@@ -165,7 +165,7 @@ pub struct FormatBackupRecord {
     /// Classification that made the item actionable.
     pub original_classification: String,
     /// Version found in the original envelope when known.
-    pub original_version: Option<u32>,
+    pub original_version: Option<u64>,
     /// App-data-relative backup path containing the original bytes.
     pub backup_relative_path: Option<String>,
     /// Preservation result for this item.
@@ -439,11 +439,11 @@ fn classification_label(classification: &FormatClassification) -> &'static str {
     }
 }
 
-fn classification_version(classification: &FormatClassification) -> Option<u32> {
+fn classification_version(classification: &FormatClassification) -> Option<u64> {
     match classification {
         FormatClassification::Current { version }
-        | FormatClassification::UnsupportedOld { version, .. } => *version,
-        FormatClassification::Upgradeable { from_version, .. } => Some(*from_version),
+        | FormatClassification::UnsupportedOld { version, .. } => version.map(u64::from),
+        FormatClassification::Upgradeable { from_version, .. } => Some(u64::from(*from_version)),
         FormatClassification::FutureVersion { version, .. } => Some(*version),
         FormatClassification::Missing
         | FormatClassification::Damaged { .. }

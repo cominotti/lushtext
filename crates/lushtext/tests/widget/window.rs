@@ -33,7 +33,7 @@ use lushtext_model::document::editor_memory::{
 };
 use lushtext_model::document::encoding::{
     DocumentEncoding, DocumentEncodingState, FileHealthFindingKind, InvisibleCharactersMode,
-    LineEnding,
+    SaveLineEnding,
 };
 use lushtext_model::persistence::draft::{
     DraftEntry, DraftManifest, PreloadedDraftRestore, PreloadedDraftSkip,
@@ -825,12 +825,15 @@ fn wait_for_save_changes_dialog(window: &LushtextWindow) {
 fn seed_file_backed_draft(window: &LushtextWindow, path: &Path, content: &str) -> String {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(path);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: Some(path.to_path_buf()),
-        original_mtime_secs: editor_io::mtime_secs(path),
-        saved_at_secs: editor_io::now_epoch_secs(),
-    };
+    let entry = DraftEntry::file_backed(
+        draft_id.clone(),
+        path.to_path_buf(),
+        editor_io::mtime_secs(path).map_or(
+            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            lushtext_model::persistence::draft::BackingMtime::Known,
+        ),
+        editor_io::now_epoch_secs(),
+    );
     draft_service::fixture::write_body(&data_dir, &draft_id, content).expect("seed draft bytes");
     let mut manifest = draft_service::load_manifest(&data_dir).expect("load draft manifest");
     manifest.upsert(entry.clone());
@@ -5798,12 +5801,12 @@ fn test_failed_file_retry_reads_durable_draft_after_preload_release() {
     let path = dir.path().join("temporarily-unavailable.txt");
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&path);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: Some(path.clone()),
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::file_backed(
+        draft_id.clone(),
+        path.clone(),
+        lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+        1,
+    );
     draft_service::fixture::write_body(&data_dir, &draft_id, "durable recovered content\n")
         .expect("write durable draft fallback");
     let manifest = DraftManifest {
@@ -6761,12 +6764,7 @@ fn test_pre_restore_untitled_creation_cannot_overwrite_existing_draft_identity()
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: existing_id.clone(),
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::untitled(existing_id.clone(), 1)],
             cleanup_continuation: None,
         },
     )
@@ -8399,12 +8397,7 @@ fn test_draft_pipeline_lazy_restore_rejects_stale_editor_and_advances_queue() {
             .drafts
             .manifest
             .borrow_mut()
-            .upsert(DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            });
+            .upsert(DraftEntry::untitled(draft_id.clone(), 1));
         window.imp().drafts.preloaded.borrow_mut().insert(
             draft_id.clone(),
             PreloadedDraftRestore::Skip(PreloadedDraftSkip::LazyAggregateBudget),
@@ -8441,12 +8434,7 @@ fn test_ordinary_untitled_restore_rejects_edit_and_preserves_recovery() {
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), 1);
     draft_service::fixture::write_body(&data_dir, &draft_id, "older recovery")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8489,12 +8477,7 @@ fn test_ordinary_restore_blocks_readiness_and_empty_candidate_close() {
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), 1);
     draft_service::fixture::write_body(&data_dir, &draft_id, "recovery in flight")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8553,12 +8536,7 @@ fn test_edits_during_a_pending_restore_never_overwrite_the_recovery_body() {
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1_700_000_777,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), 1_700_000_777);
     draft_service::fixture::write_body(&data_dir, &draft_id, "recovery not yet restored")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8622,12 +8600,7 @@ fn test_a_failed_set_aside_copy_keeps_autosave_off_the_unshown_draft() {
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1_700_000_666,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), 1_700_000_666);
     draft_service::fixture::write_body(&data_dir, &draft_id, "only copy of earlier work")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8698,12 +8671,7 @@ fn window_with_a_failing_unrestored_copy() -> (LushtextWindow, LushtextEditorPag
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1_700_000_777,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), 1_700_000_777);
     draft_service::fixture::write_body(&data_dir, &draft_id, "only copy of earlier work")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8878,12 +8846,15 @@ fn seed_registered_recovery_draft(
 ) -> String {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(path);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: Some(path.to_path_buf()),
-        original_mtime_secs: editor_io::mtime_secs(path),
+    let entry = DraftEntry::file_backed(
+        draft_id.clone(),
+        path.to_path_buf(),
+        editor_io::mtime_secs(path).map_or(
+            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            lushtext_model::persistence::draft::BackingMtime::Known,
+        ),
         saved_at_secs,
-    };
+    );
     draft_service::update_manifest(
         &data_dir,
         &SessionData::default(),
@@ -8985,12 +8956,7 @@ fn test_oversized_lazy_draft_is_kept_before_autosave_can_overwrite_it() {
     let body = draft_service::drafts_dir(&data_dir).join(format!("{draft_id}.draft"));
     fixture::create_dir_all(&draft_service::drafts_dir(&data_dir));
     fixture::create_sparse_file(&body, draft_service::MAX_AUTOMATIC_DRAFT_BYTES + 1);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1_700_000_999,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), 1_700_000_999);
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
 
     window.check_draft_by_id(&editor, &draft_id);
@@ -9029,12 +8995,15 @@ fn test_file_restore_rejects_reload_and_path_change() {
         editor.set_file_path(&path);
         window.assign_draft_id(&editor);
         let draft_id = editor.draft_id().expect("draft id");
-        let entry = DraftEntry {
-            draft_id: draft_id.clone(),
-            original_path: Some(path.clone()),
-            original_mtime_secs: editor_io::mtime_secs(&path),
-            saved_at_secs: 1,
-        };
+        let entry = DraftEntry::file_backed(
+            draft_id.clone(),
+            path.clone(),
+            editor_io::mtime_secs(&path).map_or(
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingMtime::Known,
+            ),
+            1,
+        );
         let data_dir = json_store::data_dir();
         draft_service::fixture::write_body(&data_dir, &draft_id, "stale completion")
             .expect("write recovery body");
@@ -9083,12 +9052,15 @@ fn test_file_restore_rejects_manifest_replacement_and_closed_editor() {
         editor.set_file_path(&path);
         window.assign_draft_id(&editor);
         let draft_id = editor.draft_id().expect("draft id");
-        let entry = DraftEntry {
-            draft_id: draft_id.clone(),
-            original_path: Some(path.clone()),
-            original_mtime_secs: editor_io::mtime_secs(&path),
-            saved_at_secs: 1,
-        };
+        let entry = DraftEntry::file_backed(
+            draft_id.clone(),
+            path.clone(),
+            editor_io::mtime_secs(&path).map_or(
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingMtime::Known,
+            ),
+            1,
+        );
         let data_dir = json_store::data_dir();
         draft_service::fixture::write_body(&data_dir, &draft_id, "preserved recovery")
             .expect("write recovery body");
@@ -9156,12 +9128,7 @@ fn test_draft_pipeline_lazy_read_failure_preserves_body_and_reports_diagnostic()
         .drafts
         .manifest
         .borrow_mut()
-        .upsert(DraftEntry {
-            draft_id: draft_id.clone(),
-            original_path: None,
-            original_mtime_secs: None,
-            saved_at_secs: 1,
-        });
+        .upsert(DraftEntry::untitled(draft_id.clone(), 1));
     window.imp().drafts.preloaded.borrow_mut().insert(
         draft_id.clone(),
         PreloadedDraftRestore::Skip(PreloadedDraftSkip::LazyAggregateBudget),
@@ -9568,8 +9535,11 @@ fn test_new_file_backed_drafts_are_registered_before_their_first_body_write() {
         let entry = manifest
             .find_by_id(&draft_id)
             .unwrap_or_else(|| panic!("{} was written without a registered entry", path.display()));
-        assert_eq!(entry.original_path.as_deref(), Some(path.as_path()));
-        assert!(entry.original_mtime_secs.is_some());
+        assert_eq!(entry.original_path(), Some(path.as_path()));
+        assert!(matches!(
+            entry.backing_mtime(),
+            Some(lushtext_model::persistence::draft::BackingMtime::Known(_))
+        ));
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -14154,12 +14124,12 @@ fn test_a_recovered_draft_is_not_rewritten_before_an_edit() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )
@@ -15188,7 +15158,10 @@ fn test_mixed_line_endings_warning_opens_normalization_picker_and_updates_status
     assert_label_text_contains(&labels, "Opened With");
     click_alert_extra_button(&dialog, "LF");
 
-    assert_eq!(active_editor(&window).save_line_ending(), LineEnding::Lf);
+    assert_eq!(
+        active_editor(&window).save_line_ending(),
+        SaveLineEnding::Lf
+    );
     assert!(
         active_editor(&window)
             .file_health()
@@ -21358,12 +21331,12 @@ fn test_local_history_startup_restore_uses_restored_draft_as_baseline() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )
@@ -21451,12 +21424,12 @@ fn test_startup_restore_applies_matching_file_backed_draft() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )
@@ -21522,12 +21495,12 @@ fn test_restored_large_draft_marks_every_minimap_row_modified() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )
@@ -21681,12 +21654,12 @@ fn assert_draft_not_restored_survives_eviction_reload(disk_content: &str) {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(stale_path.clone()),
-                original_mtime_secs: Some(stale_mtime),
-                saved_at_secs: 1,
-            }],
+                stale_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )
@@ -22056,12 +22029,12 @@ fn test_startup_restore_skips_stale_file_backed_draft_once() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(stale_mtime),
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::file_backed(
+                draft_id.clone(),
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )
@@ -22171,12 +22144,12 @@ fn test_lazily_opened_stale_draft_is_kept_in_local_history_before_retirement() {
     wait_for_startup_data_flow(&window);
     // Register the stale entry, then its body, the way a previous session
     // would have left them.
-    let stale_entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: Some(file_path.clone()),
-        original_mtime_secs: Some(current_mtime.saturating_sub(1)),
-        saved_at_secs: 1_700_000_030,
-    };
+    let stale_entry = DraftEntry::file_backed(
+        draft_id.clone(),
+        file_path.clone(),
+        lushtext_model::persistence::draft::BackingMtime::Known(current_mtime.saturating_sub(1)),
+        1_700_000_030,
+    );
     draft_service::update_manifest(
         &data_dir,
         &SessionData::default(),
@@ -22241,12 +22214,7 @@ fn test_startup_restore_keeps_untitled_draft_behavior() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::untitled(draft_id.clone(), 1)],
             cleanup_continuation: None,
         },
     )
@@ -22302,12 +22270,7 @@ fn test_document_sized_preloaded_draft_publishes_only_after_bounded_install() {
     let gtk_thread = std::thread::current().id();
     let (drop_tx, drop_rx) = mpsc::channel();
     set_next_draft_body_disposal_probe_for_test(drop_tx);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), 1);
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
     window.imp().drafts.preloaded.borrow_mut().insert(
         draft_id.clone(),

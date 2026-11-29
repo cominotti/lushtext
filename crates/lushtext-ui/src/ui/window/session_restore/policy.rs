@@ -15,6 +15,7 @@
 //! two separately.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 
 use lushtext_model::persistence::draft::{PreloadedDraftRestore, PreloadedDraftSkip};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
@@ -46,12 +47,34 @@ impl SessionRestorePlanPermit {
     }
 }
 
+/// Typed kind for an admitted session-restore descriptor.
+#[derive(Debug)]
+pub(super) enum SessionRestoreAdmissionKind {
+    /// An untitled buffer tab with no backing path or planning permit.
+    Untitled { tab: SessionTab },
+    /// A file-backed tab carrying its path and generation-bound planning permit.
+    FileBacked {
+        path: PathBuf,
+        tab: SessionTab,
+        permit: SessionRestorePlanPermit,
+    },
+}
+
 /// One descriptor admitted for page creation in the current GTK turn.
 #[derive(Debug)]
 pub(super) struct SessionRestoreAdmission {
     pub(super) ordinal: usize,
-    pub(super) tab: SessionTab,
-    pub(super) permit: Option<SessionRestorePlanPermit>,
+    pub(super) kind: SessionRestoreAdmissionKind,
+}
+
+impl SessionRestoreAdmission {
+    #[cfg(test)]
+    pub(super) fn into_permit(self) -> Option<SessionRestorePlanPermit> {
+        match self.kind {
+            SessionRestoreAdmissionKind::Untitled { .. } => None,
+            SessionRestoreAdmissionKind::FileBacked { permit, .. } => Some(permit),
+        }
+    }
 }
 
 /// Why a bounded policy turn stopped admitting descriptors.
@@ -216,27 +239,28 @@ impl SessionRestorePolicy {
                 break;
             }
 
-            let tab = self
-                .pending
-                .pop_front()
-                .expect("front descriptor exists before bounded admission");
+            let Some(tab) = self.pending.pop_front() else {
+                break;
+            };
             let ordinal = self.next_ordinal;
             self.next_ordinal = self.next_ordinal.saturating_add(1);
-            let permit = tab.path.as_ref().map(|_| {
+            let kind = if let Some(path) = tab.path.clone() {
                 let id = self.next_permit_id;
                 self.next_permit_id = self.next_permit_id.wrapping_add(1);
                 let inserted = self.active_permits.insert(id);
                 debug_assert!(inserted, "restore permit identity must be unique");
-                SessionRestorePlanPermit {
-                    generation: self.generation,
-                    id,
+                SessionRestoreAdmissionKind::FileBacked {
+                    path,
+                    tab,
+                    permit: SessionRestorePlanPermit {
+                        generation: self.generation,
+                        id,
+                    },
                 }
-            });
-            admissions.push(SessionRestoreAdmission {
-                ordinal,
-                tab,
-                permit,
-            });
+            } else {
+                SessionRestoreAdmissionKind::Untitled { tab }
+            };
+            admissions.push(SessionRestoreAdmission { ordinal, kind });
         }
 
         self.turn_metrics.pages_created = self
@@ -530,6 +554,7 @@ pub(super) fn startup_recovery_status_message(diagnostics: &[RecoveryDiagnostic]
                 diagnostic.preservation,
                 RecoveryPreservation::Quarantined { .. }
                     | RecoveryPreservation::CopiedToQuarantine { .. }
+                    | RecoveryPreservation::CopiedKeepingOriginal { .. }
                     | RecoveryPreservation::PreservedInPlace
             )
         })
@@ -606,8 +631,12 @@ mod tests {
         );
         assert_eq!(policy.generation(), RestoreGeneration::new(7));
 
-        let turn = policy.plan_turn();
-        let permit = turn.admissions[0].permit.expect("file permit");
+        let mut turn = policy.plan_turn();
+        let permit = turn
+            .admissions
+            .remove(0)
+            .into_permit()
+            .expect("file permit");
         assert_eq!(permit.generation(), RestoreGeneration::new(7));
 
         let metrics = policy.metrics();
@@ -667,8 +696,12 @@ mod tests {
             SessionRestorePolicy::with_limits(RestoreGeneration::new(1), tabs, None, 1, 1);
         assert!(policy.needs_next_turn(), "a fresh generation has work");
 
-        let first = policy.plan_turn();
-        let permit = first.admissions[0].permit.expect("file permit");
+        let mut first = policy.plan_turn();
+        let permit = first
+            .admissions
+            .remove(0)
+            .into_permit()
+            .expect("file permit");
         // One permit out of one: the next descriptor is file-backed, so no.
         assert!(
             !policy.needs_next_turn(),
@@ -803,8 +836,12 @@ mod tests {
         assert_eq!(policy.metrics().pending_descriptors, 3);
         assert_eq!(policy.metrics().active_file_plans, 0);
 
-        let turn = policy.plan_turn();
-        let permit = turn.admissions[0].permit.expect("file permit");
+        let mut turn = policy.plan_turn();
+        let permit = turn
+            .admissions
+            .remove(0)
+            .into_permit()
+            .expect("file permit");
         assert_eq!(policy.metrics().pending_descriptors, 2);
         assert_eq!(policy.metrics().active_file_plans, 1);
 
@@ -1075,7 +1112,10 @@ mod tests {
         let first = policy.plan_turn();
         assert_eq!(first.state, SessionRestoreTurnState::PlanningCapacity);
         assert_eq!(first.admissions.len(), 2);
-        let first_permit = first.admissions[0].permit.expect("file permit");
+        let first_permit = match &first.admissions[0].kind {
+            SessionRestoreAdmissionKind::FileBacked { permit, .. } => *permit,
+            SessionRestoreAdmissionKind::Untitled { .. } => panic!("expected file permit"),
+        };
         let stale = SessionRestorePlanPermit {
             generation: RestoreGeneration::new(10),
             id: first_permit.id,
@@ -1092,7 +1132,7 @@ mod tests {
             .admissions
             .into_iter()
             .chain(second.admissions)
-            .filter_map(|item| item.permit)
+            .filter_map(SessionRestoreAdmission::into_permit)
         {
             let _ = policy.release_permit(permit);
         }
@@ -1108,8 +1148,12 @@ mod tests {
         let tabs = vec![tab(Some("/a")), tab(Some("/b")), tab(None)];
         let mut policy =
             SessionRestorePolicy::with_limits(RestoreGeneration::new(5), tabs, None, 1, 1);
-        let turn = policy.plan_turn();
-        let permit = turn.admissions[0].permit.expect("file permit");
+        let mut turn = policy.plan_turn();
+        let permit = turn
+            .admissions
+            .remove(0)
+            .into_permit()
+            .expect("file permit");
 
         policy.cancel();
         policy.cancel();

@@ -10,7 +10,7 @@
 
 use std::borrow::Cow;
 
-use lushtext_model::document::encoding::LineEnding;
+use lushtext_model::document::encoding::SaveLineEnding;
 
 /// Count the non-breaking spaces and zero-width characters of one slice, one
 /// character at a time.
@@ -28,12 +28,12 @@ pub fn count_health_characters(slice: &str) -> (usize, usize) {
     (nbsp_count, zero_width_count)
 }
 
-/// Normalize to `line_ending` one character at a time (`None` for `Mixed`).
+/// Normalize to `line_ending` one character at a time.
 #[must_use]
-pub fn normalize_line_endings(text: &str, line_ending: LineEnding) -> Option<Cow<'_, str>> {
-    let separator = line_ending.separator()?;
+pub fn normalize_line_endings(text: &str, line_ending: SaveLineEnding) -> Cow<'_, str> {
+    let separator = line_ending.separator();
     if line_endings_already_normalized(text, line_ending) {
-        return Some(Cow::Borrowed(text));
+        return Cow::Borrowed(text);
     }
 
     let mut normalized = String::with_capacity(text.len() + text.len() / 16);
@@ -50,16 +50,16 @@ pub fn normalize_line_endings(text: &str, line_ending: LineEnding) -> Option<Cow
             normalized.push(character);
         }
     }
-    Some(Cow::Owned(normalized))
+    Cow::Owned(normalized)
 }
 
 /// Whether `text` is already in `line_ending` form, one byte at a time.
 #[must_use]
-pub fn line_endings_already_normalized(text: &str, line_ending: LineEnding) -> bool {
+pub fn line_endings_already_normalized(text: &str, line_ending: SaveLineEnding) -> bool {
     match line_ending {
-        LineEnding::Lf => !text.contains('\r'),
-        LineEnding::Cr => !text.contains('\n'),
-        LineEnding::Crlf => {
+        SaveLineEnding::Lf => !text.contains('\r'),
+        SaveLineEnding::Cr => !text.contains('\n'),
+        SaveLineEnding::Crlf => {
             let bytes = text.as_bytes();
             let mut index = 0usize;
             while index < bytes.len() {
@@ -71,7 +71,6 @@ pub fn line_endings_already_normalized(text: &str, line_ending: LineEnding) -> b
             }
             true
         }
-        LineEnding::Mixed => false,
     }
 }
 
@@ -102,13 +101,8 @@ pub fn trim_trailing_space_and_tabs(text: &str) -> String {
     trimmed
 }
 
-/// Every line-ending mode, `Mixed` (which has no separator) included.
-pub const ENDINGS: [LineEnding; 4] = [
-    LineEnding::Lf,
-    LineEnding::Crlf,
-    LineEnding::Cr,
-    LineEnding::Mixed,
-];
+/// Every save-capable line-ending mode.
+pub const ENDINGS: [SaveLineEnding; 3] = SaveLineEnding::ALL;
 
 /// Panic unless every accelerated scan of [`super`] equals its reference on
 /// `text`: the health count summed over `pieces` (consecutive scalar-boundary
@@ -159,8 +153,8 @@ pub fn assert_scans_match(text: &str, pieces: &[&str]) {
             "already {ending:?} {text:?}"
         );
         assert_eq!(
-            super::normalize_line_endings(text, ending).as_deref(),
-            normalize_line_endings(text, ending).as_deref(),
+            super::normalize_line_endings(text, ending).as_ref(),
+            normalize_line_endings(text, ending).as_ref(),
             "normalize {ending:?} {text:?}"
         );
     }

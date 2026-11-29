@@ -17,7 +17,8 @@
 //! `.agents/rules/ui.md`.
 
 use lushtext_model::document::encoding::{
-    DocumentEncoding, FileHealthFindingKind, InvisibleCharactersMode, LineEnding,
+    DetectedLineEnding, DocumentEncoding, FileHealthFindingKind, InvisibleCharactersMode,
+    SaveLineEnding,
 };
 
 /// Selection and activation state for one grouped dialog option row.
@@ -98,14 +99,14 @@ pub const INVISIBLE_MODE_UNAVAILABLE_STATUS: &str =
 /// current-choice row would leave no way to resolve the warning from this dialog.
 #[must_use]
 pub fn line_ending_choice_state(
-    option: LineEnding,
-    save_line_ending: LineEnding,
-    detected: LineEnding,
+    option: SaveLineEnding,
+    save_line_ending: SaveLineEnding,
+    detected: DetectedLineEnding,
 ) -> ChoiceRowState {
     let selected = option == save_line_ending;
     ChoiceRowState {
         selected,
-        enabled: !selected || detected == LineEnding::Mixed,
+        enabled: !selected || detected.is_mixed(),
     }
 }
 
@@ -150,25 +151,28 @@ pub fn encoding_description(encoding: DocumentEncoding) -> &'static str {
 
 /// Explain the currently detected line-ending state.
 #[must_use]
-pub fn opened_line_ending_subtitle(line_ending: LineEnding) -> String {
-    if line_ending == LineEnding::Mixed {
-        "Mixed line endings were detected in the loaded document.".to_string()
-    } else {
-        format!(
-            "{} detected in the loaded document.",
-            line_ending_description(line_ending)
-        )
+pub fn opened_line_ending_subtitle(line_ending: DetectedLineEnding) -> String {
+    match line_ending {
+        DetectedLineEnding::Mixed => {
+            "Mixed line endings were detected in the loaded document.".to_string()
+        }
+        DetectedLineEnding::Uniform(style) => {
+            format!(
+                "{} detected in the loaded document.",
+                line_ending_description(style)
+            )
+        }
     }
 }
 
 /// Describe a save-line-ending option and whether it is already selected.
 #[must_use]
 pub fn line_ending_subtitle(
-    line_ending: LineEnding,
+    line_ending: SaveLineEnding,
     selected: bool,
-    detected: LineEnding,
+    detected: DetectedLineEnding,
 ) -> String {
-    if selected && detected == LineEnding::Mixed {
+    if selected && detected.is_mixed() {
         return format!(
             "Currently selected for the next save. Choose it to clear the mixed-line-ending warning. {}",
             line_ending_description(line_ending)
@@ -188,12 +192,11 @@ pub fn line_ending_subtitle(
 
 /// Return the plain-language meaning of one save-capable line-ending style.
 #[must_use]
-pub fn line_ending_description(line_ending: LineEnding) -> &'static str {
+pub fn line_ending_description(line_ending: SaveLineEnding) -> &'static str {
     match line_ending {
-        LineEnding::Lf => "Unix-style line feed.",
-        LineEnding::Crlf => "Windows-style carriage return plus line feed.",
-        LineEnding::Cr => "Legacy carriage-return-only line endings.",
-        LineEnding::Mixed => "Mixed line endings cannot be written as a save style.",
+        SaveLineEnding::Lf => "Unix-style line feed.",
+        SaveLineEnding::Crlf => "Windows-style carriage return plus line feed.",
+        SaveLineEnding::Cr => "Legacy carriage-return-only line endings.",
     }
 }
 
@@ -342,7 +345,11 @@ mod tests {
     fn a_mixed_document_keeps_its_current_line_ending_activatable() {
         // Choosing the already-selected style is how the user clears the
         // mixed-line-ending warning, so it must stay activatable.
-        let state = line_ending_choice_state(LineEnding::Lf, LineEnding::Lf, LineEnding::Mixed);
+        let state = line_ending_choice_state(
+            SaveLineEnding::Lf,
+            SaveLineEnding::Lf,
+            DetectedLineEnding::Mixed,
+        );
         assert!(state.selected);
         assert!(
             state.enabled,
@@ -352,20 +359,20 @@ mod tests {
 
     #[test]
     fn a_clean_document_makes_its_current_line_ending_inert() {
-        let state = line_ending_choice_state(LineEnding::Lf, LineEnding::Lf, LineEnding::Lf);
+        let state = line_ending_choice_state(
+            SaveLineEnding::Lf,
+            SaveLineEnding::Lf,
+            DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+        );
         assert!(state.selected);
         assert!(!state.enabled);
     }
 
     #[test]
     fn a_non_current_line_ending_is_always_activatable() {
-        for detected in [
-            LineEnding::Lf,
-            LineEnding::Crlf,
-            LineEnding::Cr,
-            LineEnding::Mixed,
-        ] {
-            let state = line_ending_choice_state(LineEnding::Crlf, LineEnding::Lf, detected);
+        for detected in DetectedLineEnding::ALL {
+            let state =
+                line_ending_choice_state(SaveLineEnding::Crlf, SaveLineEnding::Lf, detected);
             assert!(!state.selected);
             assert!(state.enabled);
         }
@@ -413,36 +420,42 @@ mod tests {
 
     #[test]
     fn a_mixed_opened_document_says_so_rather_than_naming_a_style() {
-        let subtitle = opened_line_ending_subtitle(LineEnding::Mixed);
+        let subtitle = opened_line_ending_subtitle(DetectedLineEnding::Mixed);
         assert_eq!(
             subtitle,
             "Mixed line endings were detected in the loaded document."
         );
         assert!(
-            opened_line_ending_subtitle(LineEnding::Lf).contains("Unix-style line feed."),
+            opened_line_ending_subtitle(DetectedLineEnding::Uniform(SaveLineEnding::Lf))
+                .contains("Unix-style line feed."),
             "a clean document names its detected style"
         );
     }
 
     #[test]
     fn a_selected_line_ending_on_a_mixed_document_explains_how_to_clear_the_warning() {
-        let subtitle = line_ending_subtitle(LineEnding::Lf, true, LineEnding::Mixed);
+        let subtitle = line_ending_subtitle(SaveLineEnding::Lf, true, DetectedLineEnding::Mixed);
         assert!(subtitle.contains("clear the mixed-line-ending warning"));
 
-        let clean = line_ending_subtitle(LineEnding::Lf, true, LineEnding::Lf);
+        let clean = line_ending_subtitle(
+            SaveLineEnding::Lf,
+            true,
+            DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+        );
         assert!(clean.starts_with("Current save style."));
         assert!(!clean.contains("clear the mixed-line-ending warning"));
 
-        let other = line_ending_subtitle(LineEnding::Crlf, false, LineEnding::Lf);
+        let other = line_ending_subtitle(
+            SaveLineEnding::Crlf,
+            false,
+            DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+        );
         assert!(other.starts_with("Use this style on future saves."));
     }
 
     #[test]
-    fn mixed_is_described_as_unwritable_rather_than_as_a_save_style() {
-        assert_eq!(
-            line_ending_description(LineEnding::Mixed),
-            "Mixed line endings cannot be written as a save style."
-        );
+    fn mixed_cannot_parse_as_a_save_style() {
+        assert_eq!(SaveLineEnding::from_id("mixed"), None);
     }
 
     #[test]

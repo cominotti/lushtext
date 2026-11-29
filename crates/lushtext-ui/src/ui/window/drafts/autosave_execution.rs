@@ -34,7 +34,7 @@ use gtk4::prelude::*;
 
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::LushtextEditorPage;
-use lushtext_model::persistence::draft::{DraftEntry, DraftManifestAuthority};
+use lushtext_model::persistence::draft::{BackingMtime, DraftEntry, DraftManifestAuthority};
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::persistence::draft_service::journal_core;
 use lushtext_services::{editor_io, persistence::draft_service, persistence::json_store};
@@ -201,13 +201,16 @@ impl LushtextWindow {
             move || {
                 let entries = registrations
                     .into_iter()
-                    .map(|(draft_id, original_path)| DraftEntry {
-                        draft_id,
-                        original_mtime_secs: original_path
-                            .as_deref()
-                            .and_then(editor_io::mtime_secs),
-                        original_path,
-                        saved_at_secs: editor_io::now_epoch_secs(),
+                    .map(|(draft_id, original_path)| {
+                        let now = editor_io::now_epoch_secs();
+                        match original_path {
+                            Some(path) => {
+                                let backing = editor_io::mtime_secs(&path)
+                                    .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known);
+                                DraftEntry::file_backed(draft_id, path, backing, now)
+                            }
+                            None => DraftEntry::untitled(draft_id, now),
+                        }
                     })
                     .collect::<Vec<_>>();
                 let result = match injected_draft_registration_failure_for_test() {
@@ -463,14 +466,16 @@ impl LushtextWindow {
                             delay_draft_body_for_test();
                             fail_next_draft_body_for_test()?;
                             draft_service::write_draft(&data_dir, &registered, &text)?;
-                            Ok::<_, DraftBodyStageError>(DraftEntry {
-                                draft_id,
-                                original_mtime_secs: original_path
-                                    .as_deref()
-                                    .and_then(editor_io::mtime_secs),
-                                original_path,
-                                saved_at_secs: editor_io::now_epoch_secs(),
-                            })
+                            let now = editor_io::now_epoch_secs();
+                            let entry = match original_path {
+                                Some(path) => {
+                                    let backing = editor_io::mtime_secs(&path)
+                                        .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known);
+                                    DraftEntry::file_backed(draft_id, path, backing, now)
+                                }
+                                None => DraftEntry::untitled(draft_id, now),
+                            };
+                            Ok::<_, DraftBodyStageError>(entry)
                         },
                         move |(), result| {
                             let Some(window) = window_weak.upgrade() else {
@@ -718,13 +723,18 @@ impl LushtextWindow {
                             delay_draft_body_for_test();
                             fail_next_draft_body_for_test()?;
                             let result = draft_service::write_draft(&data_dir, &registered, &text)
-                                .map(|()| DraftEntry {
-                                    draft_id,
-                                    original_mtime_secs: original_path
-                                        .as_deref()
-                                        .and_then(editor_io::mtime_secs),
-                                    original_path,
-                                    saved_at_secs: editor_io::now_epoch_secs(),
+                                .map(|()| {
+                                    let now = editor_io::now_epoch_secs();
+                                    match original_path {
+                                        Some(path) => {
+                                            let backing = editor_io::mtime_secs(&path).map_or(
+                                                BackingMtime::UnknownAtSave,
+                                                BackingMtime::Known,
+                                            );
+                                            DraftEntry::file_backed(draft_id, path, backing, now)
+                                        }
+                                        None => DraftEntry::untitled(draft_id, now),
+                                    }
                                 })
                                 .map_err(DraftBodyStageError::from);
                             drop(text);

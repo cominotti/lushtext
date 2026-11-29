@@ -488,9 +488,9 @@ fn stream_entry_fixtures_load_as_descriptors_and_reject_a_wrong_body() {
         let dir = TempDir::new().expect("temp dir");
         stream_journal_from_fixtures(dir.path(), entry, b"before");
         let load = search_backup::load_recovering(dir.path());
-        assert!(load.active, "{:?}", load.diagnostics);
-        assert_eq!(load.backup.len(), 1);
-        let descriptor = &load.backup[Path::new("/tmp/project/src/main.rs")];
+        let backup = load.active_backup.expect("active backup");
+        assert_eq!(backup.len(), 1);
+        let descriptor = &backup[Path::new("/tmp/project/src/main.rs")];
         assert_eq!(descriptor.original.len, 6);
         assert_eq!(descriptor.replaced.len, 5);
         assert_eq!(descriptor.launch.pid, 4242);
@@ -501,8 +501,7 @@ fn stream_entry_fixtures_load_as_descriptors_and_reject_a_wrong_body() {
     let dir = TempDir::new().expect("temp dir");
     stream_journal_from_fixtures(dir.path(), entry, b"before!");
     let load = search_backup::load_recovering(dir.path());
-    assert!(!load.active);
-    assert!(load.backup.is_empty());
+    assert!(load.active_backup.is_none());
 
     // A wrong kind: malformed.
     let wrong_kind = String::from_utf8(entry.to_vec())
@@ -510,7 +509,11 @@ fn stream_entry_fixtures_load_as_descriptors_and_reject_a_wrong_body() {
         .replace(KIND_REPLACE_UNDO_STREAM_ENTRY, KIND_REPLACE_UNDO_MANIFEST);
     let dir = TempDir::new().expect("temp dir");
     stream_journal_from_fixtures(dir.path(), wrong_kind.as_bytes(), b"before");
-    assert!(!search_backup::load_recovering(dir.path()).active);
+    assert!(
+        search_backup::load_recovering(dir.path())
+            .active_backup
+            .is_none()
+    );
 
     // A missing optional manifest field (a journal from before streamed
     // entries records no launch): still active.
@@ -522,7 +525,11 @@ fn stream_entry_fixtures_load_as_descriptors_and_reject_a_wrong_body() {
             .join("manifest.json"),
         r#"{"kind":"dev.cominotti.lushtext.replace-all-undo-manifest","version":1,"data":{"incremental":true,"entries":[]}}"#,
     );
-    assert!(search_backup::load_recovering(dir.path()).active);
+    assert!(
+        search_backup::load_recovering(dir.path())
+            .active_backup
+            .is_some()
+    );
 
     // A legacy entry beside a streamed one: mixed kinds, malformed.
     let dir = TempDir::new().expect("temp dir");
@@ -533,7 +540,11 @@ fn stream_entry_fixtures_load_as_descriptors_and_reject_a_wrong_body() {
             .join("0000000000000000.json"),
         fixture_bytes!("replace-undo-entry-v1.json"),
     );
-    assert!(!search_backup::load_recovering(dir.path()).active);
+    assert!(
+        search_backup::load_recovering(dir.path())
+            .active_backup
+            .is_none()
+    );
 }
 
 #[test]
@@ -618,12 +629,12 @@ fn sample_session(path: &Path) -> SessionData {
 
 fn sample_draft_manifest(path: &Path) -> DraftManifest {
     DraftManifest {
-        drafts: vec![DraftEntry {
-            draft_id: stable_path_hash(path),
-            original_path: Some(path.to_path_buf()),
-            original_mtime_secs: Some(1),
-            saved_at_secs: 2,
-        }],
+        drafts: vec![DraftEntry::file_backed(
+            stable_path_hash(path),
+            path,
+            lushtext_model::persistence::draft::BackingMtime::Known(1),
+            2,
+        )],
         cleanup_continuation: None,
     }
 }

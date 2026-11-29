@@ -76,11 +76,24 @@ const PROGRESS_DISPOSAL_LIMITS: PlainDisposalLimits =
 
 type DisposeFn = Box<dyn FnOnce() + Send + 'static>;
 
+struct DisposalTerminalGuard(Option<DisposeFn>);
+
+impl Drop for DisposalTerminalGuard {
+    fn drop(&mut self) {
+        let Some(terminal) = self.0.take() else {
+            return;
+        };
+        // A compact accounting/completion terminal must not turn a destructor
+        // panic into a double panic or kill a long-lived lane worker.
+        let _ = catch_unwind(AssertUnwindSafe(terminal));
+    }
+}
+
 /// Type-erased plain-data destructor plus its conservative retained-byte charge.
 pub(crate) struct DisposalJob {
     weight: u64,
-    dispose: Option<DisposeFn>,
-    terminal: Option<DisposeFn>,
+    dispose: DisposeFn,
+    terminal: DisposalTerminalGuard,
 }
 
 impl DisposalJob {
@@ -88,8 +101,8 @@ impl DisposalJob {
     pub(crate) fn new(weight: u64, dispose: impl FnOnce() + Send + 'static) -> Self {
         Self {
             weight,
-            dispose: Some(Box::new(dispose)),
-            terminal: None,
+            dispose: Box::new(dispose),
+            terminal: DisposalTerminalGuard(None),
         }
     }
 
@@ -101,8 +114,8 @@ impl DisposalJob {
     ) -> Self {
         Self {
             weight,
-            dispose: Some(Box::new(dispose)),
-            terminal: Some(Box::new(terminal)),
+            dispose: Box::new(dispose),
+            terminal: DisposalTerminalGuard(Some(Box::new(terminal))),
         }
     }
 
@@ -111,29 +124,33 @@ impl DisposalJob {
         self.weight
     }
 
-    fn run(mut self) {
-        let dispose = self
-            .dispose
-            .take()
-            .expect("an admitted disposal job runs exactly once");
+    fn run(self) {
+        let Self {
+            dispose,
+            terminal: _terminal,
+            ..
+        } = self;
         dispose();
     }
 }
 
-impl Drop for DisposalJob {
-    fn drop(&mut self) {
-        let Some(terminal) = self.terminal.take() else {
-            return;
-        };
-        // A compact accounting/completion terminal must not turn a destructor
-        // panic into a double panic or kill a long-lived lane worker.
-        let _ = catch_unwind(AssertUnwindSafe(terminal));
-    }
+enum DisposalEnvelope {
+    Reserved {
+        job: DisposalJob,
+        queued: QueuedPlainDisposal,
+    },
+    Retained {
+        job: DisposalJob,
+    },
 }
 
-struct DisposalEnvelope {
-    job: DisposalJob,
-    queued: Option<QueuedPlainDisposal>,
+impl DisposalEnvelope {
+    fn into_parts(self) -> (DisposalJob, Option<QueuedPlainDisposal>) {
+        match self {
+            Self::Reserved { job, queued } => (job, Some(queued)),
+            Self::Retained { job } => (job, None),
+        }
+    }
 }
 
 struct DisposalLaneInner {
@@ -198,11 +215,11 @@ impl DisposalLane {
                     .name(format!("{worker_name_prefix}-{index}"))
                     .spawn(move || {
                         while let Ok(envelope) = receiver.recv() {
-                            let active = envelope
-                                .queued
-                                .map(|queued| lock_unpoisoned(&admission).start(queued));
+                            let (job, queued) = envelope.into_parts();
+                            let active =
+                                queued.map(|queued| lock_unpoisoned(&admission).start(queued));
                             let panicked = catch_unwind(AssertUnwindSafe(|| {
-                                envelope.job.run();
+                                job.run();
                             }))
                             .is_err();
                             if let Some(active) = active {
@@ -284,30 +301,23 @@ impl DisposalLane {
             self.note_capacity_release();
             return Err(DisposalSubmitError::Closed(job));
         };
-        match sender.try_send(DisposalEnvelope {
-            job,
-            queued: Some(queued),
-        }) {
+        match sender.try_send(DisposalEnvelope::Reserved { job, queued }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(envelope)) => {
-                lock_unpoisoned(&self.inner.admission).cancel_queued(
-                    envelope
-                        .queued
-                        .expect("reserved submission carries queued admission"),
-                    false,
-                );
-                self.note_capacity_release();
-                Err(DisposalSubmitError::Full(envelope.job))
+                let (job, queued) = envelope.into_parts();
+                if let Some(queued) = queued {
+                    lock_unpoisoned(&self.inner.admission).cancel_queued(queued, false);
+                    self.note_capacity_release();
+                }
+                Err(DisposalSubmitError::Full(job))
             }
             Err(TrySendError::Disconnected(envelope)) => {
-                lock_unpoisoned(&self.inner.admission).cancel_queued(
-                    envelope
-                        .queued
-                        .expect("reserved submission carries queued admission"),
-                    true,
-                );
-                self.note_capacity_release();
-                Err(DisposalSubmitError::Closed(envelope.job))
+                let (job, queued) = envelope.into_parts();
+                if let Some(queued) = queued {
+                    lock_unpoisoned(&self.inner.admission).cancel_queued(queued, true);
+                    self.note_capacity_release();
+                }
+                Err(DisposalSubmitError::Closed(job))
             }
         }
     }
@@ -316,14 +326,16 @@ impl DisposalLane {
         let Some(sender) = lock_unpoisoned(&self.inner.sender).clone() else {
             return Err(DisposalSubmitError::Closed(job));
         };
-        match sender.try_send(DisposalEnvelope { job, queued: None }) {
+        match sender.try_send(DisposalEnvelope::Retained { job }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Disconnected(envelope)) => {
-                Err(DisposalSubmitError::Closed(envelope.job))
+                let (job, _) = envelope.into_parts();
+                Err(DisposalSubmitError::Closed(job))
             }
             Err(TrySendError::Full(envelope)) => {
                 // An unbounded retirement channel cannot become full.
-                Err(DisposalSubmitError::Full(envelope.job))
+                let (job, _) = envelope.into_parts();
+                Err(DisposalSubmitError::Full(job))
             }
         }
     }
@@ -379,6 +391,12 @@ impl Drop for DisposalPermit {
     }
 }
 
+enum DisposalBacking {
+    Unreserved,
+    Reserved(DisposalPermit),
+    RetainedCurrent(DisposalLane),
+}
+
 /// A large `Send` value whose final owner is pre-admitted to the worker lane.
 ///
 /// Workers create this wrapper before publishing a value to GTK. Its `Drop`
@@ -387,8 +405,7 @@ impl Drop for DisposalPermit {
 #[doc(hidden)]
 pub struct DisposalOwned<T: Send + 'static> {
     value: Option<T>,
-    permit: Option<DisposalPermit>,
-    retained_lane: Option<DisposalLane>,
+    backing: DisposalBacking,
     terminal: Mutex<Option<DisposeFn>>,
 }
 
@@ -432,29 +449,38 @@ impl DisposalReservation {
 }
 
 impl<T: Send + 'static> DisposalOwned<T> {
-    fn new(value: T, permit: DisposalPermit) -> Self {
+    fn new_with_backing(
+        value: Option<T>,
+        backing: DisposalBacking,
+        terminal: Mutex<Option<DisposeFn>>,
+    ) -> Self {
         Self {
-            value: Some(value),
-            permit: Some(permit),
-            retained_lane: None,
-            terminal: Mutex::new(None),
+            value,
+            backing,
+            terminal,
         }
+    }
+
+    fn new(value: T, permit: DisposalPermit) -> Self {
+        Self::new_with_backing(
+            Some(value),
+            DisposalBacking::Reserved(permit),
+            Mutex::new(None),
+        )
     }
 
     /// Wrap a statically small sentinel that does not need worker retirement.
     pub(crate) fn small_unreserved(value: T) -> Self {
-        Self {
-            value: Some(value),
-            permit: None,
-            retained_lane: None,
-            terminal: Mutex::new(None),
-        }
+        Self::new_with_backing(Some(value), DisposalBacking::Unreserved, Mutex::new(None))
     }
 
     /// Return the byte credit carried by this guarded retained owner.
     #[must_use]
     pub(crate) fn reservation_weight(&self) -> Option<u64> {
-        self.permit.as_ref().map(|permit| permit.weight)
+        match &self.backing {
+            DisposalBacking::Reserved(permit) => Some(permit.weight),
+            DisposalBacking::Unreserved | DisposalBacking::RetainedCurrent(_) => None,
+        }
     }
 
     /// Reduce a retained aggregate after one allocation transfers to a new guard.
@@ -462,7 +488,7 @@ impl<T: Send + 'static> DisposalOwned<T> {
     /// This is a scalar accounting update: callers must already know the exact
     /// removed allocation weight and must not scan or destroy the payload on GTK.
     pub(crate) fn shrink_reservation_to(&mut self, weight: u64) {
-        if let Some(permit) = self.permit.as_mut() {
+        if let DisposalBacking::Reserved(permit) = &mut self.backing {
             permit.shrink_to(weight);
         }
     }
@@ -473,10 +499,15 @@ impl<T: Send + 'static> DisposalOwned<T> {
     /// workers, while future loads and restores can reuse the transit slot.
     #[must_use]
     pub(crate) fn into_retained_current(mut self) -> Self {
-        if let Some(permit) = self.permit.take() {
-            self.retained_lane = Some(permit.lane.clone());
-            drop(permit);
-        }
+        let backing = std::mem::replace(&mut self.backing, DisposalBacking::Unreserved);
+        self.backing = match backing {
+            DisposalBacking::Reserved(permit) => {
+                let lane = permit.lane.clone();
+                drop(permit);
+                DisposalBacking::RetainedCurrent(lane)
+            }
+            other @ (DisposalBacking::Unreserved | DisposalBacking::RetainedCurrent(_)) => other,
+        };
         self
     }
 
@@ -494,8 +525,7 @@ impl<T: Send + 'static> DisposalOwned<T> {
     /// replaceable on GTK should keep this wrapper instead.
     pub(crate) fn into_inner_for_current_install(mut self) -> T {
         debug_assert!(lock_unpoisoned(&self.terminal).is_none());
-        self.permit.take();
-        self.retained_lane.take();
+        self.backing = DisposalBacking::Unreserved;
         self.value
             .take()
             .expect("disposal-owned value exists until current installation")
@@ -504,8 +534,7 @@ impl<T: Send + 'static> DisposalOwned<T> {
     /// Consume a guarded value on a non-GTK worker without scheduling another drop job.
     pub(crate) fn into_inner_on_worker(mut self) -> T {
         debug_assert!(lock_unpoisoned(&self.terminal).is_none());
-        self.permit.take();
-        self.retained_lane.take();
+        self.backing = DisposalBacking::Unreserved;
         self.value
             .take()
             .expect("disposal-owned value exists until worker consumption")
@@ -523,17 +552,13 @@ impl<T: Send + 'static> DisposalOwned<T> {
             .value
             .take()
             .expect("disposal-owned value exists until worker mapping");
-        DisposalOwned {
-            value: Some(map(value)),
-            permit: self.permit.take(),
-            retained_lane: self.retained_lane.take(),
-            terminal: Mutex::new(
-                self.terminal
-                    .get_mut()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take(),
-            ),
-        }
+        let backing = std::mem::replace(&mut self.backing, DisposalBacking::Unreserved);
+        let terminal = self
+            .terminal
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        DisposalOwned::new_with_backing(Some(map(value)), backing, Mutex::new(terminal))
     }
 
     /// Detach a compact remainder while preserving worker retirement for the heavy part.
@@ -549,18 +574,35 @@ impl<T: Send + 'static> DisposalOwned<T> {
             .take()
             .expect("disposal-owned value exists until worker split");
         let retiring = split(&mut value);
-        let guarded = DisposalOwned {
-            value: Some(retiring),
-            permit: self.permit.take(),
-            retained_lane: self.retained_lane.take(),
-            terminal: Mutex::new(
-                self.terminal
-                    .get_mut()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take(),
-            ),
-        };
+        let backing = std::mem::replace(&mut self.backing, DisposalBacking::Unreserved);
+        let terminal = self
+            .terminal
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let guarded =
+            DisposalOwned::new_with_backing(Some(retiring), backing, Mutex::new(terminal));
         (value, guarded)
+    }
+}
+
+#[cfg(test)]
+impl<T: Send + 'static> DisposalOwned<Option<T>> {
+    /// Unwrap an inner `Option`, preserving backing and terminal when `Some`
+    /// and releasing any transit reservation immediately when `None`.
+    pub(crate) fn transpose(mut self) -> Option<DisposalOwned<T>> {
+        let backing = std::mem::replace(&mut self.backing, DisposalBacking::Unreserved);
+        let terminal = self
+            .terminal
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let value = self.value.take().flatten()?;
+        Some(DisposalOwned::new_with_backing(
+            Some(value),
+            backing,
+            Mutex::new(terminal),
+        ))
     }
 }
 
@@ -622,37 +664,32 @@ impl<T: Send + 'static> Drop for DisposalOwned<T> {
         let Some(value) = self.value.take() else {
             return;
         };
-        let permit = self.permit.take();
-        let retained_lane = self.retained_lane.take();
-        if permit.is_none() && retained_lane.is_none() {
-            drop(value);
-            if let Some(terminal) = self
-                .terminal
-                .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
-                terminal();
-            }
-            return;
-        }
-        let weight = permit.as_ref().map_or(0, |permit| permit.weight);
-        let job = if let Some(terminal) = self
+        let backing = std::mem::replace(&mut self.backing, DisposalBacking::Unreserved);
+        let terminal = self
             .terminal
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
-            DisposalJob::with_terminal(weight, move || drop(value), terminal)
-        } else {
-            DisposalJob::new(weight, move || drop(value))
+            .take();
+        let make_job = |weight: u64, value: T, terminal: Option<DisposeFn>| match terminal {
+            Some(terminal) => DisposalJob::with_terminal(weight, move || drop(value), terminal),
+            None => DisposalJob::new(weight, move || drop(value)),
         };
-        let submission = if let Some(permit) = permit {
-            permit.submit(job)
-        } else {
-            retained_lane
-                .expect("retained current ownership keeps its disposal lane")
-                .submit_retained(job)
+        let submission = match backing {
+            DisposalBacking::Unreserved => {
+                drop(value);
+                if let Some(terminal) = terminal {
+                    terminal();
+                }
+                return;
+            }
+            DisposalBacking::Reserved(permit) => {
+                let job = make_job(permit.weight, value, terminal);
+                permit.submit(job)
+            }
+            DisposalBacking::RetainedCurrent(lane) => {
+                let job = make_job(0, value, terminal);
+                lane.submit_retained(job)
+            }
         };
         match submission {
             Ok(()) => {}
@@ -1628,5 +1665,29 @@ mod tests {
             .expect("next draft restore keeps making progress");
         drop(next);
         drop((first, second));
+    }
+
+    #[test]
+    fn disposal_owned_option_transpose_preserves_some_and_releases_none() {
+        let lane = DisposalLane::new(PlainDisposalLimits::new(1, 2, 1024));
+        let some_owner = DisposalOwned::new(
+            Some(vec!["payload".to_string()]),
+            lane.try_reserve(16).expect("some reservation"),
+        );
+        let transposed_some = some_owner
+            .transpose()
+            .expect("Some payload keeps DisposalOwned");
+        assert_eq!(transposed_some.reservation_weight(), Some(16));
+        drop(transposed_some);
+        wait_until(|| lane.snapshot().completed_jobs == 1 && lane.snapshot().queued_jobs == 0);
+
+        let none_owner: DisposalOwned<Option<Vec<String>>> =
+            DisposalOwned::new(None, lane.try_reserve(16).expect("none reservation"));
+        assert!(none_owner.transpose().is_none());
+        assert_eq!(
+            lane.snapshot().queued_jobs,
+            0,
+            "transposing None releases its transit reservation immediately"
+        );
     }
 }

@@ -778,12 +778,12 @@ mod tests {
     }
 
     fn entry(id: &str, saved_at_secs: u64) -> DraftEntry {
-        DraftEntry {
-            draft_id: id.to_string(),
-            original_path: Some(PathBuf::from(format!("/{id}.rs"))),
-            original_mtime_secs: Some(saved_at_secs),
+        DraftEntry::file_backed(
+            id,
+            format!("/{id}.rs"),
+            lushtext_model::persistence::draft::BackingMtime::Known(saved_at_secs),
             saved_at_secs,
-        }
+        )
     }
 
     /// A ticket whose weak editor ref is deliberately empty: this test covers

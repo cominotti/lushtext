@@ -160,16 +160,13 @@ impl RetiredSearchGtkState {
             let removed = self.file_rows.pop_first();
             debug_assert!(removed.is_some());
         }
-        let accepted_charged =
-            !budget.exhausted() && self.accepted_matches.is_some() && budget.take_one();
-        if accepted_charged {
-            let accepted = self.accepted_matches.take();
-            debug_assert!(accepted.is_some());
-            let accepted = accepted.expect("accepted snapshot checked before retirement charge");
-            if Arc::strong_count(&accepted) == 1 {
-                self.accepted_match_rows =
-                    Arc::try_unwrap(accepted).expect("unique accepted search snapshot");
-            }
+        if !budget.exhausted()
+            && self.accepted_matches.is_some()
+            && budget.take_one()
+            && let Some(accepted) = self.accepted_matches.take()
+            && let Ok(rows) = Arc::try_unwrap(accepted)
+        {
+            self.accepted_match_rows = rows;
         }
         retire_vec_tail(&mut self.search_matches, &mut budget);
         retire_vec_tail(&mut self.accepted_match_rows, &mut budget);

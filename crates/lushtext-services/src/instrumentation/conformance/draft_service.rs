@@ -187,9 +187,8 @@ pub enum DraftConformanceError {
 }
 
 use lushtext_model::persistence::draft::{
-    DraftEntry, DraftManifest, DraftManifestAuthority, FileDraftRestoreResolution,
+    BackingMtime, DraftEntry, DraftManifest, DraftManifestAuthority, FileDraftRestoreResolution,
     FileDraftRestoreSkip, PreloadedDraftRestore, PreloadedDraftSkip, StaleDraftPreservation,
-    UNPROVEN_BACKING_MTIME_SECS,
 };
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 
@@ -622,7 +621,6 @@ impl DriverEnv {
         let mtime = BASE_MTIME_SECS + u64::from(version);
         self.next_mtime_offset[id] = u64::from(version);
         self.mtime_versions[id].insert(mtime, version);
-        self.mtime_versions[id].insert(UNPROVEN_BACKING_MTIME_SECS, u8::MAX);
         fixture::write_text(path, text);
         fixture::set_modified(path, UNIX_EPOCH + Duration::from_secs(mtime));
     }
@@ -652,7 +650,6 @@ impl DriverEnv {
             if self.backing_paths[id].is_some() {
                 let mtime0 = BASE_MTIME_SECS;
                 self.mtime_versions[id].insert(mtime0, 0);
-                self.mtime_versions[id].insert(UNPROVEN_BACKING_MTIME_SECS, u8::MAX);
                 self.seed_backing_version(
                     id,
                     model.backing[id],
@@ -660,13 +657,15 @@ impl DriverEnv {
                 );
             }
             if model.entry[id].present {
-                let entry = DraftEntry {
-                    draft_id: self.draft_ids[id].clone(),
-                    original_path: self.backing_paths[id].clone(),
-                    original_mtime_secs: self.backing_paths[id]
-                        .as_ref()
-                        .map(|_| BASE_MTIME_SECS + u64::from(model.entry[id].backing)),
-                    saved_at_secs: self.next_saved_at_secs(),
+                let saved_at = self.next_saved_at_secs();
+                let entry = match &self.backing_paths[id] {
+                    Some(path) => DraftEntry::file_backed(
+                        self.draft_ids[id].clone(),
+                        path.clone(),
+                        BackingMtime::Known(BASE_MTIME_SECS + u64::from(model.entry[id].backing)),
+                        saved_at,
+                    ),
+                    None => DraftEntry::untitled(self.draft_ids[id].clone(), saved_at),
                 };
                 entries.push(entry);
                 tabs.push(SessionTab {
@@ -742,14 +741,18 @@ impl DriverEnv {
     }
 
     fn make_entry(&mut self, id: usize) -> DraftEntry {
-        let original_mtime_secs = self.backing_paths[id]
-            .as_deref()
-            .map(|path| editor_io::mtime_secs(path).expect("backing file mtime"));
-        DraftEntry {
-            draft_id: self.draft_ids[id].clone(),
-            original_path: self.backing_paths[id].clone(),
-            original_mtime_secs,
-            saved_at_secs: self.next_saved_at_secs(),
+        let saved_at = self.next_saved_at_secs();
+        match &self.backing_paths[id] {
+            Some(path) => {
+                let mtime = editor_io::mtime_secs(path).expect("backing file mtime");
+                DraftEntry::file_backed(
+                    self.draft_ids[id].clone(),
+                    path.clone(),
+                    BackingMtime::Known(mtime),
+                    saved_at,
+                )
+            }
+            None => DraftEntry::untitled(self.draft_ids[id].clone(), saved_at),
         }
     }
 
@@ -831,18 +834,26 @@ impl DriverEnv {
         for (id, entry_slot) in entry.iter_mut().enumerate() {
             if let Some(found) = manifest.find_by_id(&self.draft_ids[id]) {
                 let backing = if self.backing_paths[id].is_some() {
-                    let mtime = found.original_mtime_secs.ok_or_else(|| {
+                    let backing_mtime = found.backing_mtime().ok_or_else(|| {
                         DraftConformanceError::MissingEntryMtime {
                             draft_id: self.draft_ids[id].clone(),
                         }
                     })?;
-                    *self.mtime_versions[id].get(&mtime).ok_or_else(|| {
-                        DraftConformanceError::UnmappedEntryMtime {
-                            mtime,
-                            id,
-                            draft_id: self.draft_ids[id].clone(),
+                    match backing_mtime {
+                        BackingMtime::UnprovenLeftover => u8::MAX,
+                        BackingMtime::UnknownAtSave => {
+                            return Err(DraftConformanceError::MissingEntryMtime {
+                                draft_id: self.draft_ids[id].clone(),
+                            });
                         }
-                    })?
+                        BackingMtime::Known(mtime) => *self.mtime_versions[id]
+                            .get(&mtime)
+                            .ok_or_else(|| DraftConformanceError::UnmappedEntryMtime {
+                                mtime,
+                                id,
+                                draft_id: self.draft_ids[id].clone(),
+                            })?,
+                    }
                 } else {
                     0
                 };
@@ -1331,9 +1342,7 @@ pub fn check_draft_script(
                                 let unproven = restored
                                     .manifest
                                     .find_by_id(&env.draft_ids[slot])
-                                    .is_some_and(|e| {
-                                        e.original_mtime_secs == Some(UNPROVEN_BACKING_MTIME_SECS)
-                                    });
+                                    .is_some_and(DraftEntry::is_unproven_leftover);
                                 choices.queued_flags.push_back(unproven);
                             }
                         }

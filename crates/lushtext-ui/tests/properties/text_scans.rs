@@ -169,7 +169,7 @@ proptest! {
             );
             let normalized = text_scans::normalize_line_endings(&text, ending);
             let expected = reference::normalize_line_endings(&text, ending);
-            prop_assert_eq!(normalized.as_deref(), expected.as_deref());
+            prop_assert_eq!(normalized.as_ref(), expected.as_ref());
         }
     }
 

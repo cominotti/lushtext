@@ -7,6 +7,7 @@
 //! module bridges those two shapes and keeps the public editor facade small.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk_lush_settle::Debounce;
@@ -18,7 +19,7 @@ use lushtext_model::values::BookmarkGeneration;
 
 use super::LushtextEditorPage;
 
-type NotesChangedCallback = Box<dyn Fn()>;
+pub(super) type NotesChangedCallback = Rc<dyn Fn()>;
 type BookmarkActivatedCallback = Box<dyn Fn(BookmarkRecord)>;
 
 /// Debounced persistence state shared by note-sidecar projections.
@@ -515,23 +516,22 @@ pub(super) fn navigate_bookmark(
     direction: BookmarkNavigationDirection,
 ) -> Option<BookmarkRecord> {
     let bookmarks = bookmark_records(editor);
-    if bookmarks.is_empty() {
-        return None;
-    }
+    let first = bookmarks.first()?;
+    let last = bookmarks.last()?;
 
     let current_line = editor.cursor_position().0;
     let target = match direction {
         BookmarkNavigationDirection::Next => bookmarks
             .iter()
             .find(|bookmark| bookmark.line > current_line)
-            .cloned()
-            .unwrap_or_else(|| bookmarks[0].clone()),
+            .unwrap_or(first)
+            .clone(),
         BookmarkNavigationDirection::Previous => bookmarks
             .iter()
             .rev()
             .find(|bookmark| bookmark.line < current_line)
-            .cloned()
-            .unwrap_or_else(|| bookmarks.last().cloned().expect("non-empty")),
+            .unwrap_or(last)
+            .clone(),
     };
 
     scroll_cursor_to_line(editor, target.line);
@@ -541,15 +541,9 @@ pub(super) fn navigate_bookmark(
 /// Emit the bookmark-changed callback when one is registered.
 pub(super) fn emit_bookmarks_changed(editor: &LushtextEditorPage) {
     bump_bookmark_change_generation(editor);
-    let callback = editor.imp().bookmarks.changed_callback.borrow_mut().take();
+    let callback = editor.imp().bookmarks.changed_callback.borrow().clone();
     if let Some(callback) = callback {
         callback();
-        editor
-            .imp()
-            .bookmarks
-            .changed_callback
-            .borrow_mut()
-            .get_or_insert(callback);
     }
     editor.schedule_minimap_refresh();
 }

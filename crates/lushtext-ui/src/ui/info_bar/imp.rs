@@ -17,10 +17,10 @@ use gtk4::subclass::prelude::*;
 use gtk4::{self, CompositeTemplate, glib};
 use lushtext_services::coordination::notifications::{InlineActionNotification, InlineAlertAction};
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
-/// Stored callback for inline alert button actions.
-/// Same pattern as `SearchBar::connect_close` and `Sidebar::connect_file_activated`.
-type Callback = Box<dyn Fn()>;
+/// Stored callback for inline alert button activations.
+type ActionCallback = Rc<dyn Fn(InlineAlertAction)>;
 
 /// Allow a button's internal label to wrap so inline alert actions stay
 /// visible when the editor column gets narrow instead of collapsing away.
@@ -78,14 +78,8 @@ pub struct LushtextInfoBar {
     #[template_child]
     pub dismiss_button: TemplateChild<gtk4::Button>,
 
-    /// Callback invoked by the retry action.
-    pub retry_callback: RefCell<Option<Callback>>,
-    /// Callback invoked by the save action.
-    pub save_callback: RefCell<Option<Callback>>,
-    /// Callback invoked by the warning primary action.
-    pub discard_callback: RefCell<Option<Callback>>,
-    /// Callback invoked when the user explicitly dismisses the alert.
-    pub dismissed_callback: RefCell<Option<Callback>>,
+    /// Handler invoked when any alert button is clicked.
+    pub action_callback: RefCell<Option<ActionCallback>>,
     /// Throttles repeated announcements on the windowless fallback path; a
     /// window-hosted bar is announced through the window's ledger instead.
     pub alert_announcement_throttler: accessibility::AnnouncementThrottler,
@@ -110,10 +104,7 @@ impl Default for LushtextInfoBar {
             discard_button: TemplateChild::default(),
             save_button: TemplateChild::default(),
             dismiss_button: TemplateChild::default(),
-            retry_callback: RefCell::new(None),
-            save_callback: RefCell::new(None),
-            discard_callback: RefCell::new(None),
-            dismissed_callback: RefCell::new(None),
+            action_callback: RefCell::new(None),
             alert_announcement_throttler: accessibility::AnnouncementThrottler::default(),
             rendered: RefCell::default(),
             releases_focus_when_hidden: Cell::new(false),

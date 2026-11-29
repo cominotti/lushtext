@@ -390,12 +390,6 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-model/src/document/surrounding_text.rs` | `SURROUNDING_WINDOW_CHARS` | 1,024 | presentation cap | up from 1,024: context an input method receives (D12) |
 | `crates/lushtext-model/src/document/surrounding_text.rs` | `SURROUNDING_MAX_SELECTION_CHARS` | 8,192 | presentation cap | up from 8,192: selection an input method receives (D12) |
 
-### `crates/lushtext-model/src/persistence/draft.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-model/src/persistence/draft.rs` | `UNPROVEN_BACKING_MTIME_SECS` | 18,446,744,073,709,551,615 | out: identifier | format version, discriminant or sentinel (D1) |
-
 ### `crates/lushtext-model/src/persistence/recent_document.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

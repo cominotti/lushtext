@@ -703,8 +703,7 @@ impl LushtextSearchPanel {
                     });
                 }
                 let recovery = search_backup::load_recovering(&data_dir);
-                if recovery.active {
-                    let backup = recovery.backup;
+                if let Some(backup) = recovery.active_backup {
                     let active_backup = own_undo_journal_payload(reservation, backup);
                     #[cfg(feature = "test-utils")]
                     super::test_policy::delay_undo_backup_disk();

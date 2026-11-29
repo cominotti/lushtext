@@ -265,8 +265,7 @@ fn interrupted_startup_cleanup_never_reactivates_replace_undo() {
 
     let after_restart = search_backup::load_recovering(ctx.data_dir());
 
-    assert!(!after_restart.active);
-    assert!(after_restart.backup.is_empty());
+    assert!(after_restart.active_backup.is_none());
     assert!(!after_restart.diagnostics.is_empty());
     assert!(
         search_backup::load(ctx.data_dir())
@@ -291,8 +290,7 @@ fn undo_completion_cleanup_remains_empty_across_restart() {
     search_backup::delete(ctx.data_dir()).expect("undo completion cleanup");
 
     let after_restart = search_backup::load_recovering(ctx.data_dir());
-    assert!(!after_restart.active);
-    assert!(after_restart.backup.is_empty());
+    assert!(after_restart.active_backup.is_none());
     assert!(after_restart.diagnostics.is_empty());
 }
 

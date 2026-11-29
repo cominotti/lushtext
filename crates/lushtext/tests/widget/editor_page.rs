@@ -4644,17 +4644,22 @@ fn test_inline_alert_action_callbacks_are_routed() {
     let discard_clicked = Rc::new(Cell::new(false));
     let save_clicked = Rc::new(Cell::new(false));
 
-    page.info_bar().connect_retry({
+    page.info_bar().connect_action({
         let retry_clicked = retry_clicked.clone();
-        move || retry_clicked.set(true)
-    });
-    page.info_bar().connect_discard({
         let discard_clicked = discard_clicked.clone();
-        move || discard_clicked.set(true)
-    });
-    page.info_bar().connect_save({
         let save_clicked = save_clicked.clone();
-        move || save_clicked.set(true)
+        move |action| match action {
+            lushtext_services::coordination::notifications::InlineAlertAction::Retry => {
+                retry_clicked.set(true);
+            }
+            lushtext_services::coordination::notifications::InlineAlertAction::Primary => {
+                discard_clicked.set(true);
+            }
+            lushtext_services::coordination::notifications::InlineAlertAction::Secondary => {
+                save_clicked.set(true);
+            }
+            lushtext_services::coordination::notifications::InlineAlertAction::Dismiss => {}
+        }
     });
 
     page.emit_inline_notification(
@@ -6733,4 +6738,31 @@ fn test_arrow_steps_in_a_long_paragraph_with_no_left_to_right_text_stay_visual()
             );
         }
     }
+}
+
+#[test]
+fn test_reentrant_bookmarks_changed_invokes_nested_callback() {
+    ensure_gtk_init();
+    let page = LushtextEditorPage::new();
+    let emissions = Rc::new(Cell::new(0u32));
+    let nested_page = page.downgrade();
+    let emissions_ref = Rc::clone(&emissions);
+
+    page.connect_bookmarks_changed(move || {
+        let count = emissions_ref.get().saturating_add(1);
+        emissions_ref.set(count);
+        if count == 1
+            && let Some(page) = nested_page.upgrade()
+        {
+            page.buffer().insert_at_cursor("line\n");
+            let _ = page.toggle_bookmark_at_cursor();
+        }
+    });
+
+    let _ = page.toggle_bookmark_at_cursor();
+    assert_eq!(
+        emissions.get(),
+        2,
+        "a nested bookmarks-changed emission must still invoke the registered callback"
+    );
 }

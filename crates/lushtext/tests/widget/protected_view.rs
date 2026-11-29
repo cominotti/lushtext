@@ -700,12 +700,12 @@ fn recover_draft(
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(mtime),
+                1,
+            )],
             cleanup_continuation: None,
         },
     )

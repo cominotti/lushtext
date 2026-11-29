@@ -76,6 +76,45 @@ pub fn dir(data_dir: &Path) -> PathBuf {
     AppDataLayout::new(data_dir).path(AppDataLocation::SetAside)
 }
 
+/// Source metadata for one preserved set-aside body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetAsideOrigin {
+    /// The body came from an untitled tab.
+    Untitled,
+    /// The body came from a known backing file path.
+    File(PathBuf),
+    /// The body had a file-backed draft ID whose backing path is no longer known.
+    UnknownFile,
+}
+
+/// One preserved set-aside body, with what LushText still knows about the file
+/// it was preserved from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideDraft {
+    /// The preserved body.
+    pub body: SetAsideBody,
+    /// Origin resolved from the manifest, session, or draft ID prefix.
+    pub origin: SetAsideOrigin,
+}
+
+/// The preserved set-aside drafts one listing shows, and what the whole area
+/// holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetAsideDraftListing {
+    /// At most [`MAX_LISTED_SET_ASIDE_BODIES`] drafts, newest first.
+    pub drafts: Vec<SetAsideDraft>,
+    /// What the whole area holds.
+    pub totals: SetAsideTotals,
+}
+
+impl SetAsideDraftListing {
+    /// Whether some bodies in the area are not among [`Self::drafts`].
+    #[must_use]
+    pub fn is_truncated(&self) -> bool {
+        self.totals.is_truncated(self.drafts.len())
+    }
+}
+
 /// How a draft body enters the set-aside area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Transfer {

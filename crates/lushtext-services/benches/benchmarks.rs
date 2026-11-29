@@ -19,7 +19,7 @@ use tempfile::TempDir;
 use lushtext_model::document::buffer_replacement::{
     BufferReplacementPlan, REPLACEMENT_CLEAR_SLICE_CHARS, REPLACEMENT_INSERT_SLICE_BYTES,
 };
-use lushtext_model::document::encoding::{DocumentEncoding, LineEnding};
+use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
 use lushtext_model::persistence::bookmark::BookmarkRecord;
 use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
 use lushtext_model::persistence::local_history::{
@@ -331,12 +331,15 @@ fn make_draft_fixtures(
             let draft_id = draft_service::draft_id_for_path(path);
             draft_service::fixture::write_body(dir.path(), &draft_id, &draft_content)
                 .expect("expected operation to succeed");
-            manifest.upsert(DraftEntry {
+            manifest.upsert(DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(path.clone()),
-                original_mtime_secs: editor_io::mtime_secs(path),
-                saved_at_secs: 2000,
-            });
+                path.clone(),
+                editor_io::mtime_secs(path).map_or(
+                    lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                    lushtext_model::persistence::draft::BackingMtime::Known,
+                ),
+                2000,
+            ));
         }
     }
     draft_service::save_manifest(dir.path(), &manifest).expect("expected operation to succeed");
@@ -366,12 +369,7 @@ fn make_policy_sized_draft_fixtures(sizes: &[u64]) -> TempDir {
     for (index, size) in sizes.iter().copied().enumerate() {
         let draft_id = format!("policy-sized-{index}");
         fixture::write_repeated_bytes(&drafts_dir.join(format!("{draft_id}.draft")), b"x", size);
-        manifest.upsert(DraftEntry {
-            draft_id: draft_id.clone(),
-            original_path: None,
-            original_mtime_secs: None,
-            saved_at_secs: 1,
-        });
+        manifest.upsert(DraftEntry::untitled(draft_id.clone(), 1));
         tabs.push(SessionTab {
             path: None,
             draft_id: Some(draft_id),
@@ -1950,7 +1948,7 @@ fn bench_editor_file_io(c: &mut Criterion) {
                             black_box(&path),
                             black_box(&text),
                             DocumentEncoding::Windows1252,
-                            LineEnding::Crlf,
+                            SaveLineEnding::Crlf,
                             false,
                         )
                         .expect("expected operation to succeed");
@@ -2368,20 +2366,11 @@ fn bench_draft_restore(c: &mut Criterion) {
                             let id = format!("valid-{i}");
                             draft_service::fixture::write_body(dir.path(), &id, "content")
                                 .expect("expected operation to succeed");
-                            manifest.upsert(DraftEntry {
-                                draft_id: id,
-                                original_path: None,
-                                original_mtime_secs: None,
-                                saved_at_secs: 1000,
-                            });
+                            manifest.upsert(DraftEntry::untitled(id, 1000));
                         }
                         for i in 0..n_orphan_entries {
-                            manifest.upsert(DraftEntry {
-                                draft_id: format!("orphan-entry-{i}"),
-                                original_path: None,
-                                original_mtime_secs: None,
-                                saved_at_secs: 1000,
-                            });
+                            manifest
+                                .upsert(DraftEntry::untitled(format!("orphan-entry-{i}"), 1000));
                         }
                         fixture::create_dir_all(&draft_service::drafts_dir(dir.path()));
                         for i in 0..n_orphan_files {
@@ -2459,12 +2448,7 @@ fn bench_draft_restore(c: &mut Criterion) {
                 let dir = TempDir::new().expect("expected operation to succeed");
                 let manifest = DraftManifest {
                     drafts: (0..size)
-                        .map(|index| DraftEntry {
-                            draft_id: format!("manifest-{index}"),
-                            original_path: None,
-                            original_mtime_secs: None,
-                            saved_at_secs: 1000,
-                        })
+                        .map(|index| DraftEntry::untitled(format!("manifest-{index}"), 1000))
                         .collect(),
                     cleanup_continuation: None,
                 };
@@ -2486,12 +2470,7 @@ fn bench_draft_restore(c: &mut Criterion) {
                 ),
                 |b| {
                     let entries = (0..manifest_size)
-                        .map(|index| DraftEntry {
-                            draft_id: format!("merge-{index}"),
-                            original_path: None,
-                            original_mtime_secs: None,
-                            saved_at_secs: 1000,
-                        })
+                        .map(|index| DraftEntry::untitled(format!("merge-{index}"), 1000))
                         .collect::<Vec<_>>();
                     let committed = entries
                         .iter()
@@ -2660,12 +2639,7 @@ fn bench_recovery_performance(c: &mut Criterion) {
                 for draft_id in ids {
                     draft_service::fixture::write_body(black_box(dir.path()), &draft_id, &content)
                         .expect("expected operation to succeed");
-                    manifest.upsert(DraftEntry {
-                        draft_id,
-                        original_path: None,
-                        original_mtime_secs: None,
-                        saved_at_secs: 2000,
-                    });
+                    manifest.upsert(DraftEntry::untitled(draft_id, 2000));
                 }
                 draft_service::save_manifest(black_box(dir.path()), black_box(&manifest))
                     .expect("expected operation to succeed");
@@ -3447,11 +3421,13 @@ fn bench_text_scans(c: &mut Criterion) {
     });
     group.bench_function("save/normalize_crlf", |b| {
         b.iter(|| {
-            editor_io::bench_normalize(black_box(&TEXT_SCAN_FIXTURES.clean), LineEnding::Crlf)
+            editor_io::bench_normalize(black_box(&TEXT_SCAN_FIXTURES.clean), SaveLineEnding::Crlf)
         });
     });
     group.bench_function("save/normalize_mixed", |b| {
-        b.iter(|| editor_io::bench_normalize(black_box(&TEXT_SCAN_FIXTURES.mixed), LineEnding::Lf));
+        b.iter(|| {
+            editor_io::bench_normalize(black_box(&TEXT_SCAN_FIXTURES.mixed), SaveLineEnding::Lf)
+        });
     });
     group.bench_function("save/crlf_check_dense", |b| {
         b.iter(|| editor_io::bench_crlf_check(black_box(&TEXT_SCAN_FIXTURES.crlf)));

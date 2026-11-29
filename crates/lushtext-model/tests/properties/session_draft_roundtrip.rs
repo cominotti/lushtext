@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
+use lushtext_model::persistence::draft::{BackingMtime, DraftEntry, DraftManifest};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
@@ -117,22 +117,29 @@ fn draft_manifest() -> impl Strategy<Value = DraftManifest> {
     })
 }
 
-/// Generate one draft manifest entry with optional backing-file metadata.
+fn backing_mtime() -> impl Strategy<Value = BackingMtime> {
+    prop_oneof![
+        (0u64..=MAX_DRAFT_TIMESTAMP).prop_map(BackingMtime::Known),
+        Just(BackingMtime::UnknownAtSave),
+        Just(BackingMtime::UnprovenLeftover),
+    ]
+}
+
+/// Generate one draft manifest entry with valid untitled vs file-backed origin.
 fn draft_entry() -> impl Strategy<Value = DraftEntry> {
-    (
-        draft_id(),
-        prop::option::of(generated_path()),
-        prop::option::of(0u64..=MAX_DRAFT_TIMESTAMP),
-        0u64..=MAX_DRAFT_TIMESTAMP,
-    )
-        .prop_map(
-            |(draft_id, original_path, original_mtime_secs, saved_at_secs)| DraftEntry {
-                draft_id,
-                original_path,
-                original_mtime_secs,
-                saved_at_secs,
-            },
+    prop_oneof![
+        (draft_id(), 0u64..=MAX_DRAFT_TIMESTAMP)
+            .prop_map(|(draft_id, saved_at_secs)| DraftEntry::untitled(draft_id, saved_at_secs)),
+        (
+            draft_id(),
+            generated_path(),
+            backing_mtime(),
+            0u64..=MAX_DRAFT_TIMESTAMP
         )
+            .prop_map(|(draft_id, original_path, backing_mtime, saved_at_secs)| {
+                DraftEntry::file_backed(draft_id, original_path, backing_mtime, saved_at_secs)
+            }),
+    ]
 }
 
 /// Generate a stable draft identifier that stays filename-safe.

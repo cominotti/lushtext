@@ -96,11 +96,7 @@ pub struct FormatApplyFailure {
     pub detail: String,
 }
 
-#[derive(Clone, Default)]
-struct FormatApplyOptions {
-    seams: FormatApplyFailureSeams,
-}
-
+#[cfg(test)]
 #[derive(Clone, Default)]
 struct FormatApplyFailureSeams {
     backup_failure_paths: Vec<FormatItemPath>,
@@ -108,6 +104,7 @@ struct FormatApplyFailureSeams {
     group_failure_paths: Vec<FormatItemPath>,
 }
 
+#[cfg(test)]
 impl FormatApplyFailureSeams {
     fn should_fail_backup(&self, path: &FormatItemPath) -> bool {
         self.backup_failure_paths.iter().any(|item| item == path)
@@ -151,7 +148,13 @@ pub(crate) fn apply_plan_with_registry(
     plan: &FormatPlan,
     registry: &ConverterRegistry,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
-    apply_convert_with_options(data_dir, plan, registry, &FormatApplyOptions::default())
+    apply_convert_impl(
+        data_dir,
+        plan,
+        registry,
+        #[cfg(test)]
+        &FormatApplyFailureSeams::default(),
+    )
 }
 
 /// Preserve actionable metadata and remove it from active app data.
@@ -186,7 +189,12 @@ pub(crate) fn start_fresh_with_registry(
     plan: &FormatPlan,
     _registry: &ConverterRegistry,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
-    apply_start_fresh_with_options(data_dir, plan, &FormatApplyOptions::default())
+    apply_start_fresh_impl(
+        data_dir,
+        plan,
+        #[cfg(test)]
+        &FormatApplyFailureSeams::default(),
+    )
 }
 
 #[cfg(test)]
@@ -194,25 +202,25 @@ fn apply_plan_with_failure_seams_for_test(
     data_dir: &Path,
     plan: &FormatPlan,
     registry: &ConverterRegistry,
-    seams: FormatApplyFailureSeams,
+    seams: &FormatApplyFailureSeams,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
-    apply_convert_with_options(data_dir, plan, registry, &FormatApplyOptions { seams })
+    apply_convert_impl(data_dir, plan, registry, seams)
 }
 
 #[cfg(test)]
 fn start_fresh_with_failure_seams_for_test(
     data_dir: &Path,
     plan: &FormatPlan,
-    seams: FormatApplyFailureSeams,
+    seams: &FormatApplyFailureSeams,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
-    apply_start_fresh_with_options(data_dir, plan, &FormatApplyOptions { seams })
+    apply_start_fresh_impl(data_dir, plan, seams)
 }
 
-fn apply_convert_with_options(
+fn apply_convert_impl(
     data_dir: &Path,
     plan: &FormatPlan,
     registry: &ConverterRegistry,
-    options: &FormatApplyOptions,
+    #[cfg(test)] seams: &FormatApplyFailureSeams,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
     let items = convert_items(plan);
     if items.is_empty() {
@@ -223,7 +231,8 @@ fn apply_convert_with_options(
     let mut failures = Vec::new();
     for planned in items.iter().copied() {
         let item = &planned.item;
-        if options.seams.should_fail_backup(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_backup(&item.path) {
             let detail = "test seam: backup failure".to_string();
             backup.record_failure(item, detail.clone());
             failures.push(FormatApplyFailure {
@@ -255,9 +264,10 @@ fn apply_convert_with_options(
         });
     }
 
+    #[cfg(test)]
     if let Some(group_failure) = items
         .iter()
-        .find(|planned| options.seams.should_fail_group(&planned.item.path))
+        .find(|planned| seams.should_fail_group(&planned.item.path))
     {
         let detail = "test seam: grouped-item failure after backup".to_string();
         failures.push(FormatApplyFailure {
@@ -278,7 +288,8 @@ fn apply_convert_with_options(
     let mut converted_count = 0;
     for planned in items.iter().copied() {
         let item = &planned.item;
-        if options.seams.should_fail_write(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_write(&item.path) {
             failures.push(FormatApplyFailure {
                 path: item.path.clone(),
                 detail: "test seam: write failure".to_string(),
@@ -315,10 +326,10 @@ fn apply_convert_with_options(
     })
 }
 
-fn apply_start_fresh_with_options(
+fn apply_start_fresh_impl(
     data_dir: &Path,
     plan: &FormatPlan,
-    options: &FormatApplyOptions,
+    #[cfg(test)] seams: &FormatApplyFailureSeams,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
     let items = preservation_items(plan);
     if items.is_empty() {
@@ -330,7 +341,8 @@ fn apply_start_fresh_with_options(
     let mut copied_items = Vec::new();
     for planned in items.iter().copied() {
         let item = &planned.item;
-        if options.seams.should_fail_backup(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_backup(&item.path) {
             let detail = "test seam: backup failure".to_string();
             backup.record_failure(item, detail.clone());
             failures.push(FormatApplyFailure {
@@ -339,7 +351,8 @@ fn apply_start_fresh_with_options(
             });
             continue;
         }
-        if options.seams.should_fail_group(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_group(&item.path) {
             let detail = "test seam: grouped-item failure before Start Fresh move".to_string();
             backup.record_failure(item, detail.clone());
             failures.push(FormatApplyFailure {
@@ -379,7 +392,8 @@ fn apply_start_fresh_with_options(
     let mut removed = 0;
     for planned in copied_items {
         let item = &planned.item;
-        if options.seams.should_fail_write(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_write(&item.path) {
             failures.push(FormatApplyFailure {
                 path: item.path.clone(),
                 detail: "test seam: remove failure".to_string(),
@@ -508,7 +522,7 @@ mod tests {
             ..Default::default()
         };
 
-        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, seams)
+        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, &seams)
             .expect("apply");
 
         assert!(!outcome.is_success());
@@ -527,7 +541,7 @@ mod tests {
             ..Default::default()
         };
 
-        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, seams)
+        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, &seams)
             .expect("apply");
 
         assert!(!outcome.is_success());
@@ -548,7 +562,7 @@ mod tests {
             ..Default::default()
         };
 
-        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, seams)
+        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, &seams)
             .expect("apply");
 
         assert!(!outcome.is_success());
@@ -592,8 +606,8 @@ mod tests {
             ..Default::default()
         };
 
-        let outcome =
-            start_fresh_with_failure_seams_for_test(dir.path(), &plan, seams).expect("start fresh");
+        let outcome = start_fresh_with_failure_seams_for_test(dir.path(), &plan, &seams)
+            .expect("start fresh");
 
         assert!(!outcome.is_success());
         assert!(fs_metadata::exists(&dir.path().join("session.json")));
