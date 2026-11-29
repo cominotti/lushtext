@@ -227,6 +227,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -972,6 +973,7 @@ dependencies = [
  "gtk4",
  "libadwaita",
  "serde_json",
+ "workspace-hack",
 ]
 
 [[package]]

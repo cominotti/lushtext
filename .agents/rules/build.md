@@ -92,7 +92,12 @@ pre-commit hook, CI, and contributor docs:
   narrower command is documented as a non-blocking smoke shortcut;
 - the fast policy audits, `make check-policy` (filesystem boundary, Blueprint
   drift and template contract, workflow boundaries, static accessibility policy
-  (`--static-only`), visual-proof parity self-tests (`--self-test`), Python
+  (`--static-only`), visual-proof parity self-tests (`--self-test`;
+  `.githooks/pre-commit` alone passes `LUSHTEXT_PRECOMMIT=1` to skip the Cargo
+  half when neither `crates/cargo-gtk-proof/src/policy.rs` nor
+  `scripts/check-visual-proof-policy.py` changed in `origin/main...HEAD` or the
+  working tree), `cargo-hakari` drift verification (`check-hakari`, guarded by
+  `command -v cargo-hakari`), Python
   hygiene (`make check-python-hygiene`), terminology, automation docs, the CI
   job timeouts (`check-workflow-timeouts`), the CI Flatpak build mechanism
   (`check-flatpak-ci-builds`), and more);
@@ -104,7 +109,10 @@ pre-commit hook, CI, and contributor docs:
   docs-only branches to `make pre-commit-docs` unless `VERIFY_FORCE_FULL=1`, and
   otherwise runs default-feature bin check, strict `rustdoc` gate, `cargo bench
   --no-run`, `cargo deny`, unit/integration/property tests, fuzz corpus replay,
-  conditional GTK Lush checks via `precommit-scope.py`, auto-selected smoke
+  conditional GTK Lush checks via `precommit-scope.py` (scoping
+  `gtk-lush-stock-fixtures` to `crates/gtk-lush/settle/` and
+  `fixtures/gtk-lush-adoption/stock-settle/` via `stock-fixtures-changed-worktree`,
+  with `VERIFY_ALL_GTK_LUSH=1` to force all), auto-selected smoke
   lanes, and `check-smoke-proof`; setting `GATE_TREES_CHANGE=<C>` records
   `make check`, `make test`, and all three `smoke-ui` lanes when any smoke
   predicate matches);
@@ -491,20 +499,33 @@ APIs; use the family lanes while working on them: `make check-gtk-lush-policy`,
 `make gtk-lush-doctests`, `make gtk-lush-examples`, `make gtk-lush-msrv`, and
 `make gtk-lush-api-advisory`.
 
-`make check-gtk-lush-policy` (in `make check-policy`) fails on missing family
-scaffolding, missing MIT/Apache license metadata, missing SPDX headers,
-LushText crate dependencies, or runtime dependencies between GTK Lush family
-crates. `make gtk-lush-adoption-matrix` (also in `make check-policy`) fails if
-the adoption lab, stock fixtures, matrix, evidence documents, ignored artifact
-roots, or one-crate fixture dependency contracts drift. `gtk-lush-doctests` and
-`gtk-lush-examples` cover what `nextest` does not exercise.
+`make check-gtk-lush-policy` (in `make check-policy`, with `--self-test`) fails on
+missing family scaffolding, missing MIT/Apache license metadata, missing SPDX
+headers (including `tests/` and `benches/`), `Makefile` `GTK_LUSH_PACKAGES` /
+`GTK_LUSH_CRATES` drift, missing `publish = false` or workspace metadata on
+internal tools (`cargo-gtk-proof`, `gtk-lush-adoption-lab`, `crates/gtk-axioms`),
+LushText or internal-tool (`workspace-hack`, `cargo-gtk-proof`,
+`gtk-lush-axioms`) dependencies in family crates, or runtime dependencies
+between GTK Lush family crates; internal `publish = false` tools
+(`cargo-gtk-proof`, `gtk-lush-adoption-lab`) share `workspace-hack` to unify
+dependency features. `make gtk-lush-adoption-matrix` (also in
+`make check-policy`, with `--self-test`) fails if the adoption lab, stock
+fixtures, matrix (including file existence of all `standalone_example` and
+`stock_fixtures` paths plus `gtk-lush-adoption-lab` workspace inheritance),
+evidence documents, ignored artifact roots, or one-crate fixture dependency
+contracts drift. `gtk-lush-doctests` and `gtk-lush-adoption-lab` run under
+`scripts/with-temp-scope.sh`; `gtk-lush-doctests` and `gtk-lush-examples` cover
+what `nextest` does not exercise.
 
 `gtk-lush-api-advisory` runs `cargo-semver-checks` and `cargo-public-api`
-snapshots in advisory mode while GTK Lush remains an internal platform. A
-missing published baseline may produce advisory output, but missing tools,
-command rot, or missing/empty public API snapshots are infrastructure failures,
-and the lane must leave inspectable public API snapshots. Once a crate
-publishes, its semver/public-API job must become blocking for that crate.
+snapshots in advisory mode on scheduled/manual CI triggers (`schedule` /
+`workflow_dispatch`) and locally via `make gtk-lush-api-advisory` while GTK Lush
+remains an internal platform. A missing published baseline may produce advisory
+output, but missing tools, command rot, or missing/empty public API snapshots
+are infrastructure failures, and the lane must leave inspectable public API
+snapshots. Once a crate publishes, its semver/public-API job must become
+blocking for that crate. `make check-cargo-public-api-install` stays active in
+both `make check-policy` and CI `Lint`.
 
 CI installs `cargo-public-api` through `scripts/install-cargo-public-api.sh`,
 not `cargo install --locked cargo-public-api`: 0.52.0 (the newest release)
@@ -1125,13 +1146,21 @@ floor's toolkit behaviour stays pinned by the axioms. The Snap change must run
 the widget suite on its platform first.
 
 - `.github/workflows/ci.yml` — `Scope` (`scripts/precommit-scope.py docs-only-range`,
-  `gtk-lush-changed-range`, and `axioms-changed-range`), `Lint (Docs-only)` (`make check-policy-docs`),
-  `Lint` (rustfmt, all-targets/all-features
+  `gtk-lush-changed-range`, `axioms-changed-range`, and
+  `stock-fixtures-changed-range`, plus comparing `GTK_LUSH_MSRV` against
+  `rust-toolchain.toml`), `Lint (Docs-only)` (`make check-policy-docs`),
+  `Lint` (`make check-fmt` including widget tests, all-targets/all-features
   Clippy, filesystem-boundary audit, workflow-timeout policy, Python hygiene,
-  Blueprint drift and contract, the rustdoc gate, and the default-feature
-  `cargo check -p lushtext --bins --locked`), `Non-widget Tests` (conditional
-  `gtk-lush-*` steps gated on `gtk_lush_changed`), `GTK Lush MSRV`,
-  `GTK Lush API Advisory`, `GTK Axioms`
+  Blueprint drift and contract, `make check-gtk-axioms`,
+  `make check-session-hygiene`, `make check-cargo-public-api-install`, the
+  rustdoc gate, and the default-feature
+  `cargo check -p lushtext --bins --locked`), `Non-widget Tests`
+  (`make check-visual-proof-policy`, conditional `gtk-lush-doctests` and
+  `gtk-lush-examples` gated on `gtk_lush_changed`, and
+  `gtk-lush-stock-fixtures` gated on `stock_fixtures_changed`;
+  `nextest --workspace` already covers `gtk-lush-adoption-lab`), `GTK Lush MSRV`
+  (automatically skipped when `GTK_LUSH_MSRV == rust-toolchain.toml`),
+  `GTK Lush API Advisory` (scheduled/manual triggers), `GTK Axioms`
   and `GTK Axioms (GNOME 50 floor)` (two jobs rather than a matrix, so the
   shipped-runtime check keeps its name; both short-circuit heavy steps on
   docs-only or non-`axioms_changed` PRs while still emitting green `Success` for Ruleset `23911547`),

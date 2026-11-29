@@ -12,6 +12,8 @@ Usage:
   scripts/precommit-scope.py axioms-changed            # exit 0 when staged diff touches GTK axioms or headless runner
   scripts/precommit-scope.py axioms-changed-range B H
   scripts/precommit-scope.py axioms-changed-worktree   # exit 0 when branch/worktree touches GTK axioms vs merge-base
+  scripts/precommit-scope.py stock-fixtures-changed-range B H
+  scripts/precommit-scope.py stock-fixtures-changed-worktree [BASE]
   scripts/precommit-scope.py stamp-write               # record clean git write-tree stamp after make check
   scripts/precommit-scope.py stamp-valid               # exit 0 only when clean tree matches recent stamp
   scripts/precommit-scope.py check-includes            # fail when a Rust build input is allowlisted
@@ -97,6 +99,20 @@ AXIOMS_EXACT = SHARED_BUILD_EXACT | frozenset(
         "scripts/check-gtk-axioms.py",
     }
 )
+STOCK_FIXTURES_PREFIXES = (
+    "crates/gtk-lush/settle/",
+    "fixtures/gtk-lush-adoption/stock-settle/",
+    ".cargo/",
+)
+STOCK_FIXTURES_EXACT = frozenset(
+    {
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        "Makefile",
+        ".github/workflows/ci.yml",
+        "scripts/precommit-scope.py",
+    }
+)
 INCLUDE_MACROS = ("include_str", "include_bytes", "include")
 STAMP_FILENAME = "lushtext-precommit-check-stamp"
 STAMP_TTL_SECONDS = 1800
@@ -116,6 +132,14 @@ def is_axioms_path(rel: str) -> bool:
     if norm in AXIOMS_EXACT:
         return True
     return norm.startswith(AXIOMS_PREFIXES)
+
+
+def is_stock_fixtures_path(rel: str) -> bool:
+    """Whether a path can affect the standalone stock-settle adoption fixture."""
+    norm = rel.replace("\\", "/")
+    if norm in STOCK_FIXTURES_EXACT:
+        return True
+    return norm.startswith(STOCK_FIXTURES_PREFIXES)
 
 
 def allowlisted(rel: str) -> bool:
@@ -241,6 +265,11 @@ def axioms_changed_range(repo: Path, base_ref: str, head_ref: str) -> tuple[bool
     return _range_matches(repo, base_ref, head_ref, is_axioms_path, "axioms")
 
 
+def stock_fixtures_changed_range(repo: Path, base_ref: str, head_ref: str) -> tuple[bool, str]:
+    """Fail-closed: return True on any stock-settle path, empty diff, or git error."""
+    return _range_matches(repo, base_ref, head_ref, is_stock_fixtures_path, "stock-fixtures")
+
+
 def _porcelain_paths(repo: Path) -> tuple[bool, list[str]]:
     res = git(repo, "status", "--porcelain=v1", "--untracked-files=all", "-z")
     if res.returncode != 0:
@@ -301,6 +330,11 @@ def gtk_lush_changed_worktree(repo: Path, base_ref: str | None = None) -> tuple[
 def axioms_changed_worktree(repo: Path, base_ref: str | None = None) -> tuple[bool, str]:
     """Fail-closed worktree + optional branch diff query for GTK axioms scope."""
     return _worktree_matches(repo, base_ref, is_axioms_path, "axioms")
+
+
+def stock_fixtures_changed_worktree(repo: Path, base_ref: str | None = None) -> tuple[bool, str]:
+    """Fail-closed worktree + optional branch diff query for stock-settle scope."""
+    return _worktree_matches(repo, base_ref, is_stock_fixtures_path, "stock-fixtures")
 
 
 def stamp_path(repo: Path) -> Path:
@@ -848,11 +882,37 @@ def self_test() -> None:
         assert axioms_changed_range(stamp_repo, head_after_ledger, head_after_ax)[0]
         assert not gtk_lush_changed_range(stamp_repo, head_after_ledger, head_after_ax)[0]
 
-        # proof-harness affects both gtk_lush_changed and axioms_changed.
+        # proof-harness affects both gtk_lush_changed and axioms_changed, but NOT stock_fixtures_changed.
         (stamp_repo / "crates/gtk-lush/proof-harness/src").mkdir(parents=True, exist_ok=True)
         (stamp_repo / "crates/gtk-lush/proof-harness/src/lib.rs").write_text("pub fn h() {}\n")
         assert axioms_changed_worktree(stamp_repo, head_after_ax)[0]
         assert gtk_lush_changed_worktree(stamp_repo, head_after_ax)[0]
+        assert not stock_fixtures_changed_worktree(stamp_repo, head_after_ax)[0]
+        assert not stock_fixtures_changed_range(stamp_repo, head_after_ui, head_after_gl)[0]
+        assert stock_fixtures_changed_range(stamp_repo, "missing-ref", "HEAD")[0]
+
+        # settle and stock-settle trigger stock_fixtures_changed in both worktree and range.
+        (stamp_repo / "crates/gtk-lush/settle/src").mkdir(parents=True, exist_ok=True)
+        (stamp_repo / "crates/gtk-lush/settle/src/lib.rs").write_text("pub fn s() {}\n")
+        assert stock_fixtures_changed_worktree(stamp_repo, head_after_ax)[0]
+        run(stamp_repo, "add", "crates/gtk-lush/settle/src/lib.rs")
+        run(stamp_repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "settle")
+        head_after_settle = subprocess.run(
+            ["git", "-C", str(stamp_repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert stock_fixtures_changed_range(stamp_repo, head_after_ax, head_after_settle)[0]
+
+        (stamp_repo / "fixtures/gtk-lush-adoption/stock-settle/src").mkdir(parents=True, exist_ok=True)
+        (stamp_repo / "fixtures/gtk-lush-adoption/stock-settle/src/main.rs").write_text("fn main() {}\n")
+        assert stock_fixtures_changed_worktree(stamp_repo, head_after_settle)[0]
+        run(stamp_repo, "add", "fixtures/gtk-lush-adoption/stock-settle/src/main.rs")
+        run(stamp_repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "stock-settle")
+        head_after_stock = subprocess.run(
+            ["git", "-C", str(stamp_repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert stock_fixtures_changed_range(stamp_repo, head_after_settle, head_after_stock)[0]
 
     print("precommit-scope self-test: ok")
 
@@ -886,6 +946,15 @@ def main(argv: list[str]) -> int:
         base = argv[1] if len(argv) == 2 and argv[1] else None
         changed, why = axioms_changed_worktree(Path.cwd(), base)
         print(f"precommit-scope: axioms {'changed' if changed else 'unchanged'}: {why}", file=sys.stderr)
+        return 0 if changed else 1
+    if len(argv) == 3 and argv[0] == "stock-fixtures-changed-range":
+        changed, why = stock_fixtures_changed_range(Path.cwd(), argv[1], argv[2])
+        print(f"precommit-scope: stock-fixtures {'changed' if changed else 'unchanged'}: {why}", file=sys.stderr)
+        return 0 if changed else 1
+    if argv and argv[0] == "stock-fixtures-changed-worktree" and len(argv) in (1, 2):
+        base = argv[1] if len(argv) == 2 and argv[1] else None
+        changed, why = stock_fixtures_changed_worktree(Path.cwd(), base)
+        print(f"precommit-scope: stock-fixtures {'changed' if changed else 'unchanged'}: {why}", file=sys.stderr)
         return 0 if changed else 1
     if argv == ["stamp-write"]:
         ok, why = stamp_write(Path.cwd())

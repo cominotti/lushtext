@@ -538,9 +538,18 @@ cost, but it does not require GTK Lush publication.
   then `.cargo/mutants.toml` intentionally scopes mutation runs to LushText's
   model/service code, and GTK-bound family code stays out of mutation scope
   permanently per the workspace mutation rules.
-- `cargo-semver-checks` and a `public-api` snapshot in CI; MSRV declared in
-  `Cargo.toml` (`rust-version`) and verified by a dedicated job; `cargo-deny`
-  advisories/licenses/bans/sources green.
+- `cargo-semver-checks` and a `public-api` snapshot in CI (scheduled/manual
+  advisory while GTK Lush remains an internal platform, while
+  `make check-cargo-public-api-install` stays active in `make check-policy` and
+  CI `Lint`); MSRV declared in `Cargo.toml` (`rust-version`) and verified by a
+  dedicated job whenever `GTK_LUSH_MSRV` differs from `rust-toolchain.toml` (or
+  locally via `make gtk-lush-msrv`); `cargo-deny`
+  advisories/licenses/bans/sources green; internal `publish = false` tools
+  (`cargo-gtk-proof`, `gtk-lush-adoption-lab`) share `workspace-hack` while
+  family leaf crates stay free of it. `make gtk-lush-doctests` and
+  `make gtk-lush-adoption-lab` run under `scripts/with-temp-scope.sh`, and
+  `make gtk-lush-stock-fixtures` scopes in CI and `make verify-local` to
+  `settle`/`stock-settle` diffs (overridable via `VERIFY_ALL_GTK_LUSH=1`).
 - Versioning: SemVer with pre-1.0 minor-as-breaking discipline; conventional
   commits; per-crate CHANGELOG (Keep a Changelog format); release automation
   modeled on the repo's existing release tooling.
