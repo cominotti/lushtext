@@ -47,7 +47,7 @@ proptest! {
                 batch.len()
             );
             prop_assert!(
-                batch.retained_bytes() <= MARKDOWN_BYTES_PER_PROJECTION_SLICE,
+                batch.retained_bytes().as_bytes() <= MARKDOWN_BYTES_PER_PROJECTION_SLICE as u64,
                 "batch of {} bytes exceeds the slice byte budget",
                 batch.retained_bytes()
             );

@@ -44,7 +44,7 @@ fn set_aside_row_title(draft: &draft_service::SetAsideDraft) -> String {
 
 /// Subtitle for one preserved set-aside draft row: when and how much.
 fn set_aside_row_subtitle(draft: &draft_service::SetAsideDraft) -> String {
-    let kept = i64::try_from(draft.body.stamp_secs)
+    let kept = i64::try_from(draft.body.stamp_secs.get())
         .ok()
         .and_then(|secs| glib::DateTime::from_unix_local(secs).ok())
         .and_then(|time| time.format("%Y-%m-%d %H:%M").ok())

@@ -195,9 +195,9 @@ impl LushtextMarkdownPreview {
         let image_snapshot = imp.image_admission.borrow().snapshot();
         let images = MarkdownImageEvidence {
             owned_count: image_snapshot.owned_count,
-            owned_bytes: image_snapshot.owned_bytes,
+            owned_bytes: image_snapshot.owned_bytes.as_bytes(),
             high_water_count: image_snapshot.high_water_count,
-            high_water_bytes: image_snapshot.high_water_bytes,
+            high_water_bytes: image_snapshot.high_water_bytes.as_bytes(),
             max_work_items: super::MAX_PREVIEW_IMAGE_WORK_ITEMS,
             max_work_bytes: super::MAX_PREVIEW_IMAGE_WORK_BYTES,
             max_source_bytes: super::MAX_PREVIEW_IMAGE_SOURCE_BYTES,

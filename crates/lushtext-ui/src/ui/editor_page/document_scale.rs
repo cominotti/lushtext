@@ -89,7 +89,7 @@ pub struct DocumentScaleState {
     /// density bound).
     watch: Cell<ProfileWatchState>,
     /// Bytes of the latest load or save, for the byte tiers.
-    total_bytes: Cell<u64>,
+    total_bytes: Cell<lushtext_model::values::Bytes>,
     /// Line count recorded by the before-handlers of one edit.
     lines_before_edit: Cell<u64>,
     /// The presentation reductions the notice has already announced.
@@ -315,7 +315,7 @@ impl LushtextEditorPage {
 
     /// Join a saved document's byte size: byte tiers follow it, presentation
     /// features never come back on.
-    pub(crate) fn join_saved_document_scale(&self, saved_bytes: u64) {
+    pub(crate) fn join_saved_document_scale(&self, saved_bytes: lushtext_model::values::Bytes) {
         let state = &self.imp().document_scale;
         state.total_bytes.set(saved_bytes);
         let previous = state.scale.get();
@@ -637,7 +637,10 @@ impl LushtextEditorPage {
         let Some(description) = reduced.describe() else {
             return;
         };
-        let message = a11y::bounded_announcement_text(&description, REDUCED_FEATURES_NOTICE_LIMIT);
+        let message = a11y::bounded_announcement_text(
+            &description,
+            lushtext_model::values::CharCount::from_usize_saturating(REDUCED_FEATURES_NOTICE_LIMIT),
+        );
         window.publish_status_message(&message, MessageKind::Warning);
         state.announced.set(reduced.presentation_only());
     }
@@ -656,7 +659,12 @@ mod notice_limit_tests {
     fn no_loss_the_reduced_features_notice_keeps_every_character_main_kept() {
         let notice = "n".repeat(320);
         assert_eq!(
-            a11y::bounded_announcement_text(&notice, REDUCED_FEATURES_NOTICE_LIMIT),
+            a11y::bounded_announcement_text(
+                &notice,
+                lushtext_model::values::CharCount::from_usize_saturating(
+                    REDUCED_FEATURES_NOTICE_LIMIT
+                ),
+            ),
             notice.as_str()
         );
         const { assert!(256 <= REDUCED_FEATURES_NOTICE_LIMIT) };

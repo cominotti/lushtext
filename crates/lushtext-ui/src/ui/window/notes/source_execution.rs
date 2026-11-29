@@ -97,16 +97,19 @@ fn guard_note_source_on_worker(
             let entries = std::mem::take(&mut load.entries).into_boxed_slice();
             debug_assert_eq!(
                 metrics.retained_bytes,
-                lushtext_model::workspace::palette::palette_note_entries_retained_byte_weight(
-                    &entries
+                lushtext_model::values::Bytes::from_bytes(
+                    lushtext_model::workspace::palette::palette_note_entries_retained_byte_weight(
+                        &entries
+                    )
                 )
             );
             debug_assert!(
-                metrics.retained_bytes <= palette_service::MAX_PALETTE_NOTE_RETAINED_BYTES
+                metrics.retained_bytes.as_bytes()
+                    <= palette_service::MAX_PALETTE_NOTE_RETAINED_BYTES
             );
             GuardedNoteSourceOutcome::Complete {
                 load,
-                entries: reservation.shrink_to_and_own(metrics.retained_bytes, entries),
+                entries: reservation.shrink_to_and_own(metrics.retained_bytes.as_bytes(), entries),
                 had_recovery_diagnostics,
             }
         }
@@ -837,7 +840,9 @@ fn run_open_editor_capture_turn(owner: &Rc<OpenEditorCaptureOwner>) -> glib::Con
         };
         let mut evidence = owner.evidence.get();
         while turn_continues(
-            u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX),
+            lushtext_model::values::Micros::from_us(
+                u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX),
+            ),
             units,
         ) && !capture_turn_capped_for_test(units)
         {

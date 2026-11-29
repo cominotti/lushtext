@@ -1234,10 +1234,11 @@ impl<'a> Replay<'a> {
             let path = directory.join(name);
             let modified = crate::filesystem::metadata::file_stat(&path)
                 .ok()
-                .and_then(|facts| facts.modified_at_nanos)
-                .map(|nanos| {
+                .and_then(|facts| facts.modified_at)
+                .map(|ts| {
                     std::time::UNIX_EPOCH
-                        + Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+                        + Duration::from_secs(ts.secs.get())
+                        + Duration::from_nanos(u64::from(ts.nanos))
                 });
             let Some(modified) = modified else {
                 return Err(WriteShellConformanceError::LeftoverMissingMtime {

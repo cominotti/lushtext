@@ -173,6 +173,6 @@ pub(super) fn replace_preview_budget_override() -> Option<ReplacePreviewBudget> 
     let max_bytes = REPLACE_PREVIEW_MAX_BYTES.load(Ordering::Acquire);
     (max_rows > 0 || max_bytes > 0).then(|| ReplacePreviewBudget {
         max_rows: usize::try_from(max_rows).unwrap_or(usize::MAX),
-        max_bytes: usize::try_from(max_bytes).unwrap_or(usize::MAX),
+        max_bytes: lushtext_model::values::Bytes::from_bytes(max_bytes),
     })
 }

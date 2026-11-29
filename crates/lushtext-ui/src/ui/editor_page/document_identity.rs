@@ -44,7 +44,7 @@ pub(crate) enum DraftRecoveryStatus {
 pub struct DraftState {
     pub draft_dirty: Cell<bool>,
     pub dirty_generation: Cell<DraftGeneration>,
-    pub draft_id: RefCell<Option<String>>,
+    pub draft_id: RefCell<Option<lushtext_model::values::DraftId>>,
     pub draft_restored: Cell<bool>,
     pub(crate) recovery_status: Cell<DraftRecoveryStatus>,
 }

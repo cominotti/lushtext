@@ -230,7 +230,7 @@ impl LushtextCommandPalette {
 
             pending_index_update_count: self.pending_index_update_count(),
             queued_index_updates: imp.pending_index_updates.borrow().len(),
-            queued_index_update_bytes: imp.pending_index_update_bytes.get(),
+            queued_index_update_bytes: imp.pending_index_update_bytes.get().as_bytes(),
             index_rebuild_pending: imp.index_update_rebuild_pending.get(),
             index_update_worker_running: imp.index_update_worker_running.get(),
             max_queued_index_updates: policy::MAX_PENDING_INDEX_UPDATES,

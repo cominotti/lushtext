@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::PathBuf;
 
+use lushtext_model::values::LineNumber;
 use lushtext_model::workspace::content_search::{
     ContentSearchOptions, Replacement, SearchMatch, SearchMatchId,
 };
@@ -107,7 +108,7 @@ proptest! {
         let range = prefix.len()..prefix.len() + matched.len();
         let search_match = SearchMatch::new(
             PathBuf::from("/tmp/lushtext-preview-property.txt"),
-            1,
+            LineNumber::ONE,
             &line,
             range.clone(),
         )
@@ -139,7 +140,7 @@ proptest! {
         let start = "prefix ".len();
         let search_match = SearchMatch::new(
             PathBuf::from("/tmp/lushtext-regex-preview-property.txt"),
-            1,
+            LineNumber::ONE,
             &line,
             start..start + matched.len(),
         )
@@ -203,7 +204,7 @@ fn build_unique_line_replacements(
     let mut replacements = Vec::new();
 
     for (line_index, match_range, replacement) in raw_replacements {
-        let line_number = u64::try_from(line_index + 1).unwrap_or(u64::MAX);
+        let line_number = LineNumber::from_usize_clamped(line_index + 1);
         if !seen_lines.insert(line_number) {
             continue;
         }
@@ -244,7 +245,7 @@ fn expected_replaced_text(
     let mut expected_lines = lines.to_vec();
     let mut replacement_count = 0usize;
     for replacement in &sorted {
-        let Ok(line_idx) = usize::try_from(replacement.line_number.saturating_sub(1)) else {
+        let Ok(line_idx) = usize::try_from(replacement.line_number.get().saturating_sub(1)) else {
             continue;
         };
         let line = expected_lines.get_mut(line_idx)?;

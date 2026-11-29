@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::workspace_search::{WorkspaceSearchFallbackMetrics, WorkspaceSearchIncompleteReason};
-use crate::values::{SharedPath, SharedStr};
+use crate::values::{Bytes, CharCount, LineNumber, SharedPath, SharedStr};
 
 /// Maximum UTF-8 bytes retained for one matching search line.
 ///
@@ -71,7 +71,7 @@ pub struct SearchMatch {
     /// the navigation index (`bound-lists-by-budget-not-count` task 3.3).
     pub path: SharedPath,
     /// 1-based line number of the match.
-    pub line_number: u64,
+    pub line_number: LineNumber,
     /// Bounded text of the matching line (no trailing newline).
     ///
     /// For long lines this is a match-containing excerpt, not the full source
@@ -93,7 +93,7 @@ impl SearchMatch {
     #[must_use]
     pub fn new(
         path: impl Into<SharedPath>,
-        line_number: u64,
+        line_number: LineNumber,
         line_content: &str,
         match_range: Range<usize>,
     ) -> Self {
@@ -321,8 +321,9 @@ impl SearchQuerySpec {
 
     /// Truncate the query for compact list-row display without losing Unicode boundaries.
     #[must_use]
-    pub fn display_query(&self, max_chars: usize) -> String {
-        if let Some((byte_idx, _)) = self.query.char_indices().nth(max_chars) {
+    pub fn display_query(&self, max_chars: CharCount) -> String {
+        let cap = usize::try_from(max_chars.get()).unwrap_or(usize::MAX);
+        if let Some((byte_idx, _)) = self.query.char_indices().nth(cap) {
             format!("{}…", &self.query[..byte_idx])
         } else {
             self.query.clone()
@@ -375,7 +376,7 @@ pub const BEYOND_BUDGET_REPORT_INTERVAL_MS: u64 = 250;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SearchRetention {
     /// The retained-byte budget.
-    pub budget_bytes: u64,
+    pub budget_bytes: Bytes,
     /// Bytes charged per match beyond its line text: the match's own struct,
     /// its list item, row and navigation entries.
     pub match_fixed_charge: u64,
@@ -384,7 +385,7 @@ pub struct SearchRetention {
 impl SearchRetention {
     /// No budget: every match is retained (tests and benchmarks).
     pub const UNLIMITED: Self = Self {
-        budget_bytes: u64::MAX,
+        budget_bytes: Bytes::MAX,
         match_fixed_charge: 0,
     };
 
@@ -392,11 +393,12 @@ impl SearchRetention {
     /// for the first match of a file, the file's path bytes twice (the
     /// canonical path and the display path, which is never longer).
     #[must_use]
-    pub fn match_charge(self, line_bytes: usize, first_of_file_path_bytes: Option<usize>) -> u64 {
-        let path = first_of_file_path_bytes.map_or(0u64, |bytes| (bytes as u64).saturating_mul(2));
-        (line_bytes as u64)
-            .saturating_add(self.match_fixed_charge)
-            .saturating_add(path)
+    pub fn match_charge(self, line_bytes: Bytes, first_of_file_path_bytes: Option<Bytes>) -> Bytes {
+        let path = first_of_file_path_bytes.map_or(0, |b| b.as_bytes().saturating_mul(2));
+        let total = line_bytes
+            .as_bytes()
+            .saturating_add(self.match_fixed_charge);
+        Bytes::from_bytes(total.saturating_add(path))
     }
 }
 
@@ -408,7 +410,7 @@ pub struct Replacement {
     /// Absolute path to the file containing the match.
     pub path: PathBuf,
     /// 1-based line number.
-    pub line_number: u64,
+    pub line_number: LineNumber,
     /// The original full line content (before replacement).
     pub original_line: SharedStr,
     /// The full line content after applying the replacement (for preview).
@@ -425,14 +427,14 @@ pub struct ReplacePreviewBudget {
     /// Maximum number of complete replacement rows retained.
     pub max_rows: usize,
     /// Maximum conservatively charged UTF-8 payload bytes retained.
-    pub max_bytes: usize,
+    pub max_bytes: Bytes,
 }
 
 impl Default for ReplacePreviewBudget {
     fn default() -> Self {
         Self {
             max_rows: MAX_REPLACE_PREVIEW_ROWS,
-            max_bytes: MAX_REPLACE_PREVIEW_BYTES,
+            max_bytes: Bytes::from_usize_saturating(MAX_REPLACE_PREVIEW_BYTES),
         }
     }
 }
@@ -497,7 +499,7 @@ pub struct ReplacePreviewOutcome {
     /// Constant-shape, non-content reason counts for rows that cannot be confirmed.
     pub skipped: ReplacePreviewSkipCounts,
     /// Conservative retained-payload charge for all admitted rows.
-    pub charged_bytes: usize,
+    pub charged_bytes: Bytes,
     /// First resource limit that prevented admission, if any.
     pub limiting_reason: Option<ReplacePreviewLimit>,
     /// Every file with a match that cannot be confirmed, in first-seen order,
@@ -915,7 +917,7 @@ impl ReplaceSkipReport {
     /// row per distinct file, at the first line its replacements target.
     #[must_use]
     pub fn unsaved_only(replacements: &[Replacement]) -> Self {
-        let mut first_lines: std::collections::BTreeMap<&Path, u64> =
+        let mut first_lines: std::collections::BTreeMap<&Path, LineNumber> =
             std::collections::BTreeMap::new();
         for replacement in replacements {
             first_lines
@@ -925,7 +927,7 @@ impl ReplaceSkipReport {
         }
         let mut report = Self::default();
         for (path, line) in first_lines {
-            report.record_skipped(path, ReplaceSkipReason::UnsavedChanges, Some(line));
+            report.record_skipped(path, ReplaceSkipReason::UnsavedChanges, Some(line.get()));
         }
         report.finish();
         report
@@ -1043,7 +1045,7 @@ impl SearchHistoryEntry {
 
     /// Truncated query text suitable for recent-search rows.
     #[must_use]
-    pub fn display_query(&self, max_chars: usize) -> String {
+    pub fn display_query(&self, max_chars: CharCount) -> String {
         self.spec.display_query(max_chars)
     }
 }
@@ -1080,7 +1082,7 @@ impl SavedSearch {
     #[must_use]
     pub fn row_subtitle(&self) -> String {
         let toggles = self.spec.options.toggle_summary();
-        let query = self.spec.display_query(40);
+        let query = self.spec.display_query(CharCount::new(40));
         if toggles.is_empty() {
             query
         } else {
@@ -1094,7 +1096,12 @@ mod tests {
     use super::*;
 
     fn match_in_line(line: &str, range: Range<usize>) -> SearchMatch {
-        SearchMatch::new(PathBuf::from("/tmp/file.rs"), 7, line, range)
+        SearchMatch::new(
+            PathBuf::from("/tmp/file.rs"),
+            LineNumber::try_new(7).expect("non-zero"),
+            line,
+            range,
+        )
     }
 
     #[test]
@@ -1127,18 +1134,18 @@ mod tests {
     fn display_query_truncates_at_unicode_boundary_only_when_needed() {
         let spec = SearchQuerySpec::new("abcdéfg", ContentSearchOptions::default());
 
-        assert_eq!(spec.display_query(4), "abcd…");
-        assert_eq!(spec.display_query(5), "abcdé…");
-        assert_eq!(spec.display_query(6), "abcdéf…");
-        assert_eq!(spec.display_query(7), "abcdéfg");
-        assert_eq!(spec.display_query(8), "abcdéfg");
+        assert_eq!(spec.display_query(CharCount::new(4)), "abcd…");
+        assert_eq!(spec.display_query(CharCount::new(5)), "abcdé…");
+        assert_eq!(spec.display_query(CharCount::new(6)), "abcdéf…");
+        assert_eq!(spec.display_query(CharCount::new(7)), "abcdéfg");
+        assert_eq!(spec.display_query(CharCount::new(8)), "abcdéfg");
 
         let history = SearchHistoryEntry::from_spec(SearchQuerySpec::new(
             "🦀é日本語abc",
             ContentSearchOptions::default(),
         ));
-        assert_eq!(history.display_query(3), "🦀é日…");
-        assert_eq!(history.display_query(0), "…");
+        assert_eq!(history.display_query(CharCount::new(3)), "🦀é日…");
+        assert_eq!(history.display_query(CharCount::ZERO), "…");
     }
 
     #[test]
@@ -1232,7 +1239,7 @@ mod tests {
 
         let history = SearchHistoryEntry::from_spec(spec.clone());
         assert_eq!(history.toggle_summary(), "Aa");
-        assert_eq!(history.display_query(8), "abcdefgh…");
+        assert_eq!(history.display_query(CharCount::new(8)), "abcdefgh…");
         assert_eq!(history.query_spec(), spec);
 
         let saved = SavedSearch::from_spec("Letters", history.query_spec());

@@ -260,7 +260,7 @@ impl InstallSession {
         let Some(body) = self.body.upgrade() else {
             return;
         };
-        let started_us = glib::monotonic_time();
+        let started_us = crate::ui::construction_spans::now_us();
         let step = install_slice(
             &body.view.buffer(),
             &self.text,
@@ -269,14 +269,14 @@ impl InstallSession {
             &self.boundaries,
         );
         if step == InstallSlice::Inserted {
-            let ended_us = glib::monotonic_time();
+            let ended_us = crate::ui::construction_spans::now_us();
             crate::ui::responsiveness_probe::record_span(
                 "note_body_install_slice",
                 started_us,
                 ended_us,
             );
             NOTE_BODY_INSTALL_SLICES.fetch_add(1, Ordering::Release);
-            let elapsed = u64::try_from(ended_us.saturating_sub(started_us)).unwrap_or(0);
+            let elapsed = started_us.saturating_elapsed(ended_us).as_us();
             NOTE_BODY_LARGEST_SLICE_US.fetch_max(elapsed, Ordering::AcqRel);
         }
         if step == InstallSlice::Broken {

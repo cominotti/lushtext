@@ -506,7 +506,7 @@ fn submit(
     reopen_as: Option<DocumentEncoding>,
     error_state: EditorLoadState,
 ) {
-    let editor_id = EditorId::new(editor.as_ptr() as usize);
+    let editor_id = editor.editor_id();
     COORDINATOR.with_borrow_mut(|coordinator| {
         coordinator.next_request_id = coordinator.next_request_id.wrapping_add(1);
         coordinator.next_sequence = coordinator.next_sequence.wrapping_add(1);
@@ -537,7 +537,7 @@ fn submit(
 
 /// Drop every queued request this editor owns.
 pub(super) fn cancel_for_editor(editor: &LushtextEditorPage) {
-    let editor_id = EditorId::new(editor.as_ptr() as usize);
+    let editor_id = editor.editor_id();
     COORDINATOR.with_borrow_mut(|coordinator| {
         coordinator.retire_queued_where(|request| request.editor_id == editor_id);
     });
@@ -664,7 +664,8 @@ fn reservation_weight_for(source_bytes: u64) -> u64 {
     if let Some(override_weight) = super::test_policy::take_disposal_reservation_weight_override() {
         return override_weight;
     }
-    decoded_body_reservation_weight(source_bytes)
+    decoded_body_reservation_weight(lushtext_model::values::Bytes::from_bytes(source_bytes))
+        .as_bytes()
 }
 
 /// Stage 5: read and decode the admitted request on a worker.

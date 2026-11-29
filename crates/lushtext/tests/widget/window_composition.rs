@@ -842,7 +842,7 @@ fn session_with(path: &Path) -> SessionData {
         tabs: vec![SessionTab {
             path: Some(path.to_path_buf()),
             draft_id: None,
-            cursor_line: 0,
+            cursor_line: lushtext_model::values::LineIndex::ZERO,
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,

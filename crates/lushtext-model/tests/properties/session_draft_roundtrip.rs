@@ -98,8 +98,8 @@ fn session_tab() -> impl Strategy<Value = SessionTab> {
         .prop_map(
             |(path, draft_id, cursor_line, cursor_col, scroll_line, pinned)| SessionTab {
                 path,
-                draft_id,
-                cursor_line,
+                draft_id: draft_id.map(lushtext_model::values::DraftId::new),
+                cursor_line: lushtext_model::values::LineIndex::new(cursor_line),
                 cursor_col,
                 scroll_line,
                 pinned,
@@ -119,7 +119,8 @@ fn draft_manifest() -> impl Strategy<Value = DraftManifest> {
 
 fn backing_mtime() -> impl Strategy<Value = BackingMtime> {
     prop_oneof![
-        (0u64..=MAX_DRAFT_TIMESTAMP).prop_map(BackingMtime::Known),
+        (0u64..=MAX_DRAFT_TIMESTAMP)
+            .prop_map(|s| BackingMtime::Known(lushtext_model::values::UnixSecs::new(s))),
         Just(BackingMtime::UnknownAtSave),
         Just(BackingMtime::UnprovenLeftover),
     ]
@@ -128,8 +129,12 @@ fn backing_mtime() -> impl Strategy<Value = BackingMtime> {
 /// Generate one draft manifest entry with valid untitled vs file-backed origin.
 fn draft_entry() -> impl Strategy<Value = DraftEntry> {
     prop_oneof![
-        (draft_id(), 0u64..=MAX_DRAFT_TIMESTAMP)
-            .prop_map(|(draft_id, saved_at_secs)| DraftEntry::untitled(draft_id, saved_at_secs)),
+        (draft_id(), 0u64..=MAX_DRAFT_TIMESTAMP).prop_map(|(draft_id, saved_at_secs)| {
+            DraftEntry::untitled(
+                draft_id,
+                lushtext_model::values::UnixSecs::new(saved_at_secs),
+            )
+        }),
         (
             draft_id(),
             generated_path(),
@@ -137,7 +142,12 @@ fn draft_entry() -> impl Strategy<Value = DraftEntry> {
             0u64..=MAX_DRAFT_TIMESTAMP
         )
             .prop_map(|(draft_id, original_path, backing_mtime, saved_at_secs)| {
-                DraftEntry::file_backed(draft_id, original_path, backing_mtime, saved_at_secs)
+                DraftEntry::file_backed(
+                    draft_id,
+                    original_path,
+                    backing_mtime,
+                    lushtext_model::values::UnixSecs::new(saved_at_secs),
+                )
             }),
     ]
 }

@@ -622,9 +622,9 @@ pub(super) fn fit_native_slider_to_source_map_bounds(
 
 pub(super) fn wrapped_layout_analysis_required_for_bytes(
     wrapping: bool,
-    estimated_bytes: u64,
+    estimated_bytes: lushtext_model::values::Bytes,
 ) -> bool {
-    wrapping && estimated_bytes > MINIMAP_WRAPPED_LAYOUT_FILE_BUDGET
+    wrapping && estimated_bytes.as_bytes() > MINIMAP_WRAPPED_LAYOUT_FILE_BUDGET
 }
 
 /// Pure availability inputs gathered from GTK state by `current_availability`.
@@ -679,8 +679,10 @@ fn wrapped_layout_budget_exceeded(estimated_size: u64, has_extreme_line: bool) -
 #[cfg(test)]
 fn text_exceeds_line_char_budget(text: &str, line_char_budget: usize) -> bool {
     let policy = MinimapAnalysisPolicy {
-        warning_line_chars: usize::MAX,
-        wrapped_line_chars: line_char_budget,
+        warning_line_chars: lushtext_model::values::CharCount::new(u64::MAX),
+        wrapped_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+            line_char_budget,
+        ),
         marker_limit: 0,
     };
     let mut analysis = MinimapAnalysisAccumulator::new(policy, false);
@@ -691,8 +693,10 @@ fn text_exceeds_line_char_budget(text: &str, line_char_budget: usize) -> bool {
 #[cfg(test)]
 fn long_line_warning_lines(text: &str) -> Vec<u32> {
     let policy = MinimapAnalysisPolicy {
-        warning_line_chars: MINIMAP_LONG_LINE_WARNING_THRESHOLD,
-        wrapped_line_chars: usize::MAX,
+        warning_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+            MINIMAP_LONG_LINE_WARNING_THRESHOLD,
+        ),
+        wrapped_line_chars: lushtext_model::values::CharCount::new(u64::MAX),
         marker_limit: usize::MAX,
     };
     let mut analysis = MinimapAnalysisAccumulator::new(policy, true);
@@ -2174,8 +2178,8 @@ mod tests {
     #[test]
     fn test_analysis_lines_follow_gtk_paragraph_delimiters() {
         let policy = MinimapAnalysisPolicy {
-            warning_line_chars: 2,
-            wrapped_line_chars: usize::MAX,
+            warning_line_chars: lushtext_model::values::CharCount::new(2),
+            wrapped_line_chars: lushtext_model::values::CharCount::new(u64::MAX),
             marker_limit: 16,
         };
         let mut analysis = MinimapAnalysisAccumulator::new(policy, true);
@@ -2259,14 +2263,18 @@ mod tests {
 
     #[test]
     fn test_wrapped_layout_analysis_uses_strict_scalar_byte_threshold() {
-        assert!(!wrapped_layout_analysis_required_for_bytes(false, u64::MAX));
+        use lushtext_model::values::Bytes;
+        assert!(!wrapped_layout_analysis_required_for_bytes(
+            false,
+            Bytes::MAX
+        ));
         assert!(!wrapped_layout_analysis_required_for_bytes(
             true,
-            MINIMAP_WRAPPED_LAYOUT_FILE_BUDGET
+            Bytes::from_bytes(MINIMAP_WRAPPED_LAYOUT_FILE_BUDGET)
         ));
         assert!(wrapped_layout_analysis_required_for_bytes(
             true,
-            MINIMAP_WRAPPED_LAYOUT_FILE_BUDGET + 1
+            Bytes::from_bytes(MINIMAP_WRAPPED_LAYOUT_FILE_BUDGET + 1)
         ));
     }
 
@@ -2817,9 +2825,9 @@ mod tests {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MinimapAnalysisPolicy {
     /// Strict character count above which a line receives a warning marker.
-    pub warning_line_chars: usize,
+    pub warning_line_chars: lushtext_model::values::CharCount,
     /// Strict character count above which wrapped minimap layout is rejected.
-    pub wrapped_line_chars: usize,
+    pub wrapped_line_chars: lushtext_model::values::CharCount,
     /// Maximum warning-line identities retained for projection.
     pub marker_limit: usize,
 }
@@ -2827,8 +2835,12 @@ pub struct MinimapAnalysisPolicy {
 impl MinimapAnalysisPolicy {
     /// The policy every production analysis generation uses.
     pub const PRODUCTION: Self = Self {
-        warning_line_chars: MINIMAP_LONG_LINE_WARNING_THRESHOLD,
-        wrapped_line_chars: MINIMAP_WRAPPED_LAYOUT_LINE_CHAR_BUDGET,
+        warning_line_chars: lushtext_model::values::CharCount::new(
+            MINIMAP_LONG_LINE_WARNING_THRESHOLD as u64,
+        ),
+        wrapped_line_chars: lushtext_model::values::CharCount::new(
+            MINIMAP_WRAPPED_LAYOUT_LINE_CHAR_BUDGET as u64,
+        ),
         marker_limit: usize::MAX,
     };
 }
@@ -2870,10 +2882,11 @@ pub struct LineThresholds {
 #[must_use]
 pub fn paragraph_may_cross(
     running: usize,
-    content_bytes: usize,
+    content_bytes: lushtext_model::values::Bytes,
     thresholds: LineThresholds,
 ) -> bool {
-    let reach = running.saturating_add(content_bytes);
+    let bytes = usize::try_from(content_bytes.as_bytes()).unwrap_or(usize::MAX);
+    let reach = running.saturating_add(bytes);
     [thresholds.wrapped, thresholds.warning]
         .into_iter()
         .flatten()
@@ -2983,7 +2996,7 @@ impl MinimapAnalysisAccumulator {
             let content = &text[from..found.content_end];
             if paragraph_may_cross(
                 self.current_line_chars,
-                content.len(),
+                lushtext_model::values::Bytes::from_usize_saturating(content.len()),
                 self.thresholds_in_play(),
             ) {
                 self.extend_line(content);
@@ -3001,9 +3014,12 @@ impl MinimapAnalysisAccumulator {
     #[cfg(not(kani))]
     fn thresholds_in_play(&self) -> LineThresholds {
         LineThresholds {
-            wrapped: (!self.wrapped_layout_too_large).then_some(self.policy.wrapped_line_chars),
-            warning: (self.collect_markers && !self.current_line_marked)
-                .then_some(self.policy.warning_line_chars),
+            wrapped: (!self.wrapped_layout_too_large).then_some(
+                usize::try_from(self.policy.wrapped_line_chars.as_chars()).unwrap_or(usize::MAX),
+            ),
+            warning: (self.collect_markers && !self.current_line_marked).then_some(
+                usize::try_from(self.policy.warning_line_chars.as_chars()).unwrap_or(usize::MAX),
+            ),
         }
     }
 
@@ -3034,12 +3050,13 @@ impl MinimapAnalysisAccumulator {
 
     /// Record the crossings the current line's running count has reached.
     fn check_thresholds(&mut self) {
-        if self.current_line_chars > self.policy.wrapped_line_chars {
+        let current = u64::try_from(self.current_line_chars).unwrap_or(u64::MAX);
+        if current > self.policy.wrapped_line_chars.as_chars() {
             self.wrapped_layout_too_large = true;
         }
         if self.collect_markers
             && !self.current_line_marked
-            && self.current_line_chars > self.policy.warning_line_chars
+            && current > self.policy.warning_line_chars.as_chars()
         {
             self.current_line_marked = true;
             if self.long_line_lines.len() < self.policy.marker_limit {
@@ -3122,8 +3139,8 @@ mod analysis_tests {
     }
 
     const POLICY: MinimapAnalysisPolicy = MinimapAnalysisPolicy {
-        warning_line_chars: 4,
-        wrapped_line_chars: 8,
+        warning_line_chars: lushtext_model::values::CharCount::new(4),
+        wrapped_line_chars: lushtext_model::values::CharCount::new(8),
         marker_limit: 2,
     };
 
@@ -3219,8 +3236,8 @@ mod analysis_tests {
             for wrapped in 0..9 {
                 for marker_limit in 0..3 {
                     let policy = MinimapAnalysisPolicy {
-                        warning_line_chars: warning,
-                        wrapped_line_chars: wrapped,
+                        warning_line_chars: lushtext_model::values::CharCount::new(warning),
+                        wrapped_line_chars: lushtext_model::values::CharCount::new(wrapped),
                         marker_limit,
                     };
                     for collect in [false, true] {
@@ -3279,24 +3296,29 @@ mod analysis_tests {
 
     #[test]
     fn a_line_shorter_than_every_threshold_in_bytes_is_not_counted() {
+        use lushtext_model::values::Bytes;
         let in_play = LineThresholds {
             wrapped: Some(8),
             warning: Some(4),
         };
-        assert!(!paragraph_may_cross(1, 3, in_play));
-        assert!(paragraph_may_cross(1, 4, in_play));
+        assert!(!paragraph_may_cross(1, Bytes::from_bytes(3), in_play));
+        assert!(paragraph_may_cross(1, Bytes::from_bytes(4), in_play));
         assert!(!paragraph_may_cross(
             1,
-            4,
+            Bytes::from_bytes(4),
             LineThresholds {
                 warning: None,
                 ..in_play
             }
         ));
-        assert!(paragraph_may_cross(usize::MAX, 1, in_play));
+        assert!(paragraph_may_cross(
+            usize::MAX,
+            Bytes::from_bytes(1),
+            in_play
+        ));
         assert!(!paragraph_may_cross(
             usize::MAX,
-            1,
+            Bytes::from_bytes(1),
             LineThresholds {
                 wrapped: None,
                 warning: None

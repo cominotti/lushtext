@@ -272,10 +272,11 @@ fn entry_undo_after_load_entry_breaks_monotonicity() {
 /// widths are covered by the unit tests); loop-free.
 #[kani::proof]
 fn navigation_target_reaches_every_column() {
+    use lushtext_model::values::CharCount;
     let head: u64 = kani::any();
     let len: u64 = kani::any();
     kani::assume(head <= len);
-    let extent = ParagraphExtent::new(head, len).unwrap();
+    let extent = ParagraphExtent::new(CharCount::new(head), CharCount::new(len)).unwrap();
     let paragraph: u64 = kani::any();
     let column: u64 = kani::any();
     let n = N_INSPECT_WIDTH;
@@ -317,6 +318,7 @@ fn navigation_target_reaches_every_column() {
 const MAX_RECORDS: usize = 6;
 
 fn any_limits() -> FindBatchLimits {
+    use lushtext_model::values::Bytes;
     let results_per_turn: usize = kani::any();
     kani::assume(results_per_turn >= 1 && results_per_turn <= 3);
     let bytes_per_turn: u64 = kani::any();
@@ -327,9 +329,9 @@ fn any_limits() -> FindBatchLimits {
     kani::assume(result_cap >= 1);
     FindBatchLimits::new(
         results_per_turn,
-        bytes_per_turn,
+        Bytes::from_bytes(bytes_per_turn),
         result_cap,
-        max_record_bytes,
+        Bytes::from_bytes(max_record_bytes),
     )
     .unwrap()
 }

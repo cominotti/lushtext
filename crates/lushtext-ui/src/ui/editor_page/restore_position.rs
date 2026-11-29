@@ -24,6 +24,8 @@ use std::cell::Cell;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::ObjectSubclassIsExt;
 
+use lushtext_model::values::LineIndex;
+
 use super::LushtextEditorPage;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -31,9 +33,9 @@ enum PendingScrollRestore {
     #[default]
     None,
     Target {
-        cursor_line: u32,
+        cursor_line: LineIndex,
         cursor_col: u32,
-        scroll_line: u32,
+        scroll_line: LineIndex,
     },
 }
 
@@ -41,7 +43,7 @@ enum PendingScrollRestore {
 enum ProtectedCursorPosition {
     #[default]
     Unplaced,
-    Placed(u32, u32),
+    Placed(LineIndex, u32),
 }
 
 /// Deferred cursor and scroll restoration applied after async file load.
@@ -53,7 +55,12 @@ pub struct RestoreState {
 
 impl LushtextEditorPage {
     /// Store a cursor and scroll position to apply after the next async load.
-    pub fn set_restore_position(&self, cursor_line: u32, cursor_col: u32, scroll_line: u32) {
+    pub fn set_restore_position(
+        &self,
+        cursor_line: LineIndex,
+        cursor_col: u32,
+        scroll_line: LineIndex,
+    ) {
         self.imp()
             .restore
             .pending
@@ -71,7 +78,7 @@ impl LushtextEditorPage {
     pub fn reload_preserving_position(&self, path: &std::path::Path) {
         let (line, column) = self.cursor_position();
         let scroll_line = self.visible_top_line();
-        self.set_restore_position(line, column, scroll_line);
+        self.set_restore_position(LineIndex::from(line), column, LineIndex::from(scroll_line));
         self.load_file_async(path);
     }
 
@@ -86,7 +93,7 @@ impl LushtextEditorPage {
             && let ProtectedCursorPosition::Placed(line, col) =
                 self.imp().restore.protected_cursor.get()
         {
-            return (line, col);
+            return (line.get(), col);
         }
         let buffer = self.buffer();
         let iter = buffer.iter_at_mark(&buffer.get_insert());
@@ -147,7 +154,7 @@ impl LushtextEditorPage {
                 .restore
                 .protected_cursor
                 .set(ProtectedCursorPosition::Placed(cursor_line, cursor_col));
-            self.scroll_protected_navigation_to_top(u64::from(scroll_line));
+            self.scroll_protected_navigation_to_top(u64::from(scroll_line.get()));
             return;
         }
         self.imp()
@@ -155,13 +162,16 @@ impl LushtextEditorPage {
             .protected_cursor
             .set(ProtectedCursorPosition::Unplaced);
 
-        if let Some(mut iter) = buffer.iter_at_line(i32::try_from(cursor_line).unwrap_or(i32::MAX))
+        if let Some(mut iter) =
+            buffer.iter_at_line(i32::try_from(cursor_line.get()).unwrap_or(i32::MAX))
         {
             iter.forward_chars(i32::try_from(cursor_col).unwrap_or(i32::MAX));
             buffer.place_cursor(&iter);
         }
 
-        if let Some(iter) = buffer.iter_at_line(i32::try_from(scroll_line).unwrap_or(i32::MAX)) {
+        if let Some(iter) =
+            buffer.iter_at_line(i32::try_from(scroll_line.get()).unwrap_or(i32::MAX))
+        {
             self.scroll_to_document_iter(&iter, 0.0, true, 0.0, 0.0);
         }
     }

@@ -8,6 +8,7 @@
 
 use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
 use lushtext_model::document::formatting_overrides::{FormattingOverrides, IndentWidthSetting};
+use lushtext_model::values::TabWidth;
 use lushtext_services::editor_io::apply_save_formatting_overrides;
 use proptest::prelude::*;
 
@@ -31,7 +32,7 @@ proptest! {
 /// Generate all EditorConfig override fields, including ones the save-formatting helper ignores.
 fn formatting_overrides() -> impl Strategy<Value = FormattingOverrides> {
     (
-        prop::option::of(1u32..=12),
+        prop::option::of((1u8..=12).prop_map(TabWidth::from_u8_clamped)),
         prop::option::of(any::<bool>()),
         prop::option::of(indent_width()),
         prop::option::of(prop::sample::select(&SaveLineEnding::ALL)),
@@ -64,6 +65,6 @@ fn formatting_overrides() -> impl Strategy<Value = FormattingOverrides> {
 fn indent_width() -> impl Strategy<Value = IndentWidthSetting> {
     prop_oneof![
         Just(IndentWidthSetting::InheritTabWidth),
-        (1u8..=12).prop_map(IndentWidthSetting::Spaces),
+        (1u8..=12).prop_map(|w| IndentWidthSetting::Spaces(TabWidth::from_u8_clamped(w))),
     ]
 }

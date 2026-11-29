@@ -35,7 +35,7 @@ use lushtext_model::values::LineInspectorGeneration;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ShownWindow {
     paragraph: u64,
-    paragraph_chars: u64,
+    paragraph_chars: lushtext_model::values::CharCount,
     start: u64,
     end: u64,
 }
@@ -147,7 +147,7 @@ impl LushtextEditorPage {
                 }
             }
             InspectorRequest::NextWindow => {
-                if shown.end < shown.paragraph_chars {
+                if shown.end < shown.paragraph_chars.as_chars() {
                     self.read_inspector_window(shown.paragraph, shown.end, true);
                 }
             }
@@ -183,7 +183,7 @@ impl LushtextEditorPage {
             // terminal re-reads (`refresh_line_inspector_for_new_source`).
             state.shown.set(Some(ShownWindow {
                 paragraph,
-                paragraph_chars: 0,
+                paragraph_chars: lushtext_model::values::CharCount::ZERO,
                 start: column,
                 end: column,
             }));
@@ -203,11 +203,11 @@ impl LushtextEditorPage {
         // starts from it, not from the window still on screen.
         if let Some(shown) = state.shown.get()
             && shown.paragraph == paragraph
-            && shown.paragraph_chars > 0
+            && !shown.paragraph_chars.is_zero()
             && let Some((_, window)) = inspector_window_containing(
                 shown.paragraph_chars,
                 N_INSPECT_WIDTH,
-                column.min(shown.paragraph_chars - 1),
+                column.min(shown.paragraph_chars.as_chars() - 1),
             )
         {
             state.shown.set(Some(ShownWindow {
@@ -262,7 +262,9 @@ impl LushtextEditorPage {
         let hidden_chars = self
             .protected_fold_plan()
             .and_then(|plan| plan.range_of(read.paragraph))
-            .map_or(0, |range| range.tail_chars.as_chars());
+            .map_or(lushtext_model::values::CharCount::ZERO, |range| {
+                range.tail_chars
+            });
         let presentation = InspectorPresentation {
             line: read.paragraph + 1,
             lines,
@@ -270,7 +272,7 @@ impl LushtextEditorPage {
             end: read.window.end,
             paragraph_chars: read.paragraph_chars,
             has_previous: read.window.start > 0,
-            has_next: read.window.end < read.paragraph_chars,
+            has_next: read.window.end < read.paragraph_chars.as_chars(),
             hidden_chars,
             has_previous_folded: self
                 .neighbouring_folded_paragraph(read.paragraph, false)

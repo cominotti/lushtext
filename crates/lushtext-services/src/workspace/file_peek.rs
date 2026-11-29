@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use crate::filesystem::{metadata, read};
 
 use lushtext_model::document::document_scale::DocumentScale;
+use lushtext_model::values::{Bytes, UnixSecs};
 
 /// Maximum bytes read for one preview sample.
 ///
@@ -86,7 +87,7 @@ pub struct PeekSnapshot {
     /// File size read from metadata.
     pub byte_size: u64,
     /// Last modification time from the same metadata stat, if available.
-    pub modified_at_secs: Option<u64>,
+    pub modified_at_secs: Option<UnixSecs>,
     /// Resolved rendering state for the preview body.
     pub preview_state: PeekPreviewState,
     /// Read-only text sample. Present only for `PeekPreviewState::Text`.
@@ -141,9 +142,9 @@ pub fn load_snapshot(path: &Path, display_path: impl Into<String>) -> PeekSnapsh
     };
 
     let byte_size = facts.byte_size;
-    let modified_at_secs = facts.modified_at_secs;
+    let modified_at_secs = facts.modified_at.map(|ts| ts.secs);
     // Peek knows the file only by its byte size.
-    if !DocumentScale::for_total_bytes(byte_size).open_allowed {
+    if !DocumentScale::for_total_bytes(Bytes::from_bytes(byte_size)).open_allowed {
         return unresolved_snapshot(
             path,
             display_name,
@@ -274,7 +275,7 @@ fn unresolved_snapshot(
     display_path: String,
     preview_state: PeekPreviewState,
     byte_size: u64,
-    modified_at_secs: Option<u64>,
+    modified_at_secs: Option<UnixSecs>,
     open_allowed: bool,
 ) -> PeekSnapshot {
     PeekSnapshot {

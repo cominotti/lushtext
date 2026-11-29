@@ -305,7 +305,7 @@ impl LushtextSearchPanel {
         drop(positions);
 
         self.select_match_in_results(next);
-        self.emit_navigate(&path, line_number);
+        self.emit_navigate(&path, u32::try_from(line_number.get()).unwrap_or(u32::MAX));
     }
 
     /// Navigate to the previous match (Shift+F4). Wraps around at the beginning.
@@ -328,7 +328,7 @@ impl LushtextSearchPanel {
         drop(positions);
 
         self.select_match_in_results(prev);
-        self.emit_navigate(&path, line_number);
+        self.emit_navigate(&path, u32::try_from(line_number.get()).unwrap_or(u32::MAX));
     }
 
     /// Get the search entry widget (for re-invocation focus/selection).
@@ -473,7 +473,7 @@ impl LushtextSearchPanel {
             && let Some(visible_row) = obj.downcast_ref::<gtk4::TreeListRow>()
             && let Some(item) = visible_row.item().and_downcast::<SearchResultItem>()
             && item.is_match_item()
-            && item.line_number() == target_line
+            && u64::from(item.line_number()) == target_line.get()
             && item.file_path() == target_path_str
         {
             if let Some(selection) = model.downcast_ref::<gtk4::SingleSelection>() {

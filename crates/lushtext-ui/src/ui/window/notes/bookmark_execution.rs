@@ -565,12 +565,12 @@ impl LushtextWindow {
         // flush's newer one.
         let save_generation =
             std::sync::Arc::clone(&editor.imp().bookmarks.persistence.save_generation);
-        let issued = save_generation.load(std::sync::atomic::Ordering::Acquire);
+        let issued = save_generation.load();
         let window_weak = self.downgrade();
         spawn_blocking_then(
             editor.clone(),
             move || {
-                if save_generation.load(std::sync::atomic::Ordering::Acquire) != issued {
+                if save_generation.load() != issued {
                     tracing::debug!("Skipping superseded bookmark write");
                     return Ok(());
                 }
@@ -691,9 +691,7 @@ impl LushtextWindow {
         // could land after this newer one and revert it — the flush would lose
         // exactly the bookmark it exists to save. The worker re-checks this token
         // inside the target write guard and skips when it is stale.
-        persistence
-            .save_generation
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _ = persistence.save_generation.fetch_next();
         let Some(path) = editor.file_path() else {
             return;
         };
@@ -783,7 +781,11 @@ impl NotesBrowserState {
             move || {
                 #[cfg(feature = "test-utils")]
                 super::test_policy::delay_bookmark_excerpt_preview();
-                bookmark_excerpt::load_from_path_cancellable(&path_for_worker, line, &cancellation)
+                bookmark_excerpt::load_from_path_cancellable(
+                    &path_for_worker,
+                    lushtext_model::values::LineIndex::from(line),
+                    &cancellation,
+                )
             },
             move |(), outcome| {
                 let Some(state) = state_weak.upgrade() else {
@@ -949,7 +951,7 @@ fn live_bookmark_excerpt_for_editor(
     bookmark_excerpt::extract_from_context_lines(
         presentation,
         first_line,
-        target_line,
+        lushtext_model::values::LineIndex::from(target_line),
         lines,
         bookmark_excerpt::BookmarkContextTruncation {
             before: first_line > 0,
@@ -1039,7 +1041,11 @@ pub(super) fn open_editor_at_line(window: &LushtextWindow, path: &Path, line: u3
     if evicted || editor.buffer().char_count() == 0 {
         // There is no installed text to place a cursor in yet, so the target
         // line goes to the restore path instead of the buffer.
-        editor.set_restore_position(line_zero_based, 0, line_zero_based.saturating_sub(3));
+        editor.set_restore_position(
+            lushtext_model::values::LineIndex::from(line_zero_based),
+            0,
+            lushtext_model::values::LineIndex::from(line_zero_based.saturating_sub(3)),
+        );
         if evicted {
             window.reload_if_evicted();
         }

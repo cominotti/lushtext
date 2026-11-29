@@ -6,6 +6,7 @@
 //! Document text, draft IDs, notes, and local-history identifiers stay out of
 //! the recent-document file so the feature remains privacy-bounded.
 
+use crate::values::UnixSecs;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -27,13 +28,13 @@ pub struct RecentDocumentEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub canonical_path: Option<PathBuf>,
     /// Last successful explicit open time as seconds since the Unix epoch.
-    pub last_opened_secs: u64,
+    pub last_opened_secs: UnixSecs,
 }
 
 impl RecentDocumentEntry {
     /// Create a recent document entry from a local file path.
     #[must_use]
-    pub fn new(path: PathBuf, canonical_path: Option<PathBuf>, last_opened_secs: u64) -> Self {
+    pub fn new(path: PathBuf, canonical_path: Option<PathBuf>, last_opened_secs: UnixSecs) -> Self {
         Self {
             path,
             canonical_path,
@@ -75,13 +76,13 @@ pub struct RecentDocumentRow {
     /// Canonical filesystem identity used by the visible-list filter.
     pub canonical_path: Option<PathBuf>,
     /// Ordering metadata retained for tests and stable refreshes.
-    pub last_opened_secs: u64,
+    pub last_opened_secs: UnixSecs,
 }
 
 impl RecentDocumentRow {
     /// Build display metadata from a persisted entry.
     #[must_use]
-    pub fn from_entry(entry: &RecentDocumentEntry, now_secs: u64) -> Self {
+    pub fn from_entry(entry: &RecentDocumentEntry, now_secs: UnixSecs) -> Self {
         let title = entry
             .path
             .file_name()
@@ -111,8 +112,8 @@ impl RecentDocumentRow {
     }
 }
 
-fn age_label(last_opened_secs: u64, now_secs: u64) -> String {
-    let elapsed = now_secs.saturating_sub(last_opened_secs);
+fn age_label(last_opened_secs: UnixSecs, now_secs: UnixSecs) -> String {
+    let elapsed = now_secs.get().saturating_sub(last_opened_secs.get());
     const MINUTE: u64 = 60;
     const HOUR: u64 = 60 * MINUTE;
     const DAY: u64 = 24 * HOUR;
@@ -133,9 +134,13 @@ mod tests {
 
     #[test]
     fn row_display_uses_file_name_parent_and_age() {
-        let entry = RecentDocumentEntry::new(PathBuf::from("/tmp/project/main.rs"), None, 100);
+        let entry = RecentDocumentEntry::new(
+            PathBuf::from("/tmp/project/main.rs"),
+            None,
+            UnixSecs::new(100),
+        );
 
-        let row = RecentDocumentRow::from_entry(&entry, 100 + 3_600);
+        let row = RecentDocumentRow::from_entry(&entry, UnixSecs::new(100 + 3_600));
 
         assert_eq!(row.title, "main.rs");
         assert_eq!(row.subtitle, "/tmp/project");
@@ -147,7 +152,7 @@ mod tests {
         let entry = RecentDocumentEntry::new(
             PathBuf::from("/tmp/link.txt"),
             Some(PathBuf::from("/real/file.txt")),
-            1,
+            UnixSecs::new(1),
         );
 
         assert!(entry.matches_path(Path::new("/tmp/link.txt")));
@@ -157,13 +162,15 @@ mod tests {
 
     #[test]
     fn identity_matches_another_entry_by_display_or_canonical_path() {
-        let display = RecentDocumentEntry::new(PathBuf::from("/tmp/link.txt"), None, 1);
+        let display =
+            RecentDocumentEntry::new(PathBuf::from("/tmp/link.txt"), None, UnixSecs::new(1));
         let canonical = RecentDocumentEntry::new(
             PathBuf::from("/tmp/other-link.txt"),
             Some(PathBuf::from("/tmp/link.txt")),
-            2,
+            UnixSecs::new(2),
         );
-        let unrelated = RecentDocumentEntry::new(PathBuf::from("/elsewhere.txt"), None, 3);
+        let unrelated =
+            RecentDocumentEntry::new(PathBuf::from("/elsewhere.txt"), None, UnixSecs::new(3));
 
         assert!(display.shares_identity_with(&canonical));
         assert!(canonical.shares_identity_with(&display));
@@ -176,9 +183,9 @@ mod tests {
             &RecentDocumentEntry::new(
                 PathBuf::from("/tmp/link.txt"),
                 Some(PathBuf::from("/real/file.txt")),
-                42,
+                UnixSecs::new(42),
             ),
-            42,
+            UnixSecs::new(42),
         );
 
         assert!(row.matches_any_identity(&[PathBuf::from("/tmp/link.txt")]));
@@ -189,12 +196,12 @@ mod tests {
 
     #[test]
     fn age_label_uses_exact_minute_hour_and_day_boundaries() {
-        assert_eq!(age_label(100, 99), "Now");
-        assert_eq!(age_label(0, 59), "Now");
-        assert_eq!(age_label(0, 60), "1m");
-        assert_eq!(age_label(0, 3_599), "59m");
-        assert_eq!(age_label(0, 3_600), "1h");
-        assert_eq!(age_label(0, 86_399), "23h");
-        assert_eq!(age_label(0, 86_400), "1d");
+        assert_eq!(age_label(UnixSecs::new(100), UnixSecs::new(99)), "Now");
+        assert_eq!(age_label(UnixSecs::ZERO, UnixSecs::new(59)), "Now");
+        assert_eq!(age_label(UnixSecs::ZERO, UnixSecs::new(60)), "1m");
+        assert_eq!(age_label(UnixSecs::ZERO, UnixSecs::new(3_599)), "59m");
+        assert_eq!(age_label(UnixSecs::ZERO, UnixSecs::new(3_600)), "1h");
+        assert_eq!(age_label(UnixSecs::ZERO, UnixSecs::new(86_399)), "23h");
+        assert_eq!(age_label(UnixSecs::ZERO, UnixSecs::new(86_400)), "1d");
     }
 }

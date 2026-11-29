@@ -36,7 +36,22 @@ use std::sync::{Mutex, MutexGuard};
 
 use gtk4::prelude::*;
 
-use lushtext_model::values::{RenderGeneration, SharedPath, SharedPaths};
+use lushtext_model::values::{Bytes, RenderGeneration, SharedPath, SharedPaths};
+
+/// Shared atomic mirror of the active markdown render generation.
+#[derive(Debug, Default)]
+pub(super) struct AtomicRenderGeneration(std::sync::atomic::AtomicU64);
+
+impl AtomicRenderGeneration {
+    pub(super) fn load(&self) -> RenderGeneration {
+        RenderGeneration::new(self.0.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    pub(super) fn store(&self, generation: RenderGeneration) {
+        self.0
+            .store(generation.get(), std::sync::atomic::Ordering::Release);
+    }
+}
 use lushtext_services::notes::markdown_render::{
     MAX_MARKDOWN_RETAINED_BYTES, MAX_MARKDOWN_SOURCE_BYTES, MarkdownEventBatch, MarkdownPlanLimit,
     MarkdownRenderPlan,
@@ -236,8 +251,8 @@ pub(super) type GuardedMarkdownPlan = crate::ui::plain_disposal::DisposalOwned<M
 pub(super) enum SnapshotMarkdownPlanOutcome {
     Planned(GuardedMarkdownPlan),
     Empty,
-    SourceLimited { source_bytes: usize },
-    CapacityUnavailable { source_bytes: usize },
+    SourceLimited { source_bytes: Bytes },
+    CapacityUnavailable { source_bytes: Bytes },
 }
 
 pub(super) fn try_guard_markdown_source(
@@ -272,7 +287,7 @@ pub(super) enum PendingMarkdownRender {
     /// Compact terminal request that avoids retaining an already over-limit source.
     SourceLimited {
         generation: RenderGeneration,
-        source_bytes: usize,
+        source_bytes: Bytes,
         context: MarkdownPreviewRenderContext,
     },
 }

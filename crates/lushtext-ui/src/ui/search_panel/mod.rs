@@ -208,13 +208,16 @@ pub struct SearchMatchLocation {
     /// File containing the match, the path its search match interned.
     pub path: SharedPath,
     /// 1-based line number for the match.
-    pub line_number: u32,
+    pub line_number: lushtext_model::values::LineNumber,
 }
 
 impl SearchMatchLocation {
     /// Build one match-navigation target.
     #[must_use]
-    pub fn new(path: impl Into<SharedPath>, line_number: u32) -> Self {
+    pub fn new(
+        path: impl Into<SharedPath>,
+        line_number: lushtext_model::values::LineNumber,
+    ) -> Self {
         let path = path.into();
         Self { path, line_number }
     }

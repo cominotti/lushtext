@@ -565,7 +565,7 @@ pub fn list_workspace_bookmarks_recovering(
                 .map(|bookmark| WorkspaceBookmark {
                     path: display_path.clone(),
                     bookmark_id: bookmark.id,
-                    line: bookmark.line,
+                    line: bookmark.line.get(),
                     label: bookmark.label,
                 }),
         );
@@ -588,6 +588,7 @@ mod tests {
     use super::*;
     use crate::filesystem::fixture;
     use lushtext_model::persistence::bookmark::BookmarkRecord;
+    use lushtext_model::values::{LineIndex, UnixSecs};
     use tempfile::TempDir;
 
     fn write_file(path: &Path, contents: &str) {
@@ -627,15 +628,15 @@ mod tests {
         write_file(&file_path, "fn main() {}\n");
 
         let bookmarks = vec![
-            BookmarkRecord::new(4, Some("Important".to_string())),
-            BookmarkRecord::new(1, None),
+            BookmarkRecord::new(LineIndex::new(4), Some("Important".to_string())),
+            BookmarkRecord::new(LineIndex::new(1), None),
         ];
 
         save_for_path(dir.path(), &file_path, &bookmarks).expect("expected operation to succeed");
         let loaded = load_for_path(dir.path(), &file_path).expect("expected operation to succeed");
 
         assert_eq!(loaded.bookmarks.len(), 2);
-        assert_eq!(loaded.bookmarks[0].line, 1);
+        assert_eq!(loaded.bookmarks[0].line, LineIndex::new(1));
         assert_eq!(loaded.bookmarks[1].label.as_deref(), Some("Important"));
     }
 
@@ -645,8 +646,12 @@ mod tests {
         let file_path = dir.path().join("src/main.rs");
         write_file(&file_path, "fn main() {}\n");
 
-        let identity = save_for_path(dir.path(), &file_path, &[BookmarkRecord::new(0, None)])
-            .expect("expected operation to succeed");
+        let identity = save_for_path(
+            dir.path(),
+            &file_path,
+            &[BookmarkRecord::new(LineIndex::ZERO, None)],
+        )
+        .expect("expected operation to succeed");
         save_for_path(dir.path(), &file_path, &[]).expect("expected operation to succeed");
 
         let sidecar_path = sidecar_path_for_identity(dir.path(), &identity);
@@ -658,8 +663,12 @@ mod tests {
         let dir = TempDir::new().expect("expected operation to succeed");
         let file_path = dir.path().join("src/main.rs");
         write_file(&file_path, "fn main() {}\n");
-        let identity = save_for_path(dir.path(), &file_path, &[BookmarkRecord::new(0, None)])
-            .expect("expected operation to succeed");
+        let identity = save_for_path(
+            dir.path(),
+            &file_path,
+            &[BookmarkRecord::new(LineIndex::ZERO, None)],
+        )
+        .expect("expected operation to succeed");
         let sidecar_path = sidecar_path_for_identity(dir.path(), &identity);
 
         delete_for_path(dir.path(), &file_path).expect("delete sidecar");
@@ -721,8 +730,12 @@ mod tests {
         write_file(&file_path, "fn main() {}\n");
         let _guard = fail_next_saves_for_path_for_test(dir.path(), &file_path, 1);
 
-        let error = save_for_path(dir.path(), &file_path, &[BookmarkRecord::new(0, None)])
-            .expect_err("armed fault should fail save");
+        let error = save_for_path(
+            dir.path(),
+            &file_path,
+            &[BookmarkRecord::new(LineIndex::new(0), None)],
+        )
+        .expect_err("armed fault should fail save");
 
         assert!(matches!(
             error,
@@ -740,7 +753,10 @@ mod tests {
         let old_identity = save_for_path(
             dir.path(),
             &old_file,
-            &[BookmarkRecord::new(2, Some("keep".to_string()))],
+            &[BookmarkRecord::new(
+                LineIndex::new(2),
+                Some("keep".to_string()),
+            )],
         )
         .expect("expected operation to succeed");
         let old_sidecar_path = sidecar_path_for_identity(dir.path(), &old_identity);
@@ -769,13 +785,15 @@ mod tests {
         write_file(&new_file, "fn new() {}\n");
         let old_identity = resolve_document_identity(&old_file).expect("old identity");
         let new_identity = resolve_document_identity(&new_file).expect("new identity");
-        let mut older_target = BookmarkRecord::new(2, Some("target-old-label".to_string()));
+        let mut older_target =
+            BookmarkRecord::new(LineIndex::new(2), Some("target-old-label".to_string()));
         older_target.id = BookmarkId("bookmark-shared".to_string());
-        older_target.updated_at_secs = 10;
-        let mut newer_source = BookmarkRecord::new(8, Some("source-new-label".to_string()));
+        older_target.updated_at_secs = UnixSecs::new(10);
+        let mut newer_source =
+            BookmarkRecord::new(LineIndex::new(8), Some("source-new-label".to_string()));
         newer_source.id = BookmarkId("bookmark-shared".to_string());
-        newer_source.updated_at_secs = 20;
-        let extra_target = BookmarkRecord::new(1, Some("target-extra".to_string()));
+        newer_source.updated_at_secs = UnixSecs::new(20);
+        let extra_target = BookmarkRecord::new(LineIndex::new(1), Some("target-extra".to_string()));
 
         save_document(
             dir.path(),
@@ -807,7 +825,7 @@ mod tests {
             .iter()
             .find(|bookmark| bookmark.id.0 == "bookmark-shared")
             .expect("shared bookmark should survive");
-        assert_eq!(shared.line, 8);
+        assert_eq!(shared.line, LineIndex::new(8));
         assert_eq!(shared.label.as_deref(), Some("source-new-label"));
     }
 
@@ -821,12 +839,14 @@ mod tests {
             PathBuf::from("/workspace/new.rs"),
             PathBuf::from("/workspace/new.rs"),
         );
-        let mut older_source = BookmarkRecord::new(8, Some("source-old-label".to_string()));
+        let mut older_source =
+            BookmarkRecord::new(LineIndex::new(8), Some("source-old-label".to_string()));
         older_source.id = BookmarkId("bookmark-shared".to_string());
-        older_source.updated_at_secs = 10;
-        let mut newer_target = BookmarkRecord::new(2, Some("target-new-label".to_string()));
+        older_source.updated_at_secs = UnixSecs::new(10);
+        let mut newer_target =
+            BookmarkRecord::new(LineIndex::new(2), Some("target-new-label".to_string()));
         newer_target.id = BookmarkId("bookmark-shared".to_string());
-        newer_target.updated_at_secs = 20;
+        newer_target.updated_at_secs = UnixSecs::new(20);
 
         let merged = merge_bookmark_documents(
             BookmarkDocument {
@@ -842,12 +862,12 @@ mod tests {
 
         assert_eq!(merged.identity, target_identity);
         assert_eq!(merged.bookmarks.len(), 1);
-        assert_eq!(merged.bookmarks[0].line, 2);
+        assert_eq!(merged.bookmarks[0].line, LineIndex::new(2));
         assert_eq!(
             merged.bookmarks[0].label.as_deref(),
             Some("target-new-label")
         );
-        assert_eq!(merged.bookmarks[0].updated_at_secs, 20);
+        assert_eq!(merged.bookmarks[0].updated_at_secs, UnixSecs::new(20));
     }
 
     #[test]
@@ -860,12 +880,12 @@ mod tests {
             PathBuf::from("/workspace/new.rs"),
             PathBuf::from("/workspace/new.rs"),
         );
-        let mut source = BookmarkRecord::new(8, Some("source-label".to_string()));
+        let mut source = BookmarkRecord::new(LineIndex::new(8), Some("source-label".to_string()));
         source.id = BookmarkId("bookmark-shared".to_string());
-        source.updated_at_secs = 20;
-        let mut target = BookmarkRecord::new(2, Some("target-label".to_string()));
+        source.updated_at_secs = UnixSecs::new(20);
+        let mut target = BookmarkRecord::new(LineIndex::new(2), Some("target-label".to_string()));
         target.id = BookmarkId("bookmark-shared".to_string());
-        target.updated_at_secs = 20;
+        target.updated_at_secs = UnixSecs::new(20);
 
         let merged = merge_bookmark_documents(
             BookmarkDocument {
@@ -880,7 +900,7 @@ mod tests {
         );
 
         assert_eq!(merged.bookmarks.len(), 1);
-        assert_eq!(merged.bookmarks[0].line, 2);
+        assert_eq!(merged.bookmarks[0].line, LineIndex::new(2));
         assert_eq!(merged.bookmarks[0].label.as_deref(), Some("target-label"));
     }
 
@@ -897,22 +917,28 @@ mod tests {
         save_for_path(
             dir.path(),
             &inside_b,
-            &[BookmarkRecord::new(4, Some("B".to_string()))],
+            &[BookmarkRecord::new(
+                LineIndex::new(4),
+                Some("B".to_string()),
+            )],
         )
         .expect("save b");
         save_for_path(
             dir.path(),
             &inside_a,
             &[
-                BookmarkRecord::new(3, Some("A3".to_string())),
-                BookmarkRecord::new(1, None),
+                BookmarkRecord::new(LineIndex::new(3), Some("A3".to_string())),
+                BookmarkRecord::new(LineIndex::new(1), None),
             ],
         )
         .expect("save a");
         save_for_path(
             dir.path(),
             &outside,
-            &[BookmarkRecord::new(0, Some("Outside".to_string()))],
+            &[BookmarkRecord::new(
+                LineIndex::ZERO,
+                Some("Outside".to_string()),
+            )],
         )
         .expect("save outside");
 
@@ -941,7 +967,10 @@ mod tests {
         save_for_path(
             dir.path(),
             &valid_path,
-            &[BookmarkRecord::new(4, Some("valid".to_string()))],
+            &[BookmarkRecord::new(
+                LineIndex::new(4),
+                Some("valid".to_string()),
+            )],
         )
         .expect("save valid bookmark");
         let corrupt_identity = resolve_document_identity(&corrupt_path).expect("corrupt identity");

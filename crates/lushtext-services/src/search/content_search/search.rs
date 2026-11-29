@@ -97,7 +97,7 @@ impl SearchAdmission {
     fn new(retention: SearchRetention) -> Self {
         Self {
             retention,
-            budget: Mutex::new((RetainedBudget::new(retention.budget_bytes), 0)),
+            budget: Mutex::new((RetainedBudget::new(retention.budget_bytes.as_bytes()), 0)),
             limited: AtomicBool::new(false),
             found: AtomicUsize::new(0),
             started: std::time::Instant::now(),
@@ -119,9 +119,10 @@ impl SearchAdmission {
             self.report_beyond_budget(tx, found);
             return true;
         }
-        let charge = self
-            .retention
-            .match_charge(search_match.line_content.len(), first_of_file_path_bytes);
+        let charge = self.retention.match_charge(
+            lushtext_model::values::Bytes::from_usize_saturating(search_match.line_content.len()),
+            first_of_file_path_bytes.map(lushtext_model::values::Bytes::from_usize_saturating),
+        );
         let Ok(mut guard) = self.budget.lock() else {
             return false;
         };
@@ -131,7 +132,7 @@ impl SearchAdmission {
             self.report_beyond_budget(tx, found);
             return true;
         }
-        match budget.admit(charge) {
+        match budget.admit(charge.as_bytes()) {
             Admission::Retained => {
                 *retained += 1;
                 tx.send(SearchEvent::Match(search_match)).is_ok()
@@ -470,7 +471,8 @@ fn search_with_plan_and_limits(
 
                         let search_match = SearchMatch::new(
                             shared_path.clone(),
-                            line_number,
+                            lushtext_model::values::LineNumber::try_new(line_number)
+                                .unwrap_or(lushtext_model::values::LineNumber::ONE),
                             content,
                             match_range,
                         )
@@ -605,7 +607,11 @@ mod tests {
                 "line should contain 'hello': {}",
                 m.line_content
             );
-            assert_eq!(m.line_number, 1, "match should be on line 1");
+            assert_eq!(
+                m.line_number,
+                lushtext_model::values::LineNumber::ONE,
+                "match should be on line 1"
+            );
             assert!(!m.match_range.is_empty(), "match range should be non-empty");
         }
     }
@@ -878,7 +884,7 @@ mod tests {
         assert_eq!(total, 64 * 200);
 
         let retention = SearchRetention {
-            budget_bytes: 64 * 1024,
+            budget_bytes: lushtext_model::values::Bytes::from_bytes(64 * 1024),
             match_fixed_charge: 64,
         };
         for _ in 0..8 {
@@ -899,9 +905,18 @@ mod tests {
             );
             let charged: u64 = search_matches(&events)
                 .iter()
-                .map(|m| retention.match_charge(m.line_content.len(), None))
+                .map(|m| {
+                    retention
+                        .match_charge(
+                            lushtext_model::values::Bytes::from_usize_saturating(
+                                m.line_content.len(),
+                            ),
+                            None,
+                        )
+                        .as_bytes()
+                })
                 .sum();
-            assert!(charged <= retention.budget_bytes);
+            assert!(charged <= retention.budget_bytes.as_bytes());
             assert_eq!(done_total(&events), total, "the walk counted every match");
             assert_eq!(
                 events
@@ -918,18 +933,34 @@ mod tests {
     #[test]
     fn no_loss_mains_worst_case_charge_fits_its_floor() {
         let retention = SearchRetention {
-            budget_bytes: 16 * 1024 * (4_096 + 2 * 4_096 + 2_048),
+            budget_bytes: lushtext_model::values::Bytes::from_bytes(
+                16 * 1024 * (4_096 + 2 * 4_096 + 2_048),
+            ),
             match_fixed_charge: 2_048,
         };
-        let mut budget = RetainedBudget::new(retention.budget_bytes);
+        let mut budget = RetainedBudget::new(retention.budget_bytes.as_bytes());
         for _ in 0..16 * 1024 {
             assert_eq!(
-                budget.admit(retention.match_charge(4_096, Some(4_096))),
+                budget.admit(
+                    retention
+                        .match_charge(
+                            lushtext_model::values::Bytes::from_bytes(4_096),
+                            Some(lushtext_model::values::Bytes::from_bytes(4_096)),
+                        )
+                        .as_bytes()
+                ),
                 Admission::Retained
             );
         }
         assert_eq!(
-            budget.admit(retention.match_charge(4_096, Some(4_096))),
+            budget.admit(
+                retention
+                    .match_charge(
+                        lushtext_model::values::Bytes::from_bytes(4_096),
+                        Some(lushtext_model::values::Bytes::from_bytes(4_096)),
+                    )
+                    .as_bytes()
+            ),
             Admission::Limited
         );
     }
@@ -958,7 +989,7 @@ mod tests {
                     options: &ContentSearchOptions::default(),
                     visibility: &WorkspaceEntryVisibility::default(),
                     retention: SearchRetention {
-                        budget_bytes: 1,
+                        budget_bytes: lushtext_model::values::Bytes::from_bytes(1),
                         match_fixed_charge: 0,
                     },
                 },
@@ -1328,7 +1359,7 @@ mod tests {
             },
             WorkspaceSearchFallbackLimits {
                 entries: 1,
-                path_bytes: u64::MAX,
+                path_bytes: lushtext_model::values::Bytes::MAX,
             },
         );
         let events: Vec<_> = rx.iter().collect();

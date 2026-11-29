@@ -5,6 +5,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::values::Bytes;
+
 /// Maximum fallback identities retained when root alias coverage is ambiguous.
 ///
 /// Kind: presentation cap; a power of two, never rounded down (`power-of-two-thresholds` D12).
@@ -277,14 +279,14 @@ pub struct WorkspaceSearchFallbackLimits {
     /// Maximum distinct file identities retained.
     pub entries: usize,
     /// Maximum conservative path ownership retained.
-    pub path_bytes: u64,
+    pub path_bytes: Bytes,
 }
 
 impl Default for WorkspaceSearchFallbackLimits {
     fn default() -> Self {
         Self {
             entries: WORKSPACE_SEARCH_FALLBACK_ENTRY_LIMIT,
-            path_bytes: WORKSPACE_SEARCH_FALLBACK_PATH_BYTE_LIMIT,
+            path_bytes: Bytes::from_bytes(WORKSPACE_SEARCH_FALLBACK_PATH_BYTE_LIMIT),
         }
     }
 }
@@ -315,7 +317,7 @@ pub struct WorkspaceSearchFallbackMetrics {
     /// Current and peak admitted identities; identities live for the generation.
     pub entries: usize,
     /// Current and peak conservative path ownership; paths live for the generation.
-    pub path_bytes: u64,
+    pub path_bytes: Bytes,
 }
 
 /// Saturating per-generation identity ledger used only for ambiguous root aliases.
@@ -371,12 +373,14 @@ impl WorkspaceSearchFallbackLedger {
     }
 }
 
-fn conservative_path_bytes(path: &Path) -> u64 {
-    u64::try_from(std::mem::size_of::<PathBuf>())
-        .unwrap_or(u64::MAX)
-        .saturating_add(
-            u64::try_from(path.as_os_str().as_encoded_bytes().len()).unwrap_or(u64::MAX),
-        )
+fn conservative_path_bytes(path: &Path) -> Bytes {
+    Bytes::from_bytes(
+        u64::try_from(std::mem::size_of::<PathBuf>())
+            .unwrap_or(u64::MAX)
+            .saturating_add(
+                u64::try_from(path.as_os_str().as_encoded_bytes().len()).unwrap_or(u64::MAX),
+            ),
+    )
 }
 
 #[cfg(test)]
@@ -479,7 +483,7 @@ mod tests {
     fn fallback_ledger_stops_at_exact_entry_boundary() {
         let mut ledger = WorkspaceSearchFallbackLedger::new(WorkspaceSearchFallbackLimits {
             entries: 1,
-            path_bytes: u64::MAX,
+            path_bytes: Bytes::MAX,
         });
         assert_eq!(
             ledger.try_claim(PathBuf::from("/repo/a")),
@@ -514,7 +518,7 @@ mod tests {
 
         let mut short_ledger = WorkspaceSearchFallbackLedger::new(WorkspaceSearchFallbackLimits {
             entries: usize::MAX,
-            path_bytes: exact - 1,
+            path_bytes: Bytes::from_bytes(exact.as_bytes() - 1),
         });
         assert_eq!(
             short_ledger.try_claim(path),

@@ -203,7 +203,7 @@ impl LushtextWindow {
                 &mut entries,
                 path,
                 canonical_path,
-                recent_documents::now_secs(),
+                lushtext_model::values::UnixSecs::now(),
             );
         }
         self.refresh_open_popover_rows();

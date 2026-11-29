@@ -127,7 +127,7 @@ impl LushtextEditorPage {
                     .as_deref()
                     .map_or_else(FoldSummary::default, |plan| FoldSummary {
                         folded_paragraphs: plan.folded_paragraphs(),
-                        hidden_chars: plan.hidden_chars().as_chars(),
+                        hidden_chars: plan.hidden_chars(),
                     }),
             );
         runtime.fold_plan.replace(profile.fold_plan.clone());
@@ -267,9 +267,7 @@ impl LushtextEditorPage {
                     buffer.apply_tag(&tag, &start, &end);
                 }
                 summary.folded_paragraphs = summary.folded_paragraphs.saturating_add(1);
-                summary.hidden_chars = summary
-                    .hidden_chars
-                    .saturating_add(range.tail_chars.as_chars());
+                summary.hidden_chars = summary.hidden_chars.saturating_add(range.tail_chars);
                 applied.push(FoldRange {
                     paragraph: u64::from(line.unsigned_abs()),
                     ..range

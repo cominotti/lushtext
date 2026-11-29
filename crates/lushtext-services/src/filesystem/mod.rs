@@ -23,7 +23,7 @@ pub mod write_protocol;
 
 pub use types::{
     DirectoryEntryInfo, DirectoryPage, DirectoryPageVisitMetrics, DirectoryScanPolicy, FileFacts,
-    FileIdentity, FileKind, FileSnapshot, MutationOutcome, PathStatus, WriteLabel,
+    FileIdentity, FileKind, FileSnapshot, FileTimestamp, MutationOutcome, PathStatus, WriteLabel,
 };
 
 #[cfg(test)]

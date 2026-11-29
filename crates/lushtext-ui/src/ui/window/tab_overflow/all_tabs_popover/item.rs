@@ -44,13 +44,13 @@ const ROW_MARGIN_VERTICAL_SP: i32 = 3;
 /// `content-changed` handlers of bound rows, by list-item address.
 #[derive(Default)]
 pub(super) struct BoundTabRowHandlers {
-    handlers: HashMap<usize, (AllTabsItem, glib::SignalHandlerId)>,
+    handlers: HashMap<lushtext_model::values::WidgetPtrKey, (AllTabsItem, glib::SignalHandlerId)>,
 }
 
 impl BoundTabRowHandlers {
     pub(super) fn insert(
         &mut self,
-        owner: usize,
+        owner: lushtext_model::values::WidgetPtrKey,
         item: AllTabsItem,
         handler: glib::SignalHandlerId,
     ) {
@@ -59,7 +59,7 @@ impl BoundTabRowHandlers {
         }
     }
 
-    pub(super) fn remove(&mut self, owner: usize) {
+    pub(super) fn remove(&mut self, owner: lushtext_model::values::WidgetPtrKey) {
         if let Some((item, handler)) = self.handlers.remove(&owner) {
             item.disconnect(handler);
         }
@@ -138,11 +138,11 @@ pub(super) fn build_all_tabs_row_factory(
             }
         });
         if let Some(popover) = popover_weak.upgrade() {
-            popover
-                .imp()
-                .bound
-                .borrow_mut()
-                .insert(list_item.as_ptr() as usize, item, handler);
+            popover.imp().bound.borrow_mut().insert(
+                crate::ui::widget_ptr_key(list_item),
+                item,
+                handler,
+            );
         }
     });
     let popover_weak = owner.downgrade();
@@ -155,7 +155,7 @@ pub(super) fn build_all_tabs_row_factory(
                 .imp()
                 .bound
                 .borrow_mut()
-                .remove(list_item.as_ptr() as usize);
+                .remove(crate::ui::widget_ptr_key(list_item));
         }
         accessibility::clear_row_accessibility_for_list_item(list_item);
         if let Some(widgets) = list_item.child().as_ref().and_then(row_widgets) {

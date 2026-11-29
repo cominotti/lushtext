@@ -225,7 +225,7 @@ fn scale_of_a_profile_join_is_the_join_of_scales() {
 #[kani::proof]
 fn scale_byte_tiers_match_the_tier_reference() {
     let bytes: u64 = kani::any();
-    let scale = DocumentScale::for_total_bytes(bytes);
+    let scale = DocumentScale::for_total_bytes(crate::values::Bytes::from_bytes(bytes));
     let reference = byte_tier_reference::classify(bytes);
     assert!(scale.open_allowed == byte_tier_reference::open_allowed(reference));
     assert!(scale.undo_enabled == byte_tier_reference::undo_enabled(reference));
@@ -236,7 +236,7 @@ fn scale_byte_tiers_match_the_tier_reference() {
     assert!(scale.local_history == byte_tier_reference::local_history(reference));
     // A full profile's byte tiers depend on total bytes alone.
     let profile = ProfileSummary {
-        total_bytes: bytes,
+        total_bytes: crate::values::Bytes::from_bytes(bytes),
         longest_paragraph_chars: kani::any(),
         worst_batch_chars: kani::any(),
     };

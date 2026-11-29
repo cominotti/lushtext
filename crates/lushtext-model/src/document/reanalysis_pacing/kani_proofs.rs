@@ -27,7 +27,7 @@ fn any_report() -> StepReport {
     } else {
         StepReport::ReachedBound {
             analysed_chars: kani::any(),
-            took_us: kani::any(),
+            took: kani::any(),
         }
     }
 }
@@ -42,7 +42,7 @@ fn a_session_continues_only_within_its_allowance() {
     let session = any_reachable_session(allowance_us);
     let report = any_report();
     kani::cover!(allowance_us == REANALYSIS_ALLOWANCE_US);
-    match after_step_within(session, report, allowance_us) {
+    match after_step_within(session, report, Micros::from_us(allowance_us)) {
         PacingNext::Continue(next) => {
             assert!(next.spent_us <= allowance_us);
             assert!(next.steps < MAX_STEPS);
@@ -60,11 +60,11 @@ fn a_session_continues_only_within_its_allowance() {
         }
         PacingNext::Finished => assert!(matches!(report, StepReport::Merged)),
         PacingNext::Downgrade => {
-            let StepReport::ReachedBound { took_us, .. } = report else {
+            let StepReport::ReachedBound { took, .. } = report else {
                 panic!("a merged report never downgrades");
             };
             assert!(
-                session.spent_us.saturating_add(took_us) > allowance_us
+                session.spent_us.saturating_add(took.as_us()) > allowance_us
                     || session.steps + 1 >= MAX_STEPS
             );
             kani::cover!(session.steps + 1 < MAX_STEPS);
@@ -97,7 +97,7 @@ fn a_session_that_never_merges_downgrades_within_the_step_bound() {
             session,
             StepReport::ReachedBound {
                 analysed_chars: kani::any(),
-                took_us: kani::any(),
+                took: kani::any(),
             },
         ) {
             PacingNext::Continue(next) => session = next,

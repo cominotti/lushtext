@@ -22,6 +22,7 @@ use lushtext_model::document::formatting_overrides::FormattingOverrides;
 use lushtext_model::document::paragraph_boundary::{
     DocumentProfile, ParagraphProfileAccumulator, ProfileConfig, ProfileSummary,
 };
+use lushtext_model::values::{Bytes, UnixSecs};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -211,7 +212,7 @@ pub struct LoadMetadata {
     pub canonical_path: Option<PathBuf>,
     /// File mtime (epoch seconds), extracted from the metadata already
     /// read for size classification — no extra stat() needed by callers.
-    pub mtime: Option<u64>,
+    pub mtime: Option<UnixSecs>,
     /// Encoding and line-ending facts that now define this editor tab.
     pub encoding_state: DocumentEncodingState,
     /// Whether the loaded bytes carried a leading byte-order mark.
@@ -235,7 +236,7 @@ impl LoadMetadata {
     #[must_use]
     pub fn summary(&self) -> ProfileSummary {
         ProfileSummary {
-            total_bytes: self.size,
+            total_bytes: Bytes::from_bytes(self.size),
             ..self.profile.summary()
         }
     }
@@ -352,21 +353,23 @@ pub enum EditorLoadError {
     #[error("{path} changed while it was being opened. Retry to load the current file.")]
     Changed { path: PathBuf },
     #[error(
-        "{path} grew while it was being opened (planned {planned_bytes} bytes, observed at least {observed_min_bytes} bytes). Retry to load the current file."
+        "{path} grew while it was being opened (planned {planned} bytes, observed at least {observed} bytes). Retry to load the current file.",
+        planned = planned_bytes.as_bytes(),
+        observed = observed_min_bytes.as_bytes()
     )]
     Grew {
         path: PathBuf,
-        planned_bytes: u64,
-        observed_min_bytes: u64,
+        planned_bytes: Bytes,
+        observed_min_bytes: Bytes,
     },
     #[error(
         "{path} grew beyond the supported limit while it was being opened (at least {observed}, above the {limit} open limit).",
-        observed = iec_size(*.observed_min_bytes),
+        observed = iec_size(observed_min_bytes.as_bytes()),
         limit = iec_size(REFUSE_TO_OPEN)
     )]
     GrownTooLarge {
         path: PathBuf,
-        observed_min_bytes: u64,
+        observed_min_bytes: Bytes,
     },
     #[error("Failed to decode {path} as {encoding}")]
     Decode {
@@ -375,10 +378,10 @@ pub enum EditorLoadError {
     },
     #[error(
         "{path} is too large to edit ({size}, above the {limit} open limit). Consider a pager like `less`.",
-        size = iec_size(*.size_bytes),
+        size = iec_size(size_bytes.as_bytes()),
         limit = iec_size(REFUSE_TO_OPEN)
     )]
-    TooLarge { path: PathBuf, size_bytes: u64 },
+    TooLarge { path: PathBuf, size_bytes: Bytes },
 }
 
 /// Editor-facing save failures that drive distinct recovery paths.
@@ -477,12 +480,12 @@ pub fn plan_text_file(path: &Path, cancel: &AtomicBool) -> Result<FileLoadPlan, 
         path: path.to_path_buf(),
         source,
     })?;
-    let scale = DocumentScale::for_total_bytes(facts.byte_size);
+    let scale = DocumentScale::for_total_bytes(Bytes::from_bytes(facts.byte_size));
 
     if !scale.open_allowed {
         return Err(EditorLoadError::TooLarge {
             path: path.to_path_buf(),
-            size_bytes: facts.byte_size,
+            size_bytes: Bytes::from_bytes(facts.byte_size),
         });
     }
 
@@ -542,8 +545,8 @@ fn load_planned_text_file_with_limit(
         fs_read::BoundedFileReadError::Cancelled => EditorLoadError::Cancelled,
         fs_read::BoundedFileReadError::LimitExceeded { byte_limit } => EditorLoadError::Grew {
             path: path.clone(),
-            planned_bytes: plan.facts.byte_size,
-            observed_min_bytes: byte_limit.saturating_add(1),
+            planned_bytes: Bytes::from_bytes(plan.facts.byte_size),
+            observed_min_bytes: Bytes::from_bytes(byte_limit.saturating_add(1)),
         },
         fs_read::BoundedFileReadError::Io(source) => EditorLoadError::Read {
             path: path.clone(),
@@ -604,7 +607,7 @@ fn load_planned_text_file_with_limit(
             size: plan.facts.byte_size,
             profile: analysis.profile,
             canonical_path: plan.facts.canonical_path,
-            mtime: plan.facts.modified_at_secs,
+            mtime: plan.facts.modified_at.map(|ts| ts.secs),
             encoding_state: decoded.encoding_state,
             has_bom: decoded.has_bom,
             file_health,
@@ -689,7 +692,7 @@ fn planned_transient_weight(source_bytes: u64) -> u64 {
             return override_bytes;
         }
     }
-    transient_load_weight(source_bytes)
+    transient_load_weight(Bytes::from_bytes(source_bytes)).as_bytes()
 }
 
 #[cfg(feature = "test-utils")]
@@ -712,21 +715,21 @@ fn revalidate_load_plan(plan: &FileLoadPlan, supported_limit: u64) -> Result<(),
     if current.byte_size > supported_limit {
         return Err(EditorLoadError::GrownTooLarge {
             path: path.clone(),
-            observed_min_bytes: current.byte_size,
+            observed_min_bytes: Bytes::from_bytes(current.byte_size),
         });
     }
     if current.byte_size > plan.facts.byte_size {
         return Err(EditorLoadError::Grew {
             path: path.clone(),
-            planned_bytes: plan.facts.byte_size,
-            observed_min_bytes: current.byte_size,
+            planned_bytes: Bytes::from_bytes(plan.facts.byte_size),
+            observed_min_bytes: Bytes::from_bytes(current.byte_size),
         });
     }
     if current.canonical_path != plan.facts.canonical_path
         || current.kind != plan.facts.kind
         || current.identity != plan.facts.identity
         || current.byte_size != plan.facts.byte_size
-        || current.modified_at_nanos != plan.facts.modified_at_nanos
+        || current.modified_at != plan.facts.modified_at
     {
         return Err(EditorLoadError::Changed { path: path.clone() });
     }
@@ -813,7 +816,7 @@ pub struct EditorWriteResult {
     /// Number of bytes written after line-ending normalization and transcoding.
     pub bytes_written: u64,
     /// File modification timestamp observed after the durable write, when available.
-    pub modified_at_secs: Option<u64>,
+    pub modified_at_secs: Option<UnixSecs>,
 }
 
 /// Atomically write a document using the chosen save encoding and line endings.
@@ -870,7 +873,7 @@ fn write_encoded_document(
     write_bytes_to_path(path, &bytes)?;
     let mtime = fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at_secs);
+        .and_then(|facts| facts.modified_at.map(|ts| ts.secs));
     Ok(EditorWriteResult {
         bytes_written,
         modified_at_secs: mtime,
@@ -886,7 +889,7 @@ pub struct LoadedFileIdentity {
     /// Its size when loaded.
     pub byte_size: u64,
     /// Its modification time (seconds) when loaded.
-    pub modified_at_secs: Option<u64>,
+    pub modified_at_secs: Option<UnixSecs>,
 }
 
 /// Save an **unmodified** document to `path` as a byte-exact copy of the file
@@ -911,7 +914,8 @@ pub fn copy_loaded_file_to_path(
 ) -> Result<Option<EditorWriteResult>, EditorSaveError> {
     delay_save_write_for_test();
     let unchanged = |facts: &FileFacts| {
-        facts.byte_size == loaded.byte_size && facts.modified_at_secs == loaded.modified_at_secs
+        facts.byte_size == loaded.byte_size
+            && facts.modified_at.map(|ts| ts.secs) == loaded.modified_at_secs
     };
     let Ok(before) = fs_metadata::file_facts(&loaded.path) else {
         return Ok(None);
@@ -940,7 +944,7 @@ pub fn copy_loaded_file_to_path(
     write_bytes_to_path(path, &bytes)?;
     let mtime = fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at_secs);
+        .and_then(|facts| facts.modified_at.map(|ts| ts.secs));
     Ok(Some(EditorWriteResult {
         bytes_written: loaded.byte_size,
         modified_at_secs: mtime,
@@ -1092,18 +1096,10 @@ fn advance_source_position(fragment: &str, line: &mut usize, column: &mut usize)
 ///
 /// **Threading:** Performs a blocking stat syscall.
 #[must_use]
-pub fn mtime_secs(path: &Path) -> Option<u64> {
+pub fn mtime_secs(path: &Path) -> Option<UnixSecs> {
     fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at_secs)
-}
-
-/// Current wall-clock time as seconds since the UNIX epoch.
-#[must_use]
-pub fn now_epoch_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
+        .and_then(|facts| facts.modified_at.map(|ts| ts.secs))
 }
 
 /// One decoded document snapshot before it becomes an editor tab.
@@ -2001,7 +1997,10 @@ mod tests {
         let plan = plan_text_file(file.path(), &cancel).expect("load plan");
 
         assert_eq!(plan.facts.byte_size, 5);
-        assert_eq!(plan.transient_weight, transient_load_weight(5));
+        assert_eq!(
+            plan.transient_weight,
+            transient_load_weight(Bytes::from_bytes(5)).as_bytes()
+        );
         assert!(std::mem::size_of_val(&plan) < 512);
     }
 
@@ -2032,10 +2031,10 @@ mod tests {
         assert_matches!(
             error,
             EditorLoadError::Grew {
-                planned_bytes: 4,
-                observed_min_bytes: 5,
+                planned_bytes,
+                observed_min_bytes,
                 ..
-            }
+            } if planned_bytes == Bytes::from_bytes(4) && observed_min_bytes == Bytes::from_bytes(5)
         );
     }
 
@@ -2140,7 +2139,9 @@ mod tests {
 
         assert_eq!(result.content, "hello\nworld");
         assert_eq!(result.metadata.size, 11);
-        assert!(DocumentScale::for_total_bytes(result.metadata.size).syntax_enabled);
+        assert!(
+            DocumentScale::for_total_bytes(Bytes::from_bytes(result.metadata.size)).syntax_enabled
+        );
         assert_eq!(
             result.metadata.encoding_state.opened_encoding,
             DocumentEncoding::Utf8
@@ -2960,7 +2961,13 @@ mod tests {
         let result = load_text_file(file.path(), &cancel);
 
         let size_bytes = REFUSE_TO_OPEN + 1;
-        assert_matches!(result, Err(EditorLoadError::TooLarge { size_bytes: bytes, .. }) if bytes == size_bytes);
+        assert_matches!(
+            result,
+            Err(EditorLoadError::TooLarge {
+                size_bytes: bytes,
+                ..
+            }) if bytes == Bytes::from_bytes(size_bytes)
+        );
         let message = load_text_file(file.path(), &cancel)
             .expect_err("above the open tier")
             .to_string();
@@ -2981,7 +2988,7 @@ mod tests {
     fn grown_too_large_names_its_sizes_in_iec_units() {
         let message = EditorLoadError::GrownTooLarge {
             path: PathBuf::from("/tmp/grown.txt"),
-            observed_min_bytes: 600 * 1024 * 1024,
+            observed_min_bytes: Bytes::from_bytes(600 * 1024 * 1024),
         }
         .to_string();
         let expected = format!(
@@ -3437,8 +3444,8 @@ mod tests {
         let file = NamedTempFile::new().expect("expected operation to succeed");
         fixture::write_bytes(file.path(), "mtime");
 
-        assert!(now_epoch_secs() > 1_700_000_000);
-        assert!(mtime_secs(file.path()).expect("mtime should exist") > 1_700_000_000);
+        assert!(UnixSecs::now().get() > 1_700_000_000);
+        assert!(mtime_secs(file.path()).expect("mtime should exist").get() > 1_700_000_000);
     }
 
     #[test]

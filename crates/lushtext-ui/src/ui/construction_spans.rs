@@ -22,29 +22,34 @@
 use std::cell::Cell;
 
 use crate::ui::responsiveness_probe;
-use lushtext_model::budgets::construction_spans::{StartupSpans, span_duration_us};
+use lushtext_model::budgets::construction_spans::{StartupSpans, span_duration};
+use lushtext_model::values::{Micros, MonotonicMicros};
 
 thread_local! {
     static STARTUP: Cell<StartupSpans> = const { Cell::new(StartupSpans {
-        toolkit_us: None,
-        lushtext_us: None,
+        toolkit: None,
+        lushtext: None,
     }) };
 }
 
 /// The monotonic clock every span uses, in microseconds.
 #[must_use]
-pub(crate) fn now_us() -> i64 {
-    glib::monotonic_time()
+pub(crate) fn now_us() -> MonotonicMicros {
+    MonotonicMicros::new(glib::monotonic_time())
 }
 
 /// Record application startup: `parent_startup` ran from `toolkit_start_us`
 /// to `toolkit_end_us`, and LushText's own startup work from there until
 /// `lushtext_end_us`.
-pub(crate) fn record_startup(toolkit_start_us: i64, toolkit_end_us: i64, lushtext_end_us: i64) {
+pub(crate) fn record_startup(
+    toolkit_start_us: MonotonicMicros,
+    toolkit_end_us: MonotonicMicros,
+    lushtext_end_us: MonotonicMicros,
+) {
     STARTUP.with(|startup| {
         startup.set(StartupSpans {
-            toolkit_us: Some(span_duration_us(toolkit_start_us, toolkit_end_us)),
-            lushtext_us: Some(span_duration_us(toolkit_end_us, lushtext_end_us)),
+            toolkit: Some(span_duration(toolkit_start_us, toolkit_end_us)),
+            lushtext: Some(span_duration(toolkit_end_us, lushtext_end_us)),
         });
     });
     responsiveness_probe::record_span("startup_toolkit", toolkit_start_us, toolkit_end_us);
@@ -58,19 +63,19 @@ pub(crate) fn startup_spans() -> StartupSpans {
 }
 
 /// Forward one span to the measurement build's evidence stream.
-pub(crate) fn emit(name: &'static str, start_us: i64, end_us: i64) {
+pub(crate) fn emit(name: &'static str, start_us: MonotonicMicros, end_us: MonotonicMicros) {
     responsiveness_probe::record_span(name, start_us, end_us);
 }
 
 /// The largest main-loop dispatch measured so far, when a watchdog runs.
 #[must_use]
-pub(crate) fn largest_dispatch_so_far_us() -> Option<u64> {
+pub(crate) fn largest_dispatch_so_far_us() -> Option<Micros> {
     responsiveness_probe::largest_dispatch_so_far_us()
 }
 
 /// The largest main-loop dispatch that ended at or after `since_us`, when a
 /// watchdog runs.
 #[must_use]
-pub(crate) fn largest_dispatch_since_us(since_us: i64) -> Option<u64> {
+pub(crate) fn largest_dispatch_since_us(since_us: MonotonicMicros) -> Option<Micros> {
     responsiveness_probe::largest_dispatch_since_us(since_us)
 }

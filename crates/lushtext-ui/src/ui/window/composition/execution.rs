@@ -80,15 +80,15 @@ struct CompositionRuntime {
     /// Whether the window left its application; nothing runs afterwards.
     torn_down: bool,
     /// The origin of the composition spans: the request, or the construction.
-    origin_us: i64,
+    origin_us: lushtext_model::values::MonotonicMicros,
     /// When the window's first frame painted.
-    first_frame_us: Option<i64>,
+    first_frame_us: Option<lushtext_model::values::MonotonicMicros>,
     /// When composition completed.
-    complete_us: Option<i64>,
+    complete_us: Option<lushtext_model::values::MonotonicMicros>,
     /// Where the activation's shown frame stands.
     activation_shown: ActivationShown,
     /// The largest main-loop dispatch until completion, when a watchdog ran.
-    largest_dispatch_us: Option<u64>,
+    largest_dispatch_us: Option<lushtext_model::values::Micros>,
     /// Activation files waiting for their bounded turn.
     activation: VecDeque<gio::File>,
     /// The queued activation turn, if any.
@@ -121,7 +121,7 @@ enum ActivationShown {
     /// The queue drained; the next mapped frame shows the opened tabs.
     Drained,
     /// The frame painted at this time.
-    Shown(i64),
+    Shown(lushtext_model::values::MonotonicMicros),
 }
 
 impl ActivationShown {
@@ -130,7 +130,7 @@ impl ActivationShown {
         matches!(self, Self::Awaiting | Self::Drained)
     }
 
-    const fn shown_us(self) -> Option<i64> {
+    const fn shown_us(self) -> Option<lushtext_model::values::MonotonicMicros> {
         match self {
             Self::Shown(at) => Some(at),
             _ => None,
@@ -144,11 +144,11 @@ pub(super) struct CompositionRuntimeFacts {
     pub(super) complete: bool,
     pub(super) torn_down: bool,
     pub(super) hold_before: Option<CompositionStage>,
-    pub(super) origin_us: i64,
-    pub(super) first_frame_us: Option<i64>,
-    pub(super) complete_us: Option<i64>,
-    pub(super) activation_shown_us: Option<i64>,
-    pub(super) largest_dispatch_us: Option<u64>,
+    pub(super) origin_us: lushtext_model::values::MonotonicMicros,
+    pub(super) first_frame_us: Option<lushtext_model::values::MonotonicMicros>,
+    pub(super) complete_us: Option<lushtext_model::values::MonotonicMicros>,
+    pub(super) activation_shown_us: Option<lushtext_model::values::MonotonicMicros>,
+    pub(super) largest_dispatch_us: Option<lushtext_model::values::Micros>,
     pub(super) activation_queued: usize,
     pub(super) dispatch_queued: bool,
 }
@@ -307,7 +307,11 @@ impl LushtextWindow {
     ///
     /// `warmed` is whether its request ran stage W; `origin_us` is when the
     /// request (or, for a window constructed directly, the construction) began.
-    pub(in crate::ui::window) fn begin_composition(&self, warmed: bool, origin_us: i64) {
+    pub(in crate::ui::window) fn begin_composition(
+        &self,
+        warmed: bool,
+        origin_us: lushtext_model::values::MonotonicMicros,
+    ) {
         let imp = self.imp();
         let facts = CompositionFacts { warmed };
         {

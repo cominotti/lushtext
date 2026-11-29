@@ -32,9 +32,9 @@ fn any_language() -> SyntaxLanguage {
 
 /// The shipped table (`None`) or the model cap the chunked tests use: the
 /// harnesses prove both.
-fn any_markdown_cap() -> Option<u64> {
+fn any_markdown_cap() -> Option<crate::values::Bytes> {
     if kani::any() {
-        Some(MODEL_MARKDOWN_CAP)
+        Some(crate::values::Bytes::from_bytes(MODEL_MARKDOWN_CAP))
     } else {
         None
     }
@@ -46,16 +46,17 @@ fn any_markdown_cap() -> Option<u64> {
 #[kani::proof]
 fn the_install_order_is_chunked_exactly_where_stated() {
     let language = any_language();
-    let total: u64 = kani::any();
+    let total = crate::values::Bytes::from_bytes(kani::any());
     let allowed: bool = kani::any();
     let cap = any_markdown_cap();
+    let cap_raw = cap.map(crate::values::Bytes::as_bytes);
     let order = highlight_install_order_with(language, total, allowed, cap);
     assert_eq!(order == HighlightInstallOrder::NoHighlight, !allowed);
     assert_eq!(
         order.is_chunked(),
         allowed
-            && language.chunk_highlighted_with(cap)
-            && total > language.attach_after_install_threshold()
+            && language.chunk_highlighted_with(cap_raw)
+            && total.as_bytes() > language.attach_after_install_threshold()
     );
     if cap.is_none() {
         assert!(!order.is_chunked());

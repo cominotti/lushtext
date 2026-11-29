@@ -3,6 +3,7 @@
 //! Zero-cost domain unit wrappers with saturating arithmetic and compile-time size assertions.
 
 use core::fmt;
+use core::num::NonZeroU64;
 use core::time::Duration;
 
 use crate::budgets::size_units::iec_size;
@@ -517,6 +518,202 @@ impl fmt::Display for LineIndex {
     }
 }
 
+/// 1-based document line number (`#[repr(transparent)]` over [`NonZeroU64`]).
+///
+/// Paired explicitly with zero-based [`LineIndex`] (`u32`) so off-by-one mixes
+/// fail to compile unless translated through [`Self::from_zero_based`] or
+/// [`Self::to_zero_based`].
+#[repr(transparent)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub struct LineNumber(NonZeroU64);
+
+const _: () = assert!(core::mem::size_of::<LineNumber>() == core::mem::size_of::<NonZeroU64>());
+
+impl Default for LineNumber {
+    fn default() -> Self {
+        Self::ONE
+    }
+}
+
+impl LineNumber {
+    /// First 1-based line in any document (`1`).
+    pub const ONE: Self = Self(NonZeroU64::MIN);
+
+    /// Construct directly from a guaranteed non-zero `u64`.
+    #[must_use]
+    pub const fn new(line: NonZeroU64) -> Self {
+        Self(line)
+    }
+
+    /// Construct from a raw `u64`, returning `None` for `0`.
+    #[must_use]
+    pub const fn try_new(line: u64) -> Option<Self> {
+        match NonZeroU64::new(line) {
+            Some(nz) => Some(Self(nz)),
+            None => None,
+        }
+    }
+
+    /// Convert a 1-based `usize`, clamping `0` up to `1`.
+    #[must_use]
+    pub const fn from_usize_clamped(line: usize) -> Self {
+        match NonZeroU64::new(line as u64) {
+            Some(nz) => Self(nz),
+            None => Self::ONE,
+        }
+    }
+
+    /// Infallibly convert a zero-based [`LineIndex`] to a 1-based [`LineNumber`].
+    #[must_use]
+    pub const fn from_zero_based(index: LineIndex) -> Self {
+        Self(NonZeroU64::MIN.saturating_add(index.get() as u64))
+    }
+
+    /// Narrow to a zero-based [`LineIndex`], returning `None` if `self > u32::MAX + 1`.
+    #[must_use]
+    pub fn to_zero_based(self) -> Option<LineIndex> {
+        u32::try_from(self.0.get() - 1).ok().map(LineIndex::new)
+    }
+
+    /// Narrow to a zero-based [`LineIndex`], saturating at `u32::MAX`.
+    #[must_use]
+    pub const fn to_zero_based_saturating(self) -> LineIndex {
+        let zero = self.0.get() - 1;
+        #[expect(clippy::cast_possible_truncation, reason = "bounded by u32::MAX above")]
+        if zero > u32::MAX as u64 {
+            LineIndex::new(u32::MAX)
+        } else {
+            LineIndex::new(zero as u32)
+        }
+    }
+
+    /// Return the underlying 1-based `u64` value.
+    #[must_use]
+    pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// Return the underlying [`NonZeroU64`].
+    #[must_use]
+    pub const fn as_non_zero(self) -> NonZeroU64 {
+        self.0
+    }
+}
+
+impl fmt::Display for LineNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+/// Validated tab width error when a value falls outside `1..=12`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidTabWidth {
+    /// Out-of-range raw tab width passed by the caller or configuration.
+    pub value: u8,
+}
+
+impl fmt::Display for InvalidTabWidth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "tab width {} is outside supported range 1..=12",
+            self.value
+        )
+    }
+}
+
+impl std::error::Error for InvalidTabWidth {}
+
+/// Validated GtkSourceView/EditorConfig tab width in spaces (`1..=12`).
+#[repr(transparent)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(transparent)]
+pub struct TabWidth(u8);
+
+const _: () = assert!(core::mem::size_of::<TabWidth>() == core::mem::size_of::<u8>());
+
+#[cfg(kani)]
+impl kani::Arbitrary for TabWidth {
+    fn any() -> Self {
+        let raw: u8 = kani::any();
+        kani::assume((1..=12).contains(&raw));
+        Self(raw)
+    }
+}
+
+impl Default for TabWidth {
+    fn default() -> Self {
+        Self(4)
+    }
+}
+
+impl TabWidth {
+    /// Default 4-space tab width.
+    pub const FOUR: Self = Self(4);
+
+    /// Construct a validated `TabWidth` inside `1..=12`.
+    ///
+    /// # Errors
+    /// Returns [`InvalidTabWidth`] when `width == 0` or `width > 12`.
+    pub const fn try_new(width: u8) -> Result<Self, InvalidTabWidth> {
+        if width >= 1 && width <= 12 {
+            Ok(Self(width))
+        } else {
+            Err(InvalidTabWidth { value: width })
+        }
+    }
+
+    /// Construct by clamping `width` into `1..=12`.
+    #[must_use]
+    pub const fn from_u8_clamped(width: u8) -> Self {
+        if width < 1 {
+            Self(1)
+        } else if width > 12 {
+            Self(12)
+        } else {
+            Self(width)
+        }
+    }
+
+    /// Construct by clamping an integer `u32` (such as GSettings/GtkSourceView) into `1..=12`.
+    #[must_use]
+    pub const fn from_u32_clamped(width: u32) -> Self {
+        #[expect(clippy::cast_possible_truncation, reason = "bounded to 1..=12 above")]
+        if width < 1 {
+            Self(1)
+        } else if width > 12 {
+            Self(12)
+        } else {
+            Self(width as u8)
+        }
+    }
+
+    /// Return the underlying `u8` space count.
+    #[must_use]
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+
+    /// Return the space count widened to `u32` for GTK/GtkSourceView APIs.
+    #[must_use]
+    pub const fn as_u32(self) -> u32 {
+        self.0 as u32
+    }
+}
+
+impl fmt::Display for TabWidth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -552,5 +749,21 @@ mod tests {
         assert_eq!(CharCount::from_usize_saturating(42), CharCount::new(42));
         assert_eq!(LineIndex::new(u32::MAX).next(), None);
         assert_eq!(LineIndex::new(4).saturating_next(), LineIndex::new(5));
+
+        assert_eq!(LineNumber::try_new(0), None);
+        let ln1 = LineNumber::from_zero_based(LineIndex::ZERO);
+        assert_eq!(ln1, LineNumber::ONE);
+        assert_eq!(ln1.to_zero_based(), Some(LineIndex::ZERO));
+        let large_ln = LineNumber::try_new(u64::from(u32::MAX) + 5).expect("non-zero");
+        assert_eq!(large_ln.to_zero_based(), None);
+        assert_eq!(
+            large_ln.to_zero_based_saturating(),
+            LineIndex::new(u32::MAX)
+        );
+
+        assert!(TabWidth::try_new(0).is_err());
+        assert!(TabWidth::try_new(13).is_err());
+        assert_eq!(TabWidth::try_new(8).expect("valid tab width").as_u32(), 8);
+        assert_eq!(TabWidth::from_u32_clamped(99).get(), 12);
     }
 }

@@ -101,6 +101,8 @@ impl HeldText {
     /// sits just before the caret: `offset` characters from the caret
     /// (negative is before it), `n_chars` long. Applied only when the range
     /// falls inside the held text; returns whether it did.
+    ///
+    /// lushtext-lint: allow(boundary_primitive_units) — mirrors GtkIMContext signed offset/length FFI contract.
     pub fn delete_surrounding(&mut self, offset: i32, n_chars: i32) -> bool {
         let Ok(n_chars) = usize::try_from(n_chars) else {
             return false;

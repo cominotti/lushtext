@@ -31,7 +31,10 @@ use lushtext_model::persistence::session::{SessionData, SessionTab};
 use lushtext_model::persistence::sidecar_identity::{
     next_record_id, now_epoch_millis, stable_bytes_hash,
 };
-use lushtext_model::values::{SharedPath, SharedPaths, SharedStr};
+use lushtext_model::values::{
+    Bytes, CharCount, DraftId, LineIndex, LineNumber, SharedPath, SharedPaths, SharedStr,
+    SnapshotId, UnixSecs,
+};
 use lushtext_model::workspace::content_search::{
     ContentSearchOptions, MAX_REPLACE_PREVIEW_ROWS, Replacement, SearchEvent, SearchMatch,
     SearchMatchId,
@@ -128,9 +131,10 @@ fn run_content_search_benchmark_with_cancel(
                 match event {
                     SearchEvent::Match(search_match) => {
                         outcome.matches = outcome.matches.saturating_add(1);
-                        outcome
-                            .match_identities
-                            .push((search_match.path.to_path_buf(), search_match.line_number));
+                        outcome.match_identities.push((
+                            search_match.path.to_path_buf(),
+                            search_match.line_number.get(),
+                        ));
                     }
                     SearchEvent::Incomplete(_) => {
                         outcome.incomplete = outcome.incomplete.saturating_add(1);
@@ -316,7 +320,7 @@ fn make_draft_fixtures(
         tabs.push(SessionTab {
             path: Some(file_path),
             draft_id: None,
-            cursor_line: 0,
+            cursor_line: LineIndex::new(0),
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -338,7 +342,7 @@ fn make_draft_fixtures(
                     lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
                     lushtext_model::persistence::draft::BackingMtime::Known,
                 ),
-                2000,
+                UnixSecs::new(2000),
             ));
         }
     }
@@ -367,13 +371,13 @@ fn make_policy_sized_draft_fixtures(sizes: &[u64]) -> TempDir {
     let mut manifest = DraftManifest::default();
     let mut tabs = Vec::with_capacity(sizes.len());
     for (index, size) in sizes.iter().copied().enumerate() {
-        let draft_id = format!("policy-sized-{index}");
+        let draft_id = DraftId::from(format!("policy-sized-{index}"));
         fixture::write_repeated_bytes(&drafts_dir.join(format!("{draft_id}.draft")), b"x", size);
-        manifest.upsert(DraftEntry::untitled(draft_id.clone(), 1));
+        manifest.upsert(DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1)));
         tabs.push(SessionTab {
             path: None,
             draft_id: Some(draft_id),
-            cursor_line: 0,
+            cursor_line: LineIndex::new(0),
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -398,7 +402,9 @@ fn make_session_data(n_tabs: usize) -> SessionData {
             .map(|i| SessionTab {
                 path: Some(PathBuf::from(format!("/home/user/project/src/file_{i}.rs"))),
                 draft_id: None,
-                cursor_line: u32::try_from(i % 500).expect("benchmark fixture tab index fits"),
+                cursor_line: LineIndex::new(
+                    u32::try_from(i % 500).expect("benchmark fixture tab index fits"),
+                ),
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -429,8 +435,7 @@ fn make_replace_all_fixture(
             replacements.push(Replacement {
                 match_id: SearchMatchId::from_index(replacements.len()),
                 path: path.clone(),
-                line_number: u64::try_from(line_index + 1)
-                    .expect("benchmark line index fits in u64"),
+                line_number: LineNumber::from_usize_clamped(line_index + 1),
                 original_line: original_line.into(),
                 replaced_line: replaced_line.to_string(),
                 replacement: "thread".into(),
@@ -448,7 +453,7 @@ fn make_replace_preview_matches(match_count: usize) -> Vec<SearchMatch> {
         .map(|index| {
             SearchMatch::new(
                 PathBuf::from(format!("/synthetic/preview/file_{}.rs", index % 250)),
-                u64::try_from(index + 1).expect("benchmark match index fits in u64"),
+                LineNumber::from_usize_clamped(index + 1),
                 &format!("let needle_{index} = needle;"),
                 4..10,
             )
@@ -472,7 +477,7 @@ fn make_replace_all_10mb_fixture() -> (TempDir, Vec<Replacement>) {
         vec![Replacement {
             match_id: SearchMatchId::from_index(0),
             path,
-            line_number: 1,
+            line_number: LineNumber::ONE,
             original_line: original_line.into(),
             replaced_line: "prefix thread suffix".to_string(),
             replacement: "thread".into(),
@@ -500,8 +505,7 @@ fn make_replace_all_dense_10mb_fixture() -> (TempDir, Vec<Replacement>, usize) {
             Replacement {
                 match_id: SearchMatchId::from_index(index),
                 path: path.clone(),
-                line_number: u64::try_from(line_index + 1)
-                    .expect("dense fixture line number should fit u64"),
+                line_number: LineNumber::from_usize_clamped(line_index + 1),
                 original_line: original_line.clone(),
                 replaced_line: "y".to_string(),
                 replacement: replacement_text.clone(),
@@ -522,7 +526,7 @@ fn make_replace_all_over_cap_fixture() -> (TempDir, Vec<Replacement>) {
         vec![Replacement {
             match_id: SearchMatchId::from_index(0),
             path,
-            line_number: 1,
+            line_number: LineNumber::ONE,
             original_line: "needle".into(),
             replaced_line: "thread".to_string(),
             replacement: "thread".into(),
@@ -585,13 +589,19 @@ fn make_duplicate_bookmark_sidecar_fixture() -> (TempDir, PathBuf, PathBuf) {
     bookmark_service::save_for_path(
         dir.path(),
         &old_path,
-        &[BookmarkRecord::new(1, Some("old bookmark".to_string()))],
+        &[BookmarkRecord::new(
+            LineIndex::new(1),
+            Some("old bookmark".to_string()),
+        )],
     )
     .expect("expected operation to succeed");
     bookmark_service::save_for_path(
         dir.path(),
         &new_path,
-        &[BookmarkRecord::new(2, Some("new bookmark".to_string()))],
+        &[BookmarkRecord::new(
+            LineIndex::new(2),
+            Some("new bookmark".to_string()),
+        )],
     )
     .expect("expected operation to succeed");
     (dir, old_path, new_path)
@@ -644,7 +654,7 @@ fn make_mismatched_local_history_lineages_fixture(lineage_count: usize) -> TempD
         fixture::create_dir_all(&lineage_dir);
         let text = format!("mismatched local-history body {i}\n");
         let meta = LocalHistorySnapshotMeta {
-            snapshot_id: next_record_id("history"),
+            snapshot_id: SnapshotId::from(next_record_id("history")),
             captured_at_millis: now_epoch_millis(),
             origin: LocalHistorySnapshotOrigin::Save,
             byte_len: text.len() as u64,
@@ -726,8 +736,8 @@ fn bench_recent_document_search(c: &mut Criterion) {
                 index % 20
             ));
             RecentDocumentRow::from_entry(
-                &RecentDocumentEntry::new(path, None, 10_000 - index),
-                10_000,
+                &RecentDocumentEntry::new(path, None, UnixSecs::new(10_000 - index)),
+                UnixSecs::new(10_000),
             )
         })
         .collect::<Vec<_>>();
@@ -1063,8 +1073,14 @@ fn bench_file_index_rebuild(c: &mut Criterion) {
         panic!("fresh common file-index evidence must complete");
     };
     assert_eq!(common_index.len(), 10_000);
-    assert!(common_metrics.peak_build_bytes <= palette::MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
-    assert!(common_metrics.retained_index_bytes <= palette::MAX_FILE_INDEX_RETAINED_BYTES);
+    assert!(
+        common_metrics.peak_build_bytes
+            <= Bytes::from_bytes(palette::MAX_FILE_INDEX_BUILD_RETAINED_BYTES)
+    );
+    assert!(
+        common_metrics.retained_index_bytes
+            <= Bytes::from_bytes(palette::MAX_FILE_INDEX_RETAINED_BYTES)
+    );
 
     let missing_parent = TempDir::new().expect("file-index missing-root tempdir");
     let missing_roots = (0..1_000)
@@ -1105,17 +1121,24 @@ fn bench_file_index_rebuild(c: &mut Criterion) {
         "the long-path tree is indexed whole"
     );
     assert!(
-        near_policy_metrics.retained_index_bytes < near_policy_index.len() as u64 * 256,
+        near_policy_metrics.retained_index_bytes
+            < Bytes::from_bytes(near_policy_index.len() as u64 * 256),
         "the 2.8 KB directory chain is interned once, not charged per file"
     );
-    assert!(near_policy_metrics.peak_build_bytes <= palette::MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
-    assert!(near_policy_metrics.retained_index_bytes <= palette::MAX_FILE_INDEX_RETAINED_BYTES);
+    assert!(
+        near_policy_metrics.peak_build_bytes
+            <= Bytes::from_bytes(palette::MAX_FILE_INDEX_BUILD_RETAINED_BYTES)
+    );
+    assert!(
+        near_policy_metrics.retained_index_bytes
+            <= Bytes::from_bytes(palette::MAX_FILE_INDEX_RETAINED_BYTES)
+    );
     eprintln!(
         "file-index-near-policy-evidence fixture_files=10000 retained_files={} retained_index_bytes={} installed_limit={} peak_build_bytes={} build_limit={} truncation={:?}",
         near_policy_index.len(),
-        near_policy_metrics.retained_index_bytes,
+        near_policy_metrics.retained_index_bytes.as_bytes(),
         palette::MAX_FILE_INDEX_RETAINED_BYTES,
-        near_policy_metrics.peak_build_bytes,
+        near_policy_metrics.peak_build_bytes.as_bytes(),
         palette::MAX_FILE_INDEX_BUILD_RETAINED_BYTES,
         near_policy_metrics.truncation,
     );
@@ -1253,7 +1276,7 @@ fn bench_end_to_end_boundedness(c: &mut Criterion) {
         &deep_data_dir,
         &noted_file,
         &[BookmarkRecord::new(
-            0,
+            LineIndex::new(0),
             Some("Unicode production-routed fixture".to_string()),
         )],
     )
@@ -1289,8 +1312,8 @@ fn bench_end_to_end_boundedness(c: &mut Criterion) {
         panic!("fresh real note source must complete");
     };
     assert_eq!(real_note_load.entries.len(), 1);
-    assert!(real_note_metrics.peak_sidecar_path_bytes > 0);
-    assert!(real_note_metrics.peak_construction_bytes > 0);
+    assert!(real_note_metrics.peak_sidecar_path_bytes > Bytes::ZERO);
+    assert!(real_note_metrics.peak_construction_bytes > Bytes::ZERO);
     assert!(!real_note_load.diagnostics.is_empty());
 
     // drill-down-palette-categories D7: the palette has no row count, so
@@ -1318,7 +1341,10 @@ fn bench_end_to_end_boundedness(c: &mut Criterion) {
     else {
         panic!("byte-budget evidence must complete");
     };
-    assert!(byte_metrics.retained_searchable_bytes <= palette::MAX_PALETTE_NOTE_TEXT_BYTES);
+    assert!(
+        byte_metrics.retained_searchable_bytes
+            <= Bytes::from_bytes(palette::MAX_PALETTE_NOTE_TEXT_BYTES as u64)
+    );
     let cancelled_outcome =
         palette::admit_synthetic_note_bodies_for_benchmark(&entry_bodies, Some(256));
     let palette::PaletteNoteSourceOutcome::Cancelled {
@@ -1436,7 +1462,8 @@ fn bench_end_to_end_boundedness(c: &mut Criterion) {
     };
     assert_eq!((*removed, replacement.len()), (5_000, 5_000));
 
-    let replacement_plan = BufferReplacementPlan::for_sizes(2_000_000, 2_000_000);
+    let replacement_plan =
+        BufferReplacementPlan::for_sizes(CharCount::new(2_000_000), Bytes::from_bytes(2_000_000));
     eprintln!(
         "end-to-end-boundedness-evidence flat_entries=10000 retained_files={} file_peak_rows={} note_entries={} note_bytes={} note_retained_bytes={} note_sidecar_path_peak={} note_construction_peak={} note_truncations={} real_note_entries={} real_note_sidecars={} real_note_sidecar_path_peak={} real_note_construction_peak={} real_note_diagnostics={} cancelled_note_entries={} cancelled_note_construction_peak={} canonical_examined={} file_active={} file_pending={} note_active={} note_pending={} cleanup_page={} cleanup_has_more={} reconcile_removed={} reconcile_inserted={} replacement_mode={:?} clear_slice_chars={} insert_slice_bytes={}",
         file_metrics.retained_files,
@@ -1552,7 +1579,12 @@ fn bench_end_to_end_boundedness(c: &mut Criterion) {
         });
     });
     group.bench_function("buffer_replacement/policy_large_unicode_bytes", |b| {
-        b.iter(|| black_box(BufferReplacementPlan::for_sizes(2_000_000, 2_000_000)));
+        b.iter(|| {
+            black_box(BufferReplacementPlan::for_sizes(
+                CharCount::new(2_000_000),
+                Bytes::from_bytes(2_000_000),
+            ))
+        });
     });
     group.finish();
 }
@@ -2363,20 +2395,22 @@ fn bench_draft_restore(c: &mut Criterion) {
                         let mut manifest = DraftManifest::default();
 
                         for i in 0..n_valid {
-                            let id = format!("valid-{i}");
+                            let id = DraftId::from(format!("valid-{i}"));
                             draft_service::fixture::write_body(dir.path(), &id, "content")
                                 .expect("expected operation to succeed");
-                            manifest.upsert(DraftEntry::untitled(id, 1000));
+                            manifest.upsert(DraftEntry::untitled(id, UnixSecs::new(1000)));
                         }
                         for i in 0..n_orphan_entries {
-                            manifest
-                                .upsert(DraftEntry::untitled(format!("orphan-entry-{i}"), 1000));
+                            manifest.upsert(DraftEntry::untitled(
+                                format!("orphan-entry-{i}"),
+                                UnixSecs::new(1000),
+                            ));
                         }
                         fixture::create_dir_all(&draft_service::drafts_dir(dir.path()));
                         for i in 0..n_orphan_files {
                             draft_service::fixture::write_body(
                                 dir.path(),
-                                &format!("orphan-file-{i}"),
+                                &DraftId::from(format!("orphan-file-{i}")),
                                 "stale",
                             )
                             .expect("expected operation to succeed");
@@ -2418,8 +2452,9 @@ fn bench_draft_restore(c: &mut Criterion) {
             let dir = make_policy_sized_draft_fixtures(&[size]);
             group.throughput(criterion::Throughput::Bytes(size));
             group.bench_function(BenchmarkId::new("bounded_read", label), |b| {
+                let id = DraftId::from("policy-sized-0");
                 b.iter(|| {
-                    draft_service::read_draft(black_box(dir.path()), "policy-sized-0")
+                    draft_service::read_draft(black_box(dir.path()), &id)
                         .expect("read policy-sized draft")
                 });
             });
@@ -2448,7 +2483,9 @@ fn bench_draft_restore(c: &mut Criterion) {
                 let dir = TempDir::new().expect("expected operation to succeed");
                 let manifest = DraftManifest {
                     drafts: (0..size)
-                        .map(|index| DraftEntry::untitled(format!("manifest-{index}"), 1000))
+                        .map(|index| {
+                            DraftEntry::untitled(format!("manifest-{index}"), UnixSecs::new(1000))
+                        })
                         .collect(),
                     cleanup_continuation: None,
                 };
@@ -2470,7 +2507,9 @@ fn bench_draft_restore(c: &mut Criterion) {
                 ),
                 |b| {
                     let entries = (0..manifest_size)
-                        .map(|index| DraftEntry::untitled(format!("merge-{index}"), 1000))
+                        .map(|index| {
+                            DraftEntry::untitled(format!("merge-{index}"), UnixSecs::new(1000))
+                        })
                         .collect::<Vec<_>>();
                     let committed = entries
                         .iter()
@@ -2637,9 +2676,10 @@ fn bench_recovery_performance(c: &mut Criterion) {
                 let content = "x".repeat(4 * 1024);
                 let mut manifest = DraftManifest::default();
                 for draft_id in ids {
+                    let draft_id = DraftId::from(draft_id);
                     draft_service::fixture::write_body(black_box(dir.path()), &draft_id, &content)
                         .expect("expected operation to succeed");
-                    manifest.upsert(DraftEntry::untitled(draft_id, 2000));
+                    manifest.upsert(DraftEntry::untitled(draft_id, UnixSecs::new(2000)));
                 }
                 draft_service::save_manifest(black_box(dir.path()), black_box(&manifest))
                     .expect("expected operation to succeed");
@@ -2717,7 +2757,7 @@ fn bench_content_search(c: &mut Criterion) {
     assert!(fallback_plan.fallback_identity_required());
     assert_eq!(fallback_no_match.incomplete, 0);
     assert_eq!(fallback_no_match.fallback_metrics.entries, 10_000);
-    assert!(fallback_no_match.fallback_metrics.path_bytes > 0);
+    assert!(fallback_no_match.fallback_metrics.path_bytes > Bytes::ZERO);
     assert_eq!(traversal_plan.traversal_roots().len(), 2);
     assert_eq!(
         traversal_plan.traversal_roots()[1].excluded_paths(),
@@ -3057,11 +3097,11 @@ fn bench_markdown_render_planning(c: &mut Criterion) {
     assert!(max_batch_events <= MARKDOWN_EVENTS_PER_PROJECTION_SLICE);
     eprintln!(
         "markdown-render-bound-evidence source_bytes={} events={} batches={} max_events_per_slice={} retained_bytes={} embeds={} limit=none",
-        dense_plan.metrics.source_bytes,
+        dense_plan.metrics.source_bytes.as_bytes(),
         dense_plan.metrics.events,
         dense_plan.batches.len(),
         max_batch_events,
-        dense_plan.metrics.retained_bytes,
+        dense_plan.metrics.retained_bytes.as_bytes(),
         dense_plan.metrics.embed_descriptors,
     );
 
@@ -3078,7 +3118,7 @@ fn bench_markdown_render_planning(c: &mut Criterion) {
     assert!(max_batch_events_of(&omitted_plan) <= MARKDOWN_EVENTS_PER_PROJECTION_SLICE);
     eprintln!(
         "markdown-render-omission-evidence source_bytes={} events={} batches={} omissions={} limit={:?}",
-        omitted_plan.metrics.source_bytes,
+        omitted_plan.metrics.source_bytes.as_bytes(),
         omitted_plan.metrics.events,
         omitted_plan.batches.len(),
         omitted_plan.omissions(),
@@ -3104,11 +3144,11 @@ fn bench_markdown_render_planning(c: &mut Criterion) {
     assert!(max_batch_events_of(&table_plan) <= MARKDOWN_EVENTS_PER_PROJECTION_SLICE);
     eprintln!(
         "markdown-render-oversized-table-evidence source_bytes={} events={} batches={} max_events_per_slice={} retained_bytes={} omissions={} limit={:?}",
-        table_plan.metrics.source_bytes,
+        table_plan.metrics.source_bytes.as_bytes(),
         table_plan.metrics.events,
         table_plan.batches.len(),
         max_batch_events_of(&table_plan),
-        table_plan.metrics.retained_bytes,
+        table_plan.metrics.retained_bytes.as_bytes(),
         table_plan.omissions(),
         table_plan.limit,
     );
@@ -3128,11 +3168,11 @@ fn bench_markdown_render_planning(c: &mut Criterion) {
     assert!(max_batch_events_of(&code_plan) <= MARKDOWN_EVENTS_PER_PROJECTION_SLICE);
     eprintln!(
         "markdown-render-oversized-code-evidence source_bytes={} events={} batches={} max_events_per_slice={} retained_bytes={} omissions={} limit={:?}",
-        code_plan.metrics.source_bytes,
+        code_plan.metrics.source_bytes.as_bytes(),
         code_plan.metrics.events,
         code_plan.batches.len(),
         max_batch_events_of(&code_plan),
-        code_plan.metrics.retained_bytes,
+        code_plan.metrics.retained_bytes.as_bytes(),
         code_plan.omissions(),
         code_plan.limit,
     );

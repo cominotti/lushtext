@@ -137,13 +137,17 @@ pub struct LushtextWorkspaceSection {
     /// Latest window-owned open/active tab projection for file-row decoration.
     pub(crate) file_row_state_snapshot: RefCell<Rc<SidebarFileRowStateSnapshot>>,
     /// Scalar one-active plus one-latest ownership policy per materialized store.
-    pub(super) child_scan_flights: RefCell<HashMap<usize, WorkspaceScanFlight>>,
+    pub(super) child_scan_flights:
+        RefCell<HashMap<lushtext_model::values::StoreKey, WorkspaceScanFlight>>,
     /// Admitted scan payload per store; strong GTK ownership stays in the worker handoff.
-    pub(super) child_active_scans: RefCell<HashMap<usize, ActiveChildScan>>,
+    pub(super) child_active_scans:
+        RefCell<HashMap<lushtext_model::values::StoreKey, ActiveChildScan>>,
     /// Sole weak-store compact request waiting behind each active store scan.
-    pub(super) child_pending_scans: RefCell<HashMap<usize, PendingChildScan>>,
+    pub(super) child_pending_scans:
+        RefCell<HashMap<lushtext_model::values::StoreKey, PendingChildScan>>,
     /// Current weak child-scan requests waiting for aggregate worker admission.
-    pub(super) child_admission_scans: RefCell<HashMap<usize, PendingChildScan>>,
+    pub(super) child_admission_scans:
+        RefCell<HashMap<lushtext_model::values::StoreKey, PendingChildScan>>,
     /// Section lifetime invalidating every queued or admitted child scan.
     pub(super) child_scan_lifetime: Cell<u64>,
     /// Queued child stores returned by `build_children_model` awaiting the
@@ -171,15 +175,19 @@ pub struct LushtextWorkspaceSection {
     ///
     /// GLib may reuse an address after GTK releases a collapsed child model, so
     /// every keyed mirror must still match the weakly held store object.
-    pub child_store_refs: RefCell<HashMap<usize, glib::WeakRef<gio::ListStore>>>,
+    pub child_store_refs:
+        RefCell<HashMap<lushtext_model::values::StoreKey, glib::WeakRef<gio::ListStore>>>,
     /// Plain row projection for each child store, keyed by guarded live identity.
-    pub child_row_mirrors: RefCell<HashMap<usize, Vec<DirectoryRowState>>>,
+    pub child_row_mirrors:
+        RefCell<HashMap<lushtext_model::values::StoreKey, Vec<DirectoryRowState>>>,
     /// Parent directory identity for each retained child-store mirror.
-    pub child_store_paths: RefCell<HashMap<usize, PathBuf>>,
+    pub child_store_paths: RefCell<HashMap<lushtext_model::values::StoreKey, PathBuf>>,
     /// Scalar generation advanced with every accepted mirror splice.
-    pub child_row_mirror_generations: RefCell<HashMap<usize, MirrorGeneration>>,
+    pub child_row_mirror_generations:
+        RefCell<HashMap<lushtext_model::values::StoreKey, MirrorGeneration>>,
     /// Scheduled large-reconciliation source owned with its scan token.
-    pub child_reconcile_sources: RefCell<HashMap<usize, (Arc<AtomicBool>, glib::SourceId)>>,
+    pub child_reconcile_sources:
+        RefCell<HashMap<lushtext_model::values::StoreKey, (Arc<AtomicBool>, glib::SourceId)>>,
     /// Ordered folder paths in the folder ListStore.
     pub folder_paths: RefCell<Vec<PathBuf>>,
     /// Ordered child paths per parent directory.
@@ -189,7 +197,7 @@ pub struct LushtextWorkspaceSection {
     /// `is_expandable()` with a store it discards, A22), so per-batch cache
     /// maintenance follows only the live, owning store
     /// (`bound-lists-by-budget-not-count` D6).
-    pub child_cache_owners: RefCell<HashMap<PathBuf, usize>>,
+    pub child_cache_owners: RefCell<HashMap<PathBuf, lushtext_model::values::StoreKey>>,
     /// The child store each expanded directory row shows, held strongly so
     /// that collapsing the row only unlinks it. Without this hold GTK's
     /// `set_expanded(false)` drops the store's last reference and finalizes

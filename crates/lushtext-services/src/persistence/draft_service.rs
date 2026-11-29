@@ -33,6 +33,7 @@ use lushtext_model::persistence::draft::{
 use lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin;
 use lushtext_model::persistence::session::SessionData;
 use lushtext_model::persistence::sidecar_identity::stable_path_hash;
+use lushtext_model::values::{Bytes, DraftId, UnixMillis, UnixSecs};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -145,7 +146,7 @@ pub struct RestoreState {
     /// Session snapshot used to recreate tabs.
     pub session: SessionData,
     /// Draft bodies or skip markers preloaded for restored tabs.
-    pub preloaded_drafts: HashMap<String, PreloadedDraftRestore>,
+    pub preloaded_drafts: HashMap<DraftId, PreloadedDraftRestore>,
     /// Recovery diagnostics that should be logged or surfaced after restore.
     pub diagnostics: Vec<RecoveryDiagnostic>,
     /// Completeness and durable replacement authority for the manifest snapshot.
@@ -168,7 +169,7 @@ pub struct DraftManifestRepairMetrics {
     /// Entries retained in the reconstructed manifest.
     pub manifest_entries_retained: usize,
     /// Conservative metadata bytes retained by reconstructed entries.
-    pub retained_metadata_bytes: usize,
+    pub retained_metadata_bytes: Bytes,
     /// Aggregate diagnostics emitted for the repair attempt.
     pub diagnostics_emitted: usize,
     /// Whether traversal reached a stable terminal inventory.
@@ -225,10 +226,17 @@ struct DraftManifestLoad {
 #[derive(Debug, thiserror::Error)]
 pub enum DraftReadError {
     /// The draft exists but is above the startup/preload restore budget.
-    #[error("draft {path} is too large to restore automatically ({size} bytes, limit {max} bytes)")]
-    Oversized { path: PathBuf, size: u64, max: u64 },
+    #[error(
+        "draft {} is too large to restore automatically ({size}, limit {max})",
+        path.display()
+    )]
+    Oversized {
+        path: PathBuf,
+        size: Bytes,
+        max: Bytes,
+    },
     /// The draft exists but cannot be read or decoded as UTF-8.
-    #[error("failed to read draft {path}: {detail}")]
+    #[error("failed to read draft {}: {detail}", path.display())]
     Read { path: PathBuf, detail: String },
 }
 
@@ -303,7 +311,7 @@ pub fn list_set_aside_drafts(data_dir: &Path) -> Result<SetAsideDraftListing, Dr
                 .and_then(|entry| entry.original_path().map(Path::to_path_buf))
                 .or_else(|| {
                     session_paths
-                        .get(body.draft_id.as_str())
+                        .get(&body.draft_id)
                         .map(|path| (*path).clone())
                 })
             {
@@ -323,15 +331,15 @@ pub fn list_set_aside_drafts(data_dir: &Path) -> Result<SetAsideDraftListing, Dr
 /// v1 uses the same explicit FNV-1a helper as sidecar identities instead of
 /// Rust's implementation-defined `DefaultHasher`.
 #[must_use]
-pub fn draft_id_for_path(path: &Path) -> String {
-    stable_path_hash(path)
+pub fn draft_id_for_path(path: &Path) -> DraftId {
+    DraftId::new(stable_path_hash(path))
 }
 
 /// Generate a unique draft ID for an untitled tab using a monotonic
 /// counter value. Each untitled tab gets a different ID.
 #[must_use]
-pub fn draft_id_for_untitled(counter: u64) -> String {
-    format!("untitled-{counter:016x}")
+pub fn draft_id_for_untitled(counter: u64) -> DraftId {
+    DraftId::new(format!("untitled-{counter:016x}"))
 }
 
 /// Generate a collision-resistant draft ID for a newly created untitled tab.
@@ -339,8 +347,10 @@ pub fn draft_id_for_untitled(counter: u64) -> String {
 /// Unlike the legacy counter-shaped helper, this remains safe before startup
 /// session descriptors have arrived and revealed IDs from an earlier process.
 #[must_use]
-pub fn new_untitled_draft_id() -> String {
-    lushtext_model::persistence::sidecar_identity::next_record_id(UNTITLED_DRAFT_ID_KIND)
+pub fn new_untitled_draft_id() -> DraftId {
+    DraftId::new(
+        lushtext_model::persistence::sidecar_identity::next_record_id(UNTITLED_DRAFT_ID_KIND),
+    )
 }
 
 /// The record kind [`new_untitled_draft_id`] mints; its ids start `untitled-`.
@@ -348,10 +358,8 @@ const UNTITLED_DRAFT_ID_KIND: &str = "untitled";
 
 /// Whether `draft_id` names an untitled draft rather than a path-backed one.
 #[must_use]
-pub fn is_untitled_draft_id(draft_id: &str) -> bool {
-    draft_id
-        .strip_prefix(UNTITLED_DRAFT_ID_KIND)
-        .is_some_and(|rest| rest.starts_with('-'))
+pub fn is_untitled_draft_id(draft_id: &DraftId) -> bool {
+    draft_id.is_untitled()
 }
 
 /// Load the draft manifest, returning recovered/default state when metadata is
@@ -464,7 +472,7 @@ where
 /// modules gated and `test-utils` out of every shipping build.
 #[derive(Debug, PartialEq, Eq)]
 pub struct RegisteredDraft {
-    draft_id: String,
+    draft_id: DraftId,
 }
 
 impl RegisteredDraft {
@@ -472,17 +480,17 @@ impl RegisteredDraft {
     /// [`journal_core::registration_required`]; `None` when it does.
     #[must_use]
     pub fn without_registration(
-        draft_id: &str,
+        draft_id: &DraftId,
         facts: journal_core::RegistrationFacts,
     ) -> Option<Self> {
         (!journal_core::registration_required(facts)).then(|| Self {
-            draft_id: draft_id.to_string(),
+            draft_id: draft_id.clone(),
         })
     }
 
     /// The draft id this token authorizes.
     #[must_use]
-    pub fn draft_id(&self) -> &str {
+    pub fn draft_id(&self) -> &DraftId {
         &self.draft_id
     }
 }
@@ -636,9 +644,9 @@ pub fn remove_manifest_entry(
     data_dir: &Path,
     session: &SessionData,
     known_authority: DraftManifestAuthority,
-    draft_id: &str,
+    draft_id: &DraftId,
 ) -> std::result::Result<DraftManifestCommit, DraftManifestUpdateError> {
-    let explicitly_removed_ids = HashSet::from([draft_id.to_string()]);
+    let explicitly_removed_ids = HashSet::from([draft_id.clone()]);
     update_manifest_with_explicit_removals(
         data_dir,
         session,
@@ -654,7 +662,7 @@ fn update_manifest_with_explicit_removals<F>(
     data_dir: &Path,
     session: &SessionData,
     known_authority: DraftManifestAuthority,
-    requested_removals: &HashSet<String>,
+    requested_removals: &HashSet<DraftId>,
     update: F,
 ) -> std::result::Result<DraftManifestCommit, DraftManifestUpdateError>
 where
@@ -699,7 +707,7 @@ fn run_manifest_command<F>(
     data_dir: &Path,
     session: &SessionData,
     known_authority: DraftManifestAuthority,
-    requested_removals: &HashSet<String>,
+    requested_removals: &HashSet<DraftId>,
     kind: ManifestCommandKind,
     update: F,
 ) -> std::result::Result<ManifestCommandOutcome, DraftManifestUpdateError>
@@ -728,7 +736,7 @@ where
     {
         manifest.cleanup_continuation = None;
     }
-    let original_ids: HashSet<String> = manifest
+    let original_ids: HashSet<DraftId> = manifest
         .drafts
         .iter()
         .map(|entry| entry.draft_id.clone())
@@ -754,8 +762,7 @@ where
                 }
             };
             if exists
-                && let Err(error) =
-                    set_aside::move_in(data_dir, &entry.draft_id, editor_io::now_epoch_secs())
+                && let Err(error) = set_aside::move_in(data_dir, &entry.draft_id, UnixSecs::now())
             {
                 return Err(DraftManifestUpdateError {
                     authority: DraftManifestAuthority::default(),
@@ -770,14 +777,14 @@ where
     // The persisted manifest plus exactly this command's inserts, kept for the
     // additive fallback: it forgets nothing the persisted manifest recorded.
     let additive_candidate = (kind == ManifestCommandKind::InsertOnly).then(|| manifest.clone());
-    let retained_ids: HashSet<&str> = manifest
+    let retained_ids: HashSet<&DraftId> = manifest
         .drafts
         .iter()
-        .map(|entry| entry.draft_id.as_str())
+        .map(|entry| &entry.draft_id)
         .collect();
-    let mut explicitly_removed_ids: HashSet<String> = original_ids
+    let mut explicitly_removed_ids: HashSet<DraftId> = original_ids
         .into_iter()
-        .filter(|draft_id| !retained_ids.contains(draft_id.as_str()))
+        .filter(|draft_id| !retained_ids.contains(draft_id))
         .collect();
     explicitly_removed_ids.extend(requested_removals.iter().cloned());
     let inventory = recoverable_draft_inventory_with_candidate(
@@ -862,25 +869,33 @@ where
 #[must_use]
 pub fn load_restore_state(data_dir: &Path) -> RestoreState {
     let cancel = AtomicBool::new(false);
-    load_restore_state_with_eager_limit_and_cancel(data_dir, MAX_EAGER_DRAFT_PRELOAD_BYTES, &cancel)
+    load_restore_state_with_eager_limit_and_cancel(
+        data_dir,
+        Bytes::from_bytes(MAX_EAGER_DRAFT_PRELOAD_BYTES),
+        &cancel,
+    )
 }
 
 /// Load startup recovery state with cooperative cancellation owned by the window.
 #[must_use]
 pub fn load_restore_state_cancellable(data_dir: &Path, cancel: &AtomicBool) -> RestoreState {
-    load_restore_state_with_eager_limit_and_cancel(data_dir, MAX_EAGER_DRAFT_PRELOAD_BYTES, cancel)
+    load_restore_state_with_eager_limit_and_cancel(
+        data_dir,
+        Bytes::from_bytes(MAX_EAGER_DRAFT_PRELOAD_BYTES),
+        cancel,
+    )
 }
 
 /// Build startup state while charging bodies against a caller-supplied eager budget.
 #[cfg(test)]
-fn load_restore_state_with_eager_limit(data_dir: &Path, eager_limit: u64) -> RestoreState {
+fn load_restore_state_with_eager_limit(data_dir: &Path, eager_limit: Bytes) -> RestoreState {
     let cancel = AtomicBool::new(false);
     load_restore_state_with_eager_limit_and_cancel(data_dir, eager_limit, &cancel)
 }
 
 fn load_restore_state_with_eager_limit_and_cancel(
     data_dir: &Path,
-    eager_limit: u64,
+    eager_limit: Bytes,
     cancel: &AtomicBool,
 ) -> RestoreState {
     let session_load = session_service::load_recovering(data_dir);
@@ -895,7 +910,7 @@ fn load_restore_state_with_eager_limit_and_cancel(
 
     let mut preloaded = HashMap::new();
     let mut stale_entries: Vec<DraftEntry> = Vec::new();
-    let mut preloaded_bytes = 0u64;
+    let mut preloaded_bytes = Bytes::ZERO;
     for tab in &session.tabs {
         if cancel.load(Ordering::Acquire) {
             break;
@@ -1029,14 +1044,14 @@ fn load_restore_state_with_eager_limit_and_cancel(
 struct DraftManifestRepairPolicy {
     page_entries: usize,
     max_entries: usize,
-    max_metadata_bytes: usize,
+    max_metadata_bytes: Bytes,
 }
 
 impl DraftManifestRepairPolicy {
     const DEFAULT: Self = Self {
         page_entries: MAX_MANIFEST_REPAIR_PAGE_ENTRIES,
         max_entries: MAX_MANIFEST_REPAIR_DRAFT_SCAN,
-        max_metadata_bytes: MAX_MANIFEST_REPAIR_METADATA_BYTES,
+        max_metadata_bytes: Bytes::from_bytes(MAX_MANIFEST_REPAIR_METADATA_BYTES as u64),
     };
 }
 
@@ -1362,7 +1377,7 @@ fn recoverable_draft_inventory_with_candidate(
     cancel: &AtomicBool,
     policy: DraftManifestRepairPolicy,
     mut candidate: DraftManifest,
-    explicitly_removed_ids: &HashSet<String>,
+    explicitly_removed_ids: &HashSet<DraftId>,
 ) -> DraftManifestInventory {
     if candidate
         .cleanup_continuation
@@ -1436,13 +1451,15 @@ fn recoverable_draft_inventory_with_candidate(
                 "draft manifest candidate contains duplicate identities".to_string(),
             );
         }
-        let retained_bytes = MANIFEST_REPAIR_ENTRY_OVERHEAD_BYTES
-            .saturating_add(entry.draft_id.len())
-            .saturating_add(
-                entry
-                    .original_path()
-                    .map_or(0, |path| path.as_os_str().as_encoded_bytes().len()),
-            );
+        let retained_bytes = Bytes::from_usize_saturating(
+            MANIFEST_REPAIR_ENTRY_OVERHEAD_BYTES
+                .saturating_add(entry.draft_id.as_str().len())
+                .saturating_add(
+                    entry
+                        .original_path()
+                        .map_or(0, |path| path.as_os_str().as_encoded_bytes().len()),
+                ),
+        );
         if metrics
             .retained_metadata_bytes
             .saturating_add(retained_bytes)
@@ -1454,7 +1471,7 @@ fn recoverable_draft_inventory_with_candidate(
                 1,
                 format!(
                     "draft manifest candidate exceeded the {}-byte metadata bound",
-                    policy.max_metadata_bytes,
+                    policy.max_metadata_bytes.as_bytes(),
                 ),
             );
         }
@@ -1521,7 +1538,7 @@ fn recoverable_draft_inventory_with_candidate(
                     || is_untitled_draft_id(&draft_id)
                 {
                     None
-                } else if let Some(path) = session_file_paths.get(draft_id.as_str()) {
+                } else if let Some(path) = session_file_paths.get(&draft_id) {
                     Some((*path).clone())
                 } else {
                     set_aside_candidates.push(draft_id);
@@ -1535,13 +1552,15 @@ fn recoverable_draft_inventory_with_candidate(
                     ));
                     return false;
                 }
-                let retained_bytes = MANIFEST_REPAIR_ENTRY_OVERHEAD_BYTES
-                    .saturating_add(draft_id.len())
-                    .saturating_add(
-                        attributed_path
-                            .as_ref()
-                            .map_or(0, |path| path.as_os_str().as_encoded_bytes().len()),
-                    );
+                let retained_bytes = Bytes::from_usize_saturating(
+                    MANIFEST_REPAIR_ENTRY_OVERHEAD_BYTES
+                        .saturating_add(draft_id.as_str().len())
+                        .saturating_add(
+                            attributed_path
+                                .as_ref()
+                                .map_or(0, |path| path.as_os_str().as_encoded_bytes().len()),
+                        ),
+                );
                 if metrics
                     .retained_metadata_bytes
                     .saturating_add(retained_bytes)
@@ -1550,7 +1569,7 @@ fn recoverable_draft_inventory_with_candidate(
                     ambiguous_bodies = ambiguous_bodies.saturating_add(1);
                     classification_stop = Some(format!(
                         "draft manifest repair exceeded the {}-byte metadata bound",
-                        policy.max_metadata_bytes,
+                        policy.max_metadata_bytes.as_bytes(),
                     ));
                     return false;
                 }
@@ -1563,12 +1582,12 @@ fn recoverable_draft_inventory_with_candidate(
                     // The body's own mtime is when the edits were last saved.
                     let saved_at = fs_metadata::file_facts(&entry.path)
                         .ok()
-                        .and_then(|facts| facts.modified_at_secs)
-                        .unwrap_or_else(editor_io::now_epoch_secs);
+                        .and_then(|facts| facts.modified_at.map(|ts| ts.secs))
+                        .unwrap_or_else(UnixSecs::now);
                     attributed_copies.push((draft_id.clone(), saved_at));
                     saved_at
                 } else {
-                    editor_io::now_epoch_secs()
+                    UnixSecs::now()
                 };
                 let rebuilt = match attributed_path {
                     Some(path) => DraftEntry::file_backed(
@@ -1642,7 +1661,7 @@ fn recoverable_draft_inventory_with_candidate(
         }
     };
     if initial_facts.identity != final_facts.identity
-        || initial_facts.modified_at_nanos != final_facts.modified_at_nanos
+        || initial_facts.modified_at != final_facts.modified_at
         || initial_facts.byte_size != final_facts.byte_size
     {
         return partial_draft_inventory(
@@ -1657,7 +1676,7 @@ fn recoverable_draft_inventory_with_candidate(
     // identity check above still describes the inventory that was classified.
     let mut set_aside_bodies = 0usize;
     for draft_id in set_aside_candidates {
-        match set_aside::move_in(data_dir, &draft_id, editor_io::now_epoch_secs()) {
+        match set_aside::move_in(data_dir, &draft_id, UnixSecs::now()) {
             Ok(target) => {
                 set_aside_bodies = set_aside_bodies.saturating_add(1);
                 if set_aside_bodies <= MAX_MANIFEST_REPAIR_DIAGNOSTICS {
@@ -1762,7 +1781,7 @@ fn push_set_aside_diagnostic(
     }
 }
 
-fn session_untitled_draft_ids(session: &SessionData) -> HashSet<String> {
+fn session_untitled_draft_ids(session: &SessionData) -> HashSet<DraftId> {
     session
         .tabs
         .iter()
@@ -1772,7 +1791,7 @@ fn session_untitled_draft_ids(session: &SessionData) -> HashSet<String> {
 }
 
 /// Map each file-backed session tab's stable path hash to its path.
-fn session_file_paths_by_draft_id(session: &SessionData) -> HashMap<String, &PathBuf> {
+fn session_file_paths_by_draft_id(session: &SessionData) -> HashMap<DraftId, &PathBuf> {
     session
         .tabs
         .iter()
@@ -1781,7 +1800,7 @@ fn session_file_paths_by_draft_id(session: &SessionData) -> HashMap<String, &Pat
         .collect()
 }
 
-fn draft_id_from_draft_file_name(name: &str) -> Option<String> {
+fn draft_id_from_draft_file_name(name: &str) -> Option<DraftId> {
     if name.starts_with('.') {
         return None;
     }
@@ -1796,7 +1815,7 @@ fn draft_id_from_draft_file_name(name: &str) -> Option<String> {
         .file_stem()
         .and_then(OsStr::to_str)
         .filter(|stem| !stem.is_empty())
-        .map(ToOwned::to_owned)
+        .map(DraftId::new)
 }
 
 /// Apply synthetic repair diagnostics for the missing-manifest path.
@@ -1826,18 +1845,18 @@ fn apply_manifest_repair_to_missing_load(
 /// Classify one body and charge its size only after eager admission succeeds.
 fn draft_preload_decision(
     data_dir: &Path,
-    draft_id: &str,
-    preloaded_bytes: &mut u64,
-    eager_limit: u64,
+    draft_id: &DraftId,
+    preloaded_bytes: &mut Bytes,
+    eager_limit: Bytes,
 ) -> DraftPreloadDecision {
-    let path = drafts_dir(data_dir).join(format!("{draft_id}.draft"));
+    let path = draft_body_path(data_dir, draft_id);
     // Metadata is an eager-admission hint. Probe failures fall through so the
     // bounded reader can still recover a body while enforcing the hard cap.
     let Ok(facts) = fs_metadata::file_facts(&path) else {
         return DraftPreloadDecision::Read;
     };
-    let size = facts.byte_size;
-    if size > MAX_AUTOMATIC_DRAFT_BYTES {
+    let size = Bytes::from_bytes(facts.byte_size);
+    if size.as_bytes() > MAX_AUTOMATIC_DRAFT_BYTES {
         return DraftPreloadDecision::SkipOversized;
     }
     if preloaded_bytes.saturating_add(size) > eager_limit {
@@ -1847,12 +1866,12 @@ fn draft_preload_decision(
     DraftPreloadDecision::Read
 }
 
-fn oversized_draft_size(data_dir: &Path, draft_id: &str) -> Option<u64> {
-    let path = drafts_dir(data_dir).join(format!("{draft_id}.draft"));
+fn oversized_draft_size(data_dir: &Path, draft_id: &DraftId) -> Option<Bytes> {
+    let path = draft_body_path(data_dir, draft_id);
     fs_metadata::file_facts(&path)
         .ok()
-        .map(|facts| facts.byte_size)
-        .filter(|size| *size > MAX_AUTOMATIC_DRAFT_BYTES)
+        .map(|facts| Bytes::from_bytes(facts.byte_size))
+        .filter(|size| size.as_bytes() > MAX_AUTOMATIC_DRAFT_BYTES)
 }
 
 /// Resolve whether a file-backed draft is still safe to restore.
@@ -1952,7 +1971,7 @@ fn cleanup_stale_restore_entries(
     stale_entries: &[DraftEntry],
 ) -> (
     DraftManifestAuthority,
-    Vec<(String, Option<StaleDraftPreservation>)>,
+    Vec<(DraftId, Option<StaleDraftPreservation>)>,
 ) {
     let mut outcomes = Vec::with_capacity(stale_entries.len());
     let mut retired_ids = Vec::new();
@@ -2075,7 +2094,7 @@ pub fn preserve_stale_draft_body(
             path,
             text,
             LocalHistorySnapshotOrigin::Periodic,
-            entry.saved_at_secs.saturating_mul(1000),
+            UnixMillis::new(entry.saved_at_secs.get().saturating_mul(1000)),
         ) {
             Ok(true) => preservation = StaleDraftPreservation::LocalHistory,
             Ok(false) => {}
@@ -2087,7 +2106,7 @@ pub fn preserve_stale_draft_body(
     }
     crate::instrumentation::kill_point::reach(
         crate::instrumentation::kill_point::KillWindow::StalePreservedBeforeRetire,
-        &entry.draft_id,
+        entry.draft_id.as_str(),
     );
     Ok(Some(preservation))
 }
@@ -2096,7 +2115,7 @@ pub fn preserve_stale_draft_body(
 fn local_history_accepts_stale_body(path: &Path, text: &str) -> bool {
     let file_policy = fs_metadata::file_facts(path).map(|facts| {
         local_history_service::availability_for_scale(DocumentScale::for_total_bytes(
-            facts.byte_size,
+            Bytes::from_bytes(facts.byte_size),
         ))
     });
     matches!(file_policy, Ok(availability) if availability.allows_browsing())
@@ -2124,7 +2143,7 @@ pub fn write_draft(
     write_body_file(data_dir, &registered.draft_id, content)?;
     crate::instrumentation::kill_point::reach(
         crate::instrumentation::kill_point::KillWindow::DraftBodyBeforeCommit,
-        &registered.draft_id,
+        registered.draft_id.as_str(),
     );
     Ok(())
 }
@@ -2132,7 +2151,7 @@ pub fn write_draft(
 /// The body write itself, shared by [`write_draft`] and the fixture seeder.
 fn write_body_file(
     data_dir: &Path,
-    draft_id: &str,
+    draft_id: &DraftId,
     content: &str,
 ) -> Result<(), DraftBodyWriteError> {
     let dir = drafts_dir(data_dir);
@@ -2141,7 +2160,7 @@ fn write_body_file(
         source,
     })?;
 
-    let path = dir.join(format!("{draft_id}.draft"));
+    let path = draft_body_path(data_dir, draft_id);
     let identity = fs_write::resolve_target_identity(&path).map_err(|source| {
         DraftBodyWriteError::ResolveTarget {
             path: path.clone(),
@@ -2165,31 +2184,31 @@ fn write_body_file(
 /// # Errors
 ///
 /// Returns an error if an existing draft file cannot be read as UTF-8 text.
-pub fn read_draft(data_dir: &Path, draft_id: &str) -> Result<Option<String>, DraftReadError> {
-    let path = drafts_dir(data_dir).join(format!("{draft_id}.draft"));
+pub fn read_draft(data_dir: &Path, draft_id: &DraftId) -> Result<Option<String>, DraftReadError> {
+    let path = draft_body_path(data_dir, draft_id);
     if let Some(size) = oversized_draft_size(data_dir, draft_id) {
         return Err(DraftReadError::Oversized {
             path,
             size,
-            max: MAX_AUTOMATIC_DRAFT_BYTES,
+            max: Bytes::from_bytes(MAX_AUTOMATIC_DRAFT_BYTES),
         });
     }
-    read_draft_path_bounded(&path, MAX_AUTOMATIC_DRAFT_BYTES)
+    read_draft_path_bounded(&path, Bytes::from_bytes(MAX_AUTOMATIC_DRAFT_BYTES))
 }
 
 /// Read one body with an allocation bound that remains valid after metadata races.
 pub(super) fn read_draft_path_bounded(
     path: &Path,
-    max_bytes: u64,
+    max_bytes: Bytes,
 ) -> Result<Option<String>, DraftReadError> {
     // One sentinel byte detects growth after the metadata probe without ever
     // allocating an unbounded body.
-    let read_limit = usize::try_from(max_bytes)
+    let read_limit = usize::try_from(max_bytes.as_bytes())
         .unwrap_or(usize::MAX)
         .saturating_add(1);
     match fs_read::prefix_bytes(path, read_limit) {
         Ok(bytes) => {
-            let observed_size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            let observed_size = Bytes::from_usize_saturating(bytes.len());
             if observed_size > max_bytes {
                 return Err(DraftReadError::Oversized {
                     path: path.to_path_buf(),
@@ -2220,8 +2239,8 @@ pub(super) fn read_draft_path_bounded(
 /// # Errors
 ///
 /// Returns an error if an existing draft file cannot be deleted.
-pub fn delete_draft_file(data_dir: &Path, draft_id: &str) -> Result<(), DraftDeleteError> {
-    let path = drafts_dir(data_dir).join(format!("{draft_id}.draft"));
+pub fn delete_draft_file(data_dir: &Path, draft_id: &DraftId) -> Result<(), DraftDeleteError> {
+    let path = draft_body_path(data_dir, draft_id);
     match fs_mutate::remove_file_if_exists(&path) {
         Ok(_) => Ok(()),
         Err(source) => Err(DraftDeleteError::Delete { path, source }),
@@ -2348,16 +2367,16 @@ pub fn inspect_orphan_cleanup_from(
         ..DraftOrphanCleanupPlan::default()
     };
     let mut seen_fingerprints = HashSet::new();
-    let mut id_counts = HashMap::<&str, usize>::new();
+    let mut id_counts = HashMap::<&DraftId, usize>::new();
     for entry in &manifest_entries {
-        *id_counts.entry(entry.draft_id.as_str()).or_default() += 1;
+        *id_counts.entry(&entry.draft_id).or_default() += 1;
     }
 
     for (draft_id, _) in id_counts.iter().filter(|(_, count)| **count > 1) {
         // Duplicate IDs are ambiguous even when fields match, so preserve every
         // entry instead of selecting one generation for destructive cleanup.
         plan.retained.push(DraftOrphanCleanupRetained {
-            draft_id: Some((*draft_id).to_string()),
+            draft_id: Some((*draft_id).clone()),
             path: draft_body_path(data_dir, draft_id),
             reason: DraftOrphanCleanupRetentionReason::DuplicateManifestId,
         });
@@ -2366,7 +2385,7 @@ pub fn inspect_orphan_cleanup_from(
     for entry in &manifest_entries {
         // Duplicate IDs are ambiguous even when their current persisted fields
         // match, so inspection preserves all generations instead of selecting one.
-        if id_counts.get(entry.draft_id.as_str()).copied().unwrap_or(0) > 1 {
+        if id_counts.get(&entry.draft_id).copied().unwrap_or(0) > 1 {
             continue;
         }
         let path = dir.join(format!("{}.draft", entry.draft_id));
@@ -2519,7 +2538,7 @@ fn next_cleanup_continuation(
     }
 }
 
-fn draft_body_path(data_dir: &Path, draft_id: &str) -> PathBuf {
+fn draft_body_path(data_dir: &Path, draft_id: &DraftId) -> PathBuf {
     drafts_dir(data_dir).join(format!("{draft_id}.draft"))
 }
 
@@ -2936,13 +2955,22 @@ mod tests {
     use crate::filesystem::fixture;
     use lushtext_model::persistence::draft::{DraftEntry, FileDraftRestoreResolution};
     use lushtext_model::persistence::session::{SessionData, SessionTab};
+    use lushtext_model::values::LineIndex;
     use tempfile::TempDir;
 
-    fn file_entry_with_backing(id: &str, path: &Path, backing_mtime: BackingMtime) -> DraftEntry {
-        DraftEntry::file_backed(id, path, backing_mtime, 1)
+    fn file_entry_with_backing(
+        id: impl AsRef<str>,
+        path: &Path,
+        backing_mtime: BackingMtime,
+    ) -> DraftEntry {
+        DraftEntry::file_backed(id.as_ref(), path, backing_mtime, UnixSecs::new(1))
     }
 
-    fn file_entry(id: &str, path: &Path, original_mtime_secs: Option<u64>) -> DraftEntry {
+    fn file_entry(
+        id: impl AsRef<str>,
+        path: &Path,
+        original_mtime_secs: Option<UnixSecs>,
+    ) -> DraftEntry {
         let backing = original_mtime_secs.map_or(BackingMtime::UnknownAtSave, BackingMtime::Known);
         file_entry_with_backing(id, path, backing)
     }
@@ -2951,14 +2979,14 @@ mod tests {
         SessionTab {
             path: Some(path.to_path_buf()),
             draft_id: None,
-            cursor_line: 0,
+            cursor_line: LineIndex::new(0),
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
         }
     }
 
-    fn draft_path(data_dir: &Path, draft_id: &str) -> PathBuf {
+    fn draft_path(data_dir: &Path, draft_id: impl std::fmt::Display) -> PathBuf {
         drafts_dir(data_dir).join(format!("{draft_id}.draft"))
     }
 
@@ -2980,8 +3008,8 @@ mod tests {
         let id1 = draft_id_for_path(path);
         let id2 = draft_id_for_path(path);
         assert_eq!(id1, id2);
-        assert_eq!(id1.len(), 16);
-        assert_eq!(id1, stable_path_hash(path));
+        assert_eq!(id1.as_str().len(), 16);
+        assert_eq!(id1.as_str(), stable_path_hash(path));
     }
 
     #[test]
@@ -2994,8 +3022,8 @@ mod tests {
     #[test]
     fn draft_id_for_untitled_format() {
         let id = draft_id_for_untitled(42);
-        assert!(id.starts_with("untitled-"));
-        assert_eq!(id.len(), "untitled-".len() + 16);
+        assert!(id.as_str().starts_with("untitled-"));
+        assert_eq!(id.as_str().len(), "untitled-".len() + 16);
     }
 
     #[test]
@@ -3003,7 +3031,7 @@ mod tests {
         let first = new_untitled_draft_id();
         let second = new_untitled_draft_id();
 
-        assert!(first.starts_with("untitled-"));
+        assert!(first.as_str().starts_with("untitled-"));
         assert_ne!(first, second);
         assert_ne!(first, draft_id_for_untitled(0));
         assert_ne!(second, draft_id_for_untitled(0));
@@ -3012,26 +3040,29 @@ mod tests {
     #[test]
     fn write_and_read_draft_roundtrip() {
         let dir = TempDir::new().expect("expected operation to succeed");
+        let id = DraftId::from("abc123");
         let content = "fn main() {\n    println!(\"hello\");\n}\n";
-        super::fixture::write_body(dir.path(), "abc123", content)
+        super::fixture::write_body(dir.path(), &id, content)
             .expect("expected operation to succeed");
-        let read = read_draft(dir.path(), "abc123").expect("expected operation to succeed");
+        let read = read_draft(dir.path(), &id).expect("expected operation to succeed");
         assert_eq!(read, Some(content.to_string()));
     }
 
     #[test]
     fn draft_write_waits_for_the_orphan_cleanup_target_guard() {
         let dir = TempDir::new().expect("draft guard tempdir");
-        super::fixture::write_body(dir.path(), "guarded", "old body").expect("seed guarded draft");
-        let path = draft_path(dir.path(), "guarded");
+        let guarded = DraftId::from("guarded");
+        super::fixture::write_body(dir.path(), &guarded, "old body").expect("seed guarded draft");
+        let path = draft_path(dir.path(), &guarded);
         let guard = fs_write::TargetWriteGuard::acquire(&path).expect("hold cleanup guard");
         let data_dir = dir.path().to_path_buf();
+        let guarded_thread = guarded.clone();
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (finished_tx, finished_rx) = std::sync::mpsc::channel();
 
         let writer = std::thread::spawn(move || {
             started_tx.send(()).expect("signal writer start");
-            let result = super::fixture::write_body(&data_dir, "guarded", "new body");
+            let result = super::fixture::write_body(&data_dir, &guarded_thread, "new body");
             finished_tx.send(result).expect("signal writer completion");
         });
         started_rx.recv().expect("writer started");
@@ -3049,7 +3080,7 @@ mod tests {
             .expect("guarded draft write succeeds");
         writer.join().expect("writer thread joins");
         assert_eq!(
-            read_draft(dir.path(), "guarded").expect("read guarded body"),
+            read_draft(dir.path(), &guarded).expect("read guarded body"),
             Some("new body".to_string())
         );
     }
@@ -3057,24 +3088,27 @@ mod tests {
     #[test]
     fn read_draft_missing_returns_none() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        let result = read_draft(dir.path(), "nonexistent").expect("expected operation to succeed");
+        let result = read_draft(dir.path(), &DraftId::from("nonexistent"))
+            .expect("expected operation to succeed");
         assert_eq!(result, None);
     }
 
     #[test]
     fn delete_draft_file_removes_file() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        super::fixture::write_body(dir.path(), "abc123", "content")
+        let id = DraftId::from("abc123");
+        super::fixture::write_body(dir.path(), &id, "content")
             .expect("expected operation to succeed");
-        delete_draft_file(dir.path(), "abc123").expect("expected operation to succeed");
-        let result = read_draft(dir.path(), "abc123").expect("expected operation to succeed");
+        delete_draft_file(dir.path(), &id).expect("expected operation to succeed");
+        let result = read_draft(dir.path(), &id).expect("expected operation to succeed");
         assert_eq!(result, None);
     }
 
     #[test]
     fn delete_draft_file_missing_is_noop() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        delete_draft_file(dir.path(), "nonexistent").expect("expected operation to succeed");
+        delete_draft_file(dir.path(), &DraftId::from("nonexistent"))
+            .expect("expected operation to succeed");
     }
 
     #[test]
@@ -3083,7 +3117,8 @@ mod tests {
         let path = drafts_dir(dir.path()).join("blocked.draft");
         fixture::create_dir_all(&path);
 
-        let error = read_draft(dir.path(), "blocked").expect_err("directory draft should fail");
+        let error = read_draft(dir.path(), &DraftId::from("blocked"))
+            .expect_err("directory draft should fail");
         assert!(matches!(error, DraftReadError::Read { .. }));
         assert!(
             error.to_string().contains("failed to read draft"),
@@ -3097,8 +3132,8 @@ mod tests {
         let path = drafts_dir(dir.path()).join("blocked.draft");
         fixture::create_dir_all(&path);
 
-        let error =
-            delete_draft_file(dir.path(), "blocked").expect_err("directory draft should fail");
+        let error = delete_draft_file(dir.path(), &DraftId::from("blocked"))
+            .expect_err("directory draft should fail");
         assert!(matches!(error, DraftDeleteError::Delete { .. }));
         assert!(
             error.to_string().contains("failed to delete draft"),
@@ -3110,18 +3145,20 @@ mod tests {
     fn write_and_preserve_draft_return_structured_errors_on_blocked_dirs() {
         let dir = TempDir::new().expect("tempdir");
         fixture::write_text(&drafts_dir(dir.path()), "not a directory");
-        let write_err = super::fixture::write_body(dir.path(), "blocked", "content")
-            .expect_err("file blocking drafts dir should fail");
+        let write_err =
+            super::fixture::write_body(dir.path(), &DraftId::from("blocked"), "content")
+                .expect_err("file blocking drafts dir should fail");
         assert!(matches!(write_err, DraftBodyWriteError::CreateDir { .. }));
 
         let dir2 = TempDir::new().expect("tempdir");
-        super::fixture::write_body(dir2.path(), "stale-id", "edits").expect("seed body");
+        super::fixture::write_body(dir2.path(), &DraftId::from("stale-id"), "edits")
+            .expect("seed body");
         fixture::write_text(&set_aside_dir(dir2.path()), "not a directory");
         let entry = DraftEntry::file_backed(
             "stale-id".to_string(),
             dir2.path().join("notes.txt"),
-            lushtext_model::persistence::draft::BackingMtime::Known(1),
-            2,
+            lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1)),
+            UnixSecs::new(2),
         );
         let preserve_err = preserve_stale_draft_body(dir2.path(), &entry)
             .expect_err("file blocking set-aside dir should fail");
@@ -3138,8 +3175,8 @@ mod tests {
             drafts: vec![DraftEntry::file_backed(
                 "abc",
                 PathBuf::from("/a.rs"),
-                lushtext_model::persistence::draft::BackingMtime::Known(1000),
-                2000,
+                lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1000)),
+                UnixSecs::new(2000),
             )],
             cleanup_continuation: None,
         };
@@ -3176,10 +3213,14 @@ mod tests {
     #[test]
     fn loaded_manifest_reconciles_bodies_omitted_by_an_older_repair() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        super::fixture::write_body(dir.path(), "untitled-orphan", "orphan content")
-            .expect("write orphan draft");
+        super::fixture::write_body(
+            dir.path(),
+            &DraftId::from("untitled-orphan"),
+            "orphan content",
+        )
+        .expect("write orphan draft");
         let manifest = DraftManifest {
-            drafts: vec![DraftEntry::untitled("manifest-entry", 1)],
+            drafts: vec![DraftEntry::untitled("manifest-entry", UnixSecs::new(1))],
             cleanup_continuation: None,
         };
         save_manifest(dir.path(), &manifest).expect("save manifest");
@@ -3189,8 +3230,18 @@ mod tests {
 
         assert_eq!(load.load.outcome, RecoveryLoadOutcome::Partial);
         assert_eq!(load.load.value.drafts.len(), 2);
-        assert!(load.load.value.find_by_id("manifest-entry").is_some());
-        assert!(load.load.value.find_by_id("untitled-orphan").is_some());
+        assert!(
+            load.load
+                .value
+                .find_by_id(&DraftId::from("manifest-entry"))
+                .is_some()
+        );
+        assert!(
+            load.load
+                .value
+                .find_by_id(&DraftId::from("untitled-orphan"))
+                .is_some()
+        );
         assert!(!load.load.diagnostics.is_empty());
         assert_eq!(load.authority, DraftManifestAuthority::TRUSTED);
         assert_eq!(
@@ -3208,7 +3259,7 @@ mod tests {
         fixture::create_dir_all(&drafts_dir(dir.path()));
         for index in 0..5 {
             fixture::write_text(
-                &draft_path(dir.path(), &format!("untitled-page-{index}")),
+                &draft_path(dir.path(), format!("untitled-page-{index}")),
                 "body",
             );
         }
@@ -3220,7 +3271,9 @@ mod tests {
             DraftManifestRepairPolicy {
                 page_entries: 2,
                 max_entries: 8,
-                max_metadata_bytes: MAX_MANIFEST_REPAIR_METADATA_BYTES,
+                max_metadata_bytes: Bytes::from_usize_saturating(
+                    MAX_MANIFEST_REPAIR_METADATA_BYTES,
+                ),
             },
             save_manifest,
         );
@@ -3242,8 +3295,12 @@ mod tests {
     fn manifest_repair_raw_visit_cap_is_one_pass_and_non_authoritative() {
         let dir = TempDir::new().expect("bounded repair tempdir");
         for index in 0..6 {
-            super::fixture::write_body(dir.path(), &format!("untitled-bounded-{index}"), "body")
-                .expect("write bounded body");
+            super::fixture::write_body(
+                dir.path(),
+                &DraftId::from(format!("untitled-bounded-{index}")),
+                "body",
+            )
+            .expect("write bounded body");
         }
         let cancel = AtomicBool::new(false);
         let load = load_manifest_for_restore_with_persist(
@@ -3253,7 +3310,9 @@ mod tests {
             DraftManifestRepairPolicy {
                 page_entries: 2,
                 max_entries: 3,
-                max_metadata_bytes: MAX_MANIFEST_REPAIR_METADATA_BYTES,
+                max_metadata_bytes: Bytes::from_usize_saturating(
+                    MAX_MANIFEST_REPAIR_METADATA_BYTES,
+                ),
             },
             save_manifest,
         );
@@ -3272,7 +3331,7 @@ mod tests {
         for index in 0..6 {
             assert!(fixture::exists(&draft_path(
                 dir.path(),
-                &format!("untitled-bounded-{index}")
+                format!("untitled-bounded-{index}")
             )));
         }
     }
@@ -3282,7 +3341,9 @@ mod tests {
         let dir = TempDir::new().expect("over-limit manifest tempdir");
         let manifest = DraftManifest {
             drafts: (0..4)
-                .map(|index| DraftEntry::untitled(format!("untitled-candidate-{index}"), 1))
+                .map(|index| {
+                    DraftEntry::untitled(format!("untitled-candidate-{index}"), UnixSecs::new(1))
+                })
                 .collect(),
             cleanup_continuation: None,
         };
@@ -3296,7 +3357,9 @@ mod tests {
             DraftManifestRepairPolicy {
                 page_entries: 2,
                 max_entries: 3,
-                max_metadata_bytes: MAX_MANIFEST_REPAIR_METADATA_BYTES,
+                max_metadata_bytes: Bytes::from_usize_saturating(
+                    MAX_MANIFEST_REPAIR_METADATA_BYTES,
+                ),
             },
             save_manifest,
         );
@@ -3354,9 +3417,9 @@ mod tests {
     #[test]
     fn manifest_repair_metadata_cap_preserves_every_body() {
         let dir = TempDir::new().expect("metadata cap tempdir");
-        super::fixture::write_body(dir.path(), "untitled-metadata-a", "a")
+        super::fixture::write_body(dir.path(), &DraftId::from("untitled-metadata-a"), "a")
             .expect("write first body");
-        super::fixture::write_body(dir.path(), "untitled-metadata-b", "b")
+        super::fixture::write_body(dir.path(), &DraftId::from("untitled-metadata-b"), "b")
             .expect("write second body");
         let cancel = AtomicBool::new(false);
         let load = load_manifest_for_restore_with_persist(
@@ -3366,7 +3429,9 @@ mod tests {
             DraftManifestRepairPolicy {
                 page_entries: 2,
                 max_entries: 8,
-                max_metadata_bytes: MANIFEST_REPAIR_ENTRY_OVERHEAD_BYTES + 4,
+                max_metadata_bytes: Bytes::from_usize_saturating(
+                    MANIFEST_REPAIR_ENTRY_OVERHEAD_BYTES + 4,
+                ),
             },
             save_manifest,
         );
@@ -3390,7 +3455,7 @@ mod tests {
     #[test]
     fn failed_repair_write_stays_untrusted_until_later_reconciliation() {
         let dir = TempDir::new().expect("repair write failure tempdir");
-        super::fixture::write_body(dir.path(), "untitled-retry", "retry body")
+        super::fixture::write_body(dir.path(), &DraftId::from("untitled-retry"), "retry body")
             .expect("write retry body");
         let cancel = AtomicBool::new(false);
         let failed = load_manifest_for_restore_with_persist(
@@ -3416,16 +3481,25 @@ mod tests {
 
         let recovered = load_restore_state(dir.path());
         assert!(recovered.manifest_authority.is_trusted());
-        assert!(recovered.manifest.find_by_id("untitled-retry").is_some());
-        assert!(fixture::exists(&draft_path(dir.path(), "untitled-retry")));
+        assert!(
+            recovered
+                .manifest
+                .find_by_id(&DraftId::from("untitled-retry"))
+                .is_some()
+        );
+        assert!(fixture::exists(&draft_path(
+            dir.path(),
+            DraftId::from("untitled-retry")
+        )));
     }
 
     #[test]
     fn manifest_update_cannot_publish_subset_while_ambiguous_body_survives() {
         let dir = TempDir::new().expect("untrusted update tempdir");
-        fixture::create_dir_all(&draft_path(dir.path(), "abcdef0123456789"));
-        super::fixture::write_body(dir.path(), "untitled-new", "new body").expect("write new body");
-        let new_entry = DraftEntry::untitled("untitled-new".to_string(), 7);
+        fixture::create_dir_all(&draft_path(dir.path(), DraftId::from("abcdef0123456789")));
+        super::fixture::write_body(dir.path(), &DraftId::from("untitled-new"), "new body")
+            .expect("write new body");
+        let new_entry = DraftEntry::untitled("untitled-new", UnixSecs::new(7));
 
         let error = update_manifest(
             dir.path(),
@@ -3437,10 +3511,16 @@ mod tests {
 
         assert!(error.to_string().contains("remains untrusted"));
         assert!(!fixture::exists(&manifest_path(dir.path())));
-        assert!(fixture::exists(&draft_path(dir.path(), "abcdef0123456789")));
-        assert!(fixture::exists(&draft_path(dir.path(), "untitled-new")));
+        assert!(fixture::exists(&draft_path(
+            dir.path(),
+            DraftId::from("abcdef0123456789")
+        )));
+        assert!(fixture::exists(&draft_path(
+            dir.path(),
+            DraftId::from("untitled-new")
+        )));
 
-        fixture::remove_dir_all(&draft_path(dir.path(), "abcdef0123456789"));
+        fixture::remove_dir_all(&draft_path(dir.path(), DraftId::from("abcdef0123456789")));
         let commit = update_manifest(
             dir.path(),
             &SessionData::default(),
@@ -3449,20 +3529,23 @@ mod tests {
         )
         .expect("later complete reconciliation may commit");
         assert!(commit.authority.is_trusted());
-        assert_eq!(commit.manifest.find_by_id("untitled-new"), Some(&new_entry));
+        assert_eq!(
+            commit.manifest.find_by_id(&DraftId::from("untitled-new")),
+            Some(&new_entry)
+        );
     }
 
     #[test]
     fn explicit_untitled_removal_is_not_reconstructed_after_body_delete_failure() {
         let dir = TempDir::new().expect("untitled removal retry tempdir");
-        let draft_id = "untitled-delete-retry";
-        super::fixture::write_body(dir.path(), draft_id, "retained retry body")
+        let draft_id = DraftId::from("untitled-delete-retry");
+        super::fixture::write_body(dir.path(), &draft_id, "retained retry body")
             .expect("write retry body");
         let session = SessionData {
             tabs: vec![lushtext_model::persistence::session::SessionTab {
                 path: None,
-                draft_id: Some(draft_id.to_string()),
-                cursor_line: 0,
+                draft_id: Some(draft_id.clone()),
+                cursor_line: LineIndex::new(0),
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -3474,12 +3557,12 @@ mod tests {
             dir.path(),
             &session,
             DraftManifestAuthority::default(),
-            draft_id,
+            &draft_id,
         )
         .expect("explicit untitled removal remains trusted");
 
-        assert!(commit.manifest.find_by_id(draft_id).is_none());
-        assert!(fixture::exists(&draft_path(dir.path(), draft_id)));
+        assert!(commit.manifest.find_by_id(&draft_id).is_none());
+        assert!(fixture::exists(&draft_path(dir.path(), &draft_id)));
     }
 
     #[test]
@@ -3494,7 +3577,7 @@ mod tests {
             tabs: vec![lushtext_model::persistence::session::SessionTab {
                 path: Some(path),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::new(0),
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -3518,15 +3601,19 @@ mod tests {
     fn unattributable_body_outside_a_loaded_manifest_is_set_aside_not_wedging_startup() {
         let dir = TempDir::new().expect("legacy subset tempdir");
         save_manifest(dir.path(), &DraftManifest::default()).expect("seed legacy subset");
-        super::fixture::write_body(dir.path(), "abcdef0123456789", "omitted body")
-            .expect("write body omitted by legacy repair");
+        super::fixture::write_body(
+            dir.path(),
+            &DraftId::from("abcdef0123456789"),
+            "omitted body",
+        )
+        .expect("write body omitted by legacy repair");
 
         for _ in 0..2 {
             let restored = load_restore_state(dir.path());
             assert!(restored.manifest_authority.is_trusted());
             assert!(!fixture::exists(&draft_path(
                 dir.path(),
-                "abcdef0123456789"
+                DraftId::from("abcdef0123456789")
             )));
             assert!(
                 load_manifest(dir.path())
@@ -3575,7 +3662,7 @@ mod tests {
     #[test]
     fn registration_is_trusted_when_complete_and_additive_while_the_journal_is_untrusted() {
         let dir = TempDir::new().expect("registration tempdir");
-        let first = DraftEntry::untitled("untitled-first".to_string(), 1);
+        let first = DraftEntry::untitled("untitled-first", UnixSecs::new(1));
         let registration = register_draft_entries(
             dir.path(),
             &SessionData::default(),
@@ -3591,9 +3678,9 @@ mod tests {
         // A non-regular `*.draft` entry keeps the inventory partial; the new id
         // is still registered before its body, without granting trust, and the
         // existing entry is not overwritten.
-        fixture::create_dir_all(&draft_path(dir.path(), "abcdef0123456789"));
+        fixture::create_dir_all(&draft_path(dir.path(), DraftId::from("abcdef0123456789")));
         let second = DraftEntry::untitled("untitled-second", first.saved_at_secs);
-        let overwrite = DraftEntry::untitled(first.draft_id.clone(), 99);
+        let overwrite = DraftEntry::untitled(first.draft_id.clone(), UnixSecs::new(99));
         let registration = register_draft_entries(
             dir.path(),
             &SessionData::default(),
@@ -3606,8 +3693,14 @@ mod tests {
             DraftRegistration::Additive { authority, .. } if !authority.is_trusted()
         ));
         let persisted = load_manifest(dir.path()).expect("load manifest");
-        assert_eq!(persisted.find_by_id("untitled-second"), Some(&second));
-        assert_eq!(persisted.find_by_id("untitled-first"), Some(&first));
+        assert_eq!(
+            persisted.find_by_id(&DraftId::from("untitled-second")),
+            Some(&second)
+        );
+        assert_eq!(
+            persisted.find_by_id(&DraftId::from("untitled-first")),
+            Some(&first)
+        );
     }
 
     #[test]
@@ -3616,17 +3709,17 @@ mod tests {
         let file = dir.path().join("notes.md");
         let draft_id = draft_id_for_path(&file);
         super::fixture::write_body(dir.path(), &draft_id, "kept").expect("body");
-        set_aside::keep_copy(dir.path(), &draft_id, 11).expect("copy aside");
-        super::fixture::write_body(dir.path(), "untitled-00000000000000aa", "untitled")
-            .expect("body");
-        set_aside::keep_copy(dir.path(), "untitled-00000000000000aa", 12).expect("copy aside");
+        set_aside::keep_copy(dir.path(), &draft_id, UnixSecs::new(11)).expect("copy aside");
+        let untitled_id = DraftId::from("untitled-00000000000000aa");
+        super::fixture::write_body(dir.path(), &untitled_id, "untitled").expect("body");
+        set_aside::keep_copy(dir.path(), &untitled_id, UnixSecs::new(12)).expect("copy aside");
         session_service::save(
             dir.path(),
             &SessionData {
                 tabs: vec![SessionTab {
                     path: Some(file.clone()),
                     draft_id: None,
-                    cursor_line: 0,
+                    cursor_line: LineIndex::new(0),
                     cursor_col: 0,
                     scroll_line: 0,
                     pinned: false,
@@ -3646,20 +3739,20 @@ mod tests {
     #[test]
     fn set_aside_copy_keeps_the_journal_body_in_place() {
         let dir = TempDir::new().expect("set-aside copy tempdir");
-        super::fixture::write_body(dir.path(), "abcdef0123456789", "kept twice")
-            .expect("write body");
+        let id = DraftId::from("abcdef0123456789");
+        super::fixture::write_body(dir.path(), &id, "kept twice").expect("write body");
 
-        let target = set_aside::keep_copy(dir.path(), "abcdef0123456789", 7).expect("copy aside");
+        let target = set_aside::keep_copy(dir.path(), &id, UnixSecs::new(7)).expect("copy aside");
 
         fixture::assert_text(&target, "kept twice");
         assert_eq!(
-            read_draft(dir.path(), "abcdef0123456789").expect("read body"),
+            read_draft(dir.path(), &id).expect("read body"),
             Some("kept twice".to_string()),
             "retiring the journal body stays the journal's job"
         );
         // A second copy for the same id and stamp is not duplicated.
         assert_eq!(
-            set_aside::keep_copy(dir.path(), "abcdef0123456789", 7).expect("dedupe"),
+            set_aside::keep_copy(dir.path(), &id, UnixSecs::new(7)).expect("dedupe"),
             target
         );
         assert_eq!(fixture::entry_names(&set_aside_dir(dir.path())).len(), 1);
@@ -3676,17 +3769,17 @@ mod tests {
         save_manifest(
             dir.path(),
             &DraftManifest {
-                drafts: vec![file_entry(&draft_id, &path, Some(1))],
+                drafts: vec![file_entry(&draft_id, &path, Some(UnixSecs::new(1)))],
                 cleanup_continuation: None,
             },
         )
         .expect("seed stale entry");
         let fresh = DraftEntry::file_backed(
-            &draft_id,
+            draft_id,
             &path,
             crate::editor_io::mtime_secs(&path)
                 .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
-            9,
+            UnixSecs::new(9),
         );
 
         register_draft_entries(
@@ -3723,17 +3816,17 @@ mod tests {
         save_manifest(
             dir.path(),
             &DraftManifest {
-                drafts: vec![file_entry(&draft_id, &path, Some(1))],
+                drafts: vec![file_entry(&draft_id, &path, Some(UnixSecs::new(1)))],
                 cleanup_continuation: None,
             },
         )
         .expect("seed stale entry");
         let fresh = DraftEntry::file_backed(
-            &draft_id,
+            draft_id,
             &path,
             crate::editor_io::mtime_secs(&path)
                 .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
-            9,
+            UnixSecs::new(9),
         );
 
         let plan = crate::filesystem::backend_tap::TapPlan::record().inject(
@@ -3771,7 +3864,7 @@ mod tests {
                 lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
                 lushtext_model::persistence::draft::BackingMtime::Known,
             ),
-            5,
+            UnixSecs::new(5),
         );
 
         let plan = crate::filesystem::backend_tap::TapPlan::record().inject(
@@ -3800,20 +3893,21 @@ mod tests {
     #[test]
     fn set_aside_copy_of_a_changed_body_under_the_same_stamp_keeps_both() {
         let dir = TempDir::new().expect("set-aside changed body tempdir");
-        super::fixture::write_body(dir.path(), "abcdef0123456789", "first").expect("body");
-        let first = set_aside::keep_copy(dir.path(), "abcdef0123456789", 7).expect("copy");
+        let id = DraftId::from("abcdef0123456789");
+        super::fixture::write_body(dir.path(), &id, "first").expect("body");
+        let first = set_aside::keep_copy(dir.path(), &id, UnixSecs::new(7)).expect("copy");
         // The body changes while its entry's stamp does not (a crash between
         // a body write and its manifest commit).
-        super::fixture::write_body(dir.path(), "abcdef0123456789", "second").expect("body");
+        super::fixture::write_body(dir.path(), &id, "second").expect("body");
 
-        let second = set_aside::keep_copy(dir.path(), "abcdef0123456789", 7).expect("copy");
+        let second = set_aside::keep_copy(dir.path(), &id, UnixSecs::new(7)).expect("copy");
 
         assert_ne!(second, first, "a different body must not count as kept");
         fixture::assert_text(&first, "first");
         fixture::assert_text(&second, "second");
         // Keeping the unchanged body again is still idempotent.
         assert_eq!(
-            set_aside::keep_copy(dir.path(), "abcdef0123456789", 7).expect("dedupe"),
+            set_aside::keep_copy(dir.path(), &id, UnixSecs::new(7)).expect("dedupe"),
             second
         );
         assert_eq!(fixture::entry_names(&set_aside_dir(dir.path())).len(), 2);
@@ -3832,7 +3926,7 @@ mod tests {
             draft_id.clone(),
             path,
             lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-            2,
+            UnixSecs::new(2),
         );
         super::fixture::write_body(dir.path(), &draft_id, "c2").expect("body c2");
         assert_eq!(
@@ -3865,7 +3959,10 @@ mod tests {
         // A file where the set-aside directory belongs makes the copy fail.
         fixture::write_text(&set_aside_dir(dir.path()), "not a directory");
 
-        let outcome = preserve_stale_draft_body(dir.path(), &file_entry(&draft_id, &path, Some(1)));
+        let outcome = preserve_stale_draft_body(
+            dir.path(),
+            &file_entry(&draft_id, &path, Some(UnixSecs::new(1))),
+        );
 
         assert!(
             outcome.is_err(),
@@ -3891,7 +3988,10 @@ mod tests {
         fixture::create_dir_all(&set_aside_dir(dir.path()));
         crate::filesystem::write::fail_next_parent_sync_for_test(std::io::ErrorKind::Other);
 
-        let outcome = preserve_stale_draft_body(dir.path(), &file_entry(&draft_id, &path, Some(1)));
+        let outcome = preserve_stale_draft_body(
+            dir.path(),
+            &file_entry(&draft_id, &path, Some(UnixSecs::new(1))),
+        );
 
         assert!(
             outcome.is_err(),
@@ -3903,16 +4003,20 @@ mod tests {
         );
         // The retry confirms the copy it finds and preserves the body.
         assert!(
-            preserve_stale_draft_body(dir.path(), &file_entry(&draft_id, &path, Some(1)))
-                .expect("the retry preserves")
-                .is_some()
+            preserve_stale_draft_body(
+                dir.path(),
+                &file_entry(&draft_id, &path, Some(UnixSecs::new(1)))
+            )
+            .expect("the retry preserves")
+            .is_some()
         );
     }
 
     #[test]
     fn cancelled_manifest_repair_returns_partial_non_authority() {
         let dir = TempDir::new().expect("cancelled repair tempdir");
-        super::fixture::write_body(dir.path(), "untitled-cancelled", "body").expect("write body");
+        let cancelled_id = DraftId::from("untitled-cancelled");
+        super::fixture::write_body(dir.path(), &cancelled_id, "body").expect("write body");
         let cancel = AtomicBool::new(true);
 
         let load = load_manifest_for_restore(dir.path(), &SessionData::default(), &cancel);
@@ -3923,10 +4027,7 @@ mod tests {
         );
         assert!(!load.authority.is_trusted());
         assert!(!fixture::exists(&manifest_path(dir.path())));
-        assert!(fixture::exists(&draft_path(
-            dir.path(),
-            "untitled-cancelled"
-        )));
+        assert!(fixture::exists(&draft_path(dir.path(), &cancelled_id)));
     }
 
     #[test]
@@ -3935,7 +4036,10 @@ mod tests {
         fixture::create_dir_all(&drafts_dir(dir.path()));
         for index in 0..MAX_MANIFEST_REPAIR_DRAFT_SCAN {
             fixture::write_text(
-                &draft_path(dir.path(), &format!("untitled-scale-{index:04}")),
+                &draft_path(
+                    dir.path(),
+                    DraftId::from(format!("untitled-scale-{index:04}")),
+                ),
                 "body",
             );
         }
@@ -3991,7 +4095,7 @@ mod tests {
                         "first",
                         PathBuf::from("/first.rs"),
                         lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                        1,
+                        UnixSecs::new(1),
                     ));
                     entered_tx.send(()).expect("expected operation to succeed");
                     // Hold the read-modify-write lock long enough for the second
@@ -4016,7 +4120,7 @@ mod tests {
                         "second",
                         PathBuf::from("/second.rs"),
                         lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                        2,
+                        UnixSecs::new(2),
                     ));
                 },
             )
@@ -4028,8 +4132,8 @@ mod tests {
 
         let manifest = load_manifest(&data_dir).expect("expected operation to succeed");
         assert_eq!(manifest.drafts.len(), 2);
-        assert!(manifest.find_by_id("first").is_some());
-        assert!(manifest.find_by_id("second").is_some());
+        assert!(manifest.find_by_id(&DraftId::from("first")).is_some());
+        assert!(manifest.find_by_id(&DraftId::from("second")).is_some());
     }
 
     #[test]
@@ -4037,13 +4141,14 @@ mod tests {
         let dir = TempDir::new().expect("expected operation to succeed");
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
-        super::fixture::write_body(dir.path(), "draft", "restored content")
+        let draft_id = DraftId::from("draft");
+        super::fixture::write_body(dir.path(), &draft_id, "restored content")
             .expect("expected operation to succeed");
         let current_mtime = crate::editor_io::mtime_secs(&path).expect("expected mtime");
 
         let resolution = resolve_file_draft_restore(
             dir.path(),
-            &file_entry("draft", &path, Some(current_mtime)),
+            &file_entry(&draft_id, &path, Some(current_mtime)),
         )
         .expect("expected operation to succeed");
 
@@ -4058,16 +4163,22 @@ mod tests {
         let dir = TempDir::new().expect("expected operation to succeed");
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
-        super::fixture::write_body(dir.path(), "draft", "stale content")
+        let draft_id = DraftId::from("draft");
+        super::fixture::write_body(dir.path(), &draft_id, "stale content")
             .expect("expected operation to succeed");
         let current_mtime = crate::editor_io::mtime_secs(&path).expect("expected mtime");
-        let stale_mtime = current_mtime
-            .checked_add(1)
-            .unwrap_or_else(|| current_mtime.saturating_sub(1));
+        let stale_mtime = UnixSecs::new(
+            current_mtime
+                .get()
+                .checked_add(1)
+                .unwrap_or_else(|| current_mtime.get().saturating_sub(1)),
+        );
 
-        let resolution =
-            resolve_file_draft_restore(dir.path(), &file_entry("draft", &path, Some(stale_mtime)))
-                .expect("expected operation to succeed");
+        let resolution = resolve_file_draft_restore(
+            dir.path(),
+            &file_entry(&draft_id, &path, Some(stale_mtime)),
+        )
+        .expect("expected operation to succeed");
 
         assert_eq!(
             resolution,
@@ -4080,11 +4191,13 @@ mod tests {
         let dir = TempDir::new().expect("expected operation to succeed");
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
-        super::fixture::write_body(dir.path(), "draft", "legacy content")
+        let draft_id = DraftId::from("draft");
+        super::fixture::write_body(dir.path(), &draft_id, "legacy content")
             .expect("expected operation to succeed");
 
-        let resolution = resolve_file_draft_restore(dir.path(), &file_entry("draft", &path, None))
-            .expect("expected operation to succeed");
+        let resolution =
+            resolve_file_draft_restore(dir.path(), &file_entry(&draft_id, &path, None))
+                .expect("expected operation to succeed");
 
         assert_eq!(
             resolution,
@@ -4099,11 +4212,12 @@ mod tests {
         let dir = TempDir::new().expect("expected operation to succeed");
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
-        super::fixture::write_body(dir.path(), "draft", "orphaned content").expect("write draft");
+        let draft_id = DraftId::from("draft");
+        super::fixture::write_body(dir.path(), &draft_id, "orphaned content").expect("write draft");
 
         let resolution = resolve_file_draft_restore(
             dir.path(),
-            &file_entry_with_backing("draft", &path, BackingMtime::UnprovenLeftover),
+            &file_entry_with_backing(&draft_id, &path, BackingMtime::UnprovenLeftover),
         )
         .expect("expected operation to succeed");
 
@@ -4117,12 +4231,15 @@ mod tests {
     fn resolve_file_draft_restore_skips_when_metadata_cannot_be_read() {
         let dir = TempDir::new().expect("expected operation to succeed");
         let missing_path = dir.path().join("missing.txt");
-        super::fixture::write_body(dir.path(), "draft", "content")
+        let draft_id = DraftId::from("draft");
+        super::fixture::write_body(dir.path(), &draft_id, "content")
             .expect("expected operation to succeed");
 
-        let resolution =
-            resolve_file_draft_restore(dir.path(), &file_entry("draft", &missing_path, Some(123)))
-                .expect("expected operation to succeed");
+        let resolution = resolve_file_draft_restore(
+            dir.path(),
+            &file_entry(&draft_id, &missing_path, Some(UnixSecs::new(123))),
+        )
+        .expect("expected operation to succeed");
 
         assert_eq!(
             resolution,
@@ -4136,10 +4253,11 @@ mod tests {
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
         let current_mtime = crate::editor_io::mtime_secs(&path).expect("expected mtime");
+        let draft_id = DraftId::from("draft");
 
         let resolution = resolve_file_draft_restore(
             dir.path(),
-            &file_entry("draft", &path, Some(current_mtime)),
+            &file_entry(&draft_id, &path, Some(current_mtime)),
         )
         .expect("expected operation to succeed");
 
@@ -4155,16 +4273,16 @@ mod tests {
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
         let current_mtime = crate::editor_io::mtime_secs(&path).expect("expected mtime");
-        let draft_id = "draft";
+        let draft_id = DraftId::from("draft");
         fixture::create_dir_all(&drafts_dir(dir.path()));
         fixture::create_sparse_file(
-            &draft_path(dir.path(), draft_id),
+            &draft_path(dir.path(), &draft_id),
             MAX_AUTOMATIC_DRAFT_BYTES + 1,
         );
 
         let resolution = resolve_file_draft_restore(
             dir.path(),
-            &file_entry(draft_id, &path, Some(current_mtime)),
+            &file_entry(&draft_id, &path, Some(current_mtime)),
         )
         .expect("expected operation to succeed");
 
@@ -4177,54 +4295,63 @@ mod tests {
     #[test]
     fn draft_preload_decision_allows_exact_single_file_limit() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        let draft_id = "exact-large";
+        let draft_id = DraftId::from("exact-large");
         fixture::create_dir_all(&drafts_dir(dir.path()));
-        fixture::create_sparse_file(&draft_path(dir.path(), draft_id), MAX_AUTOMATIC_DRAFT_BYTES);
-        let mut preloaded_bytes = 0;
+        fixture::create_sparse_file(
+            &draft_path(dir.path(), &draft_id),
+            MAX_AUTOMATIC_DRAFT_BYTES,
+        );
+        let mut preloaded_bytes = Bytes::ZERO;
 
         let decision = draft_preload_decision(
             dir.path(),
-            draft_id,
+            &draft_id,
             &mut preloaded_bytes,
-            MAX_EAGER_DRAFT_PRELOAD_BYTES,
+            Bytes::from_bytes(MAX_EAGER_DRAFT_PRELOAD_BYTES),
         );
 
         assert_eq!(decision, DraftPreloadDecision::Read);
-        assert_eq!(preloaded_bytes, MAX_EAGER_DRAFT_PRELOAD_BYTES);
-        assert_eq!(oversized_draft_size(dir.path(), draft_id), None);
+        assert_eq!(
+            preloaded_bytes,
+            Bytes::from_bytes(MAX_EAGER_DRAFT_PRELOAD_BYTES)
+        );
+        assert_eq!(oversized_draft_size(dir.path(), &draft_id), None);
     }
 
     #[test]
     fn draft_preload_decision_allows_exact_cumulative_budget() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        let draft_id = "last-byte";
-        super::fixture::write_body(dir.path(), draft_id, "x").expect("write small draft");
-        let mut preloaded_bytes = MAX_EAGER_DRAFT_PRELOAD_BYTES - 1;
+        let draft_id = DraftId::from("last-byte");
+        super::fixture::write_body(dir.path(), &draft_id, "x").expect("write small draft");
+        let mut preloaded_bytes = Bytes::from_bytes(MAX_EAGER_DRAFT_PRELOAD_BYTES - 1);
 
         let decision = draft_preload_decision(
             dir.path(),
-            draft_id,
+            &draft_id,
             &mut preloaded_bytes,
-            MAX_EAGER_DRAFT_PRELOAD_BYTES,
+            Bytes::from_bytes(MAX_EAGER_DRAFT_PRELOAD_BYTES),
         );
 
         assert_eq!(decision, DraftPreloadDecision::Read);
-        assert_eq!(preloaded_bytes, MAX_EAGER_DRAFT_PRELOAD_BYTES);
+        assert_eq!(
+            preloaded_bytes,
+            Bytes::from_bytes(MAX_EAGER_DRAFT_PRELOAD_BYTES)
+        );
     }
 
     #[test]
     fn load_restore_state_marks_only_aggregate_cap_skips_for_lazy_restore() {
         let dir = TempDir::new().expect("tempdir");
-        let first = "untitled-first";
-        let second = "untitled-second";
-        super::fixture::write_body(dir.path(), first, "four").expect("write first draft");
-        super::fixture::write_body(dir.path(), second, "also").expect("write second draft");
+        let first = DraftId::from("untitled-first");
+        let second = DraftId::from("untitled-second");
+        super::fixture::write_body(dir.path(), &first, "four").expect("write first draft");
+        super::fixture::write_body(dir.path(), &second, "also").expect("write second draft");
         save_manifest(
             dir.path(),
             &DraftManifest {
                 drafts: vec![
-                    DraftEntry::untitled(first.to_string(), 1),
-                    DraftEntry::untitled(second.to_string(), 1),
+                    DraftEntry::untitled(first.clone(), UnixSecs::new(1)),
+                    DraftEntry::untitled(second.clone(), UnixSecs::new(1)),
                 ],
                 cleanup_continuation: None,
             },
@@ -4236,16 +4363,16 @@ mod tests {
                 tabs: vec![
                     SessionTab {
                         path: None,
-                        draft_id: Some(first.to_string()),
-                        cursor_line: 0,
+                        draft_id: Some(first.clone()),
+                        cursor_line: LineIndex::new(0),
                         cursor_col: 0,
                         scroll_line: 0,
                         pinned: false,
                     },
                     SessionTab {
                         path: None,
-                        draft_id: Some(second.to_string()),
-                        cursor_line: 0,
+                        draft_id: Some(second.clone()),
+                        cursor_line: LineIndex::new(0),
                         cursor_col: 0,
                         scroll_line: 0,
                         pinned: false,
@@ -4256,21 +4383,21 @@ mod tests {
         )
         .expect("save session");
 
-        let restore = load_restore_state_with_eager_limit(dir.path(), 4);
+        let restore = load_restore_state_with_eager_limit(dir.path(), Bytes::from_bytes(4));
 
         assert_eq!(
-            restore.preloaded_drafts.get(first),
+            restore.preloaded_drafts.get(&first),
             Some(&PreloadedDraftRestore::content("four".to_string()))
         );
         assert_eq!(
-            restore.preloaded_drafts.get(second),
+            restore.preloaded_drafts.get(&second),
             Some(&PreloadedDraftRestore::Skip(
                 PreloadedDraftSkip::LazyAggregateBudget
             ))
         );
-        assert!(restore.manifest.find_by_id(second).is_some());
+        assert!(restore.manifest.find_by_id(&second).is_some());
         assert_eq!(
-            read_draft(dir.path(), second).expect("read preserved lazy draft"),
+            read_draft(dir.path(), &second).expect("read preserved lazy draft"),
             Some("also".to_string())
         );
     }
@@ -4281,9 +4408,12 @@ mod tests {
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
         let current_mtime = crate::editor_io::mtime_secs(&path).expect("expected mtime");
-        let stale_mtime = current_mtime
-            .checked_add(1)
-            .unwrap_or_else(|| current_mtime.saturating_sub(1));
+        let stale_mtime = UnixSecs::new(
+            current_mtime
+                .get()
+                .checked_add(1)
+                .unwrap_or_else(|| current_mtime.get().saturating_sub(1)),
+        );
         let draft_id = draft_id_for_path(&path);
 
         super::fixture::write_body(dir.path(), &draft_id, "stale content")
@@ -4357,7 +4487,8 @@ mod tests {
     #[test]
     fn load_restore_state_sets_aside_unattributable_drafts_when_manifest_is_missing() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        super::fixture::write_body(dir.path(), "ambiguous-file-backed-id", "ambiguous")
+        let ambiguous_id = DraftId::from("ambiguous-file-backed-id");
+        super::fixture::write_body(dir.path(), &ambiguous_id, "ambiguous")
             .expect("write ambiguous draft");
 
         let restore = load_restore_state(dir.path());
@@ -4367,10 +4498,7 @@ mod tests {
             "a body preserved in the set-aside area no longer blocks the journal"
         );
         assert!(restore.manifest.drafts.is_empty());
-        assert!(!fixture::exists(&draft_path(
-            dir.path(),
-            "ambiguous-file-backed-id"
-        )));
+        assert!(!fixture::exists(&draft_path(dir.path(), &ambiguous_id)));
         let set_aside = fixture::entry_names(&set_aside_dir(dir.path()));
         assert_eq!(set_aside.len(), 1);
         fixture::assert_text(&set_aside_dir(dir.path()).join(&set_aside[0]), "ambiguous");
@@ -4379,15 +4507,15 @@ mod tests {
     #[test]
     fn load_restore_state_skips_oversized_untitled_draft_without_deleting_it() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        let draft_id = "untitled-large";
+        let draft_id = DraftId::from("untitled-large");
         fixture::create_dir_all(&drafts_dir(dir.path()));
-        let draft_path = draft_path(dir.path(), draft_id);
+        let draft_path = draft_path(dir.path(), &draft_id);
         fixture::create_sparse_file(&draft_path, MAX_AUTOMATIC_DRAFT_BYTES + 1);
 
         save_manifest(
             dir.path(),
             &DraftManifest {
-                drafts: vec![DraftEntry::untitled(draft_id.to_string(), 1)],
+                drafts: vec![DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1))],
                 cleanup_continuation: None,
             },
         )
@@ -4397,8 +4525,8 @@ mod tests {
             &SessionData {
                 tabs: vec![SessionTab {
                     path: None,
-                    draft_id: Some(draft_id.to_string()),
-                    cursor_line: 2,
+                    draft_id: Some(draft_id.clone()),
+                    cursor_line: LineIndex::new(2),
                     cursor_col: 3,
                     scroll_line: 4,
                     pinned: false,
@@ -4411,13 +4539,13 @@ mod tests {
         let restore = load_restore_state(dir.path());
 
         assert_eq!(
-            restore.preloaded_drafts.get(draft_id),
+            restore.preloaded_drafts.get(&draft_id),
             Some(&PreloadedDraftRestore::Skip(PreloadedDraftSkip::Oversized))
         );
         assert_eq!(restore.session.tabs.len(), 1, "session tab still restores");
-        assert_eq!(restore.session.tabs[0].draft_id.as_deref(), Some(draft_id));
+        assert_eq!(restore.session.tabs[0].draft_id.as_ref(), Some(&draft_id));
         assert!(
-            restore.manifest.find_by_id(draft_id).is_some(),
+            restore.manifest.find_by_id(&draft_id).is_some(),
             "manifest entry should remain available for later recovery"
         );
         assert!(
@@ -4429,8 +4557,8 @@ mod tests {
     #[test]
     fn load_restore_state_repairs_corrupt_manifest_for_untitled_draft() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        let draft_id = "untitled-0000000000000042";
-        super::fixture::write_body(dir.path(), draft_id, "restored untitled")
+        let draft_id = DraftId::from("untitled-0000000000000042");
+        super::fixture::write_body(dir.path(), &draft_id, "restored untitled")
             .expect("expected operation to succeed");
         fixture::write_text(&manifest_path(dir.path()), "not json");
         session_service::save(
@@ -4438,8 +4566,8 @@ mod tests {
             &SessionData {
                 tabs: vec![SessionTab {
                     path: None,
-                    draft_id: Some(draft_id.to_string()),
-                    cursor_line: 0,
+                    draft_id: Some(draft_id.clone()),
+                    cursor_line: LineIndex::new(0),
                     cursor_col: 0,
                     scroll_line: 0,
                     pinned: false,
@@ -4452,13 +4580,13 @@ mod tests {
         let restore = load_restore_state(dir.path());
 
         assert_eq!(
-            restore.preloaded_drafts.get(draft_id),
+            restore.preloaded_drafts.get(&draft_id),
             Some(&PreloadedDraftRestore::content(
                 "restored untitled".to_string()
             ))
         );
         assert!(
-            restore.manifest.find_by_id(draft_id).is_some(),
+            restore.manifest.find_by_id(&draft_id).is_some(),
             "repaired manifest should include the safe untitled draft"
         );
         assert!(
@@ -4482,7 +4610,7 @@ mod tests {
         assert!(
             load_manifest(dir.path())
                 .expect("repaired manifest should be durable")
-                .find_by_id(draft_id)
+                .find_by_id(&draft_id)
                 .is_some()
         );
     }
@@ -4490,16 +4618,16 @@ mod tests {
     #[test]
     fn load_restore_state_repairs_missing_manifest_for_session_untitled_legacy_draft_id() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        let draft_id = "session-legacy-draft";
-        super::fixture::write_body(dir.path(), draft_id, "restored legacy untitled")
+        let draft_id = DraftId::from("session-legacy-draft");
+        super::fixture::write_body(dir.path(), &draft_id, "restored legacy untitled")
             .expect("write legacy draft");
         session_service::save(
             dir.path(),
             &SessionData {
                 tabs: vec![SessionTab {
                     path: None,
-                    draft_id: Some(draft_id.to_string()),
-                    cursor_line: 0,
+                    draft_id: Some(draft_id.clone()),
+                    cursor_line: LineIndex::new(0),
                     cursor_col: 0,
                     scroll_line: 0,
                     pinned: false,
@@ -4512,12 +4640,12 @@ mod tests {
         let restore = load_restore_state(dir.path());
 
         assert_eq!(
-            restore.preloaded_drafts.get(draft_id),
+            restore.preloaded_drafts.get(&draft_id),
             Some(&PreloadedDraftRestore::content(
                 "restored legacy untitled".to_string()
             ))
         );
-        assert!(restore.manifest.find_by_id(draft_id).is_some());
+        assert!(restore.manifest.find_by_id(&draft_id).is_some());
         assert!(
             restore.manifest_authority.is_trusted(),
             "a complete repaired manifest becomes trusted only after durable persistence"
@@ -4527,8 +4655,8 @@ mod tests {
     #[test]
     fn load_restore_state_sets_aside_unattributable_draft_after_corrupt_manifest() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        let draft_id = "abcdef0123456789";
-        super::fixture::write_body(dir.path(), draft_id, "ambiguous file-backed draft")
+        let draft_id = DraftId::from("abcdef0123456789");
+        super::fixture::write_body(dir.path(), &draft_id, "ambiguous file-backed draft")
             .expect("expected operation to succeed");
         fixture::write_text(&manifest_path(dir.path()), "not json");
         session_service::save(
@@ -4548,7 +4676,7 @@ mod tests {
             "a body preserved in the set-aside area no longer blocks the journal"
         );
         assert_eq!(
-            read_draft(dir.path(), draft_id).expect("read draft"),
+            read_draft(dir.path(), &draft_id).expect("read draft"),
             None,
             "orphan cleanup can no longer reach the body"
         );
@@ -4567,12 +4695,12 @@ mod tests {
     #[test]
     fn read_draft_rejects_oversized_draft_without_deleting_it() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        let draft_id = "oversized-read";
+        let draft_id = DraftId::from("oversized-read");
         fixture::create_dir_all(&drafts_dir(dir.path()));
-        let draft_path = draft_path(dir.path(), draft_id);
+        let draft_path = draft_path(dir.path(), &draft_id);
         fixture::create_sparse_file(&draft_path, MAX_AUTOMATIC_DRAFT_BYTES + 1);
 
-        let error = read_draft(dir.path(), draft_id).expect_err("oversized draft should not load");
+        let error = read_draft(dir.path(), &draft_id).expect_err("oversized draft should not load");
 
         assert!(matches!(error, DraftReadError::Oversized { .. }));
         assert!(
@@ -4592,17 +4720,15 @@ mod tests {
         fixture::write_text(&path, "four");
 
         assert_eq!(
-            read_draft_path_bounded(&path, 4).expect("exact bound should load"),
+            read_draft_path_bounded(&path, Bytes::from_bytes(4)).expect("exact bound should load"),
             Some("four".to_string())
         );
-        let error = read_draft_path_bounded(&path, 3).expect_err("grown body must be rejected");
+        let error = read_draft_path_bounded(&path, Bytes::from_bytes(3))
+            .expect_err("grown body must be rejected");
         assert!(matches!(
             error,
-            DraftReadError::Oversized {
-                size: 4,
-                max: 3,
-                ..
-            }
+            DraftReadError::Oversized { size, max, .. }
+                if size == Bytes::from_bytes(4) && max == Bytes::from_bytes(3)
         ));
         assert!(fs_metadata::exists(&path));
     }
@@ -4610,21 +4736,23 @@ mod tests {
     #[test]
     fn stale_restore_cleanup_failure_preserves_manifest_and_revokes_authority() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        super::fixture::write_body(dir.path(), "stale", "stale content")
+        let stale_id = DraftId::from("stale");
+        let keep_id = DraftId::from("keep");
+        super::fixture::write_body(dir.path(), &stale_id, "stale content")
             .expect("expected operation to succeed");
-        super::fixture::write_body(dir.path(), "keep", "keep content")
+        super::fixture::write_body(dir.path(), &keep_id, "keep content")
             .expect("expected operation to succeed");
         let keep = DraftEntry::file_backed(
-            "keep",
+            keep_id.clone(),
             PathBuf::from("/keep.rs"),
             lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-            2,
+            UnixSecs::new(2),
         );
         let stale = DraftEntry::file_backed(
-            "stale",
+            stale_id.clone(),
             PathBuf::from("/stale.rs"),
             lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-            1,
+            UnixSecs::new(1),
         );
         let mut manifest = DraftManifest {
             drafts: vec![stale.clone(), keep.clone()],
@@ -4645,18 +4773,18 @@ mod tests {
         // before the body was deleted.
         assert_eq!(
             outcomes,
-            vec![("stale".to_string(), Some(StaleDraftPreservation::SetAside))]
+            vec![(stale_id.clone(), Some(StaleDraftPreservation::SetAside))]
         );
         assert_eq!(fixture::entry_names(&set_aside_dir(dir.path())).len(), 1);
         assert_eq!(manifest.drafts.len(), 2);
-        assert_eq!(manifest.find_by_id("keep"), Some(&keep));
-        assert!(manifest.find_by_id("stale").is_some());
+        assert_eq!(manifest.find_by_id(&keep_id), Some(&keep));
+        assert!(manifest.find_by_id(&stale_id).is_some());
         assert_eq!(
-            read_draft(dir.path(), "stale").expect("expected operation to succeed"),
+            read_draft(dir.path(), &stale_id).expect("expected operation to succeed"),
             None
         );
         assert_eq!(
-            read_draft(dir.path(), "keep").expect("expected operation to succeed"),
+            read_draft(dir.path(), &keep_id).expect("expected operation to succeed"),
             Some("keep content".to_string())
         );
     }
@@ -4669,11 +4797,12 @@ mod tests {
                 "ghost",
                 PathBuf::from("/gone.rs"),
                 lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                1000,
+                UnixSecs::new(1000),
             )],
             cleanup_continuation: None,
         };
-        super::fixture::write_body(dir.path(), "orphan", "stale content")
+        let orphan_id = DraftId::from("orphan");
+        super::fixture::write_body(dir.path(), &orphan_id, "stale content")
             .expect("expected operation to succeed");
 
         let plan = inspect_orphan_cleanup(dir.path(), &manifest)
@@ -4686,9 +4815,9 @@ mod tests {
         assert_eq!(
             plan.orphan_bodies,
             vec![DraftOrphanBodyCandidate {
-                draft_id: "orphan".to_string(),
-                path: draft_body_path(dir.path(), "orphan"),
-                inode: fs_metadata::inode(&draft_body_path(dir.path(), "orphan"))
+                draft_id: orphan_id.clone(),
+                path: draft_body_path(dir.path(), &orphan_id),
+                inode: fs_metadata::inode(&draft_body_path(dir.path(), &orphan_id))
                     .expect("orphan inode"),
             }]
         );
@@ -4702,7 +4831,8 @@ mod tests {
         // caller's copy was adopted: inspection must see the persisted entry,
         // so the fresh body is not nominated as an orphan.
         let dir = TempDir::new().expect("expected operation to succeed");
-        let entry = DraftEntry::untitled("fresh", 1000);
+        let fresh_id = DraftId::from("fresh");
+        let entry = DraftEntry::untitled(fresh_id.clone(), UnixSecs::new(1000));
         save_manifest(
             dir.path(),
             &DraftManifest {
@@ -4711,7 +4841,7 @@ mod tests {
             },
         )
         .expect("save manifest");
-        super::fixture::write_body(dir.path(), "fresh", "window A's work")
+        super::fixture::write_body(dir.path(), &fresh_id, "window A's work")
             .expect("expected operation to succeed");
 
         let stale_copy = inspect_orphan_cleanup(dir.path(), &DraftManifest::default())
@@ -4744,10 +4874,11 @@ mod tests {
         let dir = TempDir::new().expect("expected operation to succeed");
         let drafts = drafts_dir(dir.path());
         fixture::create_dir_all(&drafts);
-        let loop_path = draft_body_path(dir.path(), "loop");
+        let loop_id = DraftId::from("loop");
+        let loop_path = draft_body_path(dir.path(), &loop_id);
         fixture::symlink(Path::new("loop.draft"), &loop_path);
-        let missing = DraftEntry::untitled("missing", 1);
-        let loop_entry = DraftEntry::untitled("loop", 2);
+        let missing = DraftEntry::untitled("missing", UnixSecs::new(1));
+        let loop_entry = DraftEntry::untitled(loop_id.clone(), UnixSecs::new(2));
         let manifest = DraftManifest {
             drafts: vec![missing.clone(), loop_entry],
             cleanup_continuation: None,
@@ -4765,7 +4896,7 @@ mod tests {
             DraftOrphanCleanupFailure::Status(error) if error.path == loop_path
         )));
         assert!(plan.retained.iter().any(|retained| {
-            retained.draft_id.as_deref() == Some("loop")
+            retained.draft_id.as_ref() == Some(&loop_id)
                 && retained.reason == DraftOrphanCleanupRetentionReason::StatusUncertain
         }));
     }
@@ -4776,14 +4907,15 @@ mod tests {
         let drafts = drafts_dir(dir.path());
         fixture::create_dir_all(&drafts);
         fixture::write_text(&drafts.join("notes.txt"), "preserve me");
+        let same_id = DraftId::from("same");
         let manifest = DraftManifest {
             drafts: vec![
-                DraftEntry::untitled("same", 1),
+                DraftEntry::untitled(same_id.clone(), UnixSecs::new(1)),
                 DraftEntry::file_backed(
-                    "same",
+                    same_id.clone(),
                     PathBuf::from("/newer.rs"),
-                    lushtext_model::persistence::draft::BackingMtime::Known(2),
-                    2,
+                    lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(2)),
+                    UnixSecs::new(2),
                 ),
             ],
             cleanup_continuation: None,
@@ -4798,7 +4930,7 @@ mod tests {
                 && retained.reason == DraftOrphanCleanupRetentionReason::UnknownFile
         }));
         assert!(plan.retained.iter().any(|retained| {
-            retained.draft_id.as_deref() == Some("same")
+            retained.draft_id.as_ref() == Some(&same_id)
                 && retained.reason == DraftOrphanCleanupRetentionReason::DuplicateManifestId
         }));
     }
@@ -4845,7 +4977,7 @@ mod tests {
                 .map(|index| {
                     let draft_id = format!("live-{index:04}");
                     fixture::write_text(&drafts_dir.join(format!("{draft_id}.draft")), "live");
-                    DraftEntry::untitled(draft_id, 1)
+                    DraftEntry::untitled(draft_id, UnixSecs::new(1))
                 })
                 .collect(),
             cleanup_continuation: None,
@@ -4901,14 +5033,23 @@ mod tests {
         assert!(deleted.contains("zzz-late-orphan.draft"));
         let completed_manifest = load_manifest(dir.path()).expect("reload completed manifest");
         assert!(completed_manifest.cleanup_continuation.is_none());
-        assert!(completed_manifest.find_by_id("live-0000").is_none());
-        assert!(completed_manifest.find_by_id("live-0001").is_none());
+        assert!(
+            completed_manifest
+                .find_by_id(&DraftId::from("live-0000"))
+                .is_none()
+        );
+        assert!(
+            completed_manifest
+                .find_by_id(&DraftId::from("live-0001"))
+                .is_none()
+        );
     }
 
     #[test]
     fn repeated_cleanup_faults_preserve_the_orphan_until_a_later_success() {
         let dir = TempDir::new().expect("cleanup fault tempdir");
-        super::fixture::write_body(dir.path(), "retry-orphan", "body").expect("seed retry orphan");
+        let retry_id = DraftId::from("retry-orphan");
+        super::fixture::write_body(dir.path(), &retry_id, "body").expect("seed retry orphan");
 
         for _ in 0..3 {
             let plan = inspect_orphan_cleanup(dir.path(), &DraftManifest::default())
@@ -4926,14 +5067,14 @@ mod tests {
                     .iter()
                     .any(|failure| matches!(failure, DraftOrphanCleanupFailure::Delete(_)))
             );
-            assert!(fixture::exists(&draft_path(dir.path(), "retry-orphan")));
+            assert!(fixture::exists(&draft_path(dir.path(), &retry_id)));
         }
 
         let plan = inspect_orphan_cleanup(dir.path(), &DraftManifest::default())
             .expect("inspect final retry");
         let outcome = execute_orphan_cleanup(dir.path(), plan);
         assert_eq!(outcome.deleted_files.len(), 1);
-        assert!(!fixture::exists(&draft_path(dir.path(), "retry-orphan")));
+        assert!(!fixture::exists(&draft_path(dir.path(), &retry_id)));
     }
 
     #[test]
@@ -4949,7 +5090,7 @@ mod tests {
             .expect("inspect first continuation page");
         assert!(plan.next_directory_continuation.is_some());
 
-        let concurrent = DraftEntry::untitled("concurrent-autosave".to_string(), 7);
+        let concurrent = DraftEntry::untitled("concurrent-autosave", UnixSecs::new(7));
         save_manifest(
             dir.path(),
             &DraftManifest {
@@ -5040,7 +5181,9 @@ mod tests {
                 .map(|index| {
                     DraftEntry::untitled(
                         format!("manifest-{index}"),
-                        u64::try_from(index).expect("bounded fixture index fits u64"),
+                        UnixSecs::new(
+                            u64::try_from(index).expect("bounded fixture index fits u64"),
+                        ),
                     )
                 })
                 .collect(),
@@ -5066,27 +5209,31 @@ mod tests {
         )
         .expect("second manifest page should succeed");
         assert_eq!(second.missing_body_entries.len(), 2);
-        assert_eq!(second.missing_body_entries[0].draft_id, "manifest-2048");
+        assert_eq!(
+            second.missing_body_entries[0].draft_id.as_str(),
+            "manifest-2048"
+        );
         assert_eq!(second.next_manifest_offset, None);
     }
 
     #[test]
     fn orphan_execution_preserves_duplicate_id_split_across_manifest_pages() {
         let dir = TempDir::new().expect("expected operation to succeed");
+        let duplicate_id = DraftId::from("duplicate");
         let mut drafts = (0..MAX_ORPHAN_CLEANUP_DRAFT_SCAN)
             .map(|index| {
                 DraftEntry::untitled(
                     format!("manifest-{index}"),
-                    u64::try_from(index).expect("fixture index fits u64"),
+                    UnixSecs::new(u64::try_from(index).expect("fixture index fits u64")),
                 )
             })
             .collect::<Vec<_>>();
-        drafts[0].draft_id = "duplicate".to_string();
+        drafts[0].draft_id = duplicate_id.clone();
         drafts.push(DraftEntry::file_backed(
-            "duplicate".to_string(),
+            duplicate_id.clone(),
             PathBuf::from("/newer.rs"),
-            lushtext_model::persistence::draft::BackingMtime::Known(2),
-            2,
+            lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(2)),
+            UnixSecs::new(2),
         ));
         let manifest = DraftManifest {
             drafts,
@@ -5102,10 +5249,10 @@ mod tests {
             !outcome
                 .committed_manifest_removals
                 .iter()
-                .any(|fingerprint| fingerprint.draft_id == "duplicate")
+                .any(|fingerprint| fingerprint.draft_id == duplicate_id)
         );
         assert!(outcome.retained.iter().any(|retained| {
-            retained.draft_id.as_deref() == Some("duplicate")
+            retained.draft_id.as_ref() == Some(&duplicate_id)
                 && retained.reason == DraftOrphanCleanupRetentionReason::DuplicateManifestId
         }));
         assert_eq!(
@@ -5113,7 +5260,7 @@ mod tests {
                 .expect("load preserved manifest")
                 .drafts
                 .iter()
-                .filter(|entry| entry.draft_id == "duplicate")
+                .filter(|entry| entry.draft_id == duplicate_id)
                 .count(),
             2
         );
@@ -5148,14 +5295,14 @@ mod tests {
     #[test]
     fn orphan_inspection_keeps_valid_entries() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        super::fixture::write_body(dir.path(), "valid", "content")
+        super::fixture::write_body(dir.path(), &DraftId::from("valid"), "content")
             .expect("expected operation to succeed");
         let manifest = DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 "valid",
                 PathBuf::from("/a.rs"),
                 lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                1000,
+                UnixSecs::new(1000),
             )],
             cleanup_continuation: None,
         };
@@ -5186,20 +5333,22 @@ mod tests {
     fn write_draft_creates_directory() {
         let dir = TempDir::new().expect("expected operation to succeed");
         let nested = dir.path().join("deep/path");
-        super::fixture::write_body(&nested, "abc", "content")
+        let draft_id = DraftId::from("abc");
+        super::fixture::write_body(&nested, &draft_id, "content")
             .expect("expected operation to succeed");
-        let result = read_draft(&nested, "abc").expect("expected operation to succeed");
+        let result = read_draft(&nested, &draft_id).expect("expected operation to succeed");
         assert_eq!(result, Some("content".to_string()));
     }
 
     #[test]
     fn write_draft_overwrites_existing() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        super::fixture::write_body(dir.path(), "abc", "first")
+        let draft_id = DraftId::from("abc");
+        super::fixture::write_body(dir.path(), &draft_id, "first")
             .expect("expected operation to succeed");
-        super::fixture::write_body(dir.path(), "abc", "second")
+        super::fixture::write_body(dir.path(), &draft_id, "second")
             .expect("expected operation to succeed");
-        let result = read_draft(dir.path(), "abc").expect("expected operation to succeed");
+        let result = read_draft(dir.path(), &draft_id).expect("expected operation to succeed");
         assert_eq!(result, Some("second".to_string()));
     }
 
@@ -5217,7 +5366,7 @@ mod tests {
             dir.path(),
             &SessionData::default(),
             DraftManifestAuthority::default(),
-            &[file_entry(&draft_id, &file_path, Some(10))],
+            &[file_entry(&draft_id, &file_path, Some(UnixSecs::new(10)))],
         )
         .expect("register draft entry");
         let registered = match registration {

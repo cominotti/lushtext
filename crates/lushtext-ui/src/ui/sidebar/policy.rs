@@ -82,7 +82,9 @@ const _: () = assert!(SIDEBAR_DIRECTORY_RETAINED_BYTES >= SIDEBAR_TYPICAL_FLOOR_
 
 /// The scan budget of one sidebar directory under `retained_bytes`.
 #[must_use]
-pub const fn sidebar_scan_budget(retained_bytes: u64) -> SidebarScanBudget {
+pub const fn sidebar_scan_budget(
+    retained_bytes: lushtext_model::values::Bytes,
+) -> SidebarScanBudget {
     SidebarScanBudget {
         retained_bytes,
         path_copies: SIDEBAR_ROW_PATH_COPIES,

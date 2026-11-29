@@ -757,7 +757,9 @@ impl LushtextEditorPage {
         if buffer_snapshot::buffer_requires_chunked_snapshot(&buffer) {
             let snapshot = buffer_snapshot::snapshot_buffer_text_async_budgeted(
                 buffer,
-                buffer_snapshot::BUFFER_SNAPSHOT_SYNC_BYTE_THRESHOLD,
+                lushtext_model::values::Bytes::from_bytes(
+                    buffer_snapshot::BUFFER_SNAPSHOT_SYNC_BYTE_THRESHOLD,
+                ),
                 finish,
             );
             self.imp()
@@ -767,7 +769,9 @@ impl LushtextEditorPage {
         } else {
             finish(buffer_snapshot::snapshot_buffer_text_direct_budgeted(
                 &buffer,
-                buffer_snapshot::BUFFER_SNAPSHOT_SYNC_BYTE_THRESHOLD,
+                lushtext_model::values::Bytes::from_bytes(
+                    buffer_snapshot::BUFFER_SNAPSHOT_SYNC_BYTE_THRESHOLD,
+                ),
             ));
         }
     }

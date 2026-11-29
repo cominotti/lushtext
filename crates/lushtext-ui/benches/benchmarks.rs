@@ -15,7 +15,7 @@ use tempfile::TempDir;
 
 use lushtext_model::document::file_load::next_install_boundary;
 use lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin;
-use lushtext_model::values::{SharedPath, SharedPaths};
+use lushtext_model::values::{Bytes, SharedPath, SharedPaths, SnapshotId};
 use lushtext_model::workspace::content_search::ContentSearchOptions;
 use lushtext_model::workspace::palette::{
     FileOrdinal, PaletteCategory, PaletteFileEntry, PaletteFileIdentity, PaletteNoteCategory,
@@ -385,8 +385,8 @@ fn bench_file_index_scale(c: &mut Criterion) {
         metrics.truncation, None,
         "the 2^20 D9 tree is indexed whole"
     );
-    assert!(metrics.peak_build_bytes <= 128 * 1024 * 1024);
-    assert!(metrics.retained_index_bytes <= 64 * 1024 * 1024);
+    assert!(metrics.peak_build_bytes <= Bytes::from_bytes(128 * 1024 * 1024));
+    assert!(metrics.retained_index_bytes <= Bytes::from_bytes(64 * 1024 * 1024));
     drop(built);
     let mut group = c.benchmark_group("file_index_scale_rebuild");
     group.sample_size(10);
@@ -526,7 +526,9 @@ fn bench_tree_population(c: &mut Criterion) {
             b.iter(|| {
                 black_box(file_tree::scan_sidebar_directory(
                     dir.path(),
-                    lushtext_ui::ui::sidebar::policy::sidebar_scan_budget(retained_bytes),
+                    lushtext_ui::ui::sidebar::policy::sidebar_scan_budget(
+                        lushtext_model::values::Bytes::from_bytes(retained_bytes),
+                    ),
                     BENCH_LOOKAHEAD_CAP,
                     || false,
                     &WorkspaceEntryVisibility::default(),
@@ -539,7 +541,9 @@ fn bench_tree_population(c: &mut Criterion) {
                     let dir = make_flat_dir(entry_count);
                     let scan = file_tree::scan_sidebar_directory(
                         dir.path(),
-                        lushtext_ui::ui::sidebar::policy::sidebar_scan_budget(retained_bytes),
+                        lushtext_ui::ui::sidebar::policy::sidebar_scan_budget(
+                            lushtext_model::values::Bytes::from_bytes(retained_bytes),
+                        ),
                         BENCH_LOOKAHEAD_CAP,
                         || false,
                         &WorkspaceEntryVisibility::default(),
@@ -636,8 +640,8 @@ fn bench_quality_gap_scale(c: &mut Criterion) {
 
     fn minimap_analysis(text: &str) -> (MinimapAnalysisResult, usize, usize) {
         let policy = MinimapAnalysisPolicy {
-            warning_line_chars: 120,
-            wrapped_line_chars: 8_000,
+            warning_line_chars: lushtext_model::values::CharCount::new(120),
+            wrapped_line_chars: lushtext_model::values::CharCount::new(8_000),
             marker_limit: 2_000,
         };
         let mut analysis = MinimapAnalysisAccumulator::new(policy, true);
@@ -831,7 +835,7 @@ fn bench_quality_gap_scale(c: &mut Criterion) {
     for index in 0..32 {
         let _ = preview_coordinator.submit(local_history_service::LocalHistoryPreviewRequest {
             path: preview_path.clone(),
-            snapshot_id: format!("latest-{index}"),
+            snapshot_id: SnapshotId::from(format!("latest-{index}")),
         });
     }
     let preview_ownership = preview_coordinator.snapshot();
@@ -1124,8 +1128,8 @@ const TEXT_SCAN_MIB: usize = 1024 * 1024;
 const TEXT_SCAN_MINIMAP_SLICE_CHARS: usize = 32 * 1024;
 /// A production-like minimap analysis policy for both minimap cases.
 const TEXT_SCAN_MINIMAP_POLICY: MinimapAnalysisPolicy = MinimapAnalysisPolicy {
-    warning_line_chars: 120,
-    wrapped_line_chars: 8_000,
+    warning_line_chars: lushtext_model::values::CharCount::new(120),
+    wrapped_line_chars: lushtext_model::values::CharCount::new(8_000),
     marker_limit: 2_000,
 };
 const TEXT_SCAN_WORDS: &[&str] = &[

@@ -239,12 +239,12 @@ pub(crate) fn insert_folded(
             if split < content_end {
                 // The hidden tail goes in in one call (the declared envelope
                 // C3's gate measures); the measurement build records it.
-                let started_us = glib::monotonic_time();
+                let started_us = crate::ui::construction_spans::now_us();
                 buffer.insert_with_tags(iter, &text[split..content_end], &[&tag]);
                 crate::ui::responsiveness_probe::record_span(
                     "protected_tail_insert",
                     started_us,
-                    glib::monotonic_time(),
+                    crate::ui::construction_spans::now_us(),
                 );
                 note_tail_inserted();
             }
@@ -294,7 +294,7 @@ pub(crate) struct BoundaryLedger {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LedgerClearTurn {
     /// Recorded bytes deleted (head and tail bytes; 0 when only marks went).
-    pub(crate) deleted_bytes: u64,
+    pub(crate) deleted_bytes: Bytes,
 }
 
 impl BoundaryLedger {
@@ -365,7 +365,9 @@ impl BoundaryLedger {
                 }
             }
             tails.remove(0);
-            return Some(LedgerClearTurn { deleted_bytes: 0 });
+            return Some(LedgerClearTurn {
+                deleted_bytes: Bytes::ZERO,
+            });
         }
         let byte_ranges: Vec<Bytes> = tail.bytes[1..]
             .iter()
@@ -375,7 +377,7 @@ impl BoundaryLedger {
         let count = clear_ranges_for_turn(&byte_ranges, PRODUCTION_LIMITS);
         let start_mark = tail.marks[0].clone();
         let end_mark = tail.marks[count].clone();
-        let deleted_bytes = tail.bytes[1..=count].iter().sum();
+        let deleted_bytes = Bytes::from_bytes(tail.bytes[1..=count].iter().sum());
         // The range end becomes the paragraph's new first mark; once no range
         // is left, it goes in this turn too.
         let removed: Vec<gtk4::TextMark> = if tail.marks.len() == count + 1 {
@@ -433,7 +435,7 @@ pub struct FoldedInstallMetrics {
     /// Hidden-tail slices inserted.
     pub tail_slices: u64,
     /// The largest hidden-tail slice, in bytes.
-    pub largest_tail_slice_bytes: u64,
+    pub largest_tail_slice_bytes: Bytes,
 }
 
 /// The bytes and visible characters of `run`, as a turn's budget counts them
@@ -452,7 +454,7 @@ pub struct ProtectedSliceEvidence {
     /// Hidden-tail slices the newest install inserted.
     pub tail_slices: u64,
     /// The largest of them, in bytes.
-    pub largest_tail_slice_bytes: u64,
+    pub largest_tail_slice_bytes: Bytes,
     /// Boundary marks now in the buffer.
     pub boundaries_live: u64,
     /// Recorded ranges a clear has still to delete.
@@ -707,17 +709,22 @@ impl FoldedInstall {
     /// Insert one tail slice hidden at `at`, which then points after it.
     fn insert_tail(&mut self, buffer: &gtk4::TextBuffer, at: &mut gtk4::TextIter, tail: &str) {
         let tag = fold_tag(buffer);
-        let started_us = glib::monotonic_time();
+        let started_us = crate::ui::construction_spans::now_us();
         buffer.insert_with_tags(at, tail, &[&tag]);
         crate::ui::responsiveness_probe::record_span(
             "protected_tail_slice",
             started_us,
-            glib::monotonic_time(),
+            crate::ui::construction_spans::now_us(),
         );
         note_tail_inserted();
-        let bytes = tail.len() as u64;
+        let bytes = Bytes::from_bytes(tail.len() as u64);
         self.metrics.tail_slices = self.metrics.tail_slices.saturating_add(1);
-        self.metrics.largest_tail_slice_bytes = self.metrics.largest_tail_slice_bytes.max(bytes);
+        self.metrics.largest_tail_slice_bytes = Bytes::from_bytes(
+            self.metrics
+                .largest_tail_slice_bytes
+                .as_bytes()
+                .max(bytes.as_bytes()),
+        );
     }
 
     /// Insert the head waiting for its tail, untagged: at its paragraph-start

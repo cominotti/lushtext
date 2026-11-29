@@ -88,7 +88,7 @@ impl LushtextWindow {
                     |facts| {
                         local_history_service::availability_for_scale(
                             lushtext_model::document::document_scale::DocumentScale::for_total_bytes(
-                                facts.byte_size,
+                                lushtext_model::values::Bytes::from_bytes(facts.byte_size),
                             ),
                         )
                     },

@@ -22,8 +22,7 @@ use crate::{
 use lushtext_model::persistence::migration_ledger::{
     MigrationEntry, MigrationKind, MigrationKindState, MigrationLedgerDocument,
 };
-use lushtext_model::persistence::sidecar_identity::now_epoch_secs;
-use lushtext_model::values::MigrationGeneration;
+use lushtext_model::values::{MigrationGeneration, UnixSecs};
 
 /// Typed errors returned by migration-ledger tracking, update, and reconciliation operations.
 #[derive(Debug, thiserror::Error)]
@@ -185,7 +184,7 @@ pub fn record_pending(
     let _guard = ledger_lock()
         .lock()
         .map_err(|_| MigrationLedgerError::LockPoisoned)?;
-    let now = now_epoch_secs();
+    let now = UnixSecs::now();
     let mut ledger = load_for_update(data_dir)?;
     ledger.remove_completed();
 
@@ -224,7 +223,7 @@ pub fn mark_kind_completed(
 ) -> Result<LedgerUpdateOutcome, MigrationLedgerError> {
     update_kind_state(data_dir, generation, kind, |state, now| {
         state.completed = true;
-        state.last_attempt_secs = Some(now);
+        state.last_attempt_secs = Some(now.get());
         state.last_error = None;
     })
 }
@@ -244,7 +243,7 @@ pub fn mark_kind_failed(
     update_kind_state(data_dir, generation, kind, move |state, now| {
         state.completed = false;
         state.attempts = state.attempts.saturating_add(1);
-        state.last_attempt_secs = Some(now);
+        state.last_attempt_secs = Some(now.get());
         state.last_error = Some(detail);
     })
 }
@@ -440,12 +439,12 @@ fn update_kind_state(
     data_dir: &Path,
     generation: MigrationGeneration,
     kind: MigrationKind,
-    update: impl FnOnce(&mut MigrationKindState, u64),
+    update: impl FnOnce(&mut MigrationKindState, UnixSecs),
 ) -> Result<LedgerUpdateOutcome, MigrationLedgerError> {
     let _guard = ledger_lock()
         .lock()
         .map_err(|_| MigrationLedgerError::LockPoisoned)?;
-    let now = now_epoch_secs();
+    let now = UnixSecs::now();
     let mut ledger = load_for_update(data_dir)?;
     let Some(entry) = ledger.entry_mut(generation) else {
         return Ok(LedgerUpdateOutcome::EntryMissing);
@@ -739,7 +738,10 @@ mod tests {
         bookmark_service::save_for_path(
             dir.path(),
             &old_path,
-            &[BookmarkRecord::new(3, Some("important".to_string()))],
+            &[BookmarkRecord::new(
+                lushtext_model::values::LineIndex::new(3),
+                Some("important".to_string()),
+            )],
         )
         .expect("seed bookmark");
         let new_path = dir.path().join("workspace/new.txt");
@@ -761,7 +763,10 @@ mod tests {
         let migrated =
             bookmark_service::load_for_path(dir.path(), &new_path).expect("load moved bookmarks");
         assert_eq!(migrated.bookmarks.len(), 1);
-        assert_eq!(migrated.bookmarks[0].line, 3);
+        assert_eq!(
+            migrated.bookmarks[0].line,
+            lushtext_model::values::LineIndex::new(3)
+        );
     }
 
     #[test]

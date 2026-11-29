@@ -533,7 +533,7 @@ impl LushtextEditorPage {
             self.stop_holding_top_line();
             return;
         }
-        let now = glib::monotonic_time();
+        let now = crate::ui::construction_spans::now_us();
         crate::ui::responsiveness_probe::record_span("view_hold_scroll", now, now);
         self.scroll_view_to_kept_line(&self.buffer(), &mark, true);
         if laid_out && self.restyle_evidence().pending {
@@ -552,7 +552,7 @@ impl LushtextEditorPage {
     fn stop_holding_top_line(&self) {
         let restore = self.imp().view_attachment.restoring.borrow_mut().take();
         if let Some(restore) = restore {
-            let now = glib::monotonic_time();
+            let now = crate::ui::construction_spans::now_us();
             crate::ui::responsiveness_probe::record_span("view_hold_end", now, now);
             let TopLineRestore {
                 mark,

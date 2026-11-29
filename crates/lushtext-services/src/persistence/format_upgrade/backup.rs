@@ -9,8 +9,9 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use lushtext_model::persistence::sidecar_identity::stable_path_hash;
+use lushtext_model::values::UnixSecs;
 use serde::{Deserialize, Serialize};
 
 use crate::filesystem::{
@@ -19,7 +20,6 @@ use crate::filesystem::{
 };
 use crate::persistence::app_data_layout::AppDataLocation;
 use crate::persistence::json_format::{JsonEnvelopeRef, KIND_FORMAT_UPGRADE_BACKUP_MANIFEST};
-use lushtext_model::persistence::sidecar_identity::stable_path_hash;
 
 use super::diagnostics::FormatClassification;
 use super::inventory::FormatInventoryItem;
@@ -148,7 +148,7 @@ pub struct FormatBackupManifest {
     /// LushText version that created this backup.
     pub lushtext_version: String,
     /// Unix timestamp in seconds when the backup attempt started.
-    pub created_at_unix_secs: u64,
+    pub created_at_unix_secs: UnixSecs,
     /// User action that required preservation.
     pub action: String,
     /// Per-item preservation records.
@@ -179,7 +179,7 @@ pub struct FormatBackupRecord {
 pub(crate) struct BackupSession {
     root: PathBuf,
     items_dir: PathBuf,
-    created_at_unix_secs: u64,
+    created_at_unix_secs: UnixSecs,
     action: &'static str,
     records: Vec<FormatBackupRecord>,
 }
@@ -193,7 +193,7 @@ impl BackupSession {
     /// no unique attempt directory can be reserved within the bounded retry
     /// count.
     pub(crate) fn create(data_dir: &Path, action: &'static str) -> Result<Self, FormatBackupError> {
-        let created_at_unix_secs = current_unix_secs();
+        let created_at_unix_secs = UnixSecs::now();
         let base = data_dir.join(FORMAT_UPGRADE_BACKUP_DIR);
         fs_write::create_dir_all_durable(&base).map_err(|source| FormatBackupError::CreateDir {
             path: base.clone(),
@@ -201,7 +201,7 @@ impl BackupSession {
         })?;
 
         for attempt in 0..MAX_BACKUP_DIR_ATTEMPTS {
-            let name = format!("{created_at_unix_secs}-{action}-{attempt:02}");
+            let name = format!("{}-{action}-{attempt:02}", created_at_unix_secs.get());
             let root = base.join(name);
             match fs_write::create_dir_durable(&root) {
                 Ok(()) => {
@@ -349,12 +349,6 @@ pub(crate) fn remove_original_after_manifest(
     Ok(())
 }
 
-fn current_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
-}
-
 fn read_preservable_file(item: &FormatInventoryItem) -> Result<Vec<u8>, FormatBackupError> {
     let byte_size = ensure_regular_file_unchanged(item)?;
     if byte_size > MAX_BACKUP_ITEM_BYTES {
@@ -395,8 +389,7 @@ fn ensure_regular_file_unchanged(item: &FormatInventoryItem) -> Result<u64, Form
         source,
     })?;
     if let Some(scanned) = item.file_facts
-        && (current.byte_size != scanned.byte_size
-            || current.modified_at_secs != scanned.modified_at_secs)
+        && (current.byte_size != scanned.byte_size || current.modified_at != scanned.modified_at)
     {
         return Err(FormatBackupError::ChangedAfterScan {
             relative_path: item.path.display(),
@@ -472,7 +465,7 @@ mod tests {
             absolute_path,
             file_facts: Some(FormatItemFileFacts {
                 byte_size: facts.byte_size,
-                modified_at_secs: facts.modified_at_secs,
+                modified_at: facts.modified_at,
             }),
             classification,
         }
@@ -483,18 +476,18 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         let base = dir.path().join(FORMAT_UPGRADE_BACKUP_DIR);
         fixture::create_dir_all(&base);
-        let now = current_unix_secs();
+        let now = UnixSecs::now().get();
         for timestamp in now..=now.saturating_add(3) {
             fixture::create_dir_all(&base.join(format!("{timestamp}-convert-00")));
         }
 
         let session = BackupSession::create(dir.path(), "convert").expect("create backup session");
 
-        assert!(session.created_at_unix_secs > 1);
+        assert!(session.created_at_unix_secs.get() > 1);
         assert!(
             session
                 .root
-                .ends_with(format!("{}-convert-01", session.created_at_unix_secs)),
+                .ends_with(format!("{}-convert-01", session.created_at_unix_secs.get())),
             "expected attempt 01 after prefilled attempt 00, got {}",
             session.root.display()
         );

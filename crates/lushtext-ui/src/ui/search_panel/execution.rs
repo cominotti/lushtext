@@ -282,14 +282,16 @@ fn search_retention() -> SearchRetention {
         budget_bytes = bytes;
     }
     SearchRetention {
-        budget_bytes,
+        budget_bytes: lushtext_model::values::Bytes::from_bytes(budget_bytes),
         match_fixed_charge: policy::SEARCH_MATCH_FIXED_CHARGE,
     }
 }
 
 /// Microseconds since `started_us` (a `glib::monotonic_time` reading).
-fn elapsed_since(started_us: i64) -> u64 {
-    u64::try_from(glib::monotonic_time().saturating_sub(started_us)).unwrap_or(0)
+fn elapsed_since(started_us: i64) -> lushtext_model::values::Micros {
+    lushtext_model::values::Micros::from_us(
+        u64::try_from(glib::monotonic_time().saturating_sub(started_us)).unwrap_or(0),
+    )
 }
 
 /// Which result chrome remainders stay visible while clearing search state.
@@ -797,7 +799,7 @@ fn apply_match_batch(
                 }
             });
             let (content, start, end) = display_line(&search_match);
-            let line_number = u32::try_from(search_match.line_number).unwrap_or(u32::MAX);
+            let line_number = search_match.line_number;
             let child_position = batch
                 .child_store
                 .n_items()

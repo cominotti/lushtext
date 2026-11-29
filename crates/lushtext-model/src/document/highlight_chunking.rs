@@ -30,6 +30,7 @@
 mod kani_proofs;
 
 use super::document_scale::{L_SYNTAX, SyntaxLanguage};
+use crate::values::Bytes;
 
 /// The most bytes one chunk of a highlighted install holds.
 ///
@@ -89,7 +90,7 @@ impl HighlightInstallOrder {
 #[must_use]
 pub const fn highlight_install_order(
     language: SyntaxLanguage,
-    total_bytes: u64,
+    total_bytes: Bytes,
     syntax_allowed: bool,
 ) -> HighlightInstallOrder {
     highlight_install_order_with(language, total_bytes, syntax_allowed, None)
@@ -101,14 +102,18 @@ pub const fn highlight_install_order(
 #[must_use]
 pub const fn highlight_install_order_with(
     language: SyntaxLanguage,
-    total_bytes: u64,
+    total_bytes: Bytes,
     syntax_allowed: bool,
-    markdown_cap: Option<u64>,
+    markdown_cap: Option<Bytes>,
 ) -> HighlightInstallOrder {
+    let cap_bytes = match markdown_cap {
+        Some(cap) => Some(cap.as_bytes()),
+        None => None,
+    };
     if !syntax_allowed {
         HighlightInstallOrder::NoHighlight
-    } else if language.chunk_highlighted_with(markdown_cap)
-        && total_bytes > language.attach_after_install_threshold()
+    } else if language.chunk_highlighted_with(cap_bytes)
+        && total_bytes.as_bytes() > language.attach_after_install_threshold()
     {
         HighlightInstallOrder::AttachBeforeChunks
     } else {
@@ -241,29 +246,35 @@ mod tests {
     #[test]
     fn only_a_language_with_a_chunked_cap_takes_the_chunked_order_above_its_threshold() {
         use crate::document::document_scale::MODEL_MARKDOWN_CAP;
-        for cap in [None, Some(MODEL_MARKDOWN_CAP)] {
+        for cap in [None, Some(Bytes::from_bytes(MODEL_MARKDOWN_CAP))] {
+            let cap_raw = cap.map(Bytes::as_bytes);
             for language in SyntaxLanguage::ALL {
-                let threshold = language.attach_after_install_threshold();
+                let threshold = Bytes::from_bytes(language.attach_after_install_threshold());
                 assert_eq!(
                     highlight_install_order_with(language, threshold, true, cap),
                     HighlightInstallOrder::AttachAfterInstall,
                     "{language:?} at its threshold"
                 );
-                let above = highlight_install_order_with(language, threshold + 1, true, cap);
+                let above = highlight_install_order_with(
+                    language,
+                    Bytes::from_bytes(threshold.as_bytes() + 1),
+                    true,
+                    cap,
+                );
                 assert_eq!(
                     above.is_chunked(),
-                    language.chunk_highlighted_with(cap),
+                    language.chunk_highlighted_with(cap_raw),
                     "{language:?}"
                 );
                 assert_eq!(
-                    highlight_install_order_with(language, S_SYNTAX, false, cap),
+                    highlight_install_order_with(language, Bytes::from_bytes(S_SYNTAX), false, cap),
                     HighlightInstallOrder::NoHighlight
                 );
             }
         }
         // Shipped: no language takes the chunked order.
         for language in SyntaxLanguage::ALL {
-            let above = language.attach_after_install_threshold() + 1;
+            let above = Bytes::from_bytes(language.attach_after_install_threshold() + 1);
             assert!(!highlight_install_order(language, above, true).is_chunked());
         }
     }

@@ -2,6 +2,8 @@
 
 //! Plain-Rust admission and latest-pending ownership for off-main destruction.
 
+use crate::values::Bytes;
+
 /// Fixed resource ceilings for the app-owned plain-data disposal lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlainDisposalLimits {
@@ -57,7 +59,7 @@ pub struct PlainDisposalSnapshot {
     /// Admitted jobs currently waiting in the bounded channel.
     pub queued_jobs: usize,
     /// Caller-estimated bytes retained by all admitted jobs.
-    pub retained_bytes: u64,
+    pub retained_bytes: Bytes,
     /// Whether one over-limit job currently owns the otherwise-empty lane.
     pub overweight_exclusive: bool,
     /// Whether one replacement currently borrows transient count or byte headroom.
@@ -175,7 +177,10 @@ impl PlainDisposalAdmission {
         }
 
         self.snapshot.queued_jobs = self.snapshot.queued_jobs.saturating_add(1);
-        self.snapshot.retained_bytes = self.snapshot.retained_bytes.saturating_add(weight);
+        self.snapshot.retained_bytes = self
+            .snapshot
+            .retained_bytes
+            .saturating_add(Bytes::from_bytes(weight));
         self.snapshot.overweight_exclusive = true;
         self.snapshot.admitted_jobs = self.snapshot.admitted_jobs.saturating_add(1);
         self.snapshot.queued_high_water = self
@@ -192,7 +197,7 @@ impl PlainDisposalAdmission {
         self.snapshot.overweight_total_bytes_high_water = self
             .snapshot
             .overweight_total_bytes_high_water
-            .max(self.snapshot.retained_bytes);
+            .max(self.snapshot.retained_bytes.as_bytes());
 
         Some(QueuedPlainDisposal { weight })
     }
@@ -215,7 +220,7 @@ impl PlainDisposalAdmission {
         weight: u64,
         replacement_credit: Option<u64>,
     ) -> Option<QueuedPlainDisposal> {
-        let empty = self.snapshot.is_quiesced() && self.snapshot.retained_bytes == 0;
+        let empty = self.snapshot.is_quiesced() && self.snapshot.retained_bytes.is_zero();
         let overweight = weight > self.limits.retained_byte_limit;
         let owned_jobs = self
             .snapshot
@@ -231,6 +236,7 @@ impl PlainDisposalAdmission {
             && self
                 .snapshot
                 .retained_bytes
+                .as_bytes()
                 .checked_add(weight)
                 .is_some_and(|total| total <= self.limits.retained_byte_limit);
         let exclusive_progress = overweight && empty && self.limits.queued_job_limit > 0;
@@ -248,8 +254,11 @@ impl PlainDisposalAdmission {
                     .saturating_add(self.limits.replacement_job_headroom);
                 let replacement_owned_limit =
                     ordinary_owned_limit.saturating_add(self.limits.replacement_job_headroom);
-                let adjusted_retained =
-                    self.snapshot.retained_bytes.saturating_sub(replaced_weight);
+                let adjusted_retained = self
+                    .snapshot
+                    .retained_bytes
+                    .as_bytes()
+                    .saturating_sub(replaced_weight);
                 self.snapshot.queued_jobs < replacement_queued_limit
                     && owned_jobs < replacement_owned_limit
                     && !self.snapshot.overweight_exclusive
@@ -264,14 +273,17 @@ impl PlainDisposalAdmission {
         }
 
         self.snapshot.queued_jobs = self.snapshot.queued_jobs.saturating_add(1);
-        self.snapshot.retained_bytes = self.snapshot.retained_bytes.saturating_add(weight);
+        self.snapshot.retained_bytes = self
+            .snapshot
+            .retained_bytes
+            .saturating_add(Bytes::from_bytes(weight));
         self.snapshot.overweight_exclusive = exclusive_progress;
         if replacement_available {
             self.snapshot.replacement_headroom_active = true;
             self.snapshot.replacement_bytes_high_water = self
                 .snapshot
                 .replacement_bytes_high_water
-                .max(self.snapshot.retained_bytes);
+                .max(self.snapshot.retained_bytes.as_bytes());
         }
         self.snapshot.admitted_jobs = self.snapshot.admitted_jobs.saturating_add(1);
         self.snapshot.queued_high_water = self
@@ -290,7 +302,7 @@ impl PlainDisposalAdmission {
             self.snapshot.retained_bytes_high_water = self
                 .snapshot
                 .retained_bytes_high_water
-                .max(self.snapshot.retained_bytes);
+                .max(self.snapshot.retained_bytes.as_bytes());
         }
 
         Some(QueuedPlainDisposal { weight })
@@ -321,7 +333,10 @@ impl PlainDisposalAdmission {
         debug_assert!(new_weight <= queued.weight);
         let released = queued.weight.saturating_sub(new_weight);
         queued.weight = new_weight;
-        self.snapshot.retained_bytes = self.snapshot.retained_bytes.saturating_sub(released);
+        self.snapshot.retained_bytes = self
+            .snapshot
+            .retained_bytes
+            .saturating_sub(Bytes::from_bytes(released));
         self.demote_overweight_if_within_limit();
         self.refresh_replacement_headroom();
     }
@@ -357,13 +372,16 @@ impl PlainDisposalAdmission {
     }
 
     fn release_bytes(&mut self, weight: u64) {
-        self.snapshot.retained_bytes = self.snapshot.retained_bytes.saturating_sub(weight);
+        self.snapshot.retained_bytes = self
+            .snapshot
+            .retained_bytes
+            .saturating_sub(Bytes::from_bytes(weight));
         self.demote_overweight_if_within_limit();
         self.refresh_replacement_headroom();
     }
 
     fn demote_overweight_if_within_limit(&mut self) {
-        if self.snapshot.retained_bytes <= self.limits.retained_byte_limit {
+        if self.snapshot.retained_bytes.as_bytes() <= self.limits.retained_byte_limit {
             self.snapshot.overweight_exclusive = false;
         }
     }
@@ -379,7 +397,7 @@ impl PlainDisposalAdmission {
             .saturating_add(self.limits.queued_job_limit);
         if self.snapshot.queued_jobs <= self.limits.queued_job_limit
             && owned_jobs <= ordinary_owned_limit
-            && self.snapshot.retained_bytes <= self.limits.retained_byte_limit
+            && self.snapshot.retained_bytes.as_bytes() <= self.limits.retained_byte_limit
         {
             self.snapshot.replacement_headroom_active = false;
         }
@@ -498,12 +516,12 @@ mod tests {
         let snapshot = policy.snapshot();
         assert_eq!(snapshot.running_jobs, 1);
         assert_eq!(snapshot.queued_jobs, 1);
-        assert_eq!(snapshot.retained_bytes, 100);
+        assert_eq!(snapshot.retained_bytes, Bytes::from_bytes(100));
         assert_eq!(snapshot.full_outcomes, 1);
 
         policy.cancel_queued(second, false);
         policy.finish(active, false);
-        assert_eq!(policy.snapshot().retained_bytes, 0);
+        assert_eq!(policy.snapshot().retained_bytes, Bytes::ZERO);
     }
 
     #[test]
@@ -534,7 +552,7 @@ mod tests {
             .expect("bounded additive overweight transit");
 
         assert!(policy.snapshot().overweight_exclusive);
-        assert_eq!(policy.snapshot().retained_bytes, 190);
+        assert_eq!(policy.snapshot().retained_bytes, Bytes::from_bytes(190));
         assert_eq!(policy.snapshot().overweight_total_bytes_high_water, 190);
         assert!(policy.try_queue(1).is_none());
         assert!(policy.try_queue_overweight_progress(150).is_none());
@@ -616,7 +634,7 @@ mod tests {
         let snapshot = policy.snapshot();
         assert_eq!(snapshot.running_jobs, 0);
         assert_eq!(snapshot.queued_jobs, 0);
-        assert_eq!(snapshot.retained_bytes, 0);
+        assert_eq!(snapshot.retained_bytes, Bytes::ZERO);
         assert_eq!(snapshot.completed_jobs, 1);
         assert_eq!(snapshot.panicked_jobs, 1);
     }
@@ -629,10 +647,10 @@ mod tests {
         policy.shrink_queued(&mut queued, 12);
 
         assert_eq!(policy.snapshot().queued_jobs, 1);
-        assert_eq!(policy.snapshot().retained_bytes, 12);
+        assert_eq!(policy.snapshot().retained_bytes, Bytes::from_bytes(12));
         let active = policy.start(queued);
         policy.finish(active, false);
-        assert_eq!(policy.snapshot().retained_bytes, 0);
+        assert_eq!(policy.snapshot().retained_bytes, Bytes::ZERO);
     }
 
     #[test]
@@ -652,7 +670,7 @@ mod tests {
         let saturated = policy.snapshot();
         assert!(saturated.replacement_headroom_active);
         assert_eq!(saturated.queued_jobs, 3);
-        assert_eq!(saturated.retained_bytes, 150);
+        assert_eq!(saturated.retained_bytes, Bytes::from_bytes(150));
         assert_eq!(saturated.replacement_bytes_high_water, 150);
         assert!(
             policy.try_queue_replacement(1, 50).is_none(),
@@ -666,7 +684,7 @@ mod tests {
         );
         policy.cancel_queued(replacement, false);
         policy.cancel_queued(first, false);
-        assert_eq!(policy.snapshot().retained_bytes, 0);
+        assert_eq!(policy.snapshot().retained_bytes, Bytes::ZERO);
     }
 
     #[test]

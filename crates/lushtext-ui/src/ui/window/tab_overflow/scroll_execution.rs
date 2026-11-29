@@ -42,7 +42,7 @@ pub(crate) struct SelectionReveal {
     /// Set by the callback when it returned `Break` (GTK removed it then).
     ended: std::rc::Rc<std::cell::Cell<bool>>,
     /// When the reveal started, in `glib::monotonic_time` microseconds.
-    started_at_us: i64,
+    started_at_us: lushtext_model::values::MonotonicMicros,
 }
 
 impl SelectionReveal {
@@ -50,7 +50,7 @@ impl SelectionReveal {
     /// (`policy::reveal_holds_readiness`): it runs on the frame clock, and a
     /// window that paints no frame would otherwise hold readiness
     /// indefinitely. The reveal itself goes on when frames resume.
-    pub(super) fn blocks_readiness(&self, now_us: i64) -> bool {
+    pub(super) fn blocks_readiness(&self, now_us: lushtext_model::values::MonotonicMicros) -> bool {
         reveal_holds_readiness(self.started_at_us, now_us)
     }
 }
@@ -425,8 +425,11 @@ impl LushtextWindow {
                     return glib::ControlFlow::Break;
                 };
                 frames.set(frames.get().saturating_add(1));
-                let outcome =
-                    window.selection_reveal_frame(&progress, frames.get(), clock.frame_time());
+                let outcome = window.selection_reveal_frame(
+                    &progress,
+                    frames.get(),
+                    lushtext_model::values::MonotonicMicros::new(clock.frame_time()),
+                );
                 if outcome == glib::ControlFlow::Break {
                     ended.set(true);
                     window
@@ -446,7 +449,9 @@ impl LushtextWindow {
                     bar: bar.downgrade(),
                     tick: Some(tick),
                     ended,
-                    started_at_us: glib::monotonic_time(),
+                    started_at_us: lushtext_model::values::MonotonicMicros::new(
+                        glib::monotonic_time(),
+                    ),
                 },
                 announcing: false,
             });
@@ -459,7 +464,7 @@ impl LushtextWindow {
         &self,
         progress: &std::cell::Cell<RevealProgress>,
         frames: u32,
-        frame_time_us: i64,
+        frame_time_us: lushtext_model::values::MonotonicMicros,
     ) -> glib::ControlFlow {
         let imp = self.imp();
         let Some(adjustment) = imp

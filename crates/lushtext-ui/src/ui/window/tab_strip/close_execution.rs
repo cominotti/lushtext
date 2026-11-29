@@ -279,13 +279,13 @@ impl LushtextWindow {
 thread_local! {
     /// Editors detached by a transfer, awaiting the receiving window's
     /// `page-attached` (which `AdwTabView` emits in the same call).
-    static TRANSFERRING_EDITORS: std::cell::RefCell<std::collections::HashSet<usize>> =
-        std::cell::RefCell::new(std::collections::HashSet::new());
+    static TRANSFERRING_EDITORS: std::cell::RefCell<
+        std::collections::HashSet<lushtext_model::values::EditorId>,
+    > = std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
-fn editor_key(editor: &LushtextEditorPage) -> usize {
-    use glib::object::ObjectType;
-    editor.as_ptr() as usize
+fn editor_key(editor: &LushtextEditorPage) -> lushtext_model::values::EditorId {
+    editor.editor_id()
 }
 
 /// Finish an `AdwTabView` close request, recording a confirmed close so the

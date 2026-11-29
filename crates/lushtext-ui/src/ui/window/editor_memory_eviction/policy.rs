@@ -67,8 +67,11 @@ pub fn candidate_is_still_evictable(recheck: EvictionRecheck) -> bool {
 /// Uncertain accounting forces a pass regardless of the total, because the total
 /// is exactly what cannot be trusted in that state.
 #[must_use]
-pub fn aggregate_pass_is_warranted(total_bytes: u64, accounting_uncertain: bool) -> bool {
-    total_bytes > EDITOR_MEMORY_UPPER_BUDGET_BYTES.as_bytes() || accounting_uncertain
+pub fn aggregate_pass_is_warranted(
+    total_bytes: lushtext_model::values::Bytes,
+    accounting_uncertain: bool,
+) -> bool {
+    total_bytes > EDITOR_MEMORY_UPPER_BUDGET_BYTES || accounting_uncertain
 }
 
 /// What removing one editor's record leaves the workflow to do.
@@ -144,8 +147,11 @@ impl ContinuationStep {
 
 /// Decide whether the bounded continuation keeps going.
 #[must_use]
-pub fn continuation_step(projected_bytes: u64, candidates_remaining: bool) -> ContinuationStep {
-    if projected_bytes <= EDITOR_MEMORY_LOWER_WATER_BYTES.as_bytes() {
+pub fn continuation_step(
+    projected_bytes: lushtext_model::values::Bytes,
+    candidates_remaining: bool,
+) -> ContinuationStep {
+    if projected_bytes <= EDITOR_MEMORY_LOWER_WATER_BYTES {
         ContinuationStep::Converged
     } else if candidates_remaining {
         ContinuationStep::Continue
@@ -212,17 +218,18 @@ mod tests {
 
     #[test]
     fn a_pass_is_warranted_over_budget_or_when_accounting_is_uncertain() {
-        assert!(!aggregate_pass_is_warranted(0, false));
+        use lushtext_model::values::Bytes;
+        assert!(!aggregate_pass_is_warranted(Bytes::ZERO, false));
         assert!(!aggregate_pass_is_warranted(
-            EDITOR_MEMORY_UPPER_BUDGET_BYTES.as_bytes(),
+            EDITOR_MEMORY_UPPER_BUDGET_BYTES,
             false
         ));
         assert!(aggregate_pass_is_warranted(
-            EDITOR_MEMORY_UPPER_BUDGET_BYTES.as_bytes() + 1,
+            EDITOR_MEMORY_UPPER_BUDGET_BYTES.saturating_add(Bytes::from_bytes(1)),
             false
         ));
         assert!(
-            aggregate_pass_is_warranted(0, true),
+            aggregate_pass_is_warranted(Bytes::ZERO, true),
             "an untrustworthy total must force the pass that recomputes it"
         );
     }
@@ -297,16 +304,23 @@ mod tests {
 
     #[test]
     fn the_continuation_converges_at_or_below_the_lower_water_line() {
+        use lushtext_model::values::Bytes;
         assert_eq!(
-            continuation_step(EDITOR_MEMORY_LOWER_WATER_BYTES.as_bytes(), true),
+            continuation_step(EDITOR_MEMORY_LOWER_WATER_BYTES, true),
             ContinuationStep::Converged
         );
         assert_eq!(
-            continuation_step(EDITOR_MEMORY_LOWER_WATER_BYTES.as_bytes() + 1, true),
+            continuation_step(
+                EDITOR_MEMORY_LOWER_WATER_BYTES.saturating_add(Bytes::from_bytes(1)),
+                true
+            ),
             ContinuationStep::Continue
         );
         assert_eq!(
-            continuation_step(EDITOR_MEMORY_LOWER_WATER_BYTES.as_bytes() + 1, false),
+            continuation_step(
+                EDITOR_MEMORY_LOWER_WATER_BYTES.saturating_add(Bytes::from_bytes(1)),
+                false
+            ),
             ContinuationStep::Exhausted
         );
     }
@@ -315,7 +329,10 @@ mod tests {
     fn convergence_beats_exhaustion_when_both_could_apply() {
         // Under the water line with nothing left is Converged, not Exhausted:
         // the pass achieved its goal and must not record no-progress.
-        assert_eq!(continuation_step(0, false), ContinuationStep::Converged);
+        assert_eq!(
+            continuation_step(lushtext_model::values::Bytes::ZERO, false),
+            ContinuationStep::Converged
+        );
     }
 
     #[test]

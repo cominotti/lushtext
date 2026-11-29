@@ -275,6 +275,6 @@ pub(super) fn minimap_analysis_request(editor: &LushtextEditorPage) -> MinimapAn
 pub(super) fn wrapped_layout_analysis_required(editor: &LushtextEditorPage) -> bool {
     wrapped_layout_analysis_required_for_bytes(
         editor.source_view().wrap_mode() != gtk4::WrapMode::None,
-        editor.estimated_live_buffer_bytes(),
+        lushtext_model::values::Bytes::from_bytes(editor.estimated_live_buffer_bytes()),
     )
 }

@@ -80,7 +80,8 @@ impl LushtextCommandPalette {
     pub(super) fn dispatch_index_mutation(&self, reservation: DisposalReservation) {
         let imp = self.imp();
         let updates = std::mem::take(&mut *imp.pending_index_updates.borrow_mut());
-        imp.pending_index_update_bytes.set(0);
+        imp.pending_index_update_bytes
+            .set(lushtext_model::values::Bytes::ZERO);
         let kind = policy::select_batch_kind(imp.index_update_rebuild_pending.replace(false));
         let batch = FileIndexMutationBatch { kind, updates };
         let ticket = FileIndexMutationTicket::new(imp.file_index_generation.get(), kind);

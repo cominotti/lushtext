@@ -12,16 +12,17 @@ use crate::filesystem::PathStatus;
 use lushtext_model::persistence::draft::{
     DraftCleanupContinuation, DraftEntry, DraftManifest, DraftOrigin,
 };
+use lushtext_model::values::{DraftId, UnixSecs};
 
 /// Exact manifest-entry generation captured during orphan inspection.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct DraftEntryFingerprint {
     /// Stable draft identifier shared by the manifest entry and body filename.
-    pub draft_id: String,
+    pub draft_id: DraftId,
     /// Backing origin and mtime captured by the inspected autosave generation.
     pub origin: DraftOrigin,
     /// Persisted generation timestamp used to distinguish same-ID autosaves.
-    pub saved_at_secs: u64,
+    pub saved_at_secs: UnixSecs,
 }
 
 impl DraftEntryFingerprint {
@@ -48,7 +49,7 @@ impl DraftEntryFingerprint {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DraftOrphanBodyCandidate {
     /// Draft ID parsed from the regular `.draft` filename.
-    pub draft_id: String,
+    pub draft_id: DraftId,
     /// Exact body path returned by the bounded directory scan.
     pub path: PathBuf,
     /// Inode identity captured during inspection for stale-body revalidation.
@@ -86,7 +87,7 @@ pub enum DraftOrphanCleanupRetentionReason {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DraftOrphanCleanupRetained {
     /// Draft ID when the artifact belongs to a recognized draft generation.
-    pub draft_id: Option<String>,
+    pub draft_id: Option<DraftId>,
     /// Filesystem path whose evidence was preserved.
     pub path: PathBuf,
     /// Conservative reason cleanup did not mutate this artifact.
@@ -108,7 +109,7 @@ pub struct DraftOrphanCleanupStatusError {
 #[error("failed to delete orphan draft body {path}: {detail}")]
 pub struct DraftOrphanCleanupDeleteError {
     /// Draft ID parsed from the candidate filename.
-    pub draft_id: String,
+    pub draft_id: DraftId,
     /// Body path whose deletion failed.
     pub path: PathBuf,
     /// Platform error detail retained for grouped recovery diagnostics.
@@ -248,11 +249,11 @@ impl DraftOrphanCleanupOutcome {
 /// persisted generation field, preserving concurrent same-ID autosaves.
 pub fn merge_committed_orphan_removals(
     manifest: &mut DraftManifest,
-    committed_by_id: &HashMap<String, DraftEntryFingerprint>,
+    committed_by_id: &HashMap<DraftId, DraftEntryFingerprint>,
 ) {
     manifest.drafts.retain(|entry| {
         !committed_by_id
-            .get(entry.draft_id.as_str())
+            .get(&entry.draft_id)
             .is_some_and(|fingerprint| fingerprint.matches(entry))
     });
 }
@@ -271,15 +272,16 @@ mod tests {
     /// `saved_at_secs`, so two entries sharing an ID differ in every field a
     /// fingerprint compares.
     fn entry(id: &str, saved_at_secs: u64) -> DraftEntry {
+        let secs = UnixSecs::new(saved_at_secs);
         DraftEntry::file_backed(
-            id,
+            DraftId::new(id),
             format!("/{id}.rs"),
-            BackingMtime::Known(saved_at_secs),
-            saved_at_secs,
+            BackingMtime::Known(secs),
+            secs,
         )
     }
 
-    fn fingerprints(entries: &[DraftEntry]) -> HashMap<String, DraftEntryFingerprint> {
+    fn fingerprints(entries: &[DraftEntry]) -> HashMap<DraftId, DraftEntryFingerprint> {
         entries
             .iter()
             .map(|entry| {
@@ -345,7 +347,7 @@ mod tests {
                 let mut e = committed.clone();
                 e.origin = DraftOrigin::FileBacked {
                     original_path: PathBuf::from("/draft.rs"),
-                    backing_mtime: BackingMtime::Known(99),
+                    backing_mtime: BackingMtime::Known(UnixSecs::new(99)),
                 };
                 e
             }),
@@ -353,13 +355,13 @@ mod tests {
                 let mut e = committed.clone();
                 e.origin = DraftOrigin::FileBacked {
                     original_path: PathBuf::from("/renamed.rs"),
-                    backing_mtime: BackingMtime::Known(1),
+                    backing_mtime: BackingMtime::Known(UnixSecs::new(1)),
                 };
                 e
             }),
             ("saved_at", {
                 let mut e = committed.clone();
-                e.saved_at_secs = 99;
+                e.saved_at_secs = UnixSecs::new(99);
                 e
             }),
         ] {

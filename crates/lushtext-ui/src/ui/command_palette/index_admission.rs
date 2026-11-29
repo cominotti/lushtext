@@ -50,7 +50,10 @@ impl LushtextCommandPalette {
             capacity: pending.capacity(),
             retained_bytes: imp.pending_index_update_bytes.get(),
         };
-        match policy::admit_index_update(state, update.retained_byte_weight()) {
+        match policy::admit_index_update(
+            state,
+            lushtext_model::values::Bytes::from_bytes(update.retained_byte_weight()),
+        ) {
             IndexUpdateAdmission::AlreadyRebuilding => {}
             IndexUpdateAdmission::EscalateToRebuild => {
                 imp.index_update_rebuild_pending.set(true);

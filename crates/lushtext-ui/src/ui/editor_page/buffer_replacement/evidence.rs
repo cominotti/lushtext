@@ -92,7 +92,7 @@ pub struct BufferReplacementEvidence {
     /// Characters cleared by the active session.
     pub cleared_characters: u64,
     /// High-water installed byte offset reached by the active session.
-    pub inserted_bytes: usize,
+    pub inserted_bytes: lushtext_model::values::Bytes,
     /// Peak complete bodies the active session has held at once.
     pub peak_retained_bodies: usize,
 

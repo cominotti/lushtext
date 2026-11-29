@@ -11,6 +11,7 @@
 use std::path::Path;
 
 use super::DraftBodyWriteError;
+use lushtext_model::values::DraftId;
 
 /// Write one draft body with no registration check, for test and benchmark
 /// fixtures only.
@@ -21,7 +22,7 @@ use super::DraftBodyWriteError;
 /// cannot be durably written.
 pub fn write_body(
     data_dir: &Path,
-    draft_id: &str,
+    draft_id: &DraftId,
     content: &str,
 ) -> Result<(), DraftBodyWriteError> {
     super::write_body_file(data_dir, draft_id, content)

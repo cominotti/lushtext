@@ -85,7 +85,7 @@ use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_model::document::editor_memory::{
     EditorMemoryBudgetOutcome, EditorResidency, evaluate_editor_memory_budget,
 };
-use lushtext_model::values::{Bytes, EditorId};
+use lushtext_model::values::Bytes;
 
 use super::LushtextWindow;
 use execution::EditorMemoryEvaluationPhase;
@@ -121,7 +121,7 @@ impl LushtextWindow {
 
     /// Remove one detached editor's scalar record without walking remaining tabs.
     pub(super) fn untrack_editor_memory(&self, editor: &LushtextEditorPage) {
-        let editor_id = EditorId::new(editor.as_ptr() as usize);
+        let editor_id = editor.editor_id();
         let state = &self.imp().editor_memory;
         let update = state.ledger.borrow_mut().remove(editor_id);
         if state
@@ -185,7 +185,7 @@ impl LushtextWindow {
     /// Schedule the same coalesced evaluation used by live editor callbacks.
     pub(super) fn maybe_evict_background_tabs(&self) {
         let memory = &self.imp().editor_memory;
-        let total = memory.ledger.borrow().total_bytes().as_bytes();
+        let total = memory.ledger.borrow().total_bytes();
         if policy::aggregate_pass_is_warranted(total, memory.accounting_uncertain.get()) {
             self.schedule_editor_memory_evaluation();
         }
@@ -194,7 +194,7 @@ impl LushtextWindow {
     /// Stages 1 and 2 — refresh one record and enforce only when needed.
     fn update_editor_memory_record(&self, editor: &LushtextEditorPage) {
         let state = &self.imp().editor_memory;
-        let editor_id = EditorId::new(editor.as_ptr() as usize);
+        let editor_id = editor.editor_id();
         if !editor.is_ancestor(&*self.imp().tab_view) {
             // A delayed callback from a detached page must not resurrect its
             // record after the trusted detach delta removed it.
@@ -322,7 +322,7 @@ impl LushtextWindow {
             if let Some(editor) = page.child().downcast_ref::<LushtextEditorPage>() {
                 let active = selected.as_ref() == Some(&page);
                 snapshot.push(EditorResidency {
-                    editor_id: EditorId::new(editor.as_ptr() as usize),
+                    editor_id: editor.editor_id(),
                     estimated_bytes: Bytes::from_bytes(editor.estimated_live_buffer_bytes()),
                     access_generation: editor.memory_access_generation(),
                     policy_generation: editor.memory_policy_generation(),

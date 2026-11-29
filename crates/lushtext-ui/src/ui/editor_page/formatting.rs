@@ -259,10 +259,10 @@ pub(super) fn apply_formatting_settings(
     settings: &gio::Settings,
     overrides: FormattingOverrides,
 ) {
-    let tab_width = overrides
-        .tab_width
-        .unwrap_or_else(|| settings.uint(keys::TAB_WIDTH));
-    view.set_tab_width(tab_width);
+    let tab_width = overrides.tab_width.unwrap_or_else(|| {
+        lushtext_model::values::TabWidth::from_u32_clamped(settings.uint(keys::TAB_WIDTH))
+    });
+    view.set_tab_width(tab_width.as_u32());
 
     let insert_spaces = overrides
         .insert_spaces
@@ -278,7 +278,7 @@ pub(super) fn apply_formatting_settings(
             -1
         }
         Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(n)) => {
-            i32::from(n)
+            i32::from(n.get())
         }
     };
     view.set_indent_width(indent_width);

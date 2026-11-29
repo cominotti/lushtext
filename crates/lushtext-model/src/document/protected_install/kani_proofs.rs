@@ -728,7 +728,11 @@ impl Step {
         let length = (slice.end - start) as u64;
         let chars = document.chars_between(start, slice.end);
         let one_unit = slice.end == document.unit_end(start);
-        assert!(one_unit || (length <= self.budget.bytes && chars <= self.budget.chars));
+        assert!(
+            one_unit
+                || (length <= self.budget.bytes
+                    && self.budget.chars.is_none_or(|cap| chars <= cap.get()))
+        );
         // Maximal, as the ordinary slicer cuts: a slice that stops before the
         // text's end and before the next fold could not take its next unit
         // (`PacedSlice::admit` refuses exactly when either total would exceed
@@ -739,7 +743,10 @@ impl Step {
             let next = document.unit_end(slice.end);
             let next_bytes = (next - start) as u64;
             let next_chars = document.chars_between(start, next);
-            assert!(next_bytes > self.budget.bytes || next_chars > self.budget.chars);
+            assert!(
+                next_bytes > self.budget.bytes
+                    || self.budget.chars.is_some_and(|cap| next_chars > cap.get())
+            );
         }
         if slice.end < document.len {
             let before_fold = next_fold == Some(last);

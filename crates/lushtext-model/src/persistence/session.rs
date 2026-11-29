@@ -6,6 +6,7 @@
 //! regardless of workspace. Tabs are not workspace-scoped in the UI —
 //! they all share one `AdwTabView`.
 
+use crate::values::{DraftId, LineIndex};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::Path;
@@ -20,8 +21,9 @@ pub struct SessionTab {
     /// the draft system can derive the ID from the path, but untitled
     /// tabs need this stored explicitly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub draft_id: Option<String>,
-    pub cursor_line: u32,
+    pub draft_id: Option<DraftId>,
+    /// Zero-based cursor line persisted across sessions.
+    pub cursor_line: LineIndex,
     pub cursor_col: u32,
     pub scroll_line: u32,
     /// Whether this tab belongs to the pinned leading segment.
@@ -92,7 +94,7 @@ mod tests {
         SessionTab {
             path: Some(path.into()),
             draft_id: None,
-            cursor_line,
+            cursor_line: LineIndex::new(cursor_line),
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -103,8 +105,8 @@ mod tests {
     fn untitled_tab(draft_id: &str) -> SessionTab {
         SessionTab {
             path: None,
-            draft_id: Some(draft_id.to_string()),
-            cursor_line: 0,
+            draft_id: Some(DraftId::from(draft_id)),
+            cursor_line: LineIndex::ZERO,
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -178,7 +180,7 @@ mod tests {
         let tab = SessionTab {
             path: Some("/home/user/project/main.rs".into()),
             draft_id: None,
-            cursor_line: 42,
+            cursor_line: LineIndex::new(42),
             cursor_col: 15,
             scroll_line: 30,
             pinned: true,
@@ -199,7 +201,7 @@ mod tests {
             tabs: vec![SessionTab {
                 path: Some("/a.rs".into()),
                 draft_id: None,
-                cursor_line: 10,
+                cursor_line: LineIndex::new(10),
                 cursor_col: 5,
                 scroll_line: 8,
                 pinned: true,
@@ -260,7 +262,7 @@ mod tests {
         let deserialized: SessionTab =
             serde_json::from_str(&json).expect("expected operation to succeed");
         assert_eq!(deserialized.path, None);
-        assert_eq!(deserialized.draft_id, Some("untitled-42".to_string()));
+        assert_eq!(deserialized.draft_id, Some(DraftId::from("untitled-42")));
         assert!(!deserialized.pinned);
     }
 
@@ -293,8 +295,8 @@ mod tests {
 
         session.retain_tabs_by_path(&HashSet::new());
         assert_eq!(session.tabs.len(), 2);
-        assert_eq!(session.tabs[0].draft_id, Some("u-0".into()));
-        assert_eq!(session.tabs[1].draft_id, Some("u-1".into()));
+        assert_eq!(session.tabs[0].draft_id, Some(DraftId::from("u-0")));
+        assert_eq!(session.tabs[1].draft_id, Some(DraftId::from("u-1")));
         assert_eq!(session.active_tab_index, None); // removed tab was active
     }
 }

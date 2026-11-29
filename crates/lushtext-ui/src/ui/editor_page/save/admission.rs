@@ -277,8 +277,10 @@ fn submit(
     allow_lossy: bool,
     callback: SaveCallback,
 ) {
-    let editor_id = EditorId::new(editor.as_ptr() as usize);
-    let weight = conservative_save_payload_weight(editor.estimated_live_buffer_bytes());
+    let editor_id = editor.editor_id();
+    let weight = conservative_save_payload_weight(lushtext_model::values::Bytes::from_bytes(
+        editor.estimated_live_buffer_bytes(),
+    ));
     let destination_identity = destination_identity(&ticket.path);
 
     COORDINATOR.with_borrow_mut(|coordinator| {
@@ -368,7 +370,7 @@ fn take_queued(
 
 /// Drop every queued request owned by one editor, telling each caller.
 pub(crate) fn cancel_for_editor(editor: &LushtextEditorPage) {
-    let editor_id = EditorId::new(editor.as_ptr() as usize);
+    let editor_id = editor.editor_id();
     let cancelled = COORDINATOR.with_borrow_mut(|coordinator| {
         take_queued(coordinator, |request| request.editor_id == editor_id)
     });
@@ -430,7 +432,9 @@ fn drain() {
                     *request_id,
                     request.ticket.save_generation,
                     destination_identity(&request.ticket.path),
-                    conservative_save_payload_weight(editor.estimated_live_buffer_bytes()),
+                    conservative_save_payload_weight(lushtext_model::values::Bytes::from_bytes(
+                        editor.estimated_live_buffer_bytes(),
+                    )),
                 );
             }
         }

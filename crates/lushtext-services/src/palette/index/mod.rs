@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use crate::coordination::single_flight::{
     SingleFlightCoordinator, SingleFlightSnapshot, SingleFlightStart,
 };
-use lushtext_model::values::{SharedPath, SharedPaths};
+use lushtext_model::values::{Bytes, SharedPath, SharedPaths};
 use lushtext_model::workspace::palette::{
     FileOrdinal, PaletteFileIdentity, ScoredResult, SearchResultItem,
 };
@@ -115,11 +115,11 @@ pub struct FileIndexBuildMetrics {
     /// workspace folder and one per symlink entry (`scale-file-index` D2).
     pub canonical_resolutions: usize,
     /// Current conservatively charged construction bytes at terminal publication.
-    pub current_build_bytes: u64,
+    pub current_build_bytes: Bytes,
     /// Peak conservatively charged construction bytes across output and scratch.
-    pub peak_build_bytes: u64,
+    pub peak_build_bytes: Bytes,
     /// Complete installed index graph retained by the terminal result.
-    pub retained_index_bytes: u64,
+    pub retained_index_bytes: Bytes,
     pub truncation: Option<FileIndexTruncationReason>,
 }
 
@@ -338,8 +338,8 @@ impl FileIndex {
                 capacity_hint,
                 files: MAX_INDEXED_FILES,
                 directories: MAX_INDEXED_DIRECTORIES,
-                build_bytes: MAX_FILE_INDEX_BUILD_RETAINED_BYTES,
-                installed_bytes: MAX_FILE_INDEX_RETAINED_BYTES,
+                build_bytes: Bytes::from_bytes(MAX_FILE_INDEX_BUILD_RETAINED_BYTES),
+                installed_bytes: Bytes::from_bytes(MAX_FILE_INDEX_RETAINED_BYTES),
             },
             cancellation,
             visibility,
@@ -367,8 +367,8 @@ impl FileIndex {
                 capacity_hint: 0,
                 files: file_limit,
                 directories: directory_limit,
-                build_bytes: build_byte_limit,
-                installed_bytes: installed_byte_limit,
+                build_bytes: Bytes::from_bytes(build_byte_limit),
+                installed_bytes: Bytes::from_bytes(installed_byte_limit),
             },
             cancellation,
             &WorkspaceEntryVisibility::default(),

@@ -224,13 +224,19 @@ impl LushtextEditorPage {
             Some((start, end)) if !bound.is_end() && end.saturating_add(1) >= bound.offset() => {
                 state.from.set(end);
                 StepReport::ReachedBound {
-                    analysed_chars: u64::try_from(end.saturating_sub(start)).unwrap_or(0),
-                    took_us,
+                    analysed_chars: lushtext_model::values::CharCount::new(
+                        u64::try_from(end.saturating_sub(start)).unwrap_or(0),
+                    ),
+                    took: lushtext_model::values::Micros::from_us(took_us),
                 }
             }
             _ => StepReport::Merged,
         };
-        match after_step_within(session, report, reanalysis_allowance_us()) {
+        match after_step_within(
+            session,
+            report,
+            lushtext_model::values::Micros::from_us(reanalysis_allowance_us()),
+        ) {
             PacingNext::Continue(next) => {
                 state.session.set(Some(next));
                 true

@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::values::Bytes;
+
 /// Shared transient payload budget for ordinary file loads.
 ///
 /// This matches the live-editor upper budget so ordinary restore bursts cannot
@@ -74,10 +76,10 @@ const MAX_CONSECUTIVE_ACTIVE_BYPASSES: u8 = 2;
 
 /// Calculate one conservative transient charge with saturating arithmetic.
 #[must_use]
-pub const fn transient_load_weight(source_bytes: u64) -> u64 {
+pub const fn transient_load_weight(source_bytes: Bytes) -> Bytes {
     source_bytes
         .saturating_mul(TRANSIENT_LOAD_SOURCE_MULTIPLIER)
-        .saturating_add(TRANSIENT_LOAD_FIXED_OVERHEAD_BYTES)
+        .saturating_add(Bytes::from_bytes(TRANSIENT_LOAD_FIXED_OVERHEAD_BYTES))
 }
 
 /// The charge a load keeps once its worker read is done
@@ -86,15 +88,15 @@ pub const fn transient_load_weight(source_bytes: u64) -> u64 {
 /// installed (at most one per byte, and none is installed yet), and the fixed
 /// overhead. Never more than the grant it replaces.
 #[must_use]
-pub const fn install_retained_weight(body_bytes: u64) -> u64 {
+pub const fn install_retained_weight(body_bytes: Bytes) -> Bytes {
     body_bytes
         .saturating_add(body_bytes.saturating_mul(LIVE_RESIDENCY_BYTES_PER_CHAR))
-        .saturating_add(TRANSIENT_LOAD_FIXED_OVERHEAD_BYTES)
+        .saturating_add(Bytes::from_bytes(TRANSIENT_LOAD_FIXED_OVERHEAD_BYTES))
 }
 
 /// Calculate the conservative future-disposal charge for decoded text.
 #[must_use]
-pub const fn decoded_body_reservation_weight(source_bytes: u64) -> u64 {
+pub const fn decoded_body_reservation_weight(source_bytes: Bytes) -> Bytes {
     source_bytes.saturating_mul(DECODED_BODY_SOURCE_MULTIPLIER)
 }
 
@@ -402,12 +404,15 @@ mod tests {
     #[test]
     fn weight_and_install_bounds_saturate_and_preserve_unicode() {
         assert_eq!(
-            transient_load_weight(10),
+            transient_load_weight(Bytes::from_bytes(10)).as_bytes(),
             TRANSIENT_LOAD_FIXED_OVERHEAD_BYTES + 10 * TRANSIENT_LOAD_SOURCE_MULTIPLIER
         );
-        assert_eq!(transient_load_weight(u64::MAX), u64::MAX);
-        assert_eq!(decoded_body_reservation_weight(10), 30);
-        assert_eq!(decoded_body_reservation_weight(u64::MAX), u64::MAX);
+        assert_eq!(transient_load_weight(Bytes::MAX), Bytes::MAX);
+        assert_eq!(
+            decoded_body_reservation_weight(Bytes::from_bytes(10)).as_bytes(),
+            30
+        );
+        assert_eq!(decoded_body_reservation_weight(Bytes::MAX), Bytes::MAX);
 
         let text = format!("{}\n🙂tail", "a".repeat(INSTALL_SLICE_BYTES - 1));
         let end = next_install_boundary(&text, 0);
@@ -537,16 +542,19 @@ mod tests {
     fn the_install_charge_covers_the_body_and_the_residency_not_yet_installed() {
         let mib = 1024 * 1024;
         assert_eq!(
-            install_retained_weight(0),
+            install_retained_weight(Bytes::ZERO).as_bytes(),
             TRANSIENT_LOAD_FIXED_OVERHEAD_BYTES
         );
         // A UTF-8 body as large as its source: body + 4 bytes per character.
         assert_eq!(
-            install_retained_weight(32 * mib),
+            install_retained_weight(Bytes::from_bytes(32 * mib)).as_bytes(),
             5 * 32 * mib + TRANSIENT_LOAD_FIXED_OVERHEAD_BYTES
         );
-        assert!(install_retained_weight(32 * mib) <= transient_load_weight(32 * mib));
-        assert_eq!(install_retained_weight(u64::MAX), u64::MAX);
+        assert!(
+            install_retained_weight(Bytes::from_bytes(32 * mib))
+                <= transient_load_weight(Bytes::from_bytes(32 * mib))
+        );
+        assert_eq!(install_retained_weight(Bytes::MAX), Bytes::MAX);
     }
 
     #[test]
@@ -562,17 +570,22 @@ mod tests {
                 id,
                 id,
                 id,
-                transient_load_weight(24 * mib),
+                transient_load_weight(Bytes::from_bytes(24 * mib)).as_bytes(),
                 FileLoadPriority::Normal,
             ));
         }
         let mut installing = 0u64;
         while let Some(grant) = policy.admit_next(false) {
-            assert!(policy.retain_for_install(grant.request_id, install_retained_weight(24 * mib)));
+            assert!(policy.retain_for_install(
+                grant.request_id,
+                install_retained_weight(Bytes::from_bytes(24 * mib)).as_bytes()
+            ));
             installing += 1;
         }
         // Body + residency per install, bounded by the shared budget.
-        assert!(installing * install_retained_weight(24 * mib) <= budget);
+        assert!(
+            installing * install_retained_weight(Bytes::from_bytes(24 * mib)).as_bytes() <= budget
+        );
         assert!(policy.snapshot().active_weight <= budget);
         assert!(installing < 8, "not all eight overlap: {installing}");
     }

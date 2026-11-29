@@ -7,6 +7,7 @@
 //! preferences depending on the setting.
 
 use crate::document::encoding::{DocumentEncoding, SaveLineEnding};
+use crate::values::TabWidth;
 
 /// Domain override for per-file indent width (`EditorConfig` `indent_size`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,7 +15,7 @@ pub enum IndentWidthSetting {
     /// Inherit `tab-width` (mapped to GtkSourceView's `-1` only at the UI setter).
     InheritTabWidth,
     /// Explicit indent width in spaces (`1..=12`).
-    Spaces(u8),
+    Spaces(TabWidth),
 }
 
 /// Per-file formatting overrides from EditorConfig.
@@ -25,7 +26,7 @@ pub enum IndentWidthSetting {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FormattingOverrides {
     /// Override for GtkSourceView `tab-width` property (1..=12).
-    pub tab_width: Option<u32>,
+    pub tab_width: Option<TabWidth>,
     /// Override for GtkSourceView `insert-spaces-instead-of-tabs` property.
     pub insert_spaces: Option<bool>,
     /// Override for GtkSourceView `indent-width` property.
@@ -69,7 +70,7 @@ mod tests {
     #[test]
     fn non_empty_when_any_field_set() {
         let o = FormattingOverrides {
-            tab_width: Some(2),
+            tab_width: Some(TabWidth::from_u8_clamped(2)),
             ..Default::default()
         };
         assert!(!o.is_empty());
@@ -81,7 +82,7 @@ mod tests {
         assert!(!o.is_empty());
 
         let o = FormattingOverrides {
-            indent_width: Some(IndentWidthSetting::Spaces(4)),
+            indent_width: Some(IndentWidthSetting::Spaces(TabWidth::FOUR)),
             ..Default::default()
         };
         assert!(!o.is_empty());
@@ -114,9 +115,9 @@ mod tests {
     #[test]
     fn copy_semantics() {
         let a = FormattingOverrides {
-            tab_width: Some(4),
+            tab_width: Some(TabWidth::FOUR),
             insert_spaces: Some(true),
-            indent_width: Some(IndentWidthSetting::Spaces(2)),
+            indent_width: Some(IndentWidthSetting::Spaces(TabWidth::from_u8_clamped(2))),
             line_ending: Some(SaveLineEnding::Lf),
             save_encoding: Some(DocumentEncoding::Utf8),
             trim_trailing_whitespace: Some(true),

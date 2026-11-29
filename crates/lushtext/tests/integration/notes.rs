@@ -7,6 +7,7 @@ use lushtext_model::persistence::document_note::DocumentNoteDocument;
 use lushtext_model::persistence::folder_note::FolderNoteDocument;
 use lushtext_model::persistence::migration_ledger::MigrationKind;
 use lushtext_model::persistence::note::RichNoteBody;
+use lushtext_model::values::{LineIndex, UnixSecs};
 use lushtext_model::workspace::{
     WorkspaceConfig, WorkspaceFolder, WorkspaceFolderId, WorkspaceId, WorkspaceScope,
     WorkspacesFile,
@@ -28,8 +29,8 @@ fn bookmark_sidecar_roundtrip_uses_saved_file_identity() {
     let file_path = ctx.write_file("workspace/src/main.rs", "fn main() {}\n");
 
     let bookmarks = vec![
-        BookmarkRecord::new(2, Some("important".to_string())),
-        BookmarkRecord::new(0, None),
+        BookmarkRecord::new(LineIndex::new(2), Some("important".to_string())),
+        BookmarkRecord::new(LineIndex::ZERO, None),
     ];
 
     let identity = bookmark_service::save_for_path(ctx.data_dir(), &file_path, &bookmarks)
@@ -45,7 +46,7 @@ fn bookmark_sidecar_roundtrip_uses_saved_file_identity() {
     );
     assert_eq!(loaded.identity.display_path, file_path);
     assert_eq!(loaded.bookmarks.len(), 2);
-    assert_eq!(loaded.bookmarks[0].line, 0);
+    assert_eq!(loaded.bookmarks[0].line, LineIndex::ZERO);
     assert_eq!(loaded.bookmarks[1].label.as_deref(), Some("important"));
 }
 
@@ -58,7 +59,10 @@ fn note_sidecars_follow_in_app_rename_migration() {
     bookmark_service::save_for_path(
         ctx.data_dir(),
         &old_file,
-        &[BookmarkRecord::new(1, Some("bookmark".to_string()))],
+        &[BookmarkRecord::new(
+            LineIndex::new(1),
+            Some("bookmark".to_string()),
+        )],
     )
     .expect("expected operation to succeed");
     document_note_service::save_for_path(ctx.data_dir(), &old_file, &RichNoteBody::new("doc note"))
@@ -255,8 +259,8 @@ fn document_note_migration_failure_survives_restart_and_retry_cleans_obsolete_si
             identity: old_identity.clone(),
             note: RichNoteBody {
                 text: "source conflict".to_string(),
-                created_at_secs: 1,
-                updated_at_secs: 10,
+                created_at_secs: UnixSecs::new(1),
+                updated_at_secs: UnixSecs::new(10),
             },
         },
     )
@@ -267,8 +271,8 @@ fn document_note_migration_failure_survives_restart_and_retry_cleans_obsolete_si
             identity: new_identity,
             note: RichNoteBody {
                 text: "target conflict".to_string(),
-                created_at_secs: 1,
-                updated_at_secs: 10,
+                created_at_secs: UnixSecs::new(1),
+                updated_at_secs: UnixSecs::new(10),
             },
         },
     )
@@ -303,8 +307,8 @@ fn document_note_migration_failure_survives_restart_and_retry_cleans_obsolete_si
             identity: old_identity,
             note: RichNoteBody {
                 text: "source wins on retry".to_string(),
-                created_at_secs: 1,
-                updated_at_secs: 20,
+                created_at_secs: UnixSecs::new(1),
+                updated_at_secs: UnixSecs::new(20),
             },
         },
     )
@@ -349,8 +353,8 @@ fn folder_note_migration_failure_survives_restart_and_retry_cleans_obsolete_side
             identity: old_identity.clone(),
             note: RichNoteBody {
                 text: "source folder conflict".to_string(),
-                created_at_secs: 1,
-                updated_at_secs: 10,
+                created_at_secs: UnixSecs::new(1),
+                updated_at_secs: UnixSecs::new(10),
             },
         },
     )
@@ -361,8 +365,8 @@ fn folder_note_migration_failure_survives_restart_and_retry_cleans_obsolete_side
             identity: new_identity,
             note: RichNoteBody {
                 text: "target folder conflict".to_string(),
-                created_at_secs: 1,
-                updated_at_secs: 10,
+                created_at_secs: UnixSecs::new(1),
+                updated_at_secs: UnixSecs::new(10),
             },
         },
     )
@@ -397,8 +401,8 @@ fn folder_note_migration_failure_survives_restart_and_retry_cleans_obsolete_side
             identity: old_identity,
             note: RichNoteBody {
                 text: "source folder wins on retry".to_string(),
-                created_at_secs: 1,
-                updated_at_secs: 20,
+                created_at_secs: UnixSecs::new(1),
+                updated_at_secs: UnixSecs::new(20),
             },
         },
     )

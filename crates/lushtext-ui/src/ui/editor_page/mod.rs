@@ -662,9 +662,15 @@ impl LushtextEditorPage {
         self.invoke_notification_or_render(notification);
     }
 
+    /// Return the stable process-local identifier for this editor page.
+    #[must_use]
+    pub fn editor_id(&self) -> EditorId {
+        EditorId::new(self.as_ptr() as usize)
+    }
+
     #[must_use]
     pub fn notification_owner_id(&self) -> EditorId {
-        EditorId::new(self.as_ptr() as usize)
+        self.editor_id()
     }
 
     #[must_use]
@@ -688,17 +694,17 @@ impl LushtextEditorPage {
     }
 
     #[must_use]
-    pub fn draft_id(&self) -> Option<String> {
+    pub fn draft_id(&self) -> Option<lushtext_model::values::DraftId> {
         self.imp().draft.draft_id.borrow().clone()
     }
 
     /// Whether this editor's draft id is `draft_id`, without cloning it.
     #[must_use]
-    pub(crate) fn has_draft_id(&self, draft_id: &str) -> bool {
-        self.imp().draft.draft_id.borrow().as_deref() == Some(draft_id)
+    pub(crate) fn has_draft_id(&self, draft_id: &lushtext_model::values::DraftId) -> bool {
+        self.imp().draft.draft_id.borrow().as_ref() == Some(draft_id)
     }
 
-    pub fn set_draft_id(&self, id: String) {
+    pub fn set_draft_id(&self, id: lushtext_model::values::DraftId) {
         *self.imp().draft.draft_id.borrow_mut() = Some(id);
     }
 
@@ -845,6 +851,8 @@ impl LushtextEditorPage {
     /// Returns a validation error if the bookmark ID no longer exists, the
     /// target line is outside the buffer, or another bookmark already owns the
     /// target line.
+    ///
+    /// lushtext-lint: allow(boundary_primitive_units) — validates raw 1-based user line input (0..=max).
     pub fn update_bookmark(
         &self,
         id: &lushtext_model::persistence::bookmark::BookmarkId,

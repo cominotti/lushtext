@@ -507,8 +507,9 @@ impl LushtextWindow {
                     preview.show_content_placeholder(PREPARING_MARKDOWN_PREVIEW);
                     let snapshot = buffer_snapshot::snapshot_buffer_text_async_budgeted(
                         buffer,
-                        u64::try_from(MAX_MARKDOWN_SOURCE_BYTES)
-                            .expect("Markdown source budget fits u64"),
+                        lushtext_model::values::Bytes::from_usize_saturating(
+                            MAX_MARKDOWN_SOURCE_BYTES,
+                        ),
                         move |outcome| {
                             let Some(window) = window_weak.upgrade() else {
                                 return;

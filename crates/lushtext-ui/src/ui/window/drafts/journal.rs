@@ -139,7 +139,7 @@ impl LushtextWindow {
     /// of the ownership check.
     pub(super) fn draft_body_write_decision(
         &self,
-        draft_id: &str,
+        draft_id: &lushtext_model::values::DraftId,
         file_backed: bool,
     ) -> journal_core::BodyWriteDecision {
         let registered = self.draft_manifest_entry(draft_id).is_some();
@@ -161,7 +161,10 @@ impl LushtextWindow {
     }
 
     /// The window's current manifest entry for `draft_id`, if any.
-    pub(super) fn draft_manifest_entry(&self, draft_id: &str) -> Option<DraftEntry> {
+    pub(super) fn draft_manifest_entry(
+        &self,
+        draft_id: &lushtext_model::values::DraftId,
+    ) -> Option<DraftEntry> {
         self.imp()
             .drafts
             .manifest
@@ -181,18 +184,18 @@ impl LushtextWindow {
     }
 
     /// Hold autosave of `draft_id` while one more restore ticket for it is outstanding.
-    pub(super) fn hold_draft_restore(&self, draft_id: &str) {
+    pub(super) fn hold_draft_restore(&self, draft_id: &lushtext_model::values::DraftId) {
         *self
             .imp()
             .drafts
             .restore_pending_ids
             .borrow_mut()
-            .entry(draft_id.to_owned())
+            .entry(draft_id.clone())
             .or_insert(0) += 1;
     }
 
     /// Release one [`Self::hold_draft_restore`] hold; the last release lifts it.
-    pub(super) fn release_draft_restore(&self, draft_id: &str) {
+    pub(super) fn release_draft_restore(&self, draft_id: &lushtext_model::values::DraftId) {
         let mut pending = self.imp().drafts.restore_pending_ids.borrow_mut();
         if let Some(count) = pending.get_mut(draft_id) {
             *count = count.saturating_sub(1);
@@ -219,7 +222,10 @@ impl LushtextWindow {
     }
 
     /// Whether a restore of `draft_id` is still queued or reading its body.
-    pub(super) fn draft_restore_is_pending(&self, draft_id: &str) -> bool {
+    pub(super) fn draft_restore_is_pending(
+        &self,
+        draft_id: &lushtext_model::values::DraftId,
+    ) -> bool {
         self.imp()
             .drafts
             .restore_pending_ids
@@ -240,7 +246,9 @@ impl LushtextWindow {
         &self,
         manifest: lushtext_model::persistence::draft::DraftManifest,
         authority: DraftManifestAuthority,
-        preloaded: crate::ui::plain_disposal::DisposalOwned<HashMap<String, PreloadedDraftRestore>>,
+        preloaded: crate::ui::plain_disposal::DisposalOwned<
+            HashMap<lushtext_model::values::DraftId, PreloadedDraftRestore>,
+        >,
     ) {
         // A window that started without restoring holds only the copy it
         // adopted at construction; the restoring window's records are the
@@ -253,13 +261,17 @@ impl LushtextWindow {
 
     /// Tell the user, once per draft id, that this editor's changes are not
     /// autosaved here because another window owns the id's draft.
-    pub(super) fn report_draft_claim_hold(&self, draft_id: &str, editor: &LushtextEditorPage) {
+    pub(super) fn report_draft_claim_hold(
+        &self,
+        draft_id: &lushtext_model::values::DraftId,
+        editor: &LushtextEditorPage,
+    ) {
         if !self
             .imp()
             .drafts
             .claim_holds_reported
             .borrow_mut()
-            .insert(draft_id.to_string())
+            .insert(draft_id.clone())
         {
             return;
         }
@@ -305,7 +317,7 @@ impl LushtextWindow {
         }
         let tab_view = &self.imp().tab_view;
         let data_dir = json_store::data_dir();
-        let now = editor_io::now_epoch_secs();
+        let now = lushtext_model::values::UnixSecs::now();
         let mut manifest_updates = Vec::new();
         let mut write_errors = Vec::new();
         let mut registration_errors = Vec::new();
@@ -351,7 +363,7 @@ impl LushtextWindow {
             let buffer = editor.buffer();
             let text = match buffer_snapshot::snapshot_buffer_text_direct_budgeted(
                 &buffer,
-                automatic_draft_limit(),
+                lushtext_model::values::Bytes::from_bytes(automatic_draft_limit()),
             ) {
                 buffer_snapshot::BufferSnapshotOutcome::Captured(text) => text.into_direct_string(),
                 buffer_snapshot::BufferSnapshotOutcome::ExceededLimit { .. } => {
@@ -534,7 +546,7 @@ impl LushtextWindow {
         let now = self.imp().drafts.autosave_timer_ticks.get();
         let due: Vec<(DraftEntry, u32)> = {
             let mut retries = self.imp().drafts.unrestored_copy_retries.borrow_mut();
-            let due_ids: Vec<String> = retries
+            let due_ids: Vec<lushtext_model::values::DraftId> = retries
                 .iter()
                 .filter(|(_, (_, _, next_due_tick))| *next_due_tick <= now)
                 .map(|(draft_id, _)| draft_id.clone())
@@ -608,7 +620,7 @@ impl LushtextWindow {
     /// edits went in the status bar instead of interrupting the tab.
     fn publish_preservation_outcome(
         &self,
-        draft_id: &str,
+        draft_id: &lushtext_model::values::DraftId,
         preservation: StaleDraftPreservation,
         announce_as_stale: bool,
     ) {
@@ -618,7 +630,7 @@ impl LushtextWindow {
             for index in 0..tab_view.n_pages() {
                 let child = tab_view.nth_page(index).child();
                 if let Some(editor) = child.downcast_ref::<LushtextEditorPage>()
-                    && editor.draft_id().as_deref() == Some(draft_id)
+                    && editor.has_draft_id(draft_id)
                     && !editor.is_modified()
                 {
                     Self::show_stale_draft_skipped(editor, preservation);
@@ -641,7 +653,7 @@ impl LushtextWindow {
     ///
     /// A draft whose restore is still pending was never shown to the user; a
     /// save or discard of its tab then deletes it only after preserving it.
-    pub fn delete_draft_by_id(&self, draft_id: &str) {
+    pub fn delete_draft_by_id(&self, draft_id: &lushtext_model::values::DraftId) {
         // Never delete a body another window of the process owns: that
         // window's editor still holds, or has accepted, the work in it.
         if !journal_core::window_may_journal_draft(self.claim_draft_id(draft_id)) {
@@ -683,7 +695,7 @@ impl LushtextWindow {
             && let Some(entry) = entry
         {
             self.imp().drafts.stale_preservations.borrow_mut().insert(
-                draft_id.to_string(),
+                draft_id.clone(),
                 PendingPreservation {
                     entry,
                     announce_as_stale: false,
@@ -702,7 +714,7 @@ impl LushtextWindow {
             .drafts
             .delete_tombstones
             .borrow_mut()
-            .insert(draft_id.to_string(), intent.clone());
+            .insert(draft_id.clone(), intent.clone());
         self.imp()
             .drafts
             .manifest
@@ -713,14 +725,14 @@ impl LushtextWindow {
         let already_pending = !drafts
             .pending_delete_ids
             .borrow_mut()
-            .insert(draft_id.to_string());
+            .insert(draft_id.clone());
         let mut pending_deletes = drafts.pending_deletes.borrow_mut();
         // Preserve global order by moving a superseded same-ID command to the
         // tail. Distinct-ID admission stays O(1) for large close batches.
         if already_pending
             && let Some(index) = pending_deletes
                 .iter()
-                .position(|pending| pending.draft_id == draft_id)
+                .position(|pending| &pending.draft_id == draft_id)
         {
             pending_deletes.remove(index);
         }

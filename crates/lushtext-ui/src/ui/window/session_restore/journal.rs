@@ -75,7 +75,7 @@ struct GuardedStartupRestore {
     loaded: draft_service::RestoreState,
     preloaded: crate::ui::plain_disposal::DisposalOwned<
         std::collections::HashMap<
-            String,
+            lushtext_model::values::DraftId,
             lushtext_model::persistence::draft::PreloadedDraftRestore,
         >,
     >,
@@ -121,7 +121,7 @@ impl LushtextWindow {
                 tabs.push(SessionTab {
                     path,
                     draft_id,
-                    cursor_line,
+                    cursor_line: lushtext_model::values::LineIndex::from(cursor_line),
                     cursor_col,
                     scroll_line: editor.visible_top_line(),
                     pinned: page.is_pinned(),

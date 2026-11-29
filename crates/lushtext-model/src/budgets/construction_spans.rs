@@ -15,6 +15,8 @@
 //! clock reads per window. It carries names the code chose and durations,
 //! never a path, a setting value, or document content.
 
+use crate::values::{Micros, MonotonicMicros};
+
 /// How many construction stages one window records; later stages are counted
 /// in [`WindowConstructionSpans::dropped_stages`] instead of growing the record.
 ///
@@ -27,9 +29,9 @@ pub const MAX_CONSTRUCTION_STAGES: usize = 64;
 pub struct StartupSpans {
     /// `parent_startup`, which is mostly `gtk_init` and `adw_init`
     /// (toolkit-owned; measured and reported, not budgeted).
-    pub toolkit_us: Option<u64>,
+    pub toolkit: Option<Micros>,
     /// LushText's own `startup` work after `parent_startup`.
-    pub lushtext_us: Option<u64>,
+    pub lushtext: Option<Micros>,
 }
 
 /// One named sub-span of a window's construction.
@@ -38,99 +40,101 @@ pub struct ConstructionStageSpan {
     /// The stage's stable name (an identifier, never content).
     pub name: &'static str,
     /// When it started.
-    pub start_us: i64,
+    pub started_at: MonotonicMicros,
     /// How long it took.
-    pub duration_us: u64,
+    pub duration: Micros,
 }
 
 /// The construction record of one window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowConstructionSpans {
-    started_us: Option<i64>,
+    started_at: Option<MonotonicMicros>,
     stages: Vec<ConstructionStageSpan>,
     dropped_stages: u32,
-    construction_end_us: Option<i64>,
-    first_frame_us: Option<i64>,
-    largest_dispatch_before_first_frame_us: Option<u64>,
+    construction_end: Option<MonotonicMicros>,
+    first_frame: Option<MonotonicMicros>,
+    largest_dispatch_before_first_frame: Option<Micros>,
 }
 
 /// `end − start` as a duration; a clock that ran backwards reads as zero.
 #[must_use]
-pub fn span_duration_us(start_us: i64, end_us: i64) -> u64 {
-    u64::try_from(end_us.saturating_sub(start_us)).unwrap_or(0)
+pub const fn span_duration(start: MonotonicMicros, end: MonotonicMicros) -> Micros {
+    start.saturating_elapsed(end)
 }
 
 impl WindowConstructionSpans {
-    /// Start the record at `now_us`; a second call keeps the first start.
-    pub fn begin(&mut self, now_us: i64) {
-        self.started_us.get_or_insert(now_us);
+    /// Start the record at `now`; a second call keeps the first start.
+    pub fn begin(&mut self, now: MonotonicMicros) {
+        self.started_at.get_or_insert(now);
     }
 
-    /// Record one stage that ran from `start_us` to `end_us`.
-    pub fn record_stage(&mut self, name: &'static str, start_us: i64, end_us: i64) {
+    /// Record one stage that ran from `start` to `end`.
+    pub fn record_stage(
+        &mut self,
+        name: &'static str,
+        start: MonotonicMicros,
+        end: MonotonicMicros,
+    ) {
         if self.stages.len() >= MAX_CONSTRUCTION_STAGES {
             self.dropped_stages = self.dropped_stages.saturating_add(1);
             return;
         }
         self.stages.push(ConstructionStageSpan {
             name,
-            start_us,
-            duration_us: span_duration_us(start_us, end_us),
+            started_at: start,
+            duration: span_duration(start, end),
         });
     }
 
-    /// Construction returned control to the main loop at `now_us`. Only the
+    /// Construction returned control to the main loop at `now`. Only the
     /// first call counts.
-    pub fn finish_construction(&mut self, now_us: i64) {
-        if self.started_us.is_some() {
-            self.construction_end_us.get_or_insert(now_us);
+    pub fn finish_construction(&mut self, now: MonotonicMicros) {
+        if self.started_at.is_some() {
+            self.construction_end.get_or_insert(now);
         }
     }
 
-    /// The window's first frame was painted at `now_us`, and the largest main
-    /// loop dispatch observed until then was `largest_dispatch_us` (`None`
+    /// The window's first frame was painted at `now`, and the largest main
+    /// loop dispatch observed until then was `largest_dispatch` (`None`
     /// when no watchdog measured it). Only the first call counts.
-    pub fn record_first_frame(&mut self, now_us: i64, largest_dispatch_us: Option<u64>) {
-        if self.started_us.is_none() || self.first_frame_us.is_some() {
+    pub fn record_first_frame(&mut self, now: MonotonicMicros, largest_dispatch: Option<Micros>) {
+        if self.started_at.is_none() || self.first_frame.is_some() {
             return;
         }
-        self.first_frame_us = Some(now_us);
-        self.largest_dispatch_before_first_frame_us = largest_dispatch_us;
+        self.first_frame = Some(now);
+        self.largest_dispatch_before_first_frame = largest_dispatch;
     }
 
     /// When construction began, if it has.
     #[must_use]
-    pub fn started_us(&self) -> Option<i64> {
-        self.started_us
+    pub fn started_at(&self) -> Option<MonotonicMicros> {
+        self.started_at
     }
 
     /// Whether the window has painted its first frame.
     #[must_use]
     pub fn first_frame_painted(&self) -> bool {
-        self.first_frame_us.is_some()
+        self.first_frame.is_some()
     }
 
     /// From `LushtextWindow::new` until control returned to the main loop.
     #[must_use]
-    pub fn window_construction_us(&self) -> Option<u64> {
-        Some(span_duration_us(
-            self.started_us?,
-            self.construction_end_us?,
-        ))
+    pub fn window_construction(&self) -> Option<Micros> {
+        Some(span_duration(self.started_at?, self.construction_end?))
     }
 
     /// From `LushtextWindow::new` until the first painted frame.
     #[must_use]
-    pub fn first_frame_us(&self) -> Option<u64> {
-        Some(span_duration_us(self.started_us?, self.first_frame_us?))
+    pub fn first_frame_duration(&self) -> Option<Micros> {
+        Some(span_duration(self.started_at?, self.first_frame?))
     }
 
     /// The largest main-loop dispatch before the first frame, when a watchdog
     /// measured it (the smoke-only responsiveness probe); never `Some(0)` for
     /// "unmeasured".
     #[must_use]
-    pub fn largest_dispatch_before_first_frame_us(&self) -> Option<u64> {
-        self.largest_dispatch_before_first_frame_us
+    pub fn largest_dispatch_before_first_frame(&self) -> Option<Micros> {
+        self.largest_dispatch_before_first_frame
     }
 
     /// The recorded stages, in the order they ran.
@@ -153,50 +157,70 @@ mod tests {
     #[test]
     fn spans_measure_from_the_first_begin() {
         let mut spans = WindowConstructionSpans::default();
-        assert_eq!(spans.window_construction_us(), None);
-        spans.begin(1_000);
-        spans.begin(5_000);
-        spans.record_stage("template", 1_000, 1_400);
-        spans.finish_construction(3_000);
-        spans.finish_construction(9_000);
-        spans.record_first_frame(4_500, Some(2_100));
-        spans.record_first_frame(8_000, Some(9));
-        assert_eq!(spans.started_us(), Some(1_000));
-        assert_eq!(spans.window_construction_us(), Some(2_000));
-        assert_eq!(spans.first_frame_us(), Some(3_500));
-        assert_eq!(spans.largest_dispatch_before_first_frame_us(), Some(2_100));
+        assert_eq!(spans.window_construction(), None);
+        spans.begin(MonotonicMicros::new(1_000));
+        spans.begin(MonotonicMicros::new(5_000));
+        spans.record_stage(
+            "template",
+            MonotonicMicros::new(1_000),
+            MonotonicMicros::new(1_400),
+        );
+        spans.finish_construction(MonotonicMicros::new(3_000));
+        spans.finish_construction(MonotonicMicros::new(9_000));
+        spans.record_first_frame(MonotonicMicros::new(4_500), Some(Micros::from_us(2_100)));
+        spans.record_first_frame(MonotonicMicros::new(8_000), Some(Micros::from_us(9)));
+        assert_eq!(spans.started_at(), Some(MonotonicMicros::new(1_000)));
+        assert_eq!(spans.window_construction(), Some(Micros::from_us(2_000)));
+        assert_eq!(spans.first_frame_duration(), Some(Micros::from_us(3_500)));
+        assert_eq!(
+            spans.largest_dispatch_before_first_frame(),
+            Some(Micros::from_us(2_100))
+        );
         assert!(spans.first_frame_painted());
-        assert_eq!(spans.stages()[0].duration_us, 400);
+        assert_eq!(spans.stages()[0].duration, Micros::from_us(400));
     }
 
     #[test]
     fn nothing_finishes_before_it_began() {
         let mut spans = WindowConstructionSpans::default();
-        spans.finish_construction(10);
-        spans.record_first_frame(20, Some(5));
-        assert_eq!(spans.window_construction_us(), None);
-        assert_eq!(spans.first_frame_us(), None);
+        spans.finish_construction(MonotonicMicros::new(10));
+        spans.record_first_frame(MonotonicMicros::new(20), Some(Micros::from_us(5)));
+        assert_eq!(spans.window_construction(), None);
+        assert_eq!(spans.first_frame_duration(), None);
         assert!(!spans.first_frame_painted());
     }
 
     #[test]
     fn a_backwards_clock_reads_as_zero() {
-        assert_eq!(span_duration_us(10, 4), 0);
-        assert_eq!(span_duration_us(i64::MIN, i64::MAX), u64::MAX >> 1);
+        assert_eq!(
+            span_duration(MonotonicMicros::new(10), MonotonicMicros::new(4)),
+            Micros::ZERO
+        );
+        assert_eq!(
+            span_duration(
+                MonotonicMicros::new(i64::MIN),
+                MonotonicMicros::new(i64::MAX)
+            ),
+            Micros::from_us(u64::MAX)
+        );
     }
 
     #[test]
     fn stages_are_bounded_and_counted() {
         let mut spans = WindowConstructionSpans::default();
-        spans.begin(0);
+        spans.begin(MonotonicMicros::ZERO);
         for index in 0..(MAX_CONSTRUCTION_STAGES + 3) {
             let start = i64::try_from(index).expect("fits");
-            spans.record_stage("stage", start, start + start);
+            spans.record_stage(
+                "stage",
+                MonotonicMicros::new(start),
+                MonotonicMicros::new(start + start),
+            );
         }
         assert_eq!(spans.stages().len(), MAX_CONSTRUCTION_STAGES);
         assert_eq!(spans.dropped_stages(), 3);
         assert_eq!(
-            spans.stages().last().map(|stage| stage.duration_us),
+            spans.stages().last().map(|stage| stage.duration.as_us()),
             Some(u64::try_from(MAX_CONSTRUCTION_STAGES - 1).expect("fits"))
         );
     }

@@ -51,7 +51,7 @@ use gtk4::prelude::*;
 
 use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_model::document::editor_memory::{EditorMemoryBudgetOutcome, EditorResidency};
-use lushtext_model::values::{Bytes, EditorId};
+use lushtext_model::values::Bytes;
 
 use super::super::LushtextWindow;
 
@@ -139,7 +139,7 @@ fn live_residency(window: &LushtextWindow) -> Vec<EditorResidency> {
                 continue;
             }
             current.push(EditorResidency {
-                editor_id: EditorId::new(editor.as_ptr() as usize),
+                editor_id: editor.editor_id(),
                 estimated_bytes: Bytes::from_bytes(editor.estimated_live_buffer_bytes()),
                 access_generation: editor.memory_access_generation(),
                 policy_generation: editor.memory_policy_generation(),

@@ -73,7 +73,7 @@ fn sr_measure_m9() {
         .map(|file| Replacement {
             match_id: lushtext_model::workspace::content_search::SearchMatchId::from_index(0),
             path: file.clone(),
-            line_number: 1,
+            line_number: lushtext_model::values::LineNumber::ONE,
             original_line: "needle".to_string().into(),
             replaced_line: "thread".to_string(),
             replacement: "thread".to_string().into(),

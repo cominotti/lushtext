@@ -9,7 +9,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::sidecar_identity::{DocumentSidecarIdentity, next_record_id, now_epoch_millis};
+use super::sidecar_identity::{DocumentSidecarIdentity, next_record_id};
+use crate::values::{SnapshotId, UnixMillis};
 
 /// Why one local-history snapshot was captured.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -44,9 +45,9 @@ impl LocalHistorySnapshotOrigin {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LocalHistorySnapshotMeta {
     /// Stable snapshot identifier used as the on-disk filename stem.
-    pub snapshot_id: String,
+    pub snapshot_id: SnapshotId,
     /// Capture timestamp in epoch milliseconds so newest/oldest ordering stays stable.
-    pub captured_at_millis: u64,
+    pub captured_at_millis: UnixMillis,
     /// Why this snapshot exists.
     pub origin: LocalHistorySnapshotOrigin,
     /// UTF-8 byte length of the normalized stored text.
@@ -60,8 +61,8 @@ impl LocalHistorySnapshotMeta {
     #[must_use]
     pub fn new(origin: LocalHistorySnapshotOrigin, byte_len: u64, content_hash: String) -> Self {
         Self {
-            snapshot_id: next_record_id("history"),
-            captured_at_millis: now_epoch_millis(),
+            snapshot_id: SnapshotId::new(next_record_id("history")),
+            captured_at_millis: UnixMillis::now(),
             origin,
             byte_len,
             content_hash,
@@ -142,22 +143,22 @@ mod tests {
         let mut document = LocalHistoryDocument::empty(identity);
         document.snapshots = vec![
             LocalHistorySnapshotMeta {
-                snapshot_id: "history-b".to_string(),
-                captured_at_millis: 10,
+                snapshot_id: SnapshotId::from("history-b"),
+                captured_at_millis: UnixMillis::new(10),
                 origin: LocalHistorySnapshotOrigin::Save,
                 byte_len: 10,
                 content_hash: "b".to_string(),
             },
             LocalHistorySnapshotMeta {
-                snapshot_id: "history-c".to_string(),
-                captured_at_millis: 20,
+                snapshot_id: SnapshotId::from("history-c"),
+                captured_at_millis: UnixMillis::new(20),
                 origin: LocalHistorySnapshotOrigin::Baseline,
                 byte_len: 20,
                 content_hash: "c".to_string(),
             },
             LocalHistorySnapshotMeta {
-                snapshot_id: "history-a".to_string(),
-                captured_at_millis: 20,
+                snapshot_id: SnapshotId::from("history-a"),
+                captured_at_millis: UnixMillis::new(20),
                 origin: LocalHistorySnapshotOrigin::Periodic,
                 byte_len: 20,
                 content_hash: "a".to_string(),
@@ -166,8 +167,8 @@ mod tests {
 
         document.sort_newest_first();
 
-        assert_eq!(document.snapshots[0].snapshot_id, "history-c");
-        assert_eq!(document.snapshots[1].snapshot_id, "history-a");
-        assert_eq!(document.snapshots[2].snapshot_id, "history-b");
+        assert_eq!(document.snapshots[0].snapshot_id.as_str(), "history-c");
+        assert_eq!(document.snapshots[1].snapshot_id.as_str(), "history-a");
+        assert_eq!(document.snapshots[2].snapshot_id.as_str(), "history-b");
     }
 }

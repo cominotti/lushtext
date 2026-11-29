@@ -8,7 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::sidecar_identity::{DocumentSidecarIdentity, next_record_id, now_epoch_secs};
+use super::sidecar_identity::{DocumentSidecarIdentity, next_record_id};
+use crate::values::{LineIndex, UnixSecs};
 
 /// Stable identifier for one persisted bookmark entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
@@ -35,20 +36,20 @@ pub struct BookmarkRecord {
     /// Stable bookmark identity used by the live editor projection.
     pub id: BookmarkId,
     /// Zero-based line number tracked across sessions.
-    pub line: u32,
+    pub line: LineIndex,
     /// Optional user-facing label shown in bookmark lists and tooltips.
     pub label: Option<String>,
     /// Creation timestamp (seconds since epoch).
-    pub created_at_secs: u64,
+    pub created_at_secs: UnixSecs,
     /// Last mutation timestamp (seconds since epoch).
-    pub updated_at_secs: u64,
+    pub updated_at_secs: UnixSecs,
 }
 
 impl BookmarkRecord {
     /// Create a new bookmark anchored to `line`.
     #[must_use]
-    pub fn new(line: u32, label: Option<String>) -> Self {
-        let now = now_epoch_secs();
+    pub fn new(line: LineIndex, label: Option<String>) -> Self {
+        let now = UnixSecs::now();
         Self {
             id: BookmarkId::new(),
             line,
@@ -61,19 +62,19 @@ impl BookmarkRecord {
     /// Update the stored label and mutation timestamp.
     pub fn set_label(&mut self, label: Option<String>) {
         self.label = normalize_label(label);
-        self.updated_at_secs = now_epoch_secs();
+        self.updated_at_secs = UnixSecs::now();
     }
 
     /// Move the bookmark to a new line if the live editor projection shifted it.
     ///
     /// Returns `true` when the persisted line changed.
-    pub fn move_to_line(&mut self, line: u32) -> bool {
+    pub fn move_to_line(&mut self, line: LineIndex) -> bool {
         if self.line == line {
             return false;
         }
 
         self.line = line;
-        self.updated_at_secs = now_epoch_secs();
+        self.updated_at_secs = UnixSecs::now();
         true
     }
 
@@ -82,7 +83,7 @@ impl BookmarkRecord {
     pub fn display_label(&self) -> String {
         self.label
             .clone()
-            .unwrap_or_else(|| format!("Line {}", self.line.saturating_add(1)))
+            .unwrap_or_else(|| format!("Line {}", self.line.get().saturating_add(1)))
     }
 }
 
@@ -165,22 +166,22 @@ mod tests {
 
     #[test]
     fn new_bookmark_uses_line_fallback_label() {
-        let bookmark = BookmarkRecord::new(4, None);
+        let bookmark = BookmarkRecord::new(LineIndex::new(4), None);
         assert_eq!(bookmark.display_label(), "Line 5");
     }
 
     #[test]
     fn set_label_trims_whitespace() {
-        let mut bookmark = BookmarkRecord::new(0, None);
+        let mut bookmark = BookmarkRecord::new(LineIndex::ZERO, None);
         bookmark.set_label(Some("  Important  ".to_string()));
         assert_eq!(bookmark.label.as_deref(), Some("Important"));
     }
 
     #[test]
     fn move_to_line_reports_real_changes() {
-        let mut bookmark = BookmarkRecord::new(2, None);
-        assert!(!bookmark.move_to_line(2));
-        assert!(bookmark.move_to_line(6));
-        assert_eq!(bookmark.line, 6);
+        let mut bookmark = BookmarkRecord::new(LineIndex::new(2), None);
+        assert!(!bookmark.move_to_line(LineIndex::new(2)));
+        assert!(bookmark.move_to_line(LineIndex::new(6)));
+        assert_eq!(bookmark.line, LineIndex::new(6));
     }
 }

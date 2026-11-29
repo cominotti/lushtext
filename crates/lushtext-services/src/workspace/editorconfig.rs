@@ -80,7 +80,9 @@ pub fn resolve_for_path(file_path: &Path) -> FormattingOverrides {
 
     FormattingOverrides {
         tab_width: match merged.tab_width {
-            EditorConfigProperty::Value(w) => Some(u32::try_from(w).unwrap_or(12).clamp(1, 12)),
+            EditorConfigProperty::Value(w) => Some(
+                lushtext_model::values::TabWidth::from_u8_clamped(u8::try_from(w).unwrap_or(12)),
+            ),
             EditorConfigProperty::Unset | EditorConfigProperty::None => None,
         },
         insert_spaces: match merged.indent_style {
@@ -91,7 +93,9 @@ pub fn resolve_for_path(file_path: &Path) -> FormattingOverrides {
         indent_width: match merged.indent_size {
             EditorConfigProperty::Value(s) => Some(
                 lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
-                    u8::try_from(s).unwrap_or(12).clamp(1, 12),
+                    lushtext_model::values::TabWidth::from_u8_clamped(
+                        u8::try_from(s).unwrap_or(12),
+                    ),
                 ),
             ),
             EditorConfigProperty::Unset => Some(
@@ -246,7 +250,10 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(2));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
         assert_eq!(result.insert_spaces, Some(true));
         assert_eq!(result.indent_width, None);
     }
@@ -293,7 +300,10 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(4));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::FOUR)
+        );
         assert_eq!(result.insert_spaces, Some(false));
     }
 
@@ -307,7 +317,11 @@ mod tests {
         let result = resolve_for_path(&file);
         assert_eq!(
             result.indent_width,
-            Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(3))
+            Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::from_u8_clamped(3)
+                )
+            )
         );
     }
 
@@ -347,7 +361,10 @@ mod tests {
 
         let result = resolve_for_path(&file);
         // Child's root = true stops the walk; parent's tab_width = 8 is not seen.
-        assert_eq!(result.tab_width, Some(2));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
     }
 
     #[test]
@@ -370,7 +387,10 @@ mod tests {
 
         let result = resolve_for_path(&file);
         // Closer file's tab_width wins.
-        assert_eq!(result.tab_width, Some(2));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
         // indent_style inherited from root (not overridden by closer file).
         assert_eq!(result.insert_spaces, Some(false));
     }
@@ -394,11 +414,18 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(2));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
         assert_eq!(result.insert_spaces, Some(true));
         assert_eq!(
             result.indent_width,
-            Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(3))
+            Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::from_u8_clamped(3)
+                )
+            )
         );
         assert_eq!(result.line_ending, Some(SaveLineEnding::Lf));
         assert_eq!(result.save_encoding, Some(DocumentEncoding::Utf8));
@@ -417,16 +444,26 @@ mod tests {
         let rs_file = tmp.path().join("main.rs");
         touch(&rs_file);
         let rs_result = resolve_for_path(&rs_file);
-        assert_eq!(rs_result.tab_width, Some(2));
+        assert_eq!(
+            rs_result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
         assert_eq!(rs_result.indent_width, None); // indent_size only in [*.py]
 
         let py_file = tmp.path().join("main.py");
         touch(&py_file);
         let py_result = resolve_for_path(&py_file);
-        assert_eq!(py_result.tab_width, Some(4));
+        assert_eq!(
+            py_result.tab_width,
+            Some(lushtext_model::values::TabWidth::FOUR)
+        );
         assert_eq!(
             py_result.indent_width,
-            Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(4))
+            Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::FOUR
+                )
+            )
         );
     }
 
@@ -438,7 +475,10 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(12)); // Clamped to max
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(12))
+        ); // Clamped to max
     }
 
     #[test]
@@ -451,7 +491,11 @@ mod tests {
         let result = resolve_for_path(&file);
         assert_eq!(
             result.indent_width,
-            Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(1))
+            Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::from_u8_clamped(1)
+                )
+            )
         ); // Clamped to min
     }
 
@@ -485,6 +529,9 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(12));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(12))
+        );
     }
 }

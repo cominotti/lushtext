@@ -236,10 +236,23 @@ impl LushtextEditorPage {
             open_complete: imp.load_state.get() != EditorLoadState::Loading,
             language_attached: !self.language_attach_pending(),
             post_open_work_pending: installing || imp.load.is_finalizing(),
-            last_mark_us: imp.load.settle.last_mark_us.get(),
-            last_sentinel_us: imp.load.settle.last_sentinel_us.get(),
+            last_mark_us: imp
+                .load
+                .settle
+                .last_mark_us
+                .get()
+                .map(lushtext_model::values::MonotonicMicros::new),
+            last_sentinel_us: imp
+                .load
+                .settle
+                .last_sentinel_us
+                .get()
+                .map(lushtext_model::values::MonotonicMicros::new),
         };
-        policy::settle_stage(facts, glib::monotonic_time())
+        policy::settle_stage(
+            facts,
+            lushtext_model::values::MonotonicMicros::new(glib::monotonic_time()),
+        )
     }
 }
 

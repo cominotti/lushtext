@@ -179,7 +179,7 @@ impl LushtextWindow {
         let observed_epoch = crate::ui::plain_disposal::progress_disposal_capacity_epoch();
         let Some(admission) = buffer_snapshot::try_admit_progress_snapshot(
             &buffer,
-            policy::PREVIEW_RESERVATION_BYTES,
+            lushtext_model::values::Bytes::from_bytes(policy::PREVIEW_RESERVATION_BYTES),
         ) else {
             browser.return_loaded_snapshot(snapshot);
             browser.set_restore_awaiting_capacity();
@@ -348,7 +348,7 @@ impl LushtextWindow {
         if buffer_snapshot::buffer_requires_chunked_snapshot(&buffer) {
             let snapshot = buffer_snapshot::snapshot_buffer_text_async_progress_budgeted_admitted(
                 buffer,
-                policy::PREVIEW_RESERVATION_BYTES,
+                lushtext_model::values::Bytes::from_bytes(policy::PREVIEW_RESERVATION_BYTES),
                 admission,
                 run_restore,
             );

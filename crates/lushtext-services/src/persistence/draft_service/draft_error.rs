@@ -6,6 +6,7 @@ use std::io;
 use std::path::PathBuf;
 
 use crate::filesystem::write::DurableWriteError;
+use lushtext_model::values::DraftId;
 
 use super::DraftReadError;
 
@@ -128,7 +129,7 @@ pub enum DraftSetAsideError {
     #[error("no free set-aside name for draft {draft_id} after {attempts} attempts")]
     NameAttemptsExhausted {
         /// Draft ID that could not be assigned a unique set-aside filename.
-        draft_id: String,
+        draft_id: DraftId,
         /// Retry budget attempted.
         attempts: u32,
     },

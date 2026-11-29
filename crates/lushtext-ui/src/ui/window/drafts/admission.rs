@@ -43,7 +43,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use lushtext_model::values::SessionGeneration;
+use lushtext_model::values::{DraftId, SessionGeneration};
 
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk_lush_tasks::spawn_blocking_then;
@@ -80,7 +80,7 @@ impl LushtextWindow {
     /// method returns, so GTK never owns an unguarded recovery body.
     pub(super) fn take_preloaded_draft(
         &self,
-        draft_id: &str,
+        draft_id: &DraftId,
     ) -> Option<GuardedPreloadedDraftRestore> {
         let mut preloaded = self.imp().drafts.preloaded.borrow_mut();
         let (content, profile) = match preloaded.remove(draft_id)? {
@@ -103,7 +103,7 @@ impl LushtextWindow {
             // Reinsert the body so the aggregate release retires it on a worker
             // together with its peers; it must not drop on the GTK thread.
             preloaded.insert(
-                draft_id.to_string(),
+                draft_id.clone(),
                 PreloadedDraftRestore::Content(content, profile),
             );
             super::retirement::release_eager_preloads(&mut preloaded);
@@ -270,7 +270,7 @@ pub(crate) struct ProcessDraftJournal {
     /// Whether a wakeup of the windows waiting for the lane is queued.
     wake_queued: Cell<bool>,
     /// Which window owns each draft id it has restored, autosaved, or deleted.
-    claims: RefCell<HashMap<String, JournalWindowKey>>,
+    claims: RefCell<HashMap<DraftId, JournalWindowKey>>,
     /// Whether a window already ran the startup session restore.
     session_restored: Cell<bool>,
     /// The window that schedules orphan cleanup for the process.
@@ -483,7 +483,7 @@ impl LushtextWindow {
     }
 
     /// Whether this window has an editor whose draft id is `draft_id`.
-    fn has_editor_for_draft_id(&self, draft_id: &str) -> bool {
+    fn has_editor_for_draft_id(&self, draft_id: &DraftId) -> bool {
         let Some(tab_view) = self.imp().tab_view.try_get() else {
             return false;
         };
@@ -500,7 +500,7 @@ impl LushtextWindow {
     ///
     /// The first window to claim an id owns it while it keeps an editor for
     /// it; a claim whose owner no longer has one passes to the asking window.
-    pub(super) fn claim_draft_id(&self, draft_id: &str) -> DraftClaim {
+    pub(super) fn claim_draft_id(&self, draft_id: &DraftId) -> DraftClaim {
         let Some((key, journal)) = self.process_draft_journal() else {
             return DraftClaim::OtherWindow;
         };
@@ -516,10 +516,7 @@ impl LushtextWindow {
             }
             Some(_) | None => {}
         }
-        journal
-            .claims
-            .borrow_mut()
-            .insert(draft_id.to_string(), key);
+        journal.claims.borrow_mut().insert(draft_id.clone(), key);
         DraftClaim::ThisWindow
     }
 
@@ -572,7 +569,7 @@ impl LushtextWindow {
     /// Mirror orphan-cleanup removals into every other window's copy.
     pub(super) fn mirror_orphan_removals_to_peers(
         &self,
-        committed_by_id: &HashMap<String, draft_service::DraftEntryFingerprint>,
+        committed_by_id: &HashMap<DraftId, draft_service::DraftEntryFingerprint>,
     ) {
         for peer in self.journal_peers() {
             draft_service::merge_committed_orphan_removals(

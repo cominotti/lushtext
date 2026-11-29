@@ -350,10 +350,10 @@ mod tests {
 
     fn meta(origin: LocalHistorySnapshotOrigin, byte_len: u64) -> LocalHistorySnapshotMeta {
         LocalHistorySnapshotMeta {
-            snapshot_id: format!("{origin:?}-{byte_len}"),
+            snapshot_id: lushtext_model::values::SnapshotId::from(format!("{origin:?}-{byte_len}")),
             origin,
             byte_len,
-            captured_at_millis: 0,
+            captured_at_millis: lushtext_model::values::UnixMillis::new(0),
             content_hash: String::new(),
         }
     }

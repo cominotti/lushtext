@@ -30,12 +30,12 @@ pub(crate) struct InspectorPresentation {
     /// The window's half-open column range, 0-based.
     pub(crate) start: u64,
     pub(crate) end: u64,
-    pub(crate) paragraph_chars: u64,
+    pub(crate) paragraph_chars: lushtext_model::values::CharCount,
     pub(crate) has_previous: bool,
     pub(crate) has_next: bool,
     /// Characters of this line the editor hides (0 when it is not folded):
     /// what the fold marker's tooltip says, reachable from the keyboard here.
-    pub(crate) hidden_chars: u64,
+    pub(crate) hidden_chars: lushtext_model::values::CharCount,
     /// A folded line before / after this one exists.
     pub(crate) has_previous_folded: bool,
     pub(crate) has_next_folded: bool,
@@ -45,7 +45,7 @@ pub(crate) struct InspectorPresentation {
 /// announcement when the window moves. Bounded: numbers only, no text.
 #[must_use]
 pub(crate) fn presentation_summary(presentation: &InspectorPresentation) -> String {
-    if presentation.paragraph_chars == 0 {
+    if presentation.paragraph_chars.is_zero() {
         return format!("Line {}, empty", presentation.line);
     }
     let window = format!(
@@ -53,14 +53,14 @@ pub(crate) fn presentation_summary(presentation: &InspectorPresentation) -> Stri
         presentation.line,
         presentation.start + 1,
         presentation.end,
-        presentation.paragraph_chars
+        presentation.paragraph_chars.as_chars()
     );
-    if presentation.hidden_chars == 0 {
+    if presentation.hidden_chars.is_zero() {
         return window;
     }
     format!(
         "{window}; {} characters hidden in the editor",
-        presentation.hidden_chars
+        presentation.hidden_chars.as_chars()
     )
 }
 
@@ -291,11 +291,11 @@ impl LushtextLineInspector {
         imp.line_spin.set_value(to_f64(presentation.line));
         imp.column_spin
             .adjustment()
-            .set_upper(to_f64(presentation.paragraph_chars.max(1)));
+            .set_upper(to_f64(presentation.paragraph_chars.as_chars().max(1)));
         imp.column_spin.set_value(to_f64(presentation.start + 1));
         imp.copy_window_button.set_sensitive(!text.is_empty());
         imp.copy_line_button
-            .set_sensitive(presentation.paragraph_chars > 0);
+            .set_sensitive(!presentation.paragraph_chars.is_zero());
         if announce {
             accessibility::announce_with_lane(
                 &*imp.window_view,

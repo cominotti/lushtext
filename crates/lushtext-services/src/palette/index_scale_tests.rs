@@ -128,14 +128,14 @@ fn a_symlink_free_tree_resolves_only_its_folder_within_its_byte_bars() {
         "one resolution for the folder, none per file or directory"
     );
     assert!(
-        metrics.peak_build_bytes <= 96 * files,
+        metrics.peak_build_bytes.as_bytes() <= 96 * files,
         "construction peak {} B/file over 96",
-        metrics.peak_build_bytes / files
+        metrics.peak_build_bytes.as_bytes() / files
     );
     assert!(
-        metrics.retained_index_bytes <= 60 * files,
+        metrics.retained_index_bytes.as_bytes() <= 60 * files,
         "installed {} B/file over 60",
-        metrics.retained_index_bytes / files
+        metrics.retained_index_bytes.as_bytes() / files
     );
     // Every derived identity is what resolving that file returns.
     for row in rows(&index).iter().step_by(4099) {
@@ -208,7 +208,7 @@ fn a_byte_truncated_build_publishes_its_prefix_under_every_budget() {
 
     let mut previous = 0;
     for step in 1..=64 {
-        let budget = full.peak_build_bytes * step / 32;
+        let budget = full.peak_build_bytes.as_bytes() * step / 32;
         let published = files_published(folders, budget, MAX_FILE_INDEX_RETAINED_BYTES);
         let reference = reference_files_published(folders, budget);
         assert!(
@@ -225,7 +225,7 @@ fn a_byte_truncated_build_publishes_its_prefix_under_every_budget() {
     assert!(
         files_published(
             folders,
-            full.peak_build_bytes / 2,
+            full.peak_build_bytes.as_bytes() / 2,
             MAX_FILE_INDEX_RETAINED_BYTES
         ) > 0,
         "half the measured peak publishes a prefix"
@@ -233,7 +233,7 @@ fn a_byte_truncated_build_publishes_its_prefix_under_every_budget() {
 
     let mut previous = 0;
     for step in 1..=64 {
-        let budget = installed * step / 32;
+        let budget = installed.as_bytes() * step / 32;
         let published = files_published(folders, MAX_FILE_INDEX_BUILD_RETAINED_BYTES, budget);
         assert!(
             published >= previous,
@@ -248,7 +248,11 @@ fn a_byte_truncated_build_publishes_its_prefix_under_every_budget() {
         "twice the measured weight admits every file"
     );
     assert!(
-        files_published(folders, MAX_FILE_INDEX_BUILD_RETAINED_BYTES, installed / 2) > 0,
+        files_published(
+            folders,
+            MAX_FILE_INDEX_BUILD_RETAINED_BYTES,
+            installed.as_bytes() / 2
+        ) > 0,
         "half the measured weight publishes a prefix"
     );
 }

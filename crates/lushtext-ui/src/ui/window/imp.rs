@@ -405,7 +405,11 @@ impl LushtextWindow {
     /// measurement build's evidence stream; later ones are not recorded, so a
     /// resize or an animation does not flood the bounded channel.
     #[cfg(feature = "responsiveness-probes")]
-    fn record_layout_probe_span(&self, name: &'static str, start_us: i64) {
+    fn record_layout_probe_span(
+        &self,
+        name: &'static str,
+        start_us: lushtext_model::values::MonotonicMicros,
+    ) {
         /// How many measure and allocation spans one window records.
         const LAYOUT_PROBE_SPANS: u32 = 16;
         let recorded = self.layout_probe_spans.get();

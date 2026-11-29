@@ -249,8 +249,8 @@ proptest! {
             start += next;
         }
         let profile = DocumentProfile::of_text(&text);
-        prop_assert_eq!(profile.longest_paragraph_chars, longest);
+        prop_assert_eq!(profile.longest_paragraph_chars.as_chars(), longest);
         prop_assert_eq!(profile.paragraph_count, paragraphs);
-        prop_assert_eq!(profile.total_bytes, text.len() as u64);
+        prop_assert_eq!(profile.total_bytes.as_bytes(), text.len() as u64);
     }
 }

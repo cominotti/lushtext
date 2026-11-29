@@ -238,8 +238,12 @@ fn assert_text_scans_match_reference(text: &str) {
     reference::assert_scans_match(text, &pieces);
 
     let policy = MinimapAnalysisPolicy {
-        warning_line_chars: text.len() % 7,
-        wrapped_line_chars: text.len() % 11,
+        warning_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+            text.len() % 7,
+        ),
+        wrapped_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+            text.len() % 11,
+        ),
         marker_limit: 2,
     };
     let mut per_character = MinimapAnalysisAccumulator::new(policy, true);
@@ -320,11 +324,15 @@ impl<'a> ScriptReader<'a> {
 fn run_formatting_operation(reader: &mut ScriptReader<'_>, report: &mut OperationScriptReport) {
     let text = reader.take_text();
     let overrides = FormattingOverrides {
-        tab_width: Some(u32::from(reader.take_byte() % 12) + 1),
+        tab_width: Some(lushtext_model::values::TabWidth::from_u32_clamped(
+            u32::from(reader.take_byte() % 12) + 1,
+        )),
         insert_spaces: Some(reader.take_byte() & 1 == 1),
         indent_width: Some(match reader.take_byte() % 13 {
             0 => IndentWidthSetting::InheritTabWidth,
-            value => IndentWidthSetting::Spaces(value),
+            value => IndentWidthSetting::Spaces(
+                lushtext_model::values::TabWidth::from_u32_clamped(u32::from(value)),
+            ),
         }),
         line_ending: Some(line_ending_from_byte(reader.take_byte())),
         save_encoding: Some(encoding_from_byte(reader.take_byte())),
@@ -379,7 +387,8 @@ fn run_replacement_operation(reader: &mut ScriptReader<'_>, report: &mut Operati
     let replacement = reader.take_text();
     let matches = [SearchMatch::new(
         reader.take_path(),
-        u64::from(reader.take_byte()) + 1,
+        lushtext_model::values::LineNumber::try_new(u64::from(reader.take_byte()) + 1)
+            .expect("non-zero line number"),
         &line,
         range,
     )];
@@ -405,11 +414,11 @@ fn run_session_operation(reader: &mut ScriptReader<'_>, report: &mut OperationSc
                 None
             },
             draft_id: if reader.take_byte() & 1 == 1 {
-                Some(format!("draft-{:03}", reader.take_byte()))
+                Some(format!("draft-{:03}", reader.take_byte()).into())
             } else {
                 None
             },
-            cursor_line: u32::from(reader.take_byte()),
+            cursor_line: u32::from(reader.take_byte()).into(),
             cursor_col: u32::from(reader.take_byte()),
             scroll_line: u32::from(reader.take_byte()),
             pinned: reader.take_byte() & 1 == 1,
@@ -455,12 +464,12 @@ fn run_draft_operation(reader: &mut ScriptReader<'_>, report: &mut OperationScri
     let mut drafts = Vec::with_capacity(draft_count);
     for _ in 0..draft_count {
         let draft_id = format!("draft-{:03}", reader.take_byte());
-        let saved_at_secs = u64::from(reader.take_byte());
+        let saved_at_secs = lushtext_model::values::UnixSecs::new(u64::from(reader.take_byte()));
         let entry = if reader.take_byte() & 1 == 1 {
             let backing = if reader.take_byte() & 1 == 1 {
-                lushtext_model::persistence::draft::BackingMtime::Known(u64::from(
-                    reader.take_byte(),
-                ))
+                lushtext_model::persistence::draft::BackingMtime::Known(
+                    lushtext_model::values::UnixSecs::new(u64::from(reader.take_byte())),
+                )
             } else {
                 lushtext_model::persistence::draft::BackingMtime::UnknownAtSave
             };

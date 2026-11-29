@@ -737,8 +737,8 @@ mod index_parity {
             FileIndexBuildOutcome::Complete { index, metrics } => (
                 index,
                 metrics.truncation,
-                metrics.peak_build_bytes,
-                metrics.retained_index_bytes,
+                metrics.peak_build_bytes.as_bytes(),
+                metrics.retained_index_bytes.as_bytes(),
             ),
             FileIndexBuildOutcome::Cancelled { .. } => panic!("a fresh token cannot cancel"),
         }

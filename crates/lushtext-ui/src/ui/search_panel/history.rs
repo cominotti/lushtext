@@ -218,7 +218,9 @@ impl LushtextSearchPanel {
         for entry in history.iter() {
             let row = libadwaita::ActionRow::new();
 
-            row.set_title(&glib::markup_escape_text(&entry.display_query(60)));
+            row.set_title(&glib::markup_escape_text(
+                &entry.display_query(lushtext_model::values::CharCount::new(60)),
+            ));
 
             let subtitle = entry.toggle_summary();
             if !subtitle.is_empty() {

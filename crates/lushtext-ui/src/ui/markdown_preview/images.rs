@@ -138,14 +138,14 @@ pub(super) struct PendingImageWork {
     raw_target: String,
     target: ImageWorkTarget,
     container: glib::WeakRef<gtk4::Box>,
-    charge_bytes: u64,
+    charge_bytes: lushtext_model::values::Bytes,
 }
 
 /// Scalar completion identity retained while one image worker is active.
 pub(super) struct ActiveImageWork {
     generation: RenderGeneration,
     container: glib::WeakRef<gtk4::Box>,
-    charge_bytes: u64,
+    charge_bytes: lushtext_model::values::Bytes,
     cancel: Arc<AtomicBool>,
 }
 
@@ -284,7 +284,7 @@ where
         .map_err(|error| ImageDecodeError::Failed(error.to_string()))?;
     if current.identity != facts.identity
         || current.byte_size != facts.byte_size
-        || current.modified_at_nanos != facts.modified_at_nanos
+        || current.modified_at != facts.modified_at
     {
         return Err(ImageDecodeError::Failed(
             "image changed while it was being read for preview".to_string(),
@@ -649,9 +649,9 @@ impl LushtextMarkdownPreview {
     ) {
         let generation = self.imp().render_session.borrow().generation();
         if !self.imp().image_admission.borrow_mut().try_admit(
-            PREVIEW_IMAGE_WORK_CHARGE_BYTES,
+            lushtext_model::values::Bytes::from_bytes(PREVIEW_IMAGE_WORK_CHARGE_BYTES),
             MAX_PREVIEW_IMAGE_WORK_ITEMS,
-            MAX_PREVIEW_IMAGE_WORK_BYTES,
+            lushtext_model::values::Bytes::from_bytes(MAX_PREVIEW_IMAGE_WORK_BYTES),
         ) {
             let fallback = build_image_fallback_widget(
                 "Image preview limited",
@@ -673,7 +673,9 @@ impl LushtextMarkdownPreview {
             raw_target: raw_target.to_string(),
             target,
             container: container.downgrade(),
-            charge_bytes: PREVIEW_IMAGE_WORK_CHARGE_BYTES,
+            charge_bytes: lushtext_model::values::Bytes::from_bytes(
+                PREVIEW_IMAGE_WORK_CHARGE_BYTES,
+            ),
         });
         self.start_next_image_work();
     }
@@ -717,8 +719,7 @@ impl LushtextMarkdownPreview {
             self,
             move || {
                 let result = first_loadable_ordered_image_cancellable(raw_target, target, || {
-                    cancel.load(Ordering::Acquire)
-                        || render_generation.load(Ordering::Acquire) != generation.get()
+                    cancel.load(Ordering::Acquire) || render_generation.load() != generation
                 });
                 reservation.own(result)
             },

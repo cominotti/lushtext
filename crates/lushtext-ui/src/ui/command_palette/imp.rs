@@ -166,7 +166,7 @@ pub struct LushtextCommandPalette {
     /// Queue of incremental index mutations waiting to be flushed.
     pub(super) pending_index_updates: RefCell<Vec<policy::FileIndexUpdate>>,
     /// Exact conservative bytes owned by the pending mutation queue.
-    pub(super) pending_index_update_bytes: Cell<u64>,
+    pub(super) pending_index_update_bytes: Cell<lushtext_model::values::Bytes>,
     /// Whether bounded queue overflow requires a filesystem rebuild.
     pub(super) index_update_rebuild_pending: Cell<bool>,
     /// Serializes index clone/mutation workers so results cannot overwrite out of order.
@@ -229,7 +229,7 @@ impl Default for LushtextCommandPalette {
             bound_rows: RefCell::default(),
             search_debounce: Debounce::default(),
             pending_index_updates: RefCell::default(),
-            pending_index_update_bytes: Cell::new(0),
+            pending_index_update_bytes: Cell::new(lushtext_model::values::Bytes::ZERO),
             index_update_rebuild_pending: Cell::new(false),
             index_update_worker_running: Cell::new(false),
             file_index_generation: Cell::new(lushtext_model::values::FileIndexGeneration::ZERO),

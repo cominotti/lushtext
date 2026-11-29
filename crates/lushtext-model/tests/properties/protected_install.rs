@@ -150,7 +150,8 @@ fn check(
                         }
                     })
                     .sum();
-                let fits = (end - start) as u64 <= budget.bytes && visible_chars <= budget.chars;
+                let fits = (end - start) as u64 <= budget.bytes
+                    && budget.chars.is_none_or(|cap| visible_chars <= cap.get());
                 if !fits {
                     assert!(
                         !paragraph_starts.iter().any(|p| *p > start && *p < end),
@@ -231,7 +232,10 @@ fn budget() -> impl Strategy<Value = SliceBudget> {
     prop_oneof![
         Just(SliceBudget::BYTES_ONLY),
         Just(SliceBudget::PACED),
-        (1u64..=4_096, 1u64..=512).prop_map(|(bytes, chars)| SliceBudget { bytes, chars }),
+        (1u64..=4_096, 1u64..=512).prop_map(|(bytes, chars)| SliceBudget {
+            bytes,
+            chars: Some(CharCount::new(chars)),
+        }),
     ]
 }
 

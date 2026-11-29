@@ -7,6 +7,7 @@
 //! The manifest maps draft IDs to original file paths and metadata.
 
 use crate::document::paragraph_boundary::DocumentProfile;
+use crate::values::{DraftId, UnixSecs};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::{Path, PathBuf};
 
@@ -61,7 +62,7 @@ impl Default for DraftManifestAuthority {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BackingMtime {
     /// Captured `mtime` (seconds since Unix epoch) when the draft was saved.
-    Known(u64),
+    Known(UnixSecs),
     /// Backing file metadata was unavailable at save time (still eligible for restore).
     UnknownAtSave,
     /// Rebuilt from an unregistered crash-leftover body whose backing mtime is
@@ -90,17 +91,17 @@ pub struct DraftEntry {
     /// Stable identifier for this draft, used as the filename stem.
     /// For path-backed files: hex-encoded hash of the absolute path.
     /// For untitled tabs: a generated unique ID.
-    pub draft_id: String,
+    pub draft_id: DraftId,
     /// Whether the draft belongs to an untitled tab or a file-backed document.
     pub origin: DraftOrigin,
     /// When this draft was last written to disk (seconds since epoch).
-    pub saved_at_secs: u64,
+    pub saved_at_secs: UnixSecs,
 }
 
 impl DraftEntry {
     /// Construct an untitled draft manifest entry.
     #[must_use]
-    pub fn untitled(draft_id: impl Into<String>, saved_at_secs: u64) -> Self {
+    pub fn untitled(draft_id: impl Into<DraftId>, saved_at_secs: UnixSecs) -> Self {
         Self {
             draft_id: draft_id.into(),
             origin: DraftOrigin::Untitled,
@@ -111,10 +112,10 @@ impl DraftEntry {
     /// Construct a file-backed draft manifest entry.
     #[must_use]
     pub fn file_backed(
-        draft_id: impl Into<String>,
+        draft_id: impl Into<DraftId>,
         original_path: impl Into<PathBuf>,
         backing_mtime: BackingMtime,
-        saved_at_secs: u64,
+        saved_at_secs: UnixSecs,
     ) -> Self {
         Self {
             draft_id: draft_id.into(),
@@ -165,10 +166,10 @@ impl DraftEntry {
 
 #[derive(Serialize, Deserialize)]
 struct RawDraftEntry {
-    draft_id: String,
+    draft_id: DraftId,
     original_path: Option<PathBuf>,
     original_mtime_secs: Option<u64>,
-    saved_at_secs: u64,
+    saved_at_secs: UnixSecs,
 }
 
 impl Serialize for DraftEntry {
@@ -184,7 +185,7 @@ impl Serialize for DraftEntry {
             } => (
                 Some(original_path.clone()),
                 match backing_mtime {
-                    BackingMtime::Known(secs) => Some(*secs),
+                    BackingMtime::Known(secs) => Some(secs.get()),
                     BackingMtime::UnknownAtSave => None,
                     BackingMtime::UnprovenLeftover => Some(u64::MAX),
                 },
@@ -218,7 +219,7 @@ impl<'de> Deserialize<'de> for DraftEntry {
                 backing_mtime: match mtime {
                     None => BackingMtime::UnknownAtSave,
                     Some(u64::MAX) => BackingMtime::UnprovenLeftover,
-                    Some(secs) => BackingMtime::Known(secs),
+                    Some(secs) => BackingMtime::Known(UnixSecs::new(secs)),
                 },
             },
         };
@@ -378,14 +379,14 @@ impl DraftManifest {
 
     /// Find a draft entry by draft ID.
     #[must_use]
-    pub fn find_by_id(&self, draft_id: &str) -> Option<&DraftEntry> {
-        self.drafts.iter().find(|d| d.draft_id == draft_id)
+    pub fn find_by_id(&self, draft_id: &DraftId) -> Option<&DraftEntry> {
+        self.drafts.iter().find(|d| &d.draft_id == draft_id)
     }
 
     /// Remove a draft entry by draft ID. Returns `true` if an entry was removed.
-    pub fn remove_by_id(&mut self, draft_id: &str) -> bool {
+    pub fn remove_by_id(&mut self, draft_id: &DraftId) -> bool {
         let before = self.drafts.len();
-        self.drafts.retain(|d| d.draft_id != draft_id);
+        self.drafts.retain(|d| &d.draft_id != draft_id);
         self.drafts.len() < before
     }
 
@@ -427,8 +428,13 @@ mod tests {
 
     fn entry(id: &str, path: Option<&str>) -> DraftEntry {
         match path {
-            Some(path) => DraftEntry::file_backed(id, path, BackingMtime::Known(1000), 2000),
-            None => DraftEntry::untitled(id, 2000),
+            Some(path) => DraftEntry::file_backed(
+                id,
+                path,
+                BackingMtime::Known(UnixSecs::new(1000)),
+                UnixSecs::new(2000),
+            ),
+            None => DraftEntry::untitled(id, UnixSecs::new(2000)),
         }
     }
 
@@ -463,7 +469,7 @@ mod tests {
             cleanup_continuation: None,
         };
         assert_eq!(
-            manifest.find_by_id("abc"),
+            manifest.find_by_id(&DraftId::from("abc")),
             Some(&entry("abc", Some("/a.rs")))
         );
     }
@@ -474,9 +480,9 @@ mod tests {
             drafts: vec![entry("abc", Some("/a.rs")), entry("def", Some("/b.rs"))],
             cleanup_continuation: None,
         };
-        assert!(manifest.remove_by_id("abc"));
+        assert!(manifest.remove_by_id(&DraftId::from("abc")));
         assert_eq!(manifest.drafts.len(), 1);
-        assert_eq!(manifest.drafts[0].draft_id, "def");
+        assert_eq!(manifest.drafts[0].draft_id.as_str(), "def");
     }
 
     #[test]
@@ -485,7 +491,7 @@ mod tests {
             drafts: vec![entry("abc", Some("/a.rs"))],
             cleanup_continuation: None,
         };
-        assert!(!manifest.remove_by_id("missing"));
+        assert!(!manifest.remove_by_id(&DraftId::from("missing")));
         assert_eq!(manifest.drafts.len(), 1);
     }
 
@@ -535,10 +541,15 @@ mod tests {
             drafts: vec![entry("abc", Some("/a.rs"))],
             cleanup_continuation: None,
         };
-        let updated = DraftEntry::file_backed("abc", "/a.rs", BackingMtime::Known(9999), 9999);
+        let updated = DraftEntry::file_backed(
+            "abc",
+            "/a.rs",
+            BackingMtime::Known(UnixSecs::new(9999)),
+            UnixSecs::new(9999),
+        );
         manifest.upsert(updated);
         assert_eq!(manifest.drafts.len(), 1);
-        assert_eq!(manifest.drafts[0].saved_at_secs, 9999);
+        assert_eq!(manifest.drafts[0].saved_at_secs, UnixSecs::new(9999));
     }
 
     #[test]

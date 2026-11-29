@@ -40,6 +40,7 @@
 mod kani_proofs;
 
 use super::paragraph_boundary::ProfileSummary;
+use crate::values::{Bytes, CharCount};
 
 /// Syntax highlighting and bracket matching turn off above this many bytes in
 /// a document **without a language** ([`SyntaxLanguage::PlainText`]); a
@@ -532,8 +533,8 @@ pub const L_PROTECT_EDIT: u64 = 50_000;
 /// the document in Protected View: the one entry rule, which
 /// [`DocumentScale::for_profile`] and the worker-side fold planner share.
 #[must_use]
-pub const fn protects_by_length(longest_paragraph_chars: u64) -> bool {
-    longest_paragraph_chars > L_PROTECT_EDIT
+pub const fn protects_by_length(longest_paragraph_chars: CharCount) -> bool {
+    longest_paragraph_chars.get() > L_PROTECT_EDIT
 }
 
 /// Plain-text scroll stays within budget up to this paragraph length (C0:
@@ -941,9 +942,9 @@ pub struct DocumentScale {
 impl DocumentScale {
     /// The scale of an empty document: every feature on.
     pub const UNRESTRICTED: Self = Self::for_profile(ProfileSummary {
-        total_bytes: 0,
-        longest_paragraph_chars: 0,
-        worst_batch_chars: 0,
+        total_bytes: Bytes::ZERO,
+        longest_paragraph_chars: CharCount::ZERO,
+        worst_batch_chars: CharCount::ZERO,
     });
 
     /// Derive every feature decision from a profile of a document without a
@@ -975,8 +976,8 @@ impl DocumentScale {
             BracketMatching, Invisibles, LocalHistory, Minimap, ProtectedView, SearchHighlight,
             Syntax, Undo, WordWrap,
         };
-        let bytes = profile.total_bytes;
-        let longest = profile.longest_paragraph_chars;
+        let bytes = profile.total_bytes.as_bytes();
+        let longest = profile.longest_paragraph_chars.get();
         let syntax_by_size = bytes > language.syntax_size_threshold_with(markdown_cap);
         let syntax_by_length = longest > L_SYNTAX;
         let minimap_by_size = bytes > S_MINIMAP;
@@ -984,7 +985,7 @@ impl DocumentScale {
         let invisibles_by_length = longest > L_INVISIBLES;
         let search_by_length = longest > L_SEARCH_HIGHLIGHT;
         let wrap_by_length = longest > L_WRAP_EDIT;
-        let protect_by_length = protects_by_length(longest);
+        let protect_by_length = protects_by_length(profile.longest_paragraph_chars);
         let undo_enabled = bytes <= UNDO_TOTAL_BYTES;
         let local_history = if bytes > HISTORY_UNAVAILABLE_BYTES {
             LocalHistoryAvailability::Unavailable
@@ -1037,11 +1038,11 @@ impl DocumentScale {
     /// which joins it into the session scale. Its paragraph components are
     /// zero, so it gates only by total size.
     #[must_use]
-    pub const fn for_total_bytes(total_bytes: u64) -> Self {
+    pub const fn for_total_bytes(total_bytes: Bytes) -> Self {
         Self::for_profile(ProfileSummary {
             total_bytes,
-            longest_paragraph_chars: 0,
-            worst_batch_chars: 0,
+            longest_paragraph_chars: CharCount::ZERO,
+            worst_batch_chars: CharCount::ZERO,
         })
     }
 
@@ -1189,14 +1190,18 @@ pub(crate) mod tests {
 
     fn profile(total_bytes: u64, longest: u64, worst: u64) -> ProfileSummary {
         ProfileSummary {
-            total_bytes,
-            longest_paragraph_chars: longest,
-            worst_batch_chars: worst,
+            total_bytes: Bytes::from_bytes(total_bytes),
+            longest_paragraph_chars: CharCount::new(longest),
+            worst_batch_chars: CharCount::new(worst),
         }
     }
 
     fn by_length(longest: u64) -> DocumentScale {
         DocumentScale::for_profile(profile(0, longest, 0))
+    }
+
+    fn by_bytes(total_bytes: u64) -> DocumentScale {
+        DocumentScale::for_total_bytes(Bytes::from_bytes(total_bytes))
     }
 
     #[test]
@@ -1231,8 +1236,8 @@ pub(crate) mod tests {
             (UNDO_TOTAL_BYTES, ScaleFeature::Undo),
             (HISTORY_SAVE_ONLY_BYTES, ScaleFeature::LocalHistory),
         ] {
-            assert!(DocumentScale::for_total_bytes(threshold).allows(feature));
-            let above = DocumentScale::for_total_bytes(threshold + 1);
+            assert!(by_bytes(threshold).allows(feature));
+            let above = by_bytes(threshold + 1);
             assert!(!above.allows(feature), "{feature:?} at t+1");
             assert!(
                 above
@@ -1240,10 +1245,10 @@ pub(crate) mod tests {
                     .has_reason(feature, ReductionReason::TotalSize)
             );
         }
-        assert!(DocumentScale::for_total_bytes(REFUSE_TO_OPEN).open_allowed);
-        assert!(!DocumentScale::for_total_bytes(REFUSE_TO_OPEN + 1).open_allowed);
+        assert!(by_bytes(REFUSE_TO_OPEN).open_allowed);
+        assert!(!by_bytes(REFUSE_TO_OPEN + 1).open_allowed);
         assert_eq!(
-            DocumentScale::for_total_bytes(HISTORY_UNAVAILABLE_BYTES + 1).local_history,
+            by_bytes(HISTORY_UNAVAILABLE_BYTES + 1).local_history,
             LocalHistoryAvailability::Unavailable
         );
     }
@@ -1456,7 +1461,7 @@ pub(crate) mod tests {
             u64::MAX,
         ];
         for bytes in edges {
-            let scale = DocumentScale::for_total_bytes(bytes);
+            let scale = by_bytes(bytes);
             let reference = byte_tier_reference::classify(bytes);
             assert_eq!(
                 scale.open_allowed,
@@ -1480,7 +1485,7 @@ pub(crate) mod tests {
     #[test]
     fn join_never_reenables_and_takes_byte_tiers_from_the_newer_bytes() {
         let giant = DocumentScale::for_profile(profile(60_000_000, L_PROTECT_EDIT + 1, 0));
-        let saved = DocumentScale::for_total_bytes(100);
+        let saved = by_bytes(100);
         let joined = giant.join(saved);
         assert!(!joined.syntax_enabled && !joined.bracket_matching_enabled);
         assert!(joined.protected_view);
@@ -1499,7 +1504,7 @@ pub(crate) mod tests {
         assert!(fresh.contains(ScaleFeature::SearchHighlight));
         assert!(!fresh.contains(ScaleFeature::Syntax));
         assert!(
-            DocumentScale::for_total_bytes(70 * 1024 * 1024)
+            by_bytes(70 * 1024 * 1024)
                 .reduced
                 .newly_reduced_presentation(ReducedFeatures::NONE)
                 .contains(ScaleFeature::Syntax)
@@ -1519,7 +1524,7 @@ pub(crate) mod tests {
             "Syntax highlighting, bracket matching, the minimap, search highlighting and word \
              wrap of the longest lines are off because of very long lines."
         );
-        let huge = DocumentScale::for_total_bytes(70 * 1024 * 1024)
+        let huge = by_bytes(70 * 1024 * 1024)
             .reduced
             .describe()
             .expect("reduced features describe themselves");
@@ -1550,7 +1555,7 @@ pub(crate) mod tests {
             reduced.reduced.describe().as_deref(),
             Some("Syntax highlighting is off because re-highlighting after an edit was too slow.")
         );
-        let saved = reduced.join(DocumentScale::for_total_bytes(10));
+        let saved = reduced.join(by_bytes(10));
         assert!(!saved.syntax_enabled);
         assert!(
             saved
@@ -1626,9 +1631,7 @@ pub(crate) mod tests {
 
     #[test]
     fn presentation_only_keeps_each_reason_and_drops_byte_tiers() {
-        let huge = DocumentScale::for_total_bytes(70 * 1024 * 1024)
-            .reduced
-            .presentation_only();
+        let huge = by_bytes(70 * 1024 * 1024).reduced.presentation_only();
         assert!(huge.has_reason(ScaleFeature::Syntax, ReductionReason::TotalSize));
         assert!(!huge.contains(ScaleFeature::Undo));
         assert!(!huge.contains(ScaleFeature::LocalHistory));
@@ -1642,7 +1645,7 @@ pub(crate) mod tests {
 
     #[test]
     fn join_keeps_presentation_reasons_and_takes_byte_reasons_from_the_newer_bytes() {
-        let huge = DocumentScale::for_total_bytes(70 * 1024 * 1024);
+        let huge = by_bytes(70 * 1024 * 1024);
         let session = by_length(L_SYNTAX + 1).join(huge);
         let reduced = session.reduced;
         assert!(reduced.has_reason(ScaleFeature::Syntax, ReductionReason::LongParagraph));
@@ -1653,19 +1656,17 @@ pub(crate) mod tests {
         let twice = huge.join(huge).reduced;
         assert!(twice.has_reason(ScaleFeature::Syntax, ReductionReason::TotalSize));
         assert!(twice.has_reason(ScaleFeature::Undo, ReductionReason::TotalSize));
-        let shrunk = huge.join(DocumentScale::for_total_bytes(100)).reduced;
+        let shrunk = huge.join(by_bytes(100)).reduced;
         assert!(!shrunk.contains(ScaleFeature::Undo));
         assert!(shrunk.has_reason(ScaleFeature::Syntax, ReductionReason::TotalSize));
-        let protected = by_length(L_PROTECT_EDIT + 1)
-            .join(DocumentScale::for_total_bytes(100))
-            .reduced;
+        let protected = by_length(L_PROTECT_EDIT + 1).join(by_bytes(100)).reduced;
         assert!(protected.has_reason(ScaleFeature::ProtectedView, ReductionReason::LongParagraph));
     }
 
     #[test]
     fn join_keeps_every_presentation_feature_off_from_either_side() {
         let long = by_length(L_INVISIBLES + 1);
-        let small = DocumentScale::for_total_bytes(100);
+        let small = by_bytes(100);
         for joined in [long.join(small), small.join(long)] {
             for feature in ScaleFeature::ALL {
                 if feature.is_presentation() {
@@ -1737,7 +1738,7 @@ pub(crate) mod tests {
     /// 250.
     #[test]
     fn no_loss_every_tier_keeps_the_features_main_kept() {
-        let ten_mb = DocumentScale::for_total_bytes(10_000_000);
+        let ten_mb = by_bytes(10_000_000);
         assert!(ten_mb.minimap_allowed, "main kept the minimap at 10 MB");
         assert_eq!(ten_mb.local_history, LocalHistoryAvailability::Full);
         assert!(
@@ -1767,16 +1768,16 @@ pub(crate) mod tests {
     #[test]
     fn byte_tiers_switch_exactly_at_16_mib_and_64_mib() {
         const MIB: u64 = 1024 * 1024;
-        let at_16 = DocumentScale::for_total_bytes(16 * MIB);
-        let above_16 = DocumentScale::for_total_bytes(16 * MIB + 1);
+        let at_16 = by_bytes(16 * MIB);
+        let above_16 = by_bytes(16 * MIB + 1);
         // The minimap keeps `main`'s 10,000,000 bytes (a recorded exception).
-        assert!(DocumentScale::for_total_bytes(10_000_000).minimap_allowed);
-        assert!(!DocumentScale::for_total_bytes(10_000_001).minimap_allowed);
+        assert!(by_bytes(10_000_000).minimap_allowed);
+        assert!(!by_bytes(10_000_001).minimap_allowed);
         assert_eq!(at_16.local_history, LocalHistoryAvailability::Full);
         assert_eq!(above_16.local_history, LocalHistoryAvailability::SaveOnly);
         assert!(at_16.undo_enabled && above_16.undo_enabled);
-        let at_64 = DocumentScale::for_total_bytes(64 * MIB);
-        let above_64 = DocumentScale::for_total_bytes(64 * MIB + 1);
+        let at_64 = by_bytes(64 * MIB);
+        let above_64 = by_bytes(64 * MIB + 1);
         assert!(at_64.undo_enabled && !above_64.undo_enabled);
         assert_eq!(at_64.local_history, LocalHistoryAvailability::SaveOnly);
         assert_eq!(
@@ -1807,11 +1808,11 @@ pub(crate) mod tests {
         for total_bytes in sizes {
             for longest_paragraph_chars in lengths {
                 for worst_batch_chars in [0, V_BATCH + 1] {
-                    let scale = DocumentScale::for_profile(ProfileSummary {
+                    let scale = DocumentScale::for_profile(profile(
                         total_bytes,
                         longest_paragraph_chars,
                         worst_batch_chars,
-                    });
+                    ));
                     for reduced in [
                         scale.reduced,
                         scale.reduced.union(
@@ -1848,7 +1849,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_reduced_features_text_names_no_decimal_size() {
-        let huge = DocumentScale::for_total_bytes(64 * 1024 * 1024 + 1)
+        let huge = by_bytes(64 * 1024 * 1024 + 1)
             .reduced
             .describe()
             .expect("a huge document reduces features");

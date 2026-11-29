@@ -25,7 +25,7 @@ pub struct PendingWindowRequest {
     pub(super) hold: gio::ApplicationHoldGuard,
     /// When the first request arrived (`g_get_monotonic_time()`), the origin of
     /// the window's first-frame and composition-complete spans.
-    pub(super) requested_us: i64,
+    pub(super) requested_us: lushtext_model::values::MonotonicMicros,
 }
 
 impl PendingWindowRequest {
@@ -33,7 +33,7 @@ impl PendingWindowRequest {
     pub(super) fn new(
         files: Vec<gio::File>,
         hold: gio::ApplicationHoldGuard,
-        requested_us: i64,
+        requested_us: lushtext_model::values::MonotonicMicros,
     ) -> Self {
         Self {
             files,

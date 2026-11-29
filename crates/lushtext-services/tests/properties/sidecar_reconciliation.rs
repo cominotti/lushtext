@@ -19,6 +19,7 @@ use lushtext_model::persistence::note::RichNoteBody;
 use lushtext_model::persistence::sidecar_identity::{
     DocumentSidecarIdentity, next_record_id, now_epoch_millis, stable_bytes_hash,
 };
+use lushtext_model::values::{LineIndex, SidecarId, SnapshotId, UnixSecs};
 use lushtext_services::{
     filesystem::{fixture, metadata as fs_metadata},
     notes::bookmark_service,
@@ -119,7 +120,10 @@ fn bookmark_source_only(data_dir: &Path) -> Result<(), SidecarReconcileError> {
     let old_identity = bookmark_service::save_for_path(
         data_dir,
         &old_file,
-        &[BookmarkRecord::new(1, Some("source".to_string()))],
+        &[BookmarkRecord::new(
+            LineIndex::new(1),
+            Some("source".to_string()),
+        )],
     )?;
     let old_sidecar = bookmark_sidecar_path(data_dir, &old_identity.sidecar_id);
 
@@ -140,12 +144,12 @@ fn bookmark_duplicate(data_dir: &Path) -> Result<(), SidecarReconcileError> {
     let old_identity = bookmark_service::resolve_document_identity(&old_file)?;
     let new_identity = bookmark_service::resolve_document_identity(&new_file)?;
     let old_sidecar = bookmark_sidecar_path(data_dir, &old_identity.sidecar_id);
-    let mut shared_source = BookmarkRecord::new(4, Some("source".to_string()));
+    let mut shared_source = BookmarkRecord::new(LineIndex::new(4), Some("source".to_string()));
     shared_source.id = BookmarkId("generated-shared-bookmark".to_string());
-    shared_source.updated_at_secs = 20;
-    let mut shared_target = BookmarkRecord::new(2, Some("target".to_string()));
+    shared_source.updated_at_secs = UnixSecs::new(20);
+    let mut shared_target = BookmarkRecord::new(LineIndex::new(2), Some("target".to_string()));
     shared_target.id = BookmarkId("generated-shared-bookmark".to_string());
-    shared_target.updated_at_secs = 10;
+    shared_target.updated_at_secs = UnixSecs::new(10);
     bookmark_service::save_document(
         data_dir,
         BookmarkDocument {
@@ -166,7 +170,7 @@ fn bookmark_duplicate(data_dir: &Path) -> Result<(), SidecarReconcileError> {
     assert!(!fs_metadata::exists(&old_sidecar));
     let loaded = bookmark_service::load_for_path(data_dir, &new_file)?;
     assert_eq!(loaded.bookmarks.len(), 1);
-    assert_eq!(loaded.bookmarks[0].line, 4);
+    assert_eq!(loaded.bookmarks[0].line, LineIndex::new(4));
     Ok(())
 }
 
@@ -344,8 +348,8 @@ fn seed_dir(data_dir: &Path, relative: &str) -> PathBuf {
 fn note_with_timestamp(text: &str, updated_at_secs: u64) -> RichNoteBody {
     RichNoteBody {
         text: text.to_string(),
-        created_at_secs: 1,
-        updated_at_secs,
+        created_at_secs: UnixSecs::new(1),
+        updated_at_secs: UnixSecs::new(updated_at_secs),
     }
 }
 
@@ -356,7 +360,7 @@ fn seed_local_history_lineage(
 ) -> Result<(), SidecarReconcileError> {
     fixture::create_dir_all(lineage_dir);
     let meta = LocalHistorySnapshotMeta {
-        snapshot_id: next_record_id("history"),
+        snapshot_id: SnapshotId::from(next_record_id("history")),
         captured_at_millis: now_epoch_millis(),
         origin: LocalHistorySnapshotOrigin::Save,
         byte_len: text.len() as u64,
@@ -381,14 +385,14 @@ fn distinct_target_text(source_text: &str, target_text: &str) -> String {
     }
 }
 
-fn bookmark_sidecar_path(data_dir: &Path, sidecar_id: &str) -> PathBuf {
+fn bookmark_sidecar_path(data_dir: &Path, sidecar_id: &SidecarId) -> PathBuf {
     bookmark_service::bookmarks_dir(data_dir).join(format!("{sidecar_id}.json"))
 }
 
-fn document_sidecar_path(data_dir: &Path, sidecar_id: &str) -> PathBuf {
+fn document_sidecar_path(data_dir: &Path, sidecar_id: &SidecarId) -> PathBuf {
     document_note_service::document_notes_dir(data_dir).join(format!("{sidecar_id}.json"))
 }
 
-fn folder_sidecar_path(data_dir: &Path, sidecar_id: &str) -> PathBuf {
+fn folder_sidecar_path(data_dir: &Path, sidecar_id: &SidecarId) -> PathBuf {
     folder_note_service::folder_notes_dir(data_dir).join(format!("{sidecar_id}.json"))
 }

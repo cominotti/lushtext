@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use lushtext_model::values::Bytes;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -143,9 +144,9 @@ pub enum RecoveryProblem {
     /// The metadata file is too large to read on the recovery path.
     Oversized {
         /// Current file length in bytes.
-        size_bytes: u64,
+        size_bytes: Bytes,
         /// Configured maximum allowed read size.
-        max_bytes: u64,
+        max_bytes: Bytes,
     },
     /// A caller rebuilt deterministic state from surviving evidence.
     Repaired {
@@ -389,7 +390,7 @@ pub struct RecoveryLoadConfig<'a> {
     /// Metadata class used in diagnostics and quarantine filenames.
     pub class: RecoveryMetadataClass,
     /// Maximum bytes to read from a regular metadata file.
-    pub max_bytes: u64,
+    pub max_bytes: Bytes,
     /// Optional quarantine directory override used by tests and future tooling.
     pub quarantine_dir: Option<PathBuf>,
 }
@@ -402,14 +403,14 @@ impl<'a> RecoveryLoadConfig<'a> {
             data_dir,
             path,
             class,
-            max_bytes: DEFAULT_MAX_METADATA_BYTES,
+            max_bytes: Bytes::from_bytes(DEFAULT_MAX_METADATA_BYTES),
             quarantine_dir: None,
         }
     }
 
     /// Override the byte cap for tests or unusually small metadata classes.
     #[must_use]
-    pub const fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+    pub const fn with_max_bytes(mut self, max_bytes: Bytes) -> Self {
         self.max_bytes = max_bytes;
         self
     }
@@ -754,11 +755,11 @@ where
     F: FnOnce(RecoveryRepairContext<'_>) -> RecoveryRepair<T>,
 {
     match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes => {
+        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
             return default_after_problem(
                 config,
                 &RecoveryProblem::Oversized {
-                    size_bytes: facts.byte_size,
+                    size_bytes: Bytes::from_bytes(facts.byte_size),
                     max_bytes: config.max_bytes,
                 },
                 None,
@@ -828,11 +829,11 @@ where
     F: FnOnce(RecoveryRepairContext<'_>) -> RecoveryRepair<T>,
 {
     match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes => {
+        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
             return default_after_problem(
                 config,
                 &RecoveryProblem::Oversized {
-                    size_bytes: facts.byte_size,
+                    size_bytes: Bytes::from_bytes(facts.byte_size),
                     max_bytes: config.max_bytes,
                 },
                 None,
@@ -900,11 +901,11 @@ where
     T: DeserializeOwned,
 {
     match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes => {
+        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
             return default_after_problem(
                 config,
                 &RecoveryProblem::Oversized {
-                    size_bytes: facts.byte_size,
+                    size_bytes: Bytes::from_bytes(facts.byte_size),
                     max_bytes: config.max_bytes,
                 },
                 None,
@@ -1130,9 +1131,13 @@ fn copy_original_into_quarantine(
 ) -> RecoveryPreservation {
     let capacity_hint = fs_metadata::file_stat(config.path)
         .map_or(0, |facts| facts.byte_size)
-        .min(config.max_bytes);
-    let bytes = match fs_read::bounded_bytes(config.path, config.max_bytes, capacity_hint, || false)
-    {
+        .min(config.max_bytes.as_bytes());
+    let bytes = match fs_read::bounded_bytes(
+        config.path,
+        config.max_bytes.as_bytes(),
+        capacity_hint,
+        || false,
+    ) {
         Ok(bytes) => bytes,
         Err(error) => {
             return RecoveryPreservation::Failed {
@@ -1380,8 +1385,9 @@ mod tests {
         let bytes = br#"{"name":"exact","count":8}"#;
         fixture::write_bytes(&path, bytes);
 
-        let result: RecoveryLoad<TestMetadata> =
-            load_json_or_default(&config(dir.path(), &path).with_max_bytes(bytes.len() as u64));
+        let result: RecoveryLoad<TestMetadata> = load_json_or_default(
+            &config(dir.path(), &path).with_max_bytes(Bytes::from_usize_saturating(bytes.len())),
+        );
 
         assert_eq!(result.outcome, RecoveryLoadOutcome::Loaded);
         assert_eq!(
@@ -1509,15 +1515,15 @@ mod tests {
         fixture::write_text(&path, "123456789");
 
         let result: RecoveryLoad<TestMetadata> =
-            load_json_or_default(&config(dir.path(), &path).with_max_bytes(4));
+            load_json_or_default(&config(dir.path(), &path).with_max_bytes(Bytes::from_bytes(4)));
 
         assert_eq!(result.outcome, RecoveryLoadOutcome::QuarantinedDefault);
         assert!(matches!(
             result.diagnostics[0].problem,
             RecoveryProblem::Oversized {
-                size_bytes: 9,
-                max_bytes: 4
-            }
+                size_bytes,
+                max_bytes,
+            } if size_bytes == Bytes::from_bytes(9) && max_bytes == Bytes::from_bytes(4)
         ));
         let quarantine_path = result.diagnostics[0]
             .preservation
@@ -1539,7 +1545,7 @@ mod tests {
         fixture::write_bytes(&path, &bytes);
 
         let result: RecoveryLoad<TestMetadata> = load_enveloped_json_or_default(
-            &config(dir.path(), &path).with_max_bytes(bytes.len() as u64),
+            &config(dir.path(), &path).with_max_bytes(Bytes::from_usize_saturating(bytes.len())),
             KIND_SESSION,
         );
 
@@ -1644,7 +1650,7 @@ mod tests {
         fixture::write_bytes(&path, &bytes);
 
         let result: RecoveryLoad<()> = prepare_enveloped_json_replacement::<TestMetadata>(
-            &config(dir.path(), &path).with_max_bytes(bytes.len() as u64),
+            &config(dir.path(), &path).with_max_bytes(Bytes::from_usize_saturating(bytes.len())),
             KIND_SESSION,
         );
 
@@ -1664,7 +1670,7 @@ mod tests {
         };
 
         let diagnostics = save_enveloped_json_path(
-            &config(dir.path(), &path).with_max_bytes(4),
+            &config(dir.path(), &path).with_max_bytes(Bytes::from_bytes(4)),
             KIND_SESSION,
             &value,
         )
@@ -1673,9 +1679,9 @@ mod tests {
         assert!(matches!(
             diagnostics[0].problem,
             RecoveryProblem::Oversized {
-                size_bytes: 9,
-                max_bytes: 4
-            }
+                size_bytes,
+                max_bytes,
+            } if size_bytes == Bytes::from_bytes(9) && max_bytes == Bytes::from_bytes(4)
         ));
         let quarantine_path = diagnostics[0]
             .preservation
@@ -1718,8 +1724,8 @@ mod tests {
             detail: "bad json".to_string(),
         };
         let oversized = RecoveryProblem::Oversized {
-            size_bytes: 9,
-            max_bytes: 4,
+            size_bytes: Bytes::from_bytes(9),
+            max_bytes: Bytes::from_bytes(4),
         };
 
         let base_hash = quarantine_hash(&session_config, &malformed);

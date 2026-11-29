@@ -41,6 +41,7 @@ use crate::filesystem::{WriteLabel, metadata as fs_metadata, write as fs_write};
 use crate::instrumentation::kill_point::{self, KillWindow};
 use crate::search::search_backup::{self, StreamEntryRecord, TargetIdentity};
 use lushtext_model::budgets::size_units::iec_size;
+use lushtext_model::values::Bytes;
 use lushtext_model::workspace::content_search::{
     BoundedDiagnosticSample, MAX_REPLACE_PREVIEW_ROWS, ReplacePreviewIneligibleFile, ReplaceResult,
     ReplaceSkipReason, ReplaceSkipReport, Replacement,
@@ -253,7 +254,7 @@ pub(super) fn apply_replacements_inner(
                 cancelled = true;
                 break 'passes;
             }
-            let first_line = file_replacements.iter().map(|r| r.line_number).min();
+            let first_line = file_replacements.iter().map(|r| r.line_number.get()).min();
             if run.request.skip_paths.contains(&path) {
                 skipped_sample.record_path(&path);
                 report.record_skipped(&path, ReplaceSkipReason::UnsavedChanges, first_line);
@@ -292,7 +293,10 @@ pub(super) fn apply_replacements_inner(
                     replaced_count += count;
                     files_affected += 1;
                     run.live_body_bytes = run.live_body_bytes.saturating_add(body_len);
-                    run.metrics.undo_bytes = run.metrics.undo_bytes.max(run.live_body_bytes);
+                    run.metrics.undo_bytes = run
+                        .metrics
+                        .undo_bytes
+                        .max(Bytes::from_bytes(run.live_body_bytes));
                     if let Some(file) = ineligible.get(path.as_path()) {
                         report.record_partly_replaced(
                             &path,
@@ -334,7 +338,8 @@ pub(super) fn apply_replacements_inner(
             error_sample: rollback.errors,
             affected_open_paths: Vec::new(),
         };
-        run.metrics.undo_descriptor_bytes = replace_undo_retained_byte_weight(&rollback.remaining);
+        run.metrics.undo_descriptor_bytes =
+            Bytes::from_bytes(replace_undo_retained_byte_weight(&rollback.remaining));
         return Ok(Some(ApplyReplacementsOutcome {
             result,
             undo_backup: rollback.remaining,
@@ -377,8 +382,9 @@ pub(super) fn apply_replacements_inner(
         });
     }
 
-    run.metrics.undo_live_bytes = run.live_body_bytes;
-    run.metrics.undo_descriptor_bytes = replace_undo_retained_byte_weight(&backup);
+    run.metrics.undo_live_bytes = Bytes::from_bytes(run.live_body_bytes);
+    run.metrics.undo_descriptor_bytes =
+        Bytes::from_bytes(replace_undo_retained_byte_weight(&backup));
     let result = ReplaceResult {
         replaced_count,
         files_affected,
@@ -407,7 +413,7 @@ fn finish_progress(run: &Run<'_>, path: &Path) {
 fn facts_unchanged(before: &FileFacts, path: &Path) -> bool {
     fs_metadata::file_stat(path).is_ok_and(|now| {
         now.byte_size == before.byte_size
-            && now.modified_at_nanos == before.modified_at_nanos
+            && now.modified_at == before.modified_at
             && now.identity == before.identity
     })
 }
@@ -417,9 +423,9 @@ fn target_identity(facts: &FileFacts) -> TargetIdentity {
         dev: facts.identity.map_or(0, |identity| identity.device),
         ino: facts.identity.map_or(0, |identity| identity.inode),
         size: facts.byte_size,
-        mtime_ns: facts
-            .modified_at_nanos
-            .map_or(0, |nanos| u64::try_from(nanos).unwrap_or(u64::MAX)),
+        mtime_ns: facts.modified_at.map_or(0, |ts| {
+            u64::try_from(ts.as_unix_nanos()).unwrap_or(u64::MAX)
+        }),
     }
 }
 
@@ -488,11 +494,14 @@ fn process_file(
             }
         };
     run.metrics.retained_edit_records = run.metrics.retained_edit_records.max(edits.len());
-    run.metrics.retained_edit_bytes = run.metrics.retained_edit_bytes.max(
-        edits
-            .capacity()
-            .saturating_mul(std::mem::size_of::<StreamEdit<'static>>()),
-    );
+    run.metrics.retained_edit_bytes =
+        run.metrics
+            .retained_edit_bytes
+            .max(Bytes::from_usize_saturating(
+                edits
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<StreamEdit<'static>>()),
+            ));
 
     let data_dir = run.request.journal_data_dir;
     let body_path = search_backup::body_path(data_dir, path);
@@ -595,7 +604,7 @@ fn process_file(
                     let streamed = stream_bounded(
                         path,
                         file_limit,
-                        effective_stream_chunk_bytes(),
+                        Bytes::from_usize_saturating(effective_stream_chunk_bytes()),
                         || cancel.load(Ordering::Relaxed),
                         |chunk| {
                             body.write_all(chunk).map_err(StreamStop::Io)?;
@@ -639,7 +648,7 @@ fn process_file(
                             return Err(verdict.fail(ReplaceSkipReason::NotUtf8));
                         }
                         ReplacementTextOutcome::StaleLine { line_number } => {
-                            verdict.line = Some(line_number);
+                            verdict.line = Some(line_number.get());
                             return Err(verdict.fail(ReplaceSkipReason::ChangedSinceSearch));
                         }
                         ReplacementTextOutcome::Unchanged => {
@@ -960,7 +969,7 @@ fn write_target_from_body(
         let streamed = stream_bounded(
             body_path,
             original.len,
-            effective_stream_chunk_bytes(),
+            Bytes::from_usize_saturating(effective_stream_chunk_bytes()),
             || cancel.load(Ordering::Relaxed),
             |chunk| {
                 if let Some(progress) = progress {
@@ -1019,7 +1028,7 @@ pub(super) fn digest_file(
     let len = stream_bounded(
         path,
         limit,
-        effective_stream_chunk_bytes(),
+        Bytes::from_usize_saturating(effective_stream_chunk_bytes()),
         || false,
         |chunk| {
             super::stream::DigestSink::update(&mut sink, chunk);

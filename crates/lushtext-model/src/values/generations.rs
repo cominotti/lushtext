@@ -198,6 +198,10 @@ crate::define_generation!(
     /// Recent-documents journal / open popover generation.
     pub RecentDocumentsGeneration(u64)
 );
+crate::define_generation!(
+    /// Sidebar/workspace async file-peek generation.
+    pub PeekGeneration(u64)
+);
 
 #[cfg(test)]
 mod tests {

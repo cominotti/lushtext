@@ -1418,7 +1418,7 @@ fn test_stale_load_generation_result_does_not_mutate_current_editor_state() {
             size: 17,
             profile: DocumentProfile::EMPTY,
             canonical_path: Some(std::path::PathBuf::from("/tmp/stale.txt")),
-            mtime: Some(123),
+            mtime: Some(lushtext_model::values::UnixSecs::new(123)),
             encoding_state: DocumentEncodingState::default(),
             has_bom: false,
             file_health: Vec::new(),
@@ -2793,7 +2793,10 @@ fn test_chunked_buffer_snapshot_waits_for_disposal_capacity_before_copying() {
     assert!(!pending.scheduled_source_live);
     assert_eq!(pending.capture.slice_count, 0);
     assert_eq!(pending.capture.chunk_count, 0);
-    assert_eq!(pending.capture.captured_bytes, 0);
+    assert_eq!(
+        pending.capture.captured_bytes,
+        lushtext_model::values::Bytes::ZERO
+    );
     assert!(outcomes.borrow().is_empty());
 
     drop(capacity_hold);
@@ -2802,7 +2805,7 @@ fn test_chunked_buffer_snapshot_waits_for_disposal_capacity_before_copying() {
     assert!(matches!(
         outcomes.borrow().as_slice(),
         [BufferSnapshotOutcome::Captured(payload)]
-            if payload.capture_metrics().captured_bytes == 200_000
+            if payload.capture_metrics().captured_bytes == lushtext_model::values::Bytes::from_bytes(200_000)
     ));
     assert_eq!(buffer_snapshot_evidence(Some(&handle)).session, None);
 }
@@ -2931,8 +2934,11 @@ fn test_large_ascii_and_multibyte_snapshots_use_bounded_chunks_and_worker_coales
         assert!(metrics.slice_count > 1);
         assert_eq!(metrics.chunk_count, metrics.slice_count);
         assert!(metrics.reserved_chunk_capacity >= metrics.chunk_count);
-        assert!(metrics.max_chunk_bytes <= 256 * 1024);
-        assert_eq!(metrics.captured_bytes, expected_bytes as u64);
+        assert!(metrics.max_chunk_bytes <= lushtext_model::values::Bytes::from_bytes(256 * 1024));
+        assert_eq!(
+            metrics.captured_bytes,
+            lushtext_model::values::Bytes::from_usize_saturating(expected_bytes)
+        );
         assert_eq!(buffer_snapshot_evidence(Some(&handle)).session, None);
 
         let after = buffer_snapshot_evidence(None).handoff;
@@ -4251,7 +4257,10 @@ fn test_bookmark_toggle_and_navigation() {
             .into_iter()
             .map(|bookmark| bookmark.line)
             .collect::<Vec<_>>(),
-        vec![1, 4]
+        vec![
+            lushtext_model::values::LineIndex::new(1),
+            lushtext_model::values::LineIndex::new(4),
+        ]
     );
 
     let line_one = buffer
@@ -4261,13 +4270,13 @@ fn test_bookmark_toggle_and_navigation() {
     let jumped = page
         .navigate_bookmark(BookmarkNavigationDirection::Next)
         .expect("expected operation to succeed");
-    assert_eq!(jumped.line, 1);
+    assert_eq!(jumped.line, lushtext_model::values::LineIndex::new(1));
     assert_eq!(page.cursor_position().0, 1);
 
     let wrapped = page
         .navigate_bookmark(BookmarkNavigationDirection::Previous)
         .expect("expected operation to succeed");
-    assert_eq!(wrapped.line, 4);
+    assert_eq!(wrapped.line, lushtext_model::values::LineIndex::new(4));
     assert_eq!(page.cursor_position().0, 4);
 }
 
@@ -4316,7 +4325,11 @@ fn test_bookmark_edit_moves_existing_id_across_lines() {
             .into_iter()
             .map(|bookmark| (bookmark.id, bookmark.line, bookmark.label))
             .collect::<Vec<_>>(),
-        vec![(bookmark_id, 2, Some("Middle line".to_string()))]
+        vec![(
+            bookmark_id,
+            lushtext_model::values::LineIndex::new(2),
+            Some("Middle line".to_string()),
+        )]
     );
 }
 
@@ -4389,7 +4402,7 @@ fn test_bookmark_activation_callback_only_fires_for_bookmark_lines() {
     let activated = activated.borrow();
     assert_eq!(activated.len(), 1);
     assert_eq!(activated[0].id, bookmark_id);
-    assert_eq!(activated[0].line, 1);
+    assert_eq!(activated[0].line, lushtext_model::values::LineIndex::new(1));
 }
 
 // --- Search bar integration ---
@@ -5648,10 +5661,7 @@ fn test_a_paragraph_larger_than_the_slice_budget_installs_in_hidden_tail_slices(
             )
             .expect("fits")
     );
-    assert!(
-        usize::try_from(single.protected.largest_tail_slice_bytes).expect("fits")
-            <= usize::try_from(PROTECTED_TAIL_SLICE_BYTES.as_bytes()).expect("fits")
-    );
+    assert!(single.protected.largest_tail_slice_bytes <= PROTECTED_TAIL_SLICE_BYTES);
 
     let page = LushtextEditorPage::new();
     page.reset_transient_load_admission_for_test();

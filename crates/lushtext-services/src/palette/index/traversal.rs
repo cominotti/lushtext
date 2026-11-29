@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 
 use crate::filesystem::metadata as fs_metadata;
 use crate::workspace::file_tree;
-use lushtext_model::values::SharedPath;
+use lushtext_model::values::{Bytes, SharedPath};
 use lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility;
 
 use super::arena::{
@@ -49,8 +49,8 @@ pub(super) struct BuildLimits {
     pub(super) capacity_hint: usize,
     pub(super) files: usize,
     pub(super) directories: usize,
-    pub(super) build_bytes: u64,
-    pub(super) installed_bytes: u64,
+    pub(super) build_bytes: Bytes,
+    pub(super) installed_bytes: Bytes,
 }
 
 /// Scratch charged per visited directory: its visit-set entry (key, value,
@@ -159,9 +159,10 @@ impl BuildLedger {
     }
 
     fn publish(&self, metrics: &mut FileIndexBuildMetrics, retained_index_bytes: u64) {
-        metrics.current_build_bytes = retained_index_bytes;
-        metrics.peak_build_bytes = self.peak_build_bytes.max(retained_index_bytes);
-        metrics.retained_index_bytes = retained_index_bytes;
+        metrics.current_build_bytes = Bytes::from_bytes(retained_index_bytes);
+        metrics.peak_build_bytes =
+            Bytes::from_bytes(self.peak_build_bytes.max(retained_index_bytes));
+        metrics.retained_index_bytes = Bytes::from_bytes(retained_index_bytes);
     }
 }
 
@@ -267,7 +268,10 @@ pub(super) fn build(
             visibility: visibility.clone(),
             ..FileIndex::default()
         },
-        ledger: BuildLedger::new(limits.build_bytes, limits.installed_bytes),
+        ledger: BuildLedger::new(
+            limits.build_bytes.as_bytes(),
+            limits.installed_bytes.as_bytes(),
+        ),
         metrics: FileIndexBuildMetrics::default(),
         limits,
         cancellation,
@@ -314,7 +318,7 @@ fn is_byte_limit(reason: FileIndexTruncationReason) -> bool {
 
 impl Traversal<'_> {
     fn reserve_from_hint(&mut self, folders: usize) {
-        let maximum_files = usize::try_from(self.limits.installed_bytes)
+        let maximum_files = usize::try_from(self.limits.installed_bytes.as_bytes())
             .unwrap_or(usize::MAX)
             .checked_div(std::mem::size_of::<FileRecord>() + HINTED_NAME_BYTES)
             .unwrap_or(0);
@@ -500,11 +504,14 @@ impl Traversal<'_> {
                 &display,
                 remaining,
                 0,
-                self.ledger.remaining_build_bytes(),
+                Bytes::from_bytes(self.ledger.remaining_build_bytes()),
                 || cancellation.is_cancelled(),
                 self.visibility,
             );
-            if !self.ledger.observe_scratch_peak(scan.peak_retained_bytes) {
+            if !self
+                .ledger
+                .observe_scratch_peak(scan.peak_retained_bytes.as_bytes())
+            {
                 return Err(FileIndexTruncationReason::BuildByteLimit);
             }
             self.metrics.scanned_directories = self.metrics.scanned_directories.saturating_add(1);
@@ -524,10 +531,13 @@ impl Traversal<'_> {
                     .truncation
                     .get_or_insert(FileIndexTruncationReason::DirectoryRetentionLimit);
             }
-            if !self.ledger.try_charge_scratch(scan.retained_bytes) {
+            if !self
+                .ledger
+                .try_charge_scratch(scan.retained_bytes.as_bytes())
+            {
                 return Err(FileIndexTruncationReason::BuildByteLimit);
             }
-            let scan_charge = scan.retained_bytes;
+            let scan_charge = scan.retained_bytes.as_bytes();
             let byte_truncated = scan.byte_truncated;
             let result = self.entries(
                 &scan.entries,

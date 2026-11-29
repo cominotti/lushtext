@@ -126,7 +126,7 @@ struct AdmittedSaveContext {
 
 struct SaveWriteFacts {
     size: u64,
-    mtime: Option<u64>,
+    mtime: Option<lushtext_model::values::UnixSecs>,
     canonical_path: Option<PathBuf>,
     permit: SavePayloadPermit,
     /// The save wrote a byte-exact copy of the file the document was loaded
@@ -643,7 +643,7 @@ fn finish_accepted_save(
     editor.imp().file_size.set(Some(facts.size));
     // The byte tiers follow the saved bytes as before; the presentation
     // features only join, so a save never turns a gated feature back on.
-    editor.join_saved_document_scale(facts.size);
+    editor.join_saved_document_scale(lushtext_model::values::Bytes::from_bytes(facts.size));
     editor.imp().load_state.set(EditorLoadState::Loaded);
     editor.imp().latest_load_failed.set(false);
     editor

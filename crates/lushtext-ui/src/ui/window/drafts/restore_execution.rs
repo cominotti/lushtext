@@ -50,7 +50,11 @@ use crate::ui::window::LushtextWindow;
 
 impl LushtextWindow {
     /// Load draft content for an untitled tab by draft ID.
-    pub fn check_draft_by_id(&self, editor: &LushtextEditorPage, draft_id: &str) {
+    pub fn check_draft_by_id(
+        &self,
+        editor: &LushtextEditorPage,
+        draft_id: &lushtext_model::values::DraftId,
+    ) {
         let entry = self.draft_manifest_entry(draft_id);
 
         let Some(entry) = entry else {
@@ -190,7 +194,7 @@ impl LushtextWindow {
             // still on disk: keep a preserved copy before the next autosave
             // replaces it, instead of silently dropping it.
             if let Some(editor) = ticket.editor.upgrade()
-                && editor.draft_id().as_deref() == Some(ticket.entry.draft_id.as_str())
+                && editor.has_draft_id(&ticket.entry.draft_id)
                 && self.draft_manifest_entry_is_current(&ticket.entry)
             {
                 let ending = match &result {

@@ -24,6 +24,7 @@
 mod kani_proofs;
 
 use super::paragraph_boundary::{ProfileSummary, next_paragraph_break};
+use crate::values::{Bytes, CharCount};
 
 /// Maximum old/new document size that may be replaced synchronously.
 ///
@@ -102,7 +103,7 @@ pub const V_SLICE: u64 = 16 * 1024;
 /// document.
 #[must_use]
 pub const fn batch_exceeds_slice(summary: ProfileSummary) -> bool {
-    summary.worst_batch_chars > V_SLICE
+    summary.worst_batch_chars.get() > V_SLICE
 }
 
 /// One paragraph as the slicer sees it.
@@ -119,21 +120,21 @@ pub struct ParagraphLength {
 pub struct SliceBudget {
     /// The most UTF-8 bytes a slice may hold.
     pub bytes: u64,
-    /// The most visible characters a slice may hold.
-    pub chars: u64,
+    /// The optional visible-character budget a dense slice holds (`None` for byte-only cuts).
+    pub chars: Option<CharCount>,
 }
 
 impl SliceBudget {
     /// The byte budget alone: what every document that is not dense uses.
     pub const BYTES_ONLY: Self = Self {
         bytes: REPLACEMENT_INSERT_SLICE_BYTES as u64,
-        chars: u64::MAX,
+        chars: None,
     };
 
     /// Both budgets: what a dense document uses.
     pub const PACED: Self = Self {
         bytes: REPLACEMENT_INSERT_SLICE_BYTES as u64,
-        chars: V_SLICE,
+        chars: Some(CharCount::new(V_SLICE)),
     };
 
     /// This budget with the highlight cut of a chunked highlighted install
@@ -198,7 +199,11 @@ impl PacedSlice {
     pub const fn admit(&mut self, paragraph: ParagraphLength) -> bool {
         let bytes = self.bytes.saturating_add(paragraph.bytes);
         let chars = self.chars.saturating_add(paragraph.chars);
-        if self.paragraphs > 0 && (bytes > self.budget.bytes || chars > self.budget.chars) {
+        let over_chars = match self.budget.chars {
+            Some(cap) => chars > cap.get(),
+            None => false,
+        };
+        if self.paragraphs > 0 && (bytes > self.budget.bytes || over_chars) {
             return false;
         }
         self.bytes = bytes;
@@ -248,7 +253,7 @@ impl BufferReplacementPlan {
     /// Classify one replacement from the conservative existing character charge
     /// and exact incoming UTF-8 byte length, for a text that is not dense.
     #[must_use]
-    pub fn for_sizes(existing_chars: i32, replacement_bytes: usize) -> Self {
+    pub const fn for_sizes(existing_chars: CharCount, replacement_bytes: Bytes) -> Self {
         Self::for_text(existing_chars, replacement_bytes, false)
     }
 
@@ -257,29 +262,37 @@ impl BufferReplacementPlan {
     /// dense ([`batch_exceeds_slice`]): a dense text is sliced at any size, so
     /// each slice's validation stays bounded.
     #[must_use]
-    pub fn for_text(existing_chars: i32, replacement_bytes: usize, dense: bool) -> Self {
-        let existing_bytes = usize::try_from(existing_chars.max(0))
-            .unwrap_or(usize::MAX)
-            .saturating_mul(4);
-        let mode = if !dense
-            && existing_bytes <= SYNCHRONOUS_REPLACEMENT_THRESHOLD_BYTES
-            && replacement_bytes <= SYNCHRONOUS_REPLACEMENT_THRESHOLD_BYTES
-        {
-            BufferReplacementMode::Direct
-        } else {
-            BufferReplacementMode::Sliced
-        };
+    pub const fn for_text(
+        existing_chars: CharCount,
+        replacement_bytes: Bytes,
+        dense: bool,
+    ) -> Self {
+        let existing_bytes = existing_chars.get().saturating_mul(4);
+        let sync_bytes = SYNCHRONOUS_REPLACEMENT_THRESHOLD_BYTES as u64;
+        let mode =
+            if !dense && existing_bytes <= sync_bytes && replacement_bytes.as_bytes() <= sync_bytes
+            {
+                BufferReplacementMode::Direct
+            } else {
+                BufferReplacementMode::Sliced
+            };
         Self {
             mode,
-            clear_only: replacement_bytes == 0,
+            clear_only: replacement_bytes.is_zero(),
         }
     }
 }
 
 /// Return the number of leading characters one clear turn may delete.
 #[must_use]
-pub fn next_clear_char_count(remaining_chars: i32) -> i32 {
-    remaining_chars.clamp(0, REPLACEMENT_CLEAR_SLICE_CHARS)
+pub const fn next_clear_char_count(remaining_chars: CharCount) -> CharCount {
+    let cap = REPLACEMENT_CLEAR_SLICE_CHARS as u64;
+    let clamped = if remaining_chars.get() < cap {
+        remaining_chars.get()
+    } else {
+        cap
+    };
+    CharCount::new(clamped)
 }
 
 /// Return the next paragraph-aligned boundary near the insertion byte budget.
@@ -318,7 +331,7 @@ pub fn next_replacement_boundary(text: &str, start: usize) -> usize {
 /// paragraphs forwards, at most one budget of characters plus one paragraph.
 #[must_use]
 pub fn next_slice_boundary(text: &str, start: usize, budget: SliceBudget) -> usize {
-    if budget.chars == u64::MAX && budget.bytes == SliceBudget::BYTES_ONLY.bytes {
+    if budget.chars.is_none() && budget.bytes == SliceBudget::BYTES_ONLY.bytes {
         return next_replacement_boundary(text, start);
     }
     let mut slice = PacedSlice::new(budget);
@@ -359,7 +372,12 @@ mod tests {
         let summary = DocumentProfile::of_text(&text).summary();
         assert!(batch_exceeds_slice(summary), "{summary:?}");
         assert_eq!(
-            BufferReplacementPlan::for_text(0, text.len(), batch_exceeds_slice(summary)).mode,
+            BufferReplacementPlan::for_text(
+                CharCount::ZERO,
+                Bytes::from_usize_saturating(text.len()),
+                batch_exceeds_slice(summary)
+            )
+            .mode,
             BufferReplacementMode::Sliced
         );
         let mut start = 0;
@@ -386,7 +404,12 @@ mod tests {
         assert!(!batch_exceeds_slice(summary), "{summary:?}");
         assert_eq!(SliceBudget::for_profile(summary), SliceBudget::BYTES_ONLY);
         assert_eq!(
-            BufferReplacementPlan::for_text(0, text.len(), false).mode,
+            BufferReplacementPlan::for_text(
+                CharCount::ZERO,
+                Bytes::from_usize_saturating(text.len()),
+                false
+            )
+            .mode,
             BufferReplacementMode::Direct
         );
     }
@@ -415,7 +438,7 @@ mod tests {
                     start,
                     SliceBudget {
                         bytes: SliceBudget::BYTES_ONLY.bytes,
-                        chars: u64::MAX - 1,
+                        chars: Some(CharCount::new(u64::MAX - 1)),
                     },
                 );
                 assert_eq!(walked, fast, "at {start}");
@@ -450,7 +473,7 @@ mod tests {
     fn a_paced_slice_admits_the_first_paragraph_and_stops_at_either_budget() {
         let budget = SliceBudget {
             bytes: 10,
-            chars: 6,
+            chars: Some(CharCount::new(6)),
         };
         let mut slice = PacedSlice::new(budget);
         assert!(slice.admit(ParagraphLength {
@@ -479,41 +502,38 @@ mod tests {
 
     #[test]
     fn plan_uses_both_existing_and_incoming_sizes() {
-        let direct = BufferReplacementPlan::for_sizes(12, 12);
+        let direct = BufferReplacementPlan::for_sizes(CharCount::new(12), Bytes::from_bytes(12));
         assert_eq!(
-            BufferReplacementPlan::for_text(12, 12, true).mode,
+            BufferReplacementPlan::for_text(CharCount::new(12), Bytes::from_bytes(12), true).mode,
             BufferReplacementMode::Sliced
         );
         assert_eq!(direct.mode, BufferReplacementMode::Direct);
         assert!(!direct.clear_only);
 
-        let large_old = i32::try_from(SYNCHRONOUS_REPLACEMENT_THRESHOLD_BYTES / 4 + 1)
-            .expect("threshold fits i32");
+        let large_old = CharCount::new((SYNCHRONOUS_REPLACEMENT_THRESHOLD_BYTES as u64) / 4 + 1);
         assert_eq!(
-            BufferReplacementPlan::for_sizes(large_old, 0),
+            BufferReplacementPlan::for_sizes(large_old, Bytes::ZERO),
             BufferReplacementPlan {
                 mode: BufferReplacementMode::Sliced,
                 clear_only: true,
             }
         );
         assert_eq!(
-            BufferReplacementPlan::for_sizes(0, SYNCHRONOUS_REPLACEMENT_THRESHOLD_BYTES + 1).mode,
+            BufferReplacementPlan::for_sizes(
+                CharCount::ZERO,
+                Bytes::from_usize_saturating(SYNCHRONOUS_REPLACEMENT_THRESHOLD_BYTES + 1)
+            )
+            .mode,
             BufferReplacementMode::Sliced
         );
     }
 
     #[test]
     fn clear_policy_handles_empty_and_exact_boundaries() {
-        assert_eq!(next_clear_char_count(-1), 0);
-        assert_eq!(next_clear_char_count(0), 0);
-        assert_eq!(
-            next_clear_char_count(REPLACEMENT_CLEAR_SLICE_CHARS),
-            REPLACEMENT_CLEAR_SLICE_CHARS
-        );
-        assert_eq!(
-            next_clear_char_count(REPLACEMENT_CLEAR_SLICE_CHARS + 1),
-            REPLACEMENT_CLEAR_SLICE_CHARS
-        );
+        let cap = CharCount::new(u64::try_from(REPLACEMENT_CLEAR_SLICE_CHARS).expect("positive"));
+        assert_eq!(next_clear_char_count(CharCount::ZERO), CharCount::ZERO);
+        assert_eq!(next_clear_char_count(cap), cap);
+        assert_eq!(next_clear_char_count(CharCount::new(cap.get() + 1)), cap);
     }
 
     #[test]

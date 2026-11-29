@@ -164,12 +164,14 @@ impl LushtextWindow {
             let retries = drafts.unrestored_copy_retries.borrow();
             let mut failures: Vec<(String, u32)> = retries
                 .iter()
-                .map(|(draft_id, (_, failures, _))| (draft_id.clone(), *failures))
+                .map(|(draft_id, (_, failures, _))| (draft_id.as_str().to_owned(), *failures))
                 .collect();
             failures.sort_unstable();
             let mut next_due: Vec<(String, u64)> = retries
                 .iter()
-                .map(|(draft_id, (_, _, next_due_tick))| (draft_id.clone(), *next_due_tick))
+                .map(|(draft_id, (_, _, next_due_tick))| {
+                    (draft_id.as_str().to_owned(), *next_due_tick)
+                })
                 .collect();
             next_due.sort_unstable();
             (retries.len(), failures, next_due)
@@ -239,7 +241,7 @@ impl LushtextWindow {
     /// tombstoned" takes an argument and so cannot be a field. It is a named
     /// workflow question, not a per-field getter of surface state.
     #[must_use]
-    pub fn draft_delete_is_tombstoned(&self, draft_id: &str) -> bool {
+    pub fn draft_delete_is_tombstoned(&self, draft_id: &lushtext_model::values::DraftId) -> bool {
         self.imp()
             .drafts
             .delete_tombstones

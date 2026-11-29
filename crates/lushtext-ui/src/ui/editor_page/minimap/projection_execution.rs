@@ -765,7 +765,7 @@ fn compute_marker_bins(
                 let mut lines: Vec<u32> = editor
                     .bookmark_records()
                     .into_iter()
-                    .map(|bookmark| bookmark.line)
+                    .map(|bookmark| bookmark.line.get())
                     .collect();
                 lines.sort_unstable();
                 Some(mark_row_groups(&groups, |line| {

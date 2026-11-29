@@ -136,7 +136,7 @@ impl Default for super::imp::LushtextWindow {
 /// Runs the stages of `LushtextWindow::new` one after another, recording each.
 pub(in crate::ui::window) struct ConstructionStages<'a> {
     window: &'a LushtextWindow,
-    cursor_us: i64,
+    cursor_us: lushtext_model::values::MonotonicMicros,
 }
 
 impl<'a> ConstructionStages<'a> {
@@ -167,14 +167,23 @@ impl LushtextWindow {
 
     /// Record the stage that ran from `start_us` until now, and return now so
     /// the next stage can start there.
-    pub(crate) fn record_construction_stage(&self, name: &'static str, start_us: i64) -> i64 {
+    pub(crate) fn record_construction_stage(
+        &self,
+        name: &'static str,
+        start_us: lushtext_model::values::MonotonicMicros,
+    ) -> lushtext_model::values::MonotonicMicros {
         let end_us = construction_spans::now_us();
         self.record_stage_span(name, start_us, end_us);
         end_us
     }
 
     /// Record one stage span and forward it to the evidence stream.
-    fn record_stage_span(&self, name: &'static str, start_us: i64, end_us: i64) {
+    fn record_stage_span(
+        &self,
+        name: &'static str,
+        start_us: lushtext_model::values::MonotonicMicros,
+        end_us: lushtext_model::values::MonotonicMicros,
+    ) {
         self.imp()
             .construction
             .borrow_mut()
@@ -185,11 +194,14 @@ impl LushtextWindow {
     /// Begin this window's construction record at `started_us` (the start of
     /// `LushtextWindow::new`, before the template was instantiated), and watch
     /// for the end of the constructing dispatch and the first painted frame.
-    pub(in crate::ui::window) fn begin_construction_record(&self, started_us: i64) {
+    pub(in crate::ui::window) fn begin_construction_record(
+        &self,
+        started_us: lushtext_model::values::MonotonicMicros,
+    ) {
         let template_end_us = {
             let mut construction = self.imp().construction.borrow_mut();
             construction.begin(started_us);
-            construction.stages().first().map(|stage| stage.start_us)
+            construction.stages().first().map(|stage| stage.started_at)
         };
         // `constructed` recorded its stages while the object was being built;
         // the time before its first stage is template instantiation.
@@ -227,7 +239,7 @@ impl LushtextWindow {
     /// while the window is mapped. A frame that runs between realize and map
     /// is never presented (ledger A51), so it is not the first frame: neither
     /// the evidence nor the settings writer's gate may rest on it.
-    fn watch_first_frame(&self, started_us: i64) {
+    fn watch_first_frame(&self, started_us: lushtext_model::values::MonotonicMicros) {
         if self.imp().construction.borrow().first_frame_painted() {
             return;
         }
@@ -321,12 +333,17 @@ impl LushtextWindow {
         let composition = self.composition_evidence();
         let construction = self.imp().construction.borrow();
         WindowConstructionEvidence {
-            startup_toolkit_us: startup.toolkit_us,
-            startup_lushtext_us: startup.lushtext_us,
-            window_construction_us: construction.window_construction_us(),
-            first_frame_us: construction.first_frame_us(),
+            startup_toolkit_us: startup.toolkit.map(lushtext_model::values::Micros::as_us),
+            startup_lushtext_us: startup.lushtext.map(lushtext_model::values::Micros::as_us),
+            window_construction_us: construction
+                .window_construction()
+                .map(lushtext_model::values::Micros::as_us),
+            first_frame_us: construction
+                .first_frame_duration()
+                .map(lushtext_model::values::Micros::as_us),
             largest_dispatch_before_first_frame_us: construction
-                .largest_dispatch_before_first_frame_us(),
+                .largest_dispatch_before_first_frame()
+                .map(lushtext_model::values::Micros::as_us),
             stages_total: composition.stages_total,
             stages_pending: composition.stages_pending,
             forced_stages: composition.forced_stages,

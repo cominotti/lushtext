@@ -107,14 +107,14 @@ fn panel_with_one_search_match() -> LushtextSearchPanel {
     let _ = panel.imp().runtime.search_debounce.invalidate();
     let search_match = SearchMatch::new(
         std::path::PathBuf::from("/test.rs"),
-        1,
+        lushtext_model::values::LineNumber::ONE,
         "let hello = 1;",
         4..9,
     );
     let file_item = SearchResultItem::new_file("/test.rs", "test.rs", 1);
     let match_item = SearchResultItem::new_match(
         "/test.rs",
-        1,
+        lushtext_model::values::LineNumber::ONE,
         "let hello = 1;",
         4,
         9,
@@ -150,7 +150,7 @@ fn populate_large_result_generation(panel: &LushtextSearchPanel, path: &str, mat
         let match_id = SearchMatchId::from_index(index);
         child_store.append(&SearchResultItem::new_match(
             &display_path,
-            u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX),
+            lushtext_model::values::LineNumber::from_usize_clamped(index.saturating_add(1)),
             "needle",
             0,
             6,
@@ -159,7 +159,7 @@ fn populate_large_result_generation(panel: &LushtextSearchPanel, path: &str, mat
         accepted.push(
             SearchMatch::new(
                 path.clone(),
-                u64::try_from(index.saturating_add(1)).unwrap_or(u64::MAX),
+                lushtext_model::values::LineNumber::from_usize_clamped(index.saturating_add(1)),
                 "needle",
                 0..6,
             )
@@ -207,7 +207,7 @@ enum RetirementFixtureCategory {
 fn retirement_fixture_match(path: &str, index: usize) -> SearchMatch {
     SearchMatch::new(
         PathBuf::from(path),
-        u64::try_from(index.saturating_add(1)).unwrap_or(u64::MAX),
+        lushtext_model::values::LineNumber::from_usize_clamped(index.saturating_add(1)),
         "needle",
         0..6,
     )
@@ -262,7 +262,7 @@ fn populate_retirement_category(
             for index in 0..count {
                 children.append(&SearchResultItem::new_match(
                     "/retired-child-group.txt",
-                    u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX),
+                    lushtext_model::values::LineNumber::from_usize_clamped(index.saturating_add(1)),
                     "needle",
                     0,
                     6,
@@ -314,7 +314,7 @@ fn populate_retirement_category(
             .extend((0..count).map(|index| {
                 SearchMatchLocation::new(
                     PathBuf::from("/retired-position.txt"),
-                    u32::try_from(index.saturating_add(1)).unwrap_or(u32::MAX),
+                    lushtext_model::values::LineNumber::from_usize_clamped(index.saturating_add(1)),
                 )
             })),
     }
@@ -371,7 +371,7 @@ fn test_search_result_item_new_match() {
     ensure_gtk_init();
     let item = SearchResultItem::new_match(
         "/home/user/project/src/main.rs",
-        42,
+        lushtext_model::values::LineNumber::from_usize_clamped(42),
         "fn main() {",
         0,
         2,
@@ -593,7 +593,7 @@ fn test_search_result_row_accessibility_metadata_is_bounded_and_clearable() {
     let long_line = "needle ".repeat(80);
     let match_item = SearchResultItem::new_match(
         "/project/src/lib.rs",
-        42,
+        lushtext_model::values::LineNumber::from_usize_clamped(42),
         &long_line,
         0,
         6,
@@ -1020,7 +1020,7 @@ fn test_search_result_item_match_range_stored_and_returned() {
     ensure_gtk_init();
     let item = SearchResultItem::new_match(
         "/path/test.rs",
-        10,
+        lushtext_model::values::LineNumber::from_usize_clamped(10),
         "let x = 42;",
         4,
         5,
@@ -1194,7 +1194,7 @@ fn test_current_match_index_resets_on_clear() {
         .borrow_mut()
         .push(SearchMatchLocation::new(
             std::path::PathBuf::from("/test.rs"),
-            10,
+            lushtext_model::values::LineNumber::from_usize_clamped(10),
         ));
 
     // Clear via empty search.
@@ -1378,7 +1378,7 @@ fn test_enter_preview_mode_uses_cached_search_matches_without_gtk_rows() {
         .accepted_matches
         .replace(Some(Arc::new(vec![SearchMatch::new(
             std::path::PathBuf::from("/test.rs"),
-            1,
+            lushtext_model::values::LineNumber::ONE,
             "let hello = 1;",
             4..9,
         )])));
@@ -1550,7 +1550,7 @@ fn test_new_search_cancels_active_preview_before_latest_request_runs() {
         .replace(Some(Arc::new(vec![
             SearchMatch::new(
                 std::path::PathBuf::from("/test.rs"),
-                1,
+                lushtext_model::values::LineNumber::ONE,
                 "let hello = 1;",
                 4..9,
             )
@@ -1585,21 +1585,21 @@ fn test_bounded_preview_reports_omitted_and_confirms_only_generated_checked_rows
     let matches = vec![
         SearchMatch::new(
             std::path::PathBuf::from("/project/awkward/界 one.rs"),
-            1,
+            lushtext_model::values::LineNumber::ONE,
             "hello one",
             0..5,
         )
         .with_id(SearchMatchId::from_index(0)),
         SearchMatch::new(
             std::path::PathBuf::from("/project/awkward/界 two.rs"),
-            2,
+            lushtext_model::values::LineNumber::try_new(2).expect("non-zero line number"),
             "hello two",
             0..5,
         )
         .with_id(SearchMatchId::from_index(1)),
         SearchMatch::new(
             std::path::PathBuf::from("/project/awkward/界 three.rs"),
-            3,
+            lushtext_model::values::LineNumber::try_new(3).expect("non-zero line number"),
             "hello three",
             0..5,
         )
@@ -1668,11 +1668,16 @@ fn test_invalid_preview_rows_report_private_free_reason_counts_and_never_confirm
         .runtime
         .accepted_matches
         .replace(Some(Arc::new(vec![
-            SearchMatch::new(PathBuf::from("/project/valid.rs"), 1, "abc", 0..3)
-                .with_id(SearchMatchId::from_index(0)),
+            SearchMatch::new(
+                PathBuf::from("/project/valid.rs"),
+                lushtext_model::values::LineNumber::ONE,
+                "abc",
+                0..3,
+            )
+            .with_id(SearchMatchId::from_index(0)),
             SearchMatch::new(
                 PathBuf::from("/project/stale.rs"),
-                2,
+                lushtext_model::values::LineNumber::try_new(2).expect("non-zero line number"),
                 &format!("123 {SOURCE_SENTINEL}"),
                 0..3,
             )
@@ -1820,7 +1825,7 @@ fn test_no_eligible_preview_has_explicit_feedback_and_disabled_confirmation() {
     let line = format!("{}needle{}", "a".repeat(5000), "b".repeat(5000));
     let search_match = SearchMatch::new(
         std::path::PathBuf::from("/project/深い/very-long-name.rs"),
-        1,
+        lushtext_model::values::LineNumber::ONE,
         &line,
         5000..5006,
     )
@@ -2285,14 +2290,14 @@ fn test_replacement_and_replace_result_construction() {
     let r = Replacement {
         match_id: SearchMatchId::from_index(0),
         path: std::path::PathBuf::from("/test.rs"),
-        line_number: 1,
+        line_number: lushtext_model::values::LineNumber::ONE,
         original_line: "let hello = 1;".into(),
         replaced_line: "let goodbye = 1;".to_string(),
         replacement: "goodbye".into(),
         match_range: 4..9,
     };
     assert_eq!(r.path.display().to_string(), "/test.rs");
-    assert_eq!(r.line_number, 1);
+    assert_eq!(r.line_number, lushtext_model::values::LineNumber::ONE);
     assert_eq!(r.original_line.as_ref(), "let hello = 1;");
     assert_eq!(r.replaced_line, "let goodbye = 1;");
 
@@ -2319,7 +2324,7 @@ fn test_generate_replacement_preview_literal() {
     ensure_gtk_init();
     let matches = vec![SearchMatch::new(
         std::path::PathBuf::from("/test.rs"),
-        1,
+        lushtext_model::values::LineNumber::ONE,
         "let hello = 1;",
         4..9,
     )];
@@ -2338,7 +2343,7 @@ fn test_generate_replacement_preview_regex_backreference() {
     ensure_gtk_init();
     let matches = vec![SearchMatch::new(
         std::path::PathBuf::from("/test.rs"),
-        1,
+        lushtext_model::values::LineNumber::ONE,
         "fn hello_world() {}",
         3..14,
     )];
@@ -2364,7 +2369,8 @@ fn test_generate_replacement_preview_large_match_set() {
         .map(|index| {
             SearchMatch::new(
                 std::path::PathBuf::from("/test.rs"),
-                index + 1,
+                lushtext_model::values::LineNumber::try_new(index + 1)
+                    .expect("non-zero line number"),
                 &format!("let hello_{index} = hello;"),
                 4..9,
             )

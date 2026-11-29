@@ -407,7 +407,12 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
             && let Fields::Named(fields) = &node.fields
         {
             for field in &fields.named {
+                if attrs_have_verification_gate(&field.attrs) {
+                    continue;
+                }
                 if let Some(ident) = &field.ident {
+                    let prev_field_supp = self.suppressed.clone();
+                    self.suppressed.extend(suppressed_rules(&field.attrs));
                     self.check_boundary_field(
                         &name,
                         &field.vis,
@@ -415,6 +420,7 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
                         &field.ty,
                         line_of(field),
                     );
+                    self.suppressed = prev_field_supp;
                 }
             }
         }
@@ -444,10 +450,20 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
 
         if is_boundary_visibility(&node.vis) && !enum_name.ends_with("Evidence") {
             for variant in &node.variants {
+                if attrs_have_verification_gate(&variant.attrs) {
+                    continue;
+                }
+                let prev_var_supp = self.suppressed.clone();
+                self.suppressed.extend(suppressed_rules(&variant.attrs));
                 if let Fields::Named(fields) = &variant.fields {
                     let vname = format!("{enum_name}::{}", variant.ident);
                     for field in &fields.named {
+                        if attrs_have_verification_gate(&field.attrs) {
+                            continue;
+                        }
                         if let Some(ident) = &field.ident {
+                            let prev_field_supp = self.suppressed.clone();
+                            self.suppressed.extend(suppressed_rules(&field.attrs));
                             self.check_boundary_field(
                                 &vname,
                                 &node.vis,
@@ -455,9 +471,11 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
                                 &field.ty,
                                 line_of(field),
                             );
+                            self.suppressed = prev_field_supp;
                         }
                     }
                 }
+                self.suppressed = prev_var_supp;
             }
         }
 
@@ -552,6 +570,8 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
             {
                 let gated_here = attrs_have_verification_gate(attrs);
                 if !gated_here {
+                    let prev_fn_supp = self.suppressed.clone();
+                    self.suppressed.extend(suppressed_rules(attrs));
                     let fn_name = sig.ident.to_string();
                     let sym = if owner.is_empty() {
                         fn_name.clone()
@@ -580,6 +600,7 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
                         },
                         &owner,
                     );
+                    self.suppressed = prev_fn_supp;
                 }
             }
         }

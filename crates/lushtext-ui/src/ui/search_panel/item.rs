@@ -116,7 +116,7 @@ impl SearchResultItem {
     #[must_use]
     pub fn new_match(
         file_path: &str,
-        line_number: u32,
+        line_number: lushtext_model::values::LineNumber,
         line_content: &str,
         match_start: u32,
         match_end: u32,
@@ -136,7 +136,7 @@ impl SearchResultItem {
     #[must_use]
     pub fn new_match_shared(
         file_path: SharedStr,
-        line_number: u32,
+        line_number: lushtext_model::values::LineNumber,
         line_content: &str,
         match_start: u32,
         match_end: u32,
@@ -146,7 +146,9 @@ impl SearchResultItem {
         let inner = obj.imp();
         inner.kind.set(imp::SearchResultItem::KIND_MATCH);
         inner.file_path.replace(file_path);
-        inner.line_number.set(line_number);
+        inner
+            .line_number
+            .set(u32::try_from(line_number.get()).unwrap_or(u32::MAX));
         inner.line_content.replace(line_content.to_string());
         inner.match_start.set(match_start);
         inner.match_end.set(match_end);

@@ -151,13 +151,16 @@ fn settled_needs_every_clause() {
         last_mark_us: kani::any(),
         last_sentinel_us: kani::any(),
     };
-    let now: i64 = kani::any();
+    let now: lushtext_model::values::MonotonicMicros = kani::any();
     let stage = settle_stage(facts, now);
     if stage == SettleStage::Settled {
         assert!(facts.open_complete && facts.language_attached && !facts.post_open_work_pending);
         assert!(facts.last_sentinel_us.is_some());
         if let (Some(mark), Some(sentinel)) = (facts.last_mark_us, facts.last_sentinel_us) {
-            assert!(sentinel >= mark && now.saturating_sub(mark) >= SETTLE_QUIET_US);
+            assert!(
+                sentinel.get() >= mark.get()
+                    && now.get().saturating_sub(mark.get()) >= SETTLE_QUIET_US
+            );
         }
     }
     kani::cover!(stage == SettleStage::Settled, "settled");

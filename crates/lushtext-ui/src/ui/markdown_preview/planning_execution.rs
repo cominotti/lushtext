@@ -55,7 +55,12 @@ impl LushtextMarkdownPreview {
                 return;
             }
             let Some(request) = try_guard_markdown_source(generation, markdown, &context) else {
-                self.finish_markdown_capacity_pressure(generation, markdown.len());
+                self.finish_markdown_capacity_pressure(
+                    generation,
+                    lushtext_model::values::Bytes::from_bytes(
+                        u64::try_from(markdown.len()).unwrap_or(u64::MAX),
+                    ),
+                );
                 return;
             };
             if let Some(retired) = imp.queued_plan.replace(Some(request)) {
@@ -64,7 +69,12 @@ impl LushtextMarkdownPreview {
             return;
         }
         let Some(request) = try_guard_markdown_source(generation, markdown, &context) else {
-            self.finish_markdown_capacity_pressure(generation, markdown.len());
+            self.finish_markdown_capacity_pressure(
+                generation,
+                lushtext_model::values::Bytes::from_bytes(
+                    u64::try_from(markdown.len()).unwrap_or(u64::MAX),
+                ),
+            );
             return;
         };
         self.show_pending_markdown_plan();
@@ -119,12 +129,14 @@ impl LushtextMarkdownPreview {
                         InlineFootnoteLowering::Unchanged => {
                             plan_markdown_cancellable(&source, &cancel)
                         }
-                        InlineFootnoteLowering::Limited => {
-                            Some(inline_footnote_limited_plan(source.len()))
-                        }
+                        InlineFootnoteLowering::Limited => Some(inline_footnote_limited_plan(
+                            lushtext_model::values::Bytes::from_bytes(
+                                u64::try_from(source.len()).unwrap_or(u64::MAX),
+                            ),
+                        )),
                         InlineFootnoteLowering::Cancelled => None,
                     };
-                    if generation_counter.load(Ordering::Acquire) == generation.get() {
+                    if generation_counter.load() == generation {
                         plan
                     } else {
                         if plan.is_some() {

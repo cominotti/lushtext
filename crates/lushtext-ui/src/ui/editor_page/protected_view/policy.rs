@@ -208,7 +208,7 @@ const NOTICE_REASONS: usize = 7;
 /// is per reason (review S5), so another reason in between never lets one
 /// through again inside its quiet interval.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct NoticeTimes([Option<i64>; NOTICE_REASONS]);
+pub(crate) struct NoticeTimes([Option<lushtext_model::values::MonotonicMicros>; NOTICE_REASONS]);
 
 const fn notice_slot(notice: ProtectedNotice) -> usize {
     match notice {
@@ -225,12 +225,19 @@ const fn notice_slot(notice: ProtectedNotice) -> usize {
 impl NoticeTimes {
     /// When `notice` was last published.
     #[must_use]
-    pub(crate) const fn last(&self, notice: ProtectedNotice) -> Option<i64> {
+    pub(crate) const fn last(
+        &self,
+        notice: ProtectedNotice,
+    ) -> Option<lushtext_model::values::MonotonicMicros> {
         self.0[notice_slot(notice)]
     }
 
     /// Record `notice` published at `now_us`.
-    pub(crate) const fn record(&mut self, notice: ProtectedNotice, now_us: i64) {
+    pub(crate) const fn record(
+        &mut self,
+        notice: ProtectedNotice,
+        now_us: lushtext_model::values::MonotonicMicros,
+    ) {
         self.0[notice_slot(notice)] = Some(now_us);
     }
 }
@@ -239,10 +246,15 @@ impl NoticeTimes {
 /// when that same reason was last published: at most once per
 /// [`NOTICE_QUIET_US`] per reason. A clock that went backwards publishes.
 #[must_use]
-pub(crate) const fn notice_due(last_of_this_reason: Option<i64>, now_us: i64) -> bool {
+pub(crate) const fn notice_due(
+    last_of_this_reason: Option<lushtext_model::values::MonotonicMicros>,
+    now_us: lushtext_model::values::MonotonicMicros,
+) -> bool {
     match last_of_this_reason {
         None => true,
-        Some(at) => now_us < at || now_us.saturating_sub(at) >= NOTICE_QUIET_US,
+        Some(at) => {
+            now_us.get() < at.get() || now_us.get().saturating_sub(at.get()) >= NOTICE_QUIET_US
+        }
     }
 }
 
@@ -948,8 +960,11 @@ impl InspectorWindow {
 /// How many inspector windows tile a paragraph of `paragraph_chars`
 /// characters: `ceil(len / n_inspect)`, zero for an empty paragraph.
 #[must_use]
-pub(crate) const fn inspector_window_count(paragraph_chars: u64, n_inspect: NonZeroU64) -> u64 {
-    paragraph_chars.div_ceil(n_inspect.get())
+pub(crate) const fn inspector_window_count(
+    paragraph_chars: lushtext_model::values::CharCount,
+    n_inspect: NonZeroU64,
+) -> u64 {
+    paragraph_chars.as_chars().div_ceil(n_inspect.get())
 }
 
 /// Window `index` of a paragraph, or `None` past the last.
@@ -962,16 +977,17 @@ pub(crate) const fn inspector_window_count(paragraph_chars: u64, n_inspect: NonZ
 /// [`N_INSPECT`], every index.
 #[must_use]
 pub(crate) const fn inspector_window(
-    paragraph_chars: u64,
+    paragraph_chars: lushtext_model::values::CharCount,
     n_inspect: NonZeroU64,
     index: u64,
 ) -> Option<InspectorWindow> {
+    let total_chars = paragraph_chars.as_chars();
     if index >= inspector_window_count(paragraph_chars, n_inspect) {
         return None;
     }
     // index < ceil(len / n), so index · n < len: no overflow.
     let start = index * n_inspect.get();
-    let remaining = paragraph_chars - start;
+    let remaining = total_chars - start;
     let width = min_u64(remaining, n_inspect.get());
     Some(InspectorWindow {
         start,
@@ -984,11 +1000,11 @@ pub(crate) const fn inspector_window(
 /// (H4).
 #[must_use]
 pub(crate) const fn inspector_window_containing(
-    paragraph_chars: u64,
+    paragraph_chars: lushtext_model::values::CharCount,
     n_inspect: NonZeroU64,
     column: u64,
 ) -> Option<(u64, InspectorWindow)> {
-    if column >= paragraph_chars {
+    if column >= paragraph_chars.as_chars() {
         return None;
     }
     let index = column / n_inspect.get();
@@ -1010,14 +1026,14 @@ pub(crate) const fn inspector_window_containing(
 /// independent of that one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ParagraphExtent {
-    head_chars: u64,
-    paragraph_chars: u64,
+    head_chars: lushtext_model::values::CharCount,
+    paragraph_chars: lushtext_model::values::CharCount,
 }
 
 impl ParagraphExtent {
     /// A paragraph showing all its characters.
     #[must_use]
-    pub(crate) const fn unfolded(paragraph_chars: u64) -> Self {
+    pub(crate) const fn unfolded(paragraph_chars: lushtext_model::values::CharCount) -> Self {
         Self {
             head_chars: paragraph_chars,
             paragraph_chars,
@@ -1027,8 +1043,11 @@ impl ParagraphExtent {
     /// A paragraph whose first `head_chars` of `paragraph_chars` characters are
     /// visible, or `None` when the head is longer than the paragraph.
     #[must_use]
-    pub(crate) const fn new(head_chars: u64, paragraph_chars: u64) -> Option<Self> {
-        if head_chars > paragraph_chars {
+    pub(crate) const fn new(
+        head_chars: lushtext_model::values::CharCount,
+        paragraph_chars: lushtext_model::values::CharCount,
+    ) -> Option<Self> {
+        if head_chars.as_chars() > paragraph_chars.as_chars() {
             None
         } else {
             Some(Self {
@@ -1041,26 +1060,26 @@ impl ParagraphExtent {
     /// Visible characters at the paragraph's start.
     #[must_use]
     pub(crate) const fn head_chars(self) -> u64 {
-        self.head_chars
+        self.head_chars.as_chars()
     }
 
     /// The paragraph's length in characters, delimiter excluded.
     #[must_use]
     pub(crate) const fn paragraph_chars(self) -> u64 {
-        self.paragraph_chars
+        self.paragraph_chars.as_chars()
     }
 
     /// Whether a tail is hidden.
     #[must_use]
     pub(crate) const fn is_folded(self) -> bool {
-        self.head_chars < self.paragraph_chars
+        self.head_chars.as_chars() < self.paragraph_chars.as_chars()
     }
 
     /// Whether `column` is shown in the main view: every column of an unfolded
     /// paragraph (its end included), and the head's columns of a folded one.
     #[must_use]
     pub(crate) const fn column_is_visible(self, column: u64) -> bool {
-        !self.is_folded() || column < self.head_chars
+        !self.is_folded() || column < self.head_chars.as_chars()
     }
 }
 
@@ -1098,7 +1117,7 @@ pub(crate) const fn navigation_target(
         return NavigationTarget::ScrollTo { paragraph };
     }
     // Folded, so head < len and len ≥ 1: the clamped column is below len.
-    let last = extent.paragraph_chars - 1;
+    let last = extent.paragraph_chars.as_chars() - 1;
     let target = min_u64(column, last);
     match inspector_window_containing(extent.paragraph_chars, n_inspect, target) {
         Some((window_index, window)) => NavigationTarget::Inspect {
@@ -1118,18 +1137,18 @@ pub(crate) const fn navigation_target(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FindBatchLimits {
     results_per_turn: usize,
-    bytes_per_turn: u64,
+    bytes_per_turn: lushtext_model::values::Bytes,
     result_cap: u64,
-    max_record_bytes: u64,
+    max_record_bytes: lushtext_model::values::Bytes,
 }
 
 impl FindBatchLimits {
     /// The production limits (design D5).
     pub(crate) const PRODUCTION: Self = match Self::new(
         FIND_RESULTS_PER_TURN,
-        FIND_BYTES_PER_TURN,
+        lushtext_model::values::Bytes::from_bytes(FIND_BYTES_PER_TURN),
         FIND_RESULT_CAP,
-        MAX_FIND_RECORD_BYTES,
+        lushtext_model::values::Bytes::from_bytes(MAX_FIND_RECORD_BYTES),
     ) {
         Some(limits) => limits,
         None => panic!("the production find limits break FindBatchLimits::new"),
@@ -1140,14 +1159,14 @@ impl FindBatchLimits {
     #[must_use]
     pub(crate) const fn new(
         results_per_turn: usize,
-        bytes_per_turn: u64,
+        bytes_per_turn: lushtext_model::values::Bytes,
         result_cap: u64,
-        max_record_bytes: u64,
+        max_record_bytes: lushtext_model::values::Bytes,
     ) -> Option<Self> {
         if results_per_turn == 0
-            || bytes_per_turn == 0
+            || bytes_per_turn.is_zero()
             || result_cap == 0
-            || max_record_bytes > bytes_per_turn
+            || max_record_bytes.as_bytes() > bytes_per_turn.as_bytes()
         {
             return None;
         }
@@ -1166,7 +1185,7 @@ impl FindBatchLimits {
 
     #[must_use]
     pub(crate) const fn bytes_per_turn(self) -> u64 {
-        self.bytes_per_turn
+        self.bytes_per_turn.as_bytes()
     }
 
     #[must_use]
@@ -1176,7 +1195,7 @@ impl FindBatchLimits {
 
     #[must_use]
     pub(crate) const fn max_record_bytes(self) -> u64 {
-        self.max_record_bytes
+        self.max_record_bytes.as_bytes()
     }
 }
 
@@ -1236,7 +1255,7 @@ pub(crate) const fn admit_find_record(found: FindMatch, limits: FindBatchLimits)
         paragraph: found.paragraph,
         column: found.column,
         match_chars: found.match_chars,
-        bytes: min_u64(found.preview_bytes, limits.max_record_bytes),
+        bytes: min_u64(found.preview_bytes, limits.max_record_bytes.as_bytes()),
     }
 }
 
@@ -1276,7 +1295,7 @@ pub(crate) fn next_find_batch(
             break;
         }
         let total = bytes.saturating_add(record.bytes);
-        if count > 0 && total > limits.bytes_per_turn {
+        if count > 0 && total > limits.bytes_per_turn.as_bytes() {
             break;
         }
         count += 1;
@@ -1789,23 +1808,27 @@ mod tests {
 
     #[test]
     fn the_notice_is_rate_limited_per_reason() {
+        let m = lushtext_model::values::MonotonicMicros::new;
         let edit = ProtectedNotice::EditRefused;
         let replace = ProtectedNotice::ReplaceUnavailable;
         let mut times = NoticeTimes::default();
-        assert!(notice_due(times.last(edit), 0));
-        times.record(edit, 1_000);
-        assert!(!notice_due(times.last(edit), 1_001));
-        assert!(!notice_due(times.last(edit), 1_000 + NOTICE_QUIET_US - 1));
-        assert!(notice_due(times.last(edit), 1_000 + NOTICE_QUIET_US));
+        assert!(notice_due(times.last(edit), m(0)));
+        times.record(edit, m(1_000));
+        assert!(!notice_due(times.last(edit), m(1_001)));
+        assert!(!notice_due(
+            times.last(edit),
+            m(1_000 + NOTICE_QUIET_US - 1)
+        ));
+        assert!(notice_due(times.last(edit), m(1_000 + NOTICE_QUIET_US)));
         // Another reason has its own slot ...
-        assert!(notice_due(times.last(replace), 1_001));
-        times.record(replace, 2);
+        assert!(notice_due(times.last(replace), m(1_001)));
+        times.record(replace, m(2));
         // ... and publishing it does not let this one through again inside
         // its quiet interval (review S5).
-        assert!(!notice_due(times.last(edit), 3_000));
+        assert!(!notice_due(times.last(edit), m(3_000)));
         // A clock that went backwards never silences the notice for good.
-        assert!(notice_due(Some(10), 5));
-        assert!(notice_due(Some(i64::MIN), i64::MAX));
+        assert!(notice_due(Some(m(10)), m(5)));
+        assert!(notice_due(Some(m(i64::MIN)), m(i64::MAX)));
         // Every reason has a distinct slot.
         let all = [
             ProtectedNotice::EditRefused,
@@ -2020,6 +2043,7 @@ mod tests {
 
     #[test]
     fn inspector_windows_tile_the_paragraph() {
+        use lushtext_model::values::CharCount;
         for (len, n) in [
             (1, 1),
             (1, 500),
@@ -2030,36 +2054,47 @@ mod tests {
             (7, 3),
         ] {
             let n = width(n);
-            let count = inspector_window_count(len, n);
+            let len_chars = CharCount::new(len);
+            let count = inspector_window_count(len_chars, n);
             assert!(count >= 1);
             let mut expected_start = 0;
             for index in 0..count {
-                let window = inspector_window(len, n, index).expect("window below the count");
+                let window = inspector_window(len_chars, n, index).expect("window below the count");
                 assert_eq!(window.start, expected_start);
                 assert!(window.len() >= 1 && window.len() <= n.get());
                 expected_start = window.end;
             }
             assert_eq!(expected_start, len);
-            assert_eq!(inspector_window(len, n, count), None);
+            assert_eq!(inspector_window(len_chars, n, count), None);
         }
-        assert_eq!(inspector_window_count(0, width(500)), 0);
-        assert_eq!(inspector_window(0, width(500), 0), None);
+        assert_eq!(inspector_window_count(CharCount::ZERO, width(500)), 0);
+        assert_eq!(inspector_window(CharCount::ZERO, width(500), 0), None);
     }
 
     #[test]
     fn inspector_window_counts_round_up() {
-        assert_eq!(inspector_window_count(500, width(500)), 1);
-        assert_eq!(inspector_window_count(501, width(500)), 2);
-        assert_eq!(inspector_window_count(1_900_000, N_INSPECT_WIDTH), 3_711);
-        assert_eq!(inspector_window_count(u64::MAX, width(1)), u64::MAX);
-        let last = inspector_window(u64::MAX, width(500), u64::MAX / 500).expect("last window");
+        use lushtext_model::values::CharCount;
+        assert_eq!(inspector_window_count(CharCount::new(500), width(500)), 1);
+        assert_eq!(inspector_window_count(CharCount::new(501), width(500)), 2);
+        assert_eq!(
+            inspector_window_count(CharCount::new(1_900_000), N_INSPECT_WIDTH),
+            3_711
+        );
+        assert_eq!(
+            inspector_window_count(CharCount::new(u64::MAX), width(1)),
+            u64::MAX
+        );
+        let last = inspector_window(CharCount::new(u64::MAX), width(500), u64::MAX / 500)
+            .expect("last window");
         assert_eq!(last.end, u64::MAX);
     }
 
     #[test]
     fn inspector_window_containing_finds_the_column() {
+        use lushtext_model::values::CharCount;
         let n = N_INSPECT_WIDTH;
-        let (index, window) = inspector_window_containing(1_900_000, n, 950_000).expect("in range");
+        let (index, window) =
+            inspector_window_containing(CharCount::new(1_900_000), n, 950_000).expect("in range");
         assert_eq!(index, 1_855);
         assert_eq!(
             window,
@@ -2071,7 +2106,7 @@ mod tests {
         assert!(window.contains(950_000));
         assert!(!window.contains(950_272));
         assert_eq!(
-            inspector_window_containing(1_000, n, 999),
+            inspector_window_containing(CharCount::new(1_000), n, 999),
             Some((
                 1,
                 InspectorWindow {
@@ -2080,8 +2115,11 @@ mod tests {
                 }
             ))
         );
-        assert_eq!(inspector_window_containing(1_000, n, 1_000), None);
-        assert_eq!(inspector_window_containing(0, n, 0), None);
+        assert_eq!(
+            inspector_window_containing(CharCount::new(1_000), n, 1_000),
+            None
+        );
+        assert_eq!(inspector_window_containing(CharCount::ZERO, n, 0), None);
     }
 
     // --- navigation --------------------------------------------------------
@@ -2105,27 +2143,28 @@ mod tests {
             column_seed in proptest::prelude::any::<u64>(),
         ) {
             let n = NonZeroU64::new(n_raw).expect("non-zero width");
-            let count = inspector_window_count(len, n);
+            let len_chars = lushtext_model::values::CharCount::new(len);
+            let count = inspector_window_count(len_chars, n);
             proptest::prop_assert!(count >= 1);
-            proptest::prop_assert_eq!(inspector_window(len, n, count), None);
+            proptest::prop_assert_eq!(inspector_window(len_chars, n, count), None);
             let index = index_seed % count;
-            let window = inspector_window(len, n, index).expect("window below count");
+            let window = inspector_window(len_chars, n, index).expect("window below count");
             proptest::prop_assert!(window.len() >= 1 && window.len() <= n_raw);
             proptest::prop_assert_eq!(
                 u128::from(window.start),
                 u128::from(index) * u128::from(n_raw)
             );
             if index + 1 < count {
-                let next = inspector_window(len, n, index + 1).expect("next window");
+                let next = inspector_window(len_chars, n, index + 1).expect("next window");
                 proptest::prop_assert_eq!(next.start, window.end);
             } else {
                 proptest::prop_assert_eq!(window.end, len);
             }
             let column = column_seed % len;
             let (found_index, found) =
-                inspector_window_containing(len, n, column).expect("column below length");
+                inspector_window_containing(len_chars, n, column).expect("column below length");
             proptest::prop_assert!(found.contains(column));
-            proptest::prop_assert_eq!(inspector_window(len, n, found_index), Some(found));
+            proptest::prop_assert_eq!(inspector_window(len_chars, n, found_index), Some(found));
         }
     }
 
@@ -2133,27 +2172,29 @@ mod tests {
     /// other than the production one, exhaustively over small paragraphs.
     #[test]
     fn inspector_windows_tile_for_every_small_width() {
+        use lushtext_model::values::CharCount;
         for n_raw in 1..=7u64 {
             let n = NonZeroU64::new(n_raw).expect("non-zero width");
             for len in 1..=40u64 {
-                let count = inspector_window_count(len, n);
+                let len_chars = CharCount::new(len);
+                let count = inspector_window_count(len_chars, n);
                 assert!(count >= 1);
-                assert_eq!(inspector_window(len, n, count), None);
+                assert_eq!(inspector_window(len_chars, n, count), None);
                 let mut expected_start = 0;
                 for index in 0..count {
-                    let window = inspector_window(len, n, index).expect("window below count");
+                    let window = inspector_window(len_chars, n, index).expect("window below count");
                     assert_eq!(window.start, expected_start);
                     assert!(window.len() >= 1 && window.len() <= n_raw);
                     expected_start = window.end;
                 }
                 assert_eq!(expected_start, len);
                 for column in 0..len {
-                    let (index, window) =
-                        inspector_window_containing(len, n, column).expect("column below length");
+                    let (index, window) = inspector_window_containing(len_chars, n, column)
+                        .expect("column below length");
                     assert!(window.contains(column));
-                    assert_eq!(inspector_window(len, n, index), Some(window));
+                    assert_eq!(inspector_window(len_chars, n, index), Some(window));
                 }
-                assert_eq!(inspector_window_containing(len, n, len), None);
+                assert_eq!(inspector_window_containing(len_chars, n, len), None);
             }
         }
     }
@@ -2162,11 +2203,14 @@ mod tests {
     /// width other than the production one, exhaustively over small paragraphs.
     #[test]
     fn navigation_targets_hold_for_every_small_width() {
+        use lushtext_model::values::CharCount;
         for n_raw in 1..=7u64 {
             let n = NonZeroU64::new(n_raw).expect("non-zero width");
             for len in 0..=20u64 {
+                let len_chars = CharCount::new(len);
                 for head in 0..=len {
-                    let extent = ParagraphExtent::new(head, len).expect("head within length");
+                    let extent = ParagraphExtent::new(CharCount::new(head), len_chars)
+                        .expect("head within length");
                     for column in 0..=len + 2 {
                         let visible = head == len || column < head;
                         match navigation_target(9, column, extent, n) {
@@ -2183,7 +2227,10 @@ mod tests {
                                 assert!(!visible);
                                 let clamped = column.min(len - 1);
                                 assert!(window.contains(clamped));
-                                assert_eq!(inspector_window(len, n, window_index), Some(window));
+                                assert_eq!(
+                                    inspector_window(len_chars, n, window_index),
+                                    Some(window)
+                                );
                             }
                         }
                     }
@@ -2194,15 +2241,17 @@ mod tests {
 
     #[test]
     fn navigation_scrolls_to_visible_columns() {
+        use lushtext_model::values::CharCount;
         let n = N_INSPECT_WIDTH;
-        let unfolded = ParagraphExtent::unfolded(600);
+        let unfolded = ParagraphExtent::unfolded(CharCount::new(600));
         for column in [0, 599, 600, 10_000] {
             assert_eq!(
                 navigation_target(3, column, unfolded, n),
                 NavigationTarget::ScrollTo { paragraph: 3 }
             );
         }
-        let folded = ParagraphExtent::new(15_000, 1_900_000).expect("valid");
+        let folded =
+            ParagraphExtent::new(CharCount::new(15_000), CharCount::new(1_900_000)).expect("valid");
         assert_eq!(
             navigation_target(4, 14_999, folded, n),
             NavigationTarget::ScrollTo { paragraph: 4 }
@@ -2211,8 +2260,10 @@ mod tests {
 
     #[test]
     fn navigation_into_a_hidden_tail_opens_the_containing_window() {
+        use lushtext_model::values::CharCount;
         let n = N_INSPECT_WIDTH;
-        let folded = ParagraphExtent::new(15_000, 1_900_000).expect("valid");
+        let folded =
+            ParagraphExtent::new(CharCount::new(15_000), CharCount::new(1_900_000)).expect("valid");
         assert_eq!(
             navigation_target(4, 15_000, folded, n),
             NavigationTarget::Inspect {
@@ -2250,21 +2301,32 @@ mod tests {
 
     #[test]
     fn paragraph_extents_validate_and_classify() {
-        assert_eq!(ParagraphExtent::new(11, 10), None);
-        let empty_head = ParagraphExtent::new(0, 10).expect("valid");
+        use lushtext_model::values::CharCount;
+        assert_eq!(
+            ParagraphExtent::new(CharCount::new(11), CharCount::new(10)),
+            None
+        );
+        let empty_head = ParagraphExtent::new(CharCount::ZERO, CharCount::new(10)).expect("valid");
         assert!(empty_head.is_folded() && !empty_head.column_is_visible(0));
-        let whole = ParagraphExtent::new(10, 10).expect("valid");
+        let whole = ParagraphExtent::new(CharCount::new(10), CharCount::new(10)).expect("valid");
         assert!(!whole.is_folded());
-        assert_eq!(whole, ParagraphExtent::unfolded(10));
+        assert_eq!(whole, ParagraphExtent::unfolded(CharCount::new(10)));
         assert_eq!((whole.head_chars(), whole.paragraph_chars()), (10, 10));
-        let empty = ParagraphExtent::unfolded(0);
+        let empty = ParagraphExtent::unfolded(CharCount::ZERO);
         assert!(!empty.is_folded() && empty.column_is_visible(0));
     }
 
     // --- find batches ------------------------------------------------------
 
     fn limits(per_turn: usize, bytes: u64, cap: u64, record: u64) -> FindBatchLimits {
-        FindBatchLimits::new(per_turn, bytes, cap, record).expect("valid limits")
+        use lushtext_model::values::Bytes;
+        FindBatchLimits::new(
+            per_turn,
+            Bytes::from_bytes(bytes),
+            cap,
+            Bytes::from_bytes(record),
+        )
+        .expect("valid limits")
     }
 
     fn admitted(preview_bytes: &[u64], limits: FindBatchLimits) -> Vec<AdmittedRecord> {
@@ -2287,10 +2349,12 @@ mod tests {
 
     #[test]
     fn find_limits_validate() {
-        assert_eq!(FindBatchLimits::new(0, 1, 1, 1), None);
-        assert_eq!(FindBatchLimits::new(1, 0, 1, 0), None);
-        assert_eq!(FindBatchLimits::new(1, 1, 0, 1), None);
-        assert_eq!(FindBatchLimits::new(1, 4, 1, 5), None);
+        use lushtext_model::values::Bytes;
+        let b = Bytes::from_bytes;
+        assert_eq!(FindBatchLimits::new(0, b(1), 1, b(1)), None);
+        assert_eq!(FindBatchLimits::new(1, b(0), 1, b(0)), None);
+        assert_eq!(FindBatchLimits::new(1, b(1), 0, b(1)), None);
+        assert_eq!(FindBatchLimits::new(1, b(4), 1, b(5)), None);
         let production = FindBatchLimits::PRODUCTION;
         assert_eq!(production.results_per_turn(), FIND_RESULTS_PER_TURN);
         assert_eq!(production.bytes_per_turn(), FIND_BYTES_PER_TURN);

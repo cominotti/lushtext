@@ -81,7 +81,9 @@ impl LushtextMarkdownPreview {
                 context: retained_context,
             })) if markdown.len() > MAX_MARKDOWN_SOURCE_BYTES => {
                 *retained_generation = generation;
-                *source_bytes = markdown.len();
+                *source_bytes = lushtext_model::values::Bytes::from_bytes(
+                    u64::try_from(markdown.len()).unwrap_or(u64::MAX),
+                );
                 *retained_context = context;
                 return;
             }
@@ -90,7 +92,9 @@ impl LushtextMarkdownPreview {
         let request = if markdown.len() > MAX_MARKDOWN_SOURCE_BYTES {
             PendingMarkdownRender::SourceLimited {
                 generation,
-                source_bytes: markdown.len(),
+                source_bytes: lushtext_model::values::Bytes::from_bytes(
+                    u64::try_from(markdown.len()).unwrap_or(u64::MAX),
+                ),
                 context,
             }
         } else if let Some(request) = try_guard_markdown_source(generation, markdown, &context) {
@@ -101,7 +105,12 @@ impl LushtextMarkdownPreview {
             if let Some(retired) = retired {
                 self.retire_markdown_work(retired);
             }
-            self.finish_markdown_capacity_pressure(generation, markdown.len());
+            self.finish_markdown_capacity_pressure(
+                generation,
+                lushtext_model::values::Bytes::from_bytes(
+                    u64::try_from(markdown.len()).unwrap_or(u64::MAX),
+                ),
+            );
             return;
         };
         let retired = deferred.replace(PendingMarkdownWork::Render(request));

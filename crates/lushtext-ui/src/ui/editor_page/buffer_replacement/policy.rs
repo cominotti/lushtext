@@ -68,7 +68,7 @@ pub enum BufferReplacementCancelReason {
 pub struct BufferReplacementMetrics {
     pub slice_count: u64,
     pub cleared_characters: u64,
-    pub inserted_bytes: usize,
+    pub inserted_bytes: lushtext_model::values::Bytes,
     pub peak_retained_bodies: usize,
 }
 
@@ -79,7 +79,7 @@ impl BufferReplacementMetrics {
         Self {
             slice_count: 0,
             cleared_characters: 0,
-            inserted_bytes: 0,
+            inserted_bytes: lushtext_model::values::Bytes::ZERO,
             peak_retained_bodies: 1,
         }
     }
@@ -98,13 +98,19 @@ impl BufferReplacementMetrics {
     ///
     /// The high-water mark rather than a sum: a superseded turn can re-insert
     /// from an earlier offset, and adding those bytes would overstate the work.
-    pub(super) fn record_inserted_slice(&mut self, installed_end: usize) {
-        self.inserted_bytes = self.inserted_bytes.max(installed_end);
+    pub(super) fn record_inserted_slice(&mut self, installed_end: lushtext_model::values::Bytes) {
+        self.inserted_bytes = lushtext_model::values::Bytes::from_bytes(
+            self.inserted_bytes.as_bytes().max(installed_end.as_bytes()),
+        );
         self.slice_count = self.slice_count.saturating_add(1);
     }
 
     /// Account for a direct, single-turn replacement.
-    pub(super) fn record_direct_replacement(&mut self, cleared_characters: u64, inserted: usize) {
+    pub(super) fn record_direct_replacement(
+        &mut self,
+        cleared_characters: u64,
+        inserted: lushtext_model::values::Bytes,
+    ) {
         self.cleared_characters = cleared_characters;
         self.inserted_bytes = inserted;
     }
@@ -405,10 +411,10 @@ mod tests {
         assert_eq!(metrics.cleared_characters, 12);
         assert_eq!(metrics.slice_count, 2);
 
-        metrics.record_inserted_slice(100);
+        metrics.record_inserted_slice(lushtext_model::values::Bytes::from_bytes(100));
         // A superseded turn re-inserting from an earlier offset must not add.
-        metrics.record_inserted_slice(40);
-        assert_eq!(metrics.inserted_bytes, 100);
+        metrics.record_inserted_slice(lushtext_model::values::Bytes::from_bytes(40));
+        assert_eq!(metrics.inserted_bytes.as_bytes(), 100);
         assert_eq!(metrics.slice_count, 4);
 
         let mut saturating = BufferReplacementMetrics {
@@ -424,9 +430,9 @@ mod tests {
     #[test]
     fn direct_replacement_records_both_sides_exactly() {
         let mut metrics = BufferReplacementMetrics::for_one_retained_body();
-        metrics.record_direct_replacement(21, 34);
+        metrics.record_direct_replacement(21, lushtext_model::values::Bytes::from_bytes(34));
         assert_eq!(metrics.cleared_characters, 21);
-        assert_eq!(metrics.inserted_bytes, 34);
+        assert_eq!(metrics.inserted_bytes.as_bytes(), 34);
         // A direct replacement is one turn, and the caller counts it separately.
         assert_eq!(metrics.slice_count, 0);
     }

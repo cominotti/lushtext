@@ -79,7 +79,7 @@ fn trace_terminal(
         cancel_reason = ?cancel_reason,
         slice_count = metrics.slice_count,
         cleared_characters = metrics.cleared_characters,
-        inserted_bytes = metrics.inserted_bytes,
+        inserted_bytes = metrics.inserted_bytes.as_bytes(),
         peak_retained_bodies = metrics.peak_retained_bodies,
         source_released = source_release.as_bool(),
         guard_released = guard_release.as_bool(),
@@ -222,14 +222,17 @@ pub(super) fn begin(editor: &LushtextEditorPage, request: BufferReplacementReque
             editor.syntax_language(),
             profile.summary().total_bytes,
             editor.scale_for_incoming_profile(profile).syntax_enabled,
-            lushtext_model::document::document_scale::markdown_chunked_cap(),
+            lushtext_model::document::document_scale::markdown_chunked_cap()
+                .map(lushtext_model::values::Bytes::from_bytes),
         )
         .is_chunked()
         .then(|| crate::ui::editor_page::language_attach::HighlightChunks::new(budget))
     });
     let plan = BufferReplacementPlan::for_text(
-        editor.buffer().char_count(),
-        request.body.len(),
+        lushtext_model::values::CharCount::from_usize_saturating(
+            usize::try_from(editor.buffer().char_count().max(0)).unwrap_or(0),
+        ),
+        lushtext_model::values::Bytes::from_usize_saturating(request.body.len()),
         budget == SliceBudget::PACED
             || highlight.is_some()
             || super::policy::protected_install_is_sliced(fold_plan.as_deref()),
@@ -492,7 +495,7 @@ fn delete_one_slice(
             );
             return (
                 buffer.char_count() == 0 && ledger.is_empty(),
-                turn.deleted_bytes,
+                turn.deleted_bytes.as_bytes(),
             );
         }
     }
@@ -557,19 +560,26 @@ fn run_clear_turn(session: &Rc<RefCell<BufferReplacementSession>>) {
     take_language_off_before_clearing(session);
     let (editor, buffer, count) = {
         let mut state = session.borrow_mut();
-        let count = next_clear_char_count(state.buffer.char_count());
+        let remaining = lushtext_model::values::CharCount::from_usize_saturating(
+            usize::try_from(state.buffer.char_count().max(0)).unwrap_or(0),
+        );
+        let count = next_clear_char_count(remaining);
         if let SessionPhase::Active(active) = &mut state.phase
             && let ActiveStep::Clearing {
                 mutation_started, ..
             } = &mut active.step
-            && count > 0
+            && !count.is_zero()
         {
             // GtkTextBuffer emits `changed` synchronously. Establish ownership
             // before the call so a reentrant superseding request takes the
             // partial-mutation cleanup path.
             *mutation_started = true;
         }
-        (state.editor.upgrade(), state.buffer.clone(), count)
+        (
+            state.editor.upgrade(),
+            state.buffer.clone(),
+            i32::try_from(count.as_chars()).unwrap_or(i32::MAX),
+        )
     };
     let (cleared, deleted) = delete_one_slice(editor.as_ref(), &buffer, count);
     let progress = {
@@ -711,7 +721,9 @@ fn run_install_turn(session: &Rc<RefCell<BufferReplacementSession>>) {
             body.return_on_cancel();
             return;
         }
-        state.metrics.record_inserted_slice(end);
+        state
+            .metrics
+            .record_inserted_slice(lushtext_model::values::Bytes::from_usize_saturating(end));
         let SessionPhase::Active(active) = &mut state.phase else {
             drop(state);
             body.return_on_cancel();
@@ -950,7 +962,7 @@ fn run_direct(session: &Rc<RefCell<BufferReplacementSession>>) {
                 ActiveStep::Clearing { body: slot, .. } => {
                     state.metrics.record_direct_replacement(
                         u64::try_from(old_chars.max(0)).unwrap_or(0),
-                        body.len(),
+                        lushtext_model::values::Bytes::from_usize_saturating(body.len()),
                     );
                     *slot = Some(body);
                     None
@@ -1043,7 +1055,10 @@ fn run_cancelled_clear_turn(session: &Rc<RefCell<BufferReplacementSession>>) {
         let state = session.borrow();
         (state.editor.upgrade(), state.buffer.clone())
     };
-    let count = next_clear_char_count(buffer.char_count());
+    let remaining = lushtext_model::values::CharCount::from_usize_saturating(
+        usize::try_from(buffer.char_count().max(0)).unwrap_or(0),
+    );
+    let count = i32::try_from(next_clear_char_count(remaining).as_chars()).unwrap_or(i32::MAX);
     let (cleared, deleted) = delete_one_slice(editor.as_ref(), &buffer, count);
     let finish_reason = {
         let mut state = session.borrow_mut();

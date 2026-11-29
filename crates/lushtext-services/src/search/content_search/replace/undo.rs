@@ -32,6 +32,7 @@ use crate::filesystem::types::FileFacts;
 use crate::filesystem::{WriteLabel, metadata as fs_metadata, write as fs_write};
 use crate::instrumentation::kill_point::{self, KillWindow};
 use crate::search::search_backup;
+use lushtext_model::values::Bytes;
 use lushtext_model::workspace::content_search::BoundedDiagnosticSample;
 
 /// Restore files from backup (undo Replace All).
@@ -385,7 +386,7 @@ fn write_restore(
             (UndoOriginal::Body(body), None) => stream_bounded(
                 body,
                 entry.original.len,
-                effective_stream_chunk_bytes(),
+                Bytes::from_usize_saturating(effective_stream_chunk_bytes()),
                 || false,
                 |chunk| {
                     target.write_all(chunk)?;
@@ -416,7 +417,7 @@ fn write_restore(
         }
         let unchanged = fs_metadata::file_stat(path).is_ok_and(|now| {
             now.byte_size == facts.byte_size
-                && now.modified_at_nanos == facts.modified_at_nanos
+                && now.modified_at == facts.modified_at
                 && now.identity == facts.identity
         });
         if !unchanged {

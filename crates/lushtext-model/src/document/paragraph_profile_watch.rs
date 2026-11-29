@@ -67,6 +67,7 @@ mod kani_proofs;
 use super::paragraph_boundary::{
     ParagraphLengthFold, ProfileConfig, ProfileSummary, next_paragraph_break,
 };
+use crate::values::{Bytes, CharCount};
 
 /// What the `insert-text` after-handler knows about one insertion.
 #[derive(Clone, Copy, Debug)]
@@ -113,7 +114,7 @@ pub enum WatchPlan<'a> {
         /// The line the insertion touched.
         touched_line: u64,
         /// Characters the insertion added.
-        inserted_chars: u64,
+        inserted_chars: CharCount,
     },
     /// Recompute the windows through `start_line..=end_line`.
     ReadWindow(WindowPlan<'a>),
@@ -207,9 +208,9 @@ impl ProfileWatchState {
     #[must_use]
     pub const fn from_profile(summary: ProfileSummary) -> Self {
         Self {
-            longest_paragraph_chars: summary.longest_paragraph_chars,
-            worst_batch_chars: summary.worst_batch_chars,
-            density_bound: summary.worst_batch_chars,
+            longest_paragraph_chars: summary.longest_paragraph_chars.get(),
+            worst_batch_chars: summary.worst_batch_chars.get(),
+            density_bound: summary.worst_batch_chars.get(),
         }
     }
 
@@ -219,10 +220,10 @@ impl ProfileWatchState {
         Self {
             longest_paragraph_chars: max(
                 self.longest_paragraph_chars,
-                summary.longest_paragraph_chars,
+                summary.longest_paragraph_chars.get(),
             ),
-            worst_batch_chars: max(self.worst_batch_chars, summary.worst_batch_chars),
-            density_bound: max(self.density_bound, summary.worst_batch_chars),
+            worst_batch_chars: max(self.worst_batch_chars, summary.worst_batch_chars.get()),
+            density_bound: max(self.density_bound, summary.worst_batch_chars.get()),
         }
     }
 
@@ -240,11 +241,11 @@ impl ProfileWatchState {
 
     /// The scale-policy view of the state, for a document of `total_bytes`.
     #[must_use]
-    pub const fn summary(self, total_bytes: u64) -> ProfileSummary {
+    pub const fn summary(self, total_bytes: Bytes) -> ProfileSummary {
         ProfileSummary {
             total_bytes,
-            longest_paragraph_chars: self.longest_paragraph_chars,
-            worst_batch_chars: self.worst_batch_chars,
+            longest_paragraph_chars: CharCount::new(self.longest_paragraph_chars),
+            worst_batch_chars: CharCount::new(self.worst_batch_chars),
         }
     }
 }
@@ -309,7 +310,7 @@ pub fn plan_insert<'a>(
     {
         return WatchPlan::FastPath {
             touched_line: facts.start_line,
-            inserted_chars,
+            inserted_chars: CharCount::new(inserted_chars),
         };
     }
     let (first_line, last_line) = window_range(
@@ -362,7 +363,7 @@ pub fn complete(
             ProfileWatchState {
                 longest_paragraph_chars: max(state.longest_paragraph_chars, touched),
                 worst_batch_chars: state.worst_batch_chars,
-                density_bound: state.density_bound.saturating_add(*inserted_chars),
+                density_bound: state.density_bound.saturating_add(inserted_chars.get()),
             }
         }
         WatchPlan::ReadWindow(window) => {
@@ -549,9 +550,9 @@ mod tests {
 
     fn start(buffer: &Buffer, r_batch: usize) -> ProfileWatchState {
         ProfileWatchState::from_profile(ProfileSummary {
-            total_bytes: 0,
-            longest_paragraph_chars: buffer.lines().into_iter().max().unwrap_or(0),
-            worst_batch_chars: buffer.worst(r_batch),
+            total_bytes: Bytes::ZERO,
+            longest_paragraph_chars: CharCount::new(buffer.lines().into_iter().max().unwrap_or(0)),
+            worst_batch_chars: CharCount::new(buffer.worst(r_batch)),
         })
     }
 
@@ -592,17 +593,17 @@ mod tests {
         // give 10.
         assert_eq!(
             complete(state, cfg, &plan, &[0, 0, 0, 10])
-                .summary(0)
+                .summary(Bytes::ZERO)
                 .worst_batch_chars,
-            20
+            CharCount::new(20)
         );
         // Buffer order 10, 0, 10, 0, 0: 20. Appending the run after every read
         // (10, 0, 0, 0, 10) would give 10.
         assert_eq!(
             complete(state, cfg, &plan, &[10, 0, 0, 0])
-                .summary(0)
+                .summary(Bytes::ZERO)
                 .worst_batch_chars,
-            20
+            CharCount::new(20)
         );
     }
 

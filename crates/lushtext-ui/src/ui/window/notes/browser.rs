@@ -39,9 +39,11 @@ use crate::ui::accessibility;
 use crate::ui::markdown_preview::{LushtextMarkdownPreview, MarkdownPreviewRenderContext};
 use crate::ui::row_text::LushtextRowText;
 use crate::ui::status_bar::MessageKind;
-use lushtext_model::values::NotesSourceGeneration;
+use crate::ui::widget_ptr_key;
+use lushtext_model::values::{NotesSourceGeneration, WidgetPtrKey};
 use lushtext_model::workspace::palette::{PaletteNoteEntry, PaletteNoteTarget};
 use lushtext_services::palette as palette_service;
+use std::collections::HashMap;
 
 use super::LushtextWindow;
 use super::bookmark_execution::{ensure_raw_preview_target_tag, open_editor_at_line};
@@ -187,17 +189,22 @@ pub(super) enum NotesListPhase {
 /// the `GtkListItem` or `GtkListHeader` that binds them.
 #[derive(Default)]
 pub(super) struct BoundRowHandlers {
-    handlers: std::collections::HashMap<usize, (NotesBrowserRow, glib::SignalHandlerId)>,
+    handlers: HashMap<WidgetPtrKey, (NotesBrowserRow, glib::SignalHandlerId)>,
 }
 
 impl BoundRowHandlers {
-    fn insert(&mut self, owner: usize, row: NotesBrowserRow, handler: glib::SignalHandlerId) {
+    fn insert(
+        &mut self,
+        owner: WidgetPtrKey,
+        row: NotesBrowserRow,
+        handler: glib::SignalHandlerId,
+    ) {
         if let Some((old_row, old_handler)) = self.handlers.insert(owner, (row, handler)) {
             old_row.disconnect(old_handler);
         }
     }
 
-    fn remove(&mut self, owner: usize) {
+    fn remove(&mut self, owner: WidgetPtrKey) {
         if let Some((row, handler)) = self.handlers.remove(&owner) {
             row.disconnect(handler);
         }
@@ -1366,10 +1373,8 @@ fn build_notes_row_factory(state: &Rc<NotesBrowserState>) -> gtk4::SignalListIte
                     }
                 }
             });
-            state
-                .bound_rows
-                .borrow_mut()
-                .insert(list_item.as_ptr() as usize, row, handler);
+            let key = widget_ptr_key(list_item);
+            state.bound_rows.borrow_mut().insert(key, row, handler);
         }
     });
     factory.connect_unbind({
@@ -1382,7 +1387,7 @@ fn build_notes_row_factory(state: &Rc<NotesBrowserState>) -> gtk4::SignalListIte
                 state
                     .bound_rows
                     .borrow_mut()
-                    .remove(list_item.as_ptr() as usize);
+                    .remove(widget_ptr_key(list_item));
             }
             accessibility::clear_row_accessibility_for_list_item(list_item);
             if let Some(widgets) = list_item.child().as_ref().and_then(notes_row_widgets) {
@@ -1496,7 +1501,7 @@ fn build_notes_header_factory(state: &Rc<NotesBrowserState>) -> gtk4::SignalList
                 state
                     .bound_rows
                     .borrow_mut()
-                    .insert(header.as_ptr() as usize, row, handler);
+                    .insert(widget_ptr_key(header), row, handler);
             }
         }
     });
@@ -1506,10 +1511,7 @@ fn build_notes_header_factory(state: &Rc<NotesBrowserState>) -> gtk4::SignalList
             if let (Some(state), Some(header)) =
                 (state.upgrade(), object.downcast_ref::<gtk4::ListHeader>())
             {
-                state
-                    .bound_rows
-                    .borrow_mut()
-                    .remove(header.as_ptr() as usize);
+                state.bound_rows.borrow_mut().remove(widget_ptr_key(header));
             }
         }
     });

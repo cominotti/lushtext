@@ -342,7 +342,7 @@ pub(super) fn populate_child_store(
 /// Admit one compact request, upgrading its weak store and capturing the mirror now.
 pub(super) fn start_child_scan(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     request: PendingChildScan,
 ) {
     let lifetime = section.imp().child_scan_lifetime.get();
@@ -429,7 +429,9 @@ pub(super) fn start_child_scan(
     let ticket = request.ticket;
     let lookahead_cap = request.lookahead_cap;
     let visibility = request.visibility;
-    let scan_budget = crate::ui::sidebar::policy::sidebar_scan_budget(directory_retained_bytes());
+    let scan_budget = crate::ui::sidebar::policy::sidebar_scan_budget(
+        lushtext_model::values::Bytes::from_bytes(directory_retained_bytes()),
+    );
     #[cfg(feature = "test-utils")]
     let scan_delay = section.imp().refresh_runtime.test_scan_delay.get();
     gtk_lush_tasks::spawn_blocking_then(
@@ -510,7 +512,10 @@ pub(super) fn start_child_scan(
     );
 }
 
-fn retain_unremoved_keys<V>(map: &RefCell<HashMap<usize, V>>, removed: &HashSet<usize>) {
+fn retain_unremoved_keys<V>(
+    map: &RefCell<HashMap<lushtext_model::values::StoreKey, V>>,
+    removed: &HashSet<lushtext_model::values::StoreKey>,
+) {
     map.borrow_mut().retain(|k, _| !removed.contains(k));
 }
 
@@ -632,7 +637,9 @@ fn drain_retiring_listings(section: &LushtextWorkspaceSection) -> bool {
     let started_us = glib::monotonic_time();
     let mut units = 0usize;
     loop {
-        let elapsed = u64::try_from(glib::monotonic_time().saturating_sub(started_us)).unwrap_or(0);
+        let elapsed = lushtext_model::values::Micros::from_us(
+            u64::try_from(glib::monotonic_time().saturating_sub(started_us)).unwrap_or(0),
+        );
         if !turn_continues(elapsed, units) {
             return true;
         }
@@ -711,7 +718,7 @@ pub(super) fn retire_all_dir_listings(section: &LushtextWorkspaceSection) {
 /// Release one active scan and admit only its latest weak pending request.
 fn finish_child_scan(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     ticket: ChildScanTicket,
 ) {
     let active = {
@@ -793,7 +800,7 @@ pub(super) fn child_scan_blocks_readiness(section: &LushtextWorkspaceSection) ->
 /// Check whether a pending child-scan callback still belongs to the current expanded row.
 fn child_scan_is_active(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     ticket: ChildScanTicket,
     store: &gio::ListStore,
     token: &Arc<AtomicBool>,
@@ -832,8 +839,8 @@ fn child_scan_is_active(
     owns_current_flight && owns_active_payload
 }
 
-pub(super) fn child_store_key(store: &gio::ListStore) -> usize {
-    store.as_ptr() as usize
+pub(super) fn child_store_key(store: &gio::ListStore) -> lushtext_model::values::StoreKey {
+    crate::ui::store_key(store)
 }
 
 /// Reject state left behind when GLib reuses a released store's raw address.
@@ -875,7 +882,7 @@ fn ensure_child_store_identity(section: &LushtextWorkspaceSection, store: &gio::
 
 pub(super) fn child_store_identity_matches(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     store: &gio::ListStore,
 ) -> bool {
     section
@@ -887,7 +894,10 @@ pub(super) fn child_store_identity_matches(
         .is_some_and(|registered| registered.as_ptr() == store.as_ptr())
 }
 
-fn cancel_child_store_runtime(section: &LushtextWorkspaceSection, store_key: usize) {
+fn cancel_child_store_runtime(
+    section: &LushtextWorkspaceSection,
+    store_key: lushtext_model::values::StoreKey,
+) {
     section
         .imp()
         .child_pending_scans
@@ -1054,7 +1064,7 @@ pub(super) fn record_child_store_path_update(
 fn child_store_is_live(
     section: &LushtextWorkspaceSection,
     parent: &Path,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
 ) -> bool {
     section.imp().expanded_paths.borrow().contains(parent)
         && section
@@ -1068,7 +1078,7 @@ fn child_store_is_live(
 
 fn advance_child_mirror_generation(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
 ) -> MirrorGeneration {
     let mut generations = section.imp().child_row_mirror_generations.borrow_mut();
     let generation = generations.entry(store_key).or_default();
@@ -1093,7 +1103,10 @@ fn row_state_from_item(item: &FileTreeItem) -> DirectoryRowState {
     }
 }
 
-fn cancel_store_reconciliation(section: &LushtextWorkspaceSection, store_key: usize) -> bool {
+fn cancel_store_reconciliation(
+    section: &LushtextWorkspaceSection,
+    store_key: lushtext_model::values::StoreKey,
+) -> bool {
     if let Some((_, source)) = section
         .imp()
         .child_reconcile_sources
@@ -1113,7 +1126,7 @@ fn cancel_store_reconciliation(section: &LushtextWorkspaceSection, store_key: us
 
 fn cancel_store_reconciliation_if_token(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     token: &Arc<AtomicBool>,
 ) {
     let owns_source = section
@@ -1312,9 +1325,10 @@ fn apply_next_reconcile_batch(
                         state.cache_step = ReconcileCacheStep::Reserve(*reserve_rows);
                         None
                     } else {
-                        let elapsed =
+                        let elapsed = lushtext_model::values::Micros::from_us(
                             u64::try_from(glib::monotonic_time().saturating_sub(turn_started_us))
-                                .unwrap_or(0);
+                                .unwrap_or(0),
+                        );
                         if !turn_continues(elapsed, batches_this_turn) {
                             yield_for_purge = true;
                             break;
@@ -1343,8 +1357,9 @@ fn apply_next_reconcile_batch(
         return;
     }
     loop {
-        let elapsed =
-            u64::try_from(glib::monotonic_time().saturating_sub(turn_started_us)).unwrap_or(0);
+        let elapsed = lushtext_model::values::Micros::from_us(
+            u64::try_from(glib::monotonic_time().saturating_sub(turn_started_us)).unwrap_or(0),
+        );
         if !turn_continues(elapsed, batches_this_turn) {
             break;
         }
@@ -1698,7 +1713,7 @@ fn take_over_child_cache(
 fn retire_stale_loading_row(
     section: &LushtextWorkspaceSection,
     store: &gio::ListStore,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
 ) {
     if section
         .imp()
@@ -2134,7 +2149,7 @@ impl LushtextWorkspaceSection {
 
     pub(super) fn splice_child_rows_cache(
         &self,
-        store_key: usize,
+        store_key: lushtext_model::values::StoreKey,
         parent_dir: &Path,
         path_start: usize,
         old_path_rows: usize,
@@ -2939,7 +2954,9 @@ mod index_tests {
         }
         let scan = lushtext_services::workspace::file_tree::scan_sidebar_directory(
             dir.path(),
-            crate::ui::sidebar::policy::sidebar_scan_budget(retained_bytes),
+            crate::ui::sidebar::policy::sidebar_scan_budget(
+                lushtext_model::values::Bytes::from_bytes(retained_bytes),
+            ),
             8,
             || false,
             &lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility::default(),

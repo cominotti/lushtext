@@ -13,7 +13,7 @@ use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use lushtext_model::budgets::responsiveness_budget::B_SETTLE_US;
 use lushtext_model::persistence::bookmark::BookmarkRecord;
-use lushtext_model::values::SharedPath;
+use lushtext_model::values::{LineIndex, SharedPath};
 use lushtext_model::workspace::palette::{
     FileOrdinal, PaletteCategory, PaletteFileEntry, PaletteFileIdentity, PaletteNoteCategory,
     PaletteNoteEntry, PaletteNoteTarget, SearchMode,
@@ -731,7 +731,7 @@ fn test_palette_note_capture_is_sliced_and_uncounted() {
                 == lushtext_ui::ui::editor_page::EditorLoadState::Loaded
     });
     let bookmarks: Vec<_> = (0..20_000)
-        .map(|line| BookmarkRecord::new(line, None))
+        .map(|line| BookmarkRecord::new(LineIndex::new(line), None))
         .collect();
     active_editor(&window).load_bookmarks(&bookmarks);
     // Four slices a turn: the capture of 20,000 bookmarks takes many turns.

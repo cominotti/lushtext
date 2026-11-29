@@ -70,9 +70,10 @@ pub fn retained_byte_weight(bytes: usize) -> u64 {
 /// worst case: every charged source byte plus one retained row per budgeted row.
 #[must_use]
 pub fn preview_reservation_weight(budget: ReplacePreviewBudget) -> u64 {
-    retained_byte_weight(budget.max_bytes).saturating_add(retained_byte_weight(
-        budget.max_rows.saturating_mul(PREVIEW_ROW_RETAINED_BYTES),
-    ))
+    retained_byte_weight(usize::try_from(budget.max_bytes.as_bytes()).unwrap_or(usize::MAX))
+        .saturating_add(retained_byte_weight(
+            budget.max_rows.saturating_mul(PREVIEW_ROW_RETAINED_BYTES),
+        ))
 }
 
 /// Weight a completed preview attempt shrinks its reservation to.
@@ -82,7 +83,7 @@ pub fn preview_reservation_weight(budget: ReplacePreviewBudget) -> u64 {
 /// budgeted worst case once the real cost is known.
 #[must_use]
 pub fn completed_preview_reservation_weight(outcome: &ReplacePreviewOutcome) -> u64 {
-    retained_byte_weight(outcome.charged_bytes)
+    retained_byte_weight(usize::try_from(outcome.charged_bytes.as_bytes()).unwrap_or(usize::MAX))
         .saturating_add(retained_byte_weight(
             outcome
                 .replacements
@@ -1060,7 +1061,7 @@ mod replace_weight_tests {
     fn budget(max_bytes: usize, max_rows: usize) -> ReplacePreviewBudget {
         ReplacePreviewBudget {
             max_rows,
-            max_bytes,
+            max_bytes: lushtext_model::values::Bytes::from_usize_saturating(max_bytes),
         }
     }
 
@@ -1103,7 +1104,7 @@ mod replace_weight_tests {
             match_to_preview: Vec::new(),
             omitted_eligible: 0,
             skipped: lushtext_model::workspace::content_search::ReplacePreviewSkipCounts::default(),
-            charged_bytes,
+            charged_bytes: lushtext_model::values::Bytes::from_usize_saturating(charged_bytes),
             limiting_reason: None,
             ineligible_files: Vec::new(),
         }

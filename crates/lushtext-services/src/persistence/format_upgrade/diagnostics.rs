@@ -5,6 +5,7 @@
 //! These types are plain Rust data so both startup and Preferences can render
 //! the same service decisions without learning old payload formats.
 
+use lushtext_model::values::Bytes;
 use std::path::{Path, PathBuf};
 
 use crate::persistence::json_format::{
@@ -59,7 +60,7 @@ pub const DRAFT_BODY_SCAN_MAX_ENTRIES: usize = 2_048;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FormatScanBounds {
     /// Maximum bytes read for one JSON metadata file.
-    pub max_metadata_bytes: u64,
+    pub max_metadata_bytes: Bytes,
     /// Maximum entries per sidecar directory.
     pub max_sidecar_entries: usize,
     /// Maximum local-history lineage directories.
@@ -73,7 +74,9 @@ pub struct FormatScanBounds {
 impl Default for FormatScanBounds {
     fn default() -> Self {
         Self {
-            max_metadata_bytes: crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES,
+            max_metadata_bytes: Bytes::from_bytes(
+                crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES,
+            ),
             max_sidecar_entries: SIDECAR_SCAN_MAX_ENTRIES,
             max_local_history_lineages: LOCAL_HISTORY_SCAN_MAX_LINEAGES,
             max_replace_journal_entries: REPLACE_JOURNAL_SCAN_MAX_ENTRIES,

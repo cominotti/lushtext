@@ -32,15 +32,13 @@ max_count = 0
 notes = "Wave 2 launch target: zero production-compiled test seams without cfg gating."
 
 [rules.boundary_primitive_units]
-max_count = 283
-notes = "Post-Wave-1 baseline; target 0 in Wave 3 (complete-domain-value-type-boundaries)."
+max_count = 0
+notes = "Closed in Wave 3 (complete-domain-value-type-boundaries): zero boundary primitive units."
 
 [rules.raw_widget_ptr_cast]
-max_count = 22
-allowlist_paths = [
-    "crates/lushtext-ui/src/ui/row_text/imp.rs",
-]
-notes = "Post-Wave-1 baseline excluding row_text/imp.rs Pango/font pointer cache keys; target 0 in Wave 3."
+max_count = 0
+allowlist_paths = []
+notes = "Closed in Wave 3 (complete-domain-value-type-boundaries): zero raw widget pointer casts (row_text/imp.rs migrated to WidgetPtrKey)."
 
 [rules.mutable_state_bag]
 max_count = 55

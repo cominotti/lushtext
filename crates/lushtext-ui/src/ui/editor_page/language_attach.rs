@@ -750,7 +750,11 @@ impl LushtextEditorPage {
         // all, keeps waiting for input-quiet or the deadline, so the parse
         // never lands while the user types elsewhere.
         if !self.install_attach_skips_input_quiet(for_install)
-            && !deferred_attach_may_run(now, armed_since, last_input)
+            && !deferred_attach_may_run(
+                lushtext_model::values::MonotonicMicros::new(now),
+                armed_since.map(lushtext_model::values::MonotonicMicros::new),
+                last_input.map(lushtext_model::values::MonotonicMicros::new),
+            )
         {
             // Come back when the quiet interval or the deadline can have
             // passed, whichever is sooner.

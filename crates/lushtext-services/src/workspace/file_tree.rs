@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use unicase::UniCase;
 
 use crate::filesystem::{DirectoryScanPolicy, FileKind, tree as fs_tree};
+use lushtext_model::values::Bytes;
 use lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility;
 
 /// A single sidebar-visible filesystem entry returned by a directory scan.
@@ -278,9 +279,9 @@ pub struct DirectoryScan {
     /// Largest number of directory rows retained during bounded selection.
     pub peak_retained_entries: usize,
     /// Complete retained heap weight of the returned entry batch.
-    pub retained_bytes: u64,
+    pub retained_bytes: Bytes,
     /// Largest conservatively charged heap weight during selection.
-    pub peak_retained_bytes: u64,
+    pub peak_retained_bytes: Bytes,
     /// True if the directory had more entries than `max_entries`, or than
     /// the retained-byte budget admits.
     pub truncated: bool,
@@ -374,7 +375,7 @@ pub fn scan_directory_bounded_with_cancel_and_bytes<F>(
     dir_path: &Path,
     max_entries: usize,
     lookahead_cap: usize,
-    max_retained_bytes: u64,
+    max_retained_bytes: Bytes,
     mut is_cancelled: F,
     visibility: &WorkspaceEntryVisibility,
 ) -> DirectoryScan
@@ -384,7 +385,7 @@ where
     // Count-only scans do not need the file-index byte classifier's discovery
     // pass: top-k replacement is deterministic for a fixed row limit. Keeping
     // that common sidebar path single-pass avoids doubling directory I/O.
-    if max_retained_bytes == u64::MAX {
+    if max_retained_bytes.as_bytes() == u64::MAX {
         return scan_directory_without_byte_limit(
             dir_path,
             max_entries,
@@ -445,7 +446,7 @@ where
     let mut selector = BoundedDirectorySelector::new(
         examined_entries,
         max_entries,
-        max_retained_bytes,
+        max_retained_bytes.as_bytes(),
         maximum_graph_bytes,
     );
     let mut dirs_checked = 0usize;
@@ -483,7 +484,7 @@ where
         return DirectoryScan {
             examined_entries,
             peak_retained_entries: selector.peak_retained_entries,
-            peak_retained_bytes: selector.peak_retained_bytes,
+            peak_retained_bytes: Bytes::from_bytes(selector.peak_retained_bytes),
             error: Some(message),
             ..DirectoryScan::default()
         };
@@ -494,8 +495,8 @@ where
         entries: selection.entries,
         examined_entries,
         peak_retained_entries: selection.peak_retained_entries,
-        retained_bytes: selection.retained_bytes,
-        peak_retained_bytes: selection.peak_retained_bytes,
+        retained_bytes: Bytes::from_bytes(selection.retained_bytes),
+        peak_retained_bytes: Bytes::from_bytes(selection.peak_retained_bytes),
         truncated: selection.truncated,
         byte_truncated: selection.byte_truncated,
         cancelled,
@@ -509,7 +510,7 @@ where
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SidebarScanBudget {
     /// The directory's retained-byte budget.
-    pub retained_bytes: u64,
+    pub retained_bytes: Bytes,
     /// Path copies charged per row.
     pub path_copies: u64,
     /// Bytes charged per row beyond its path copies.
@@ -519,10 +520,13 @@ pub struct SidebarScanBudget {
 impl SidebarScanBudget {
     /// The charge of one row whose path has `graph_bytes` of graph weight.
     #[must_use]
-    pub const fn row_charge(self, graph_bytes: u64) -> u64 {
-        graph_bytes
-            .saturating_mul(self.path_copies)
-            .saturating_add(self.row_fixed_charge)
+    pub const fn row_charge(self, graph_bytes: Bytes) -> Bytes {
+        Bytes::from_bytes(
+            graph_bytes
+                .as_bytes()
+                .saturating_mul(self.path_copies)
+                .saturating_add(self.row_fixed_charge),
+        )
     }
 }
 
@@ -576,8 +580,9 @@ where
             if overflowed {
                 return true;
             }
-            let next = charged.saturating_add(budget.row_charge(graph_bytes));
-            if next > budget.retained_bytes {
+            let next = charged
+                .saturating_add(budget.row_charge(Bytes::from_bytes(graph_bytes)).as_bytes());
+            if next > budget.retained_bytes.as_bytes() {
                 // Switch to the scalar first pass of the two-pass selection.
                 overflowed = true;
                 entries = Vec::new();
@@ -622,8 +627,8 @@ where
             entries,
             examined_entries,
             peak_retained_entries: retained,
-            retained_bytes: charged,
-            peak_retained_bytes,
+            retained_bytes: Bytes::from_bytes(charged),
+            peak_retained_bytes: Bytes::from_bytes(peak_retained_bytes),
             truncated: false,
             byte_truncated: false,
             cancelled: false,
@@ -637,9 +642,12 @@ where
     let mut selector = BoundedDirectorySelector::with_row_charge(
         examined_entries,
         usize::MAX,
-        budget.retained_bytes,
+        budget.retained_bytes.as_bytes(),
         maximum_graph_bytes,
-        budget.row_charge(maximum_graph_bytes).max(1),
+        budget
+            .row_charge(Bytes::from_bytes(maximum_graph_bytes))
+            .as_bytes()
+            .max(1),
     );
     let mut dirs_checked = 0usize;
     let scan = fs_tree::visit_directory_with_visibility(
@@ -692,8 +700,8 @@ where
         entries: selection.entries,
         examined_entries,
         peak_retained_entries: selection.peak_retained_entries,
-        retained_bytes: selection.retained_bytes,
-        peak_retained_bytes: selection.peak_retained_bytes,
+        retained_bytes: Bytes::from_bytes(selection.retained_bytes),
+        peak_retained_bytes: Bytes::from_bytes(selection.peak_retained_bytes),
         truncated,
         byte_truncated: truncated,
         cancelled: false,
@@ -777,7 +785,7 @@ where
         return DirectoryScan {
             examined_entries,
             peak_retained_entries,
-            peak_retained_bytes,
+            peak_retained_bytes: Bytes::from_bytes(peak_retained_bytes),
             error: Some(message),
             ..DirectoryScan::default()
         };
@@ -788,8 +796,8 @@ where
         entries: drain_sorted_entries(heap),
         examined_entries,
         peak_retained_entries,
-        retained_bytes,
-        peak_retained_bytes: peak_retained_bytes.max(retained_bytes),
+        retained_bytes: Bytes::from_bytes(retained_bytes),
+        peak_retained_bytes: Bytes::from_bytes(peak_retained_bytes.max(retained_bytes)),
         truncated,
         byte_truncated: false,
         cancelled,
@@ -1005,7 +1013,7 @@ mod tests {
 
     fn sidebar_budget(retained_bytes: u64) -> SidebarScanBudget {
         SidebarScanBudget {
-            retained_bytes,
+            retained_bytes: Bytes::from_bytes(retained_bytes),
             path_copies: 8,
             row_fixed_charge: 1_024,
         }
@@ -1053,8 +1061,10 @@ mod tests {
         assert!(!kept.is_empty() && kept.len() < 500);
         assert_eq!(kept, full[..kept.len()].to_vec(), "a prefix in sort order");
         assert_eq!(kept, names(&second.entries), "deterministic");
-        let charge = budget.row_charge(directory_path_graph_bytes(&first.entries[0].path));
-        assert!(kept.len() as u64 * charge <= budget.retained_bytes);
+        let charge = budget.row_charge(Bytes::from_bytes(directory_path_graph_bytes(
+            &first.entries[0].path,
+        )));
+        assert!(kept.len() as u64 * charge.as_bytes() <= budget.retained_bytes.as_bytes());
     }
 
     #[test]
@@ -1314,7 +1324,7 @@ mod tests {
             dir.path(),
             1,
             0,
-            u64::MAX,
+            Bytes::from_bytes(u64::MAX),
             || false,
             &visibility(),
         );
@@ -1338,7 +1348,7 @@ mod tests {
             dir.path(),
             1,
             0,
-            exact_limit.saturating_sub(1),
+            exact_limit.saturating_sub(Bytes::from_bytes(1)),
             || false,
             &visibility(),
         );
@@ -1652,7 +1662,7 @@ mod tests {
             &missing,
             10,
             1000,
-            4096,
+            Bytes::from_bytes(4096),
             || false,
             &visibility(),
         );
@@ -1686,7 +1696,7 @@ mod tests {
             dir.path(),
             10,
             1000,
-            64 * 1024,
+            Bytes::from_bytes(64 * 1024),
             || {
                 let seen = checks;
                 checks += 1;
@@ -1719,7 +1729,7 @@ mod tests {
             dir.path(),
             10,
             1000,
-            4096,
+            Bytes::from_bytes(4096),
             || true,
             &visibility(),
         );

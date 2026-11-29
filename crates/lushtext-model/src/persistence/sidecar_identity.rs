@@ -7,6 +7,7 @@
 //! This module keeps that identity shaping explicit and deterministic without
 //! pulling GTK or blocking I/O into the model layer.
 
+use crate::values::{SidecarId, UnixMillis, UnixSecs};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +25,7 @@ pub struct DocumentSidecarIdentity {
     /// Canonical absolute path used for identity and rename migration.
     pub canonical_path: PathBuf,
     /// Deterministic hash of `canonical_path`, used as the sidecar filename stem.
-    pub sidecar_id: String,
+    pub sidecar_id: SidecarId,
 }
 
 impl DocumentSidecarIdentity {
@@ -33,7 +34,7 @@ impl DocumentSidecarIdentity {
     #[must_use]
     pub fn from_paths(display_path: PathBuf, canonical_path: PathBuf) -> Self {
         Self {
-            sidecar_id: stable_path_hash(&canonical_path),
+            sidecar_id: SidecarId::new(stable_path_hash(&canonical_path)),
             display_path,
             canonical_path,
         }
@@ -46,7 +47,7 @@ impl DocumentSidecarIdentity {
             self.display_path
                 .capacity()
                 .saturating_add(self.canonical_path.capacity())
-                .saturating_add(self.sidecar_id.capacity()),
+                .saturating_add(self.sidecar_id.as_str().len()),
         )
         .unwrap_or(u64::MAX)
     }
@@ -100,23 +101,14 @@ pub fn next_record_id(prefix: &str) -> String {
 
 /// Current UNIX timestamp in seconds for persisted note metadata.
 #[must_use]
-pub fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+pub fn now_epoch_secs() -> UnixSecs {
+    UnixSecs::now()
 }
 
 /// Current UNIX timestamp in milliseconds for persisted snapshot ordering.
 #[must_use]
-pub fn now_epoch_millis() -> u64 {
-    u64::try_from(
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis(),
-    )
-    .unwrap_or(u64::MAX)
+pub fn now_epoch_millis() -> UnixMillis {
+    UnixMillis::now()
 }
 
 #[cfg(test)]
@@ -156,7 +148,7 @@ mod tests {
         );
 
         assert_eq!(
-            identity.sidecar_id,
+            identity.sidecar_id.as_str(),
             stable_path_hash(Path::new("/tmp/real.rs"))
         );
     }
@@ -166,7 +158,7 @@ mod tests {
         let secs = now_epoch_secs();
         let millis = now_epoch_millis();
 
-        assert!(secs > 1_700_000_000);
-        assert!(millis >= secs * 1000);
+        assert!(secs.get() > 1_700_000_000);
+        assert!(millis.get() >= secs.get() * 1000);
     }
 }

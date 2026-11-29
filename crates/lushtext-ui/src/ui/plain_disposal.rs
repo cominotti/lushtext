@@ -1204,7 +1204,7 @@ pub fn hold_disposal_capacity_for_test() -> DisposalCapacityHold {
 pub fn fill_disposal_capacity_for_test() -> DisposalCapacityHold {
     let retained = disposal_lane().snapshot().retained_bytes;
     let weight = DISPOSAL_RETAINED_BYTE_CAPACITY
-        .checked_sub(retained)
+        .checked_sub(retained.as_bytes())
         .expect("test disposal fill requires ordinary retained ownership");
     let reservation = try_reserve_for_gtk(weight)
         .expect("test disposal fill requires available ordinary count capacity");
@@ -1553,7 +1553,10 @@ mod tests {
         let after_panic = lane.snapshot();
         assert_eq!(after_panic.running_jobs, 0);
         assert_eq!(after_panic.queued_jobs, 0);
-        assert_eq!(after_panic.retained_bytes, 0);
+        assert_eq!(
+            after_panic.retained_bytes,
+            lushtext_model::values::Bytes::ZERO
+        );
         assert_eq!(after_panic.panicked_jobs, 1);
         assert_eq!(after_panic.overweight_bytes_high_water, 11);
 
@@ -1602,7 +1605,10 @@ mod tests {
             .expect("worker-side final destructor");
         assert_ne!(destructor_thread, gtk_thread);
         wait_until(|| lane.snapshot().completed_jobs == 1);
-        assert_eq!(lane.snapshot().retained_bytes, 0);
+        assert_eq!(
+            lane.snapshot().retained_bytes,
+            lushtext_model::values::Bytes::ZERO
+        );
     }
 
     #[test]

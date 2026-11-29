@@ -684,6 +684,7 @@ fn recover_draft(
     use crate::common::{active_editor, test_window};
     use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
     use lushtext_model::persistence::session::{SessionData, SessionTab};
+    use lushtext_model::values::{LineIndex, UnixSecs};
     use lushtext_services::{
         editor_io, persistence::draft_service, persistence::json_store,
         persistence::session_service,
@@ -704,7 +705,7 @@ fn recover_draft(
                 draft_id,
                 file_path.clone(),
                 lushtext_model::persistence::draft::BackingMtime::Known(mtime),
-                1,
+                UnixSecs::new(1),
             )],
             cleanup_continuation: None,
         },
@@ -716,7 +717,7 @@ fn recover_draft(
             tabs: vec![SessionTab {
                 path: Some(file_path.clone()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -1441,7 +1442,7 @@ fn assert_sliced_install(body: &str, name: &str) -> lushtext_ui::ui::editor_page
         "{name}: every planned tail slice"
     );
     assert!(
-        usize_of(protected.largest_tail_slice_bytes)
+        usize_of(protected.largest_tail_slice_bytes.as_bytes())
             <= usize::try_from(PROTECTED_TAIL_SLICE_BYTES.as_bytes()).expect("fits"),
         "{name}: {protected:?}"
     );
@@ -1750,7 +1751,7 @@ fn test_recovering_a_protected_draft_inserts_its_tail_in_bounded_slices() {
     let protected = editor.buffer_replacement_evidence().protected;
     assert!(protected.tail_slices >= 3_000_000 / PROTECTED_TAIL_SLICE_BYTES.as_bytes());
     assert!(
-        usize_of(protected.largest_tail_slice_bytes)
+        usize_of(protected.largest_tail_slice_bytes.as_bytes())
             <= usize::try_from(PROTECTED_TAIL_SLICE_BYTES.as_bytes()).expect("fits")
     );
     assert_eq!(protected.boundaries_live, protected.tail_slices + 1);

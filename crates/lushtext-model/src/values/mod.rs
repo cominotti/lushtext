@@ -135,9 +135,11 @@ macro_rules! define_id {
 pub mod generations;
 pub mod ids;
 pub mod shared;
+pub mod timestamps;
 pub mod units;
 
 pub use generations::*;
 pub use ids::*;
 pub use shared::{SharedPath, SharedPaths, SharedStr};
-pub use units::{Bytes, CharCount, LineIndex, Micros, Sp};
+pub use timestamps::{MonotonicMicros, UnixMillis, UnixSecs};
+pub use units::{Bytes, CharCount, InvalidTabWidth, LineIndex, LineNumber, Micros, Sp, TabWidth};

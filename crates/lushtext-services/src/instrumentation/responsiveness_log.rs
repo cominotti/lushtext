@@ -35,7 +35,7 @@ use std::thread::JoinHandle;
 
 use crate::filesystem::write::EvidenceAppendLog;
 use lushtext_model::budgets::responsiveness_budget::{HISTOGRAM_BUCKETS, histogram_bucket};
-use lushtext_model::values::Micros;
+use lushtext_model::values::{Micros, MonotonicMicros};
 
 /// Version of the record schema; the driver refuses a log it does not know.
 pub const PROBE_LOG_VERSION: u32 = 1;
@@ -245,33 +245,33 @@ pub enum ProbeRecord {
     /// The probe started: its configuration.
     Start {
         /// When the probe installed.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// Process id of the measured application.
         pid: u32,
         /// The watchdog tick.
-        tick_us: u64,
+        tick_us: Micros,
         /// The lateness at or above which a `late` record is written.
-        late_threshold_us: u64,
+        late_threshold_us: Micros,
         /// Whether the probe input method is registered.
         probe_im: bool,
     },
     /// One watchdog dispatch at least the threshold late.
     Late {
         /// When the watchdog was dispatched.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// The ready time it was dispatched against.
-        ready_us: i64,
+        ready_us: MonotonicMicros,
         /// `t_us − ready_us`.
-        lateness_us: u64,
+        lateness_us: Micros,
     },
     /// The watchdog ticks since the previous `second` record.
     Second {
         /// When the interval closed.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// Ticks in the interval.
         ticks: u64,
         /// The largest lateness in the interval.
-        max_lateness_us: u64,
+        max_lateness_us: Micros,
         /// Log2 histogram of the interval's latenesses (see
         /// `model::responsiveness_budget::histogram_bucket`).
         buckets: [u64; HISTOGRAM_BUCKETS],
@@ -279,15 +279,15 @@ pub enum ProbeRecord {
     /// The worst stalls since the probe started.
     TopK {
         /// When the record was taken.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// `(dispatch time, lateness)` pairs, worst first.
-        worst: Vec<(i64, u64)>,
+        worst: Vec<(MonotonicMicros, Micros)>,
     },
     /// One frame whose timings are final (or fell out of the clock's
     /// history).
     Frame {
         /// When the probe read the timings.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// The probe's id for the window.
         window: u32,
         /// The frame clock's counter for the frame.
@@ -297,24 +297,25 @@ pub enum ProbeRecord {
         /// its refresh grid, so it can precede input the frame draws, and even
         /// follow the presentation (ledger A105). The driver attributes input
         /// to frames by `began_us` when present.
-        frame_time_us: i64,
+        frame_time_us: MonotonicMicros,
         /// When the frame began on the main loop (the probe's `before-paint`
         /// stamp, monotonic), if the probe saw it.
-        began_us: Option<i64>,
+        began_us: Option<MonotonicMicros>,
         /// When the compositor presented it, if it reported that.
-        presentation_us: Option<i64>,
+        presentation_us: Option<MonotonicMicros>,
         /// The refresh interval the clock reported, if any.
         refresh_interval_us: Option<i64>,
     },
     /// One input event, stamped when the window's capture handler saw it.
     Input {
         /// The handler's monotonic time.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// The probe's id for the window.
         window: u32,
         /// The event kind.
         event: ProbeInputKind,
         /// The event's own compositor timestamp (`gdk_event_get_time`, ms).
+        /// lushtext-lint: allow(boundary_primitive_units) — GDK `gdk_event_get_time()` compositor timestamp contract.
         event_time_ms: u32,
         /// Where the event was headed: the focus widget for a key, the
         /// widget under the pointer for a button, `None` for a scroll.
@@ -326,7 +327,7 @@ pub enum ProbeRecord {
     /// One probe input-method request for the surrounding text.
     Im {
         /// When the request returned.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// What asked.
         trigger: ProbeImTrigger,
         /// The surrounding text's length in bytes, or `None` when the client
@@ -342,28 +343,28 @@ pub enum ProbeRecord {
     /// never content.
     Span {
         /// When the probe recorded it.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// The span's name (`startup_toolkit`, `window_construction`,
         /// `stage:<name>`, `first_frame`, ...).
         name: &'static str,
         /// When the span started.
-        start_us: i64,
+        start_us: MonotonicMicros,
         /// When it ended.
-        end_us: i64,
+        end_us: MonotonicMicros,
     },
     /// One named instant (`bound-post-open-settle`): a
     /// [`HIGHLIGHT_UPDATED_MARK`], an [`ADJUSTMENT_UPPER_MARK`] or a
     /// [`SETTLE_SENTINEL_MARK`]; an identifier, never content.
     Mark {
         /// When the probe recorded it.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// The mark's name.
         name: &'static str,
     },
     /// Records the channel dropped since the previous written record.
     Dropped {
         /// When the writer noticed.
-        t_us: i64,
+        t_us: MonotonicMicros,
         /// How many records were dropped.
         count: u64,
     },
@@ -392,8 +393,10 @@ impl ProbeRecord {
                 let _ = write!(
                     line,
                     "{{\"kind\":\"start\",\"t_us\":{t_us},\"version\":{PROBE_LOG_VERSION},\
-                     \"pid\":{pid},\"tick_us\":{tick_us},\"late_threshold_us\":{late_threshold_us},\
-                     \"probe_im\":{probe_im}}}"
+                     \"pid\":{pid},\"tick_us\":{},\"late_threshold_us\":{},\
+                     \"probe_im\":{probe_im}}}",
+                    tick_us.as_us(),
+                    late_threshold_us.as_us(),
                 );
             }
             Self::Late {
@@ -404,7 +407,8 @@ impl ProbeRecord {
                 let _ = write!(
                     line,
                     "{{\"kind\":\"late\",\"t_us\":{t_us},\"ready_us\":{ready_us},\
-                     \"lateness_us\":{lateness_us}}}"
+                     \"lateness_us\":{}}}",
+                    lateness_us.as_us(),
                 );
             }
             Self::Second {
@@ -416,7 +420,8 @@ impl ProbeRecord {
                 let _ = write!(
                     line,
                     "{{\"kind\":\"second\",\"t_us\":{t_us},\"ticks\":{ticks},\
-                     \"max_lateness_us\":{max_lateness_us},\"buckets\":["
+                     \"max_lateness_us\":{},\"buckets\":[",
+                    max_lateness_us.as_us(),
                 );
                 for (index, bucket) in buckets.iter().enumerate() {
                     let separator = if index > 0 { "," } else { "" };
@@ -428,7 +433,7 @@ impl ProbeRecord {
                 let _ = write!(line, "{{\"kind\":\"topk\",\"t_us\":{t_us},\"worst\":[");
                 for (index, (at, lateness)) in worst.iter().enumerate() {
                     let separator = if index > 0 { "," } else { "" };
-                    let _ = write!(line, "{separator}[{at},{lateness}]");
+                    let _ = write!(line, "{separator}[{},{}]", at.get(), lateness.as_us());
                 }
                 line.push_str("]}");
             }
@@ -452,8 +457,8 @@ impl ProbeRecord {
                      \"frame_counter\":{frame_counter},\"frame_time_us\":{frame_time_us},\
                      \"began_us\":{},\"presentation_us\":{},\"refresh_interval_us\":{},\
                      \"source\":\"{source}\"}}",
-                    JsonOption(*began_us),
-                    JsonOption(*presentation_us),
+                    JsonOption(began_us.map(MonotonicMicros::get)),
+                    JsonOption(presentation_us.map(MonotonicMicros::get)),
                     JsonOption(*refresh_interval_us),
                 );
             }
@@ -540,27 +545,27 @@ impl<T: std::fmt::Display> std::fmt::Display for JsonOption<T> {
 /// records.
 #[derive(Debug)]
 pub struct LatenessAggregator {
-    late_threshold_us: u64,
-    interval_start_us: Option<i64>,
-    last_top_k_us: Option<i64>,
+    late_threshold_us: Micros,
+    interval_start_us: Option<MonotonicMicros>,
+    last_top_k_us: Option<MonotonicMicros>,
     ticks: u64,
-    max_lateness_us: u64,
+    max_lateness_us: Micros,
     buckets: [u64; HISTOGRAM_BUCKETS],
     /// Worst first; at most [`TOP_K`] entries.
-    worst: Vec<(i64, u64)>,
+    worst: Vec<(MonotonicMicros, Micros)>,
 }
 
 impl LatenessAggregator {
     /// An aggregator writing a `late` record per tick at or above
     /// `late_threshold_us`.
     #[must_use]
-    pub fn new(late_threshold_us: u64) -> Self {
+    pub fn new(late_threshold_us: Micros) -> Self {
         Self {
             late_threshold_us,
             interval_start_us: None,
             last_top_k_us: None,
             ticks: 0,
-            max_lateness_us: 0,
+            max_lateness_us: Micros::ZERO,
             buckets: [0; HISTOGRAM_BUCKETS],
             worst: Vec::with_capacity(TOP_K + 1),
         }
@@ -568,17 +573,14 @@ impl LatenessAggregator {
 
     /// Account one watchdog dispatch at `now_us` against `ready_us`, and
     /// return the records it completes, in order.
-    pub fn tick(&mut self, now_us: i64, ready_us: i64) -> Vec<ProbeRecord> {
-        let lateness_us = u64::try_from(now_us.saturating_sub(ready_us)).unwrap_or(0);
+    pub fn tick(&mut self, now_us: MonotonicMicros, ready_us: MonotonicMicros) -> Vec<ProbeRecord> {
+        let lateness_us = ready_us.saturating_elapsed(now_us);
         let mut records = Vec::new();
         let interval_start = *self.interval_start_us.get_or_insert(now_us);
         let last_top_k = *self.last_top_k_us.get_or_insert(now_us);
         self.ticks += 1;
         self.max_lateness_us = self.max_lateness_us.max(lateness_us);
-        if let Some(bucket) = self
-            .buckets
-            .get_mut(histogram_bucket(Micros::from_us(lateness_us)))
-        {
+        if let Some(bucket) = self.buckets.get_mut(histogram_bucket(lateness_us)) {
             *bucket += 1;
         }
         self.remember_worst(now_us, lateness_us);
@@ -589,7 +591,7 @@ impl LatenessAggregator {
                 lateness_us,
             });
         }
-        if now_us.saturating_sub(interval_start) >= SECOND_RECORD_INTERVAL_US {
+        if now_us.get().saturating_sub(interval_start.get()) >= SECOND_RECORD_INTERVAL_US {
             records.push(ProbeRecord::Second {
                 t_us: now_us,
                 ticks: self.ticks,
@@ -598,10 +600,10 @@ impl LatenessAggregator {
             });
             self.interval_start_us = Some(now_us);
             self.ticks = 0;
-            self.max_lateness_us = 0;
+            self.max_lateness_us = Micros::ZERO;
             self.buckets = [0; HISTOGRAM_BUCKETS];
         }
-        if now_us.saturating_sub(last_top_k) >= TOP_K_RECORD_INTERVAL_US {
+        if now_us.get().saturating_sub(last_top_k.get()) >= TOP_K_RECORD_INTERVAL_US {
             records.push(self.top_k_record(now_us));
             self.last_top_k_us = Some(now_us);
         }
@@ -610,14 +612,14 @@ impl LatenessAggregator {
 
     /// The worst stalls so far, as a `topk` record.
     #[must_use]
-    pub fn top_k_record(&self, now_us: i64) -> ProbeRecord {
+    pub fn top_k_record(&self, now_us: MonotonicMicros) -> ProbeRecord {
         ProbeRecord::TopK {
             t_us: now_us,
             worst: self.worst.clone(),
         }
     }
 
-    fn remember_worst(&mut self, now_us: i64, lateness_us: u64) {
+    fn remember_worst(&mut self, now_us: MonotonicMicros, lateness_us: Micros) {
         if self.worst.len() == TOP_K
             && self
                 .worst
@@ -642,7 +644,7 @@ pub enum FrameTimingsState {
     /// The frame's timings are final.
     Complete {
         /// When the compositor presented the frame, if it reported that.
-        presentation_us: Option<i64>,
+        presentation_us: Option<MonotonicMicros>,
         /// The refresh interval the clock reported, if any.
         refresh_interval_us: Option<i64>,
     },
@@ -666,7 +668,7 @@ pub enum FrameTimingsState {
 #[derive(Debug)]
 pub struct FrameTimingsQueue {
     /// `(frame counter, frame time, began)`, oldest first.
-    pending: VecDeque<(i64, i64, Option<i64>)>,
+    pending: VecDeque<(i64, MonotonicMicros, Option<MonotonicMicros>)>,
     capacity: usize,
 }
 
@@ -682,12 +684,17 @@ impl FrameTimingsQueue {
     }
 
     /// Queue the frame that just painted.
-    pub fn painted(&mut self, frame_counter: i64, frame_time_us: i64) {
+    pub fn painted(&mut self, frame_counter: i64, frame_time_us: MonotonicMicros) {
         self.painted_at(frame_counter, frame_time_us, None);
     }
 
     /// Queue the frame that just painted, with when it began on the main loop.
-    pub fn painted_at(&mut self, frame_counter: i64, frame_time_us: i64, began_us: Option<i64>) {
+    pub fn painted_at(
+        &mut self,
+        frame_counter: i64,
+        frame_time_us: MonotonicMicros,
+        began_us: Option<MonotonicMicros>,
+    ) {
         self.pending
             .push_back((frame_counter, frame_time_us, began_us));
     }
@@ -710,7 +717,7 @@ impl FrameTimingsQueue {
     pub fn take_final(
         &mut self,
         window: u32,
-        now_us: i64,
+        now_us: MonotonicMicros,
         mut timings: impl FnMut(i64) -> FrameTimingsState,
     ) -> Vec<ProbeRecord> {
         let states: Vec<FrameTimingsState> = self
@@ -855,7 +862,7 @@ impl Drop for EvidenceWriter {
     }
 }
 
-const fn record_time(record: &ProbeRecord) -> i64 {
+const fn record_time(record: &ProbeRecord) -> MonotonicMicros {
     match record {
         ProbeRecord::Start { t_us, .. }
         | ProbeRecord::Late { t_us, .. }
@@ -882,38 +889,41 @@ mod tests {
         buckets[2] = 5;
         let lines = [
             ProbeRecord::Start {
-                t_us: 1,
+                t_us: MonotonicMicros::new(1),
                 pid: 42,
-                tick_us: 2_000,
-                late_threshold_us: 1_000,
+                tick_us: Micros::from_us(2_000),
+                late_threshold_us: Micros::from_us(1_000),
                 probe_im: true,
             },
             ProbeRecord::Late {
-                t_us: 10,
-                ready_us: 4,
-                lateness_us: 6,
+                t_us: MonotonicMicros::new(10),
+                ready_us: MonotonicMicros::new(4),
+                lateness_us: Micros::from_us(6),
             },
             ProbeRecord::Second {
-                t_us: 20,
+                t_us: MonotonicMicros::new(20),
                 ticks: 5,
-                max_lateness_us: 3,
+                max_lateness_us: Micros::from_us(3),
                 buckets,
             },
             ProbeRecord::TopK {
-                t_us: 30,
-                worst: vec![(9, 70), (8, 60)],
+                t_us: MonotonicMicros::new(30),
+                worst: vec![
+                    (MonotonicMicros::new(9), Micros::from_us(70)),
+                    (MonotonicMicros::new(8), Micros::from_us(60)),
+                ],
             },
             ProbeRecord::Frame {
-                t_us: 40,
+                t_us: MonotonicMicros::new(40),
                 window: 1,
                 frame_counter: 7,
-                frame_time_us: 35,
-                began_us: Some(36),
+                frame_time_us: MonotonicMicros::new(35),
+                began_us: Some(MonotonicMicros::new(36)),
                 presentation_us: None,
                 refresh_interval_us: Some(8_333),
             },
             ProbeRecord::Input {
-                t_us: 50,
+                t_us: MonotonicMicros::new(50),
                 window: 1,
                 event: ProbeInputKind::Scroll,
                 event_time_ms: 123,
@@ -921,25 +931,28 @@ mod tests {
                 position: None,
             },
             ProbeRecord::Im {
-                t_us: 60,
+                t_us: MonotonicMicros::new(60),
                 trigger: ProbeImTrigger::CursorLocation,
                 surrounding_bytes: Some(1_894_586),
                 cursor_index: 12,
                 handled: true,
             },
-            ProbeRecord::Dropped { t_us: 70, count: 3 },
+            ProbeRecord::Dropped {
+                t_us: MonotonicMicros::new(70),
+                count: 3,
+            },
             ProbeRecord::Span {
-                t_us: 80,
+                t_us: MonotonicMicros::new(80),
                 name: "window_construction",
-                start_us: 5,
-                end_us: 75,
+                start_us: MonotonicMicros::new(5),
+                end_us: MonotonicMicros::new(75),
             },
             ProbeRecord::Mark {
-                t_us: 90,
+                t_us: MonotonicMicros::new(90),
                 name: HIGHLIGHT_UPDATED_MARK,
             },
             ProbeRecord::Input {
-                t_us: 100,
+                t_us: MonotonicMicros::new(100),
                 window: 1,
                 event: ProbeInputKind::ButtonPress,
                 event_time_ms: 124,
@@ -947,7 +960,7 @@ mod tests {
                 position: Some((336, 400)),
             },
             ProbeRecord::Input {
-                t_us: 110,
+                t_us: MonotonicMicros::new(110),
                 window: 1,
                 event: ProbeInputKind::KeyPress,
                 event_time_ms: 125,
@@ -1051,19 +1064,30 @@ mod tests {
 
     #[test]
     fn aggregator_writes_late_ticks_seconds_and_the_worst_stalls() {
-        let mut aggregator = LatenessAggregator::new(1_000);
-        assert!(aggregator.tick(0, 0).is_empty());
-        let late = aggregator.tick(2_500, 1_000);
+        let mut aggregator = LatenessAggregator::new(Micros::from_us(1_000));
+        assert!(
+            aggregator
+                .tick(MonotonicMicros::ZERO, MonotonicMicros::ZERO)
+                .is_empty()
+        );
+        let late = aggregator.tick(MonotonicMicros::new(2_500), MonotonicMicros::new(1_000));
         assert_eq!(
             late,
             vec![ProbeRecord::Late {
-                t_us: 2_500,
-                ready_us: 1_000,
-                lateness_us: 1_500
+                t_us: MonotonicMicros::new(2_500),
+                ready_us: MonotonicMicros::new(1_000),
+                lateness_us: Micros::from_us(1_500),
             }]
         );
-        assert!(aggregator.tick(4_000, 3_900).is_empty());
-        let closing = aggregator.tick(1_000_000, 999_999);
+        assert!(
+            aggregator
+                .tick(MonotonicMicros::new(4_000), MonotonicMicros::new(3_900))
+                .is_empty()
+        );
+        let closing = aggregator.tick(
+            MonotonicMicros::new(1_000_000),
+            MonotonicMicros::new(999_999),
+        );
         let ProbeRecord::Second {
             ticks,
             max_lateness_us,
@@ -1074,29 +1098,36 @@ mod tests {
             panic!("expected a second record, got {closing:?}");
         };
         assert_eq!(ticks, 4);
-        assert_eq!(max_lateness_us, 1_500);
+        assert_eq!(max_lateness_us, Micros::from_us(1_500));
         assert_eq!(buckets.iter().sum::<u64>(), 4);
         assert_eq!(buckets[histogram_bucket(Micros::from_us(1_500))], 1);
-        let ProbeRecord::TopK { worst, .. } = aggregator.top_k_record(1) else {
+        let ProbeRecord::TopK { worst, .. } = aggregator.top_k_record(MonotonicMicros::new(1))
+        else {
             panic!("top_k_record returns a topk record");
         };
-        assert_eq!(worst[0], (2_500, 1_500));
+        assert_eq!(
+            worst[0],
+            (MonotonicMicros::new(2_500), Micros::from_us(1_500))
+        );
         assert!(worst.is_sorted_by(|a, b| a.1 >= b.1));
     }
 
     #[test]
     fn top_k_keeps_only_the_worst() {
-        let mut aggregator = LatenessAggregator::new(u64::MAX);
+        let mut aggregator = LatenessAggregator::new(Micros::from_us(u64::MAX));
         for step in 0..100i64 {
             let lateness = (step * 37) % 101;
-            let _ = aggregator.tick(step * 10, step * 10 - lateness);
+            let _ = aggregator.tick(
+                MonotonicMicros::new(step * 10),
+                MonotonicMicros::new(step * 10 - lateness),
+            );
         }
-        let ProbeRecord::TopK { worst, .. } = aggregator.top_k_record(0) else {
+        let ProbeRecord::TopK { worst, .. } = aggregator.top_k_record(MonotonicMicros::ZERO) else {
             panic!("top_k_record returns a topk record");
         };
         assert_eq!(worst.len(), TOP_K);
         assert!(worst.is_sorted_by(|a, b| a.1 >= b.1));
-        assert_eq!(worst[0].1, 100);
+        assert_eq!(worst[0].1, Micros::from_us(100));
     }
 
     #[test]
@@ -1120,9 +1151,9 @@ mod tests {
         })
         .expect("writer starts");
         let record = |t_us| ProbeRecord::Late {
-            t_us,
-            ready_us: 0,
-            lateness_us: 0,
+            t_us: MonotonicMicros::new(t_us),
+            ready_us: MonotonicMicros::ZERO,
+            lateness_us: Micros::ZERO,
         };
         writer.send(record(1));
         entered.recv().expect("the writer takes the first record");
@@ -1138,7 +1169,11 @@ mod tests {
             lines,
             vec![
                 record(1).to_json_line(),
-                ProbeRecord::Dropped { t_us: 2, count: 3 }.to_json_line(),
+                ProbeRecord::Dropped {
+                    t_us: MonotonicMicros::new(2),
+                    count: 3,
+                }
+                .to_json_line(),
                 record(2).to_json_line(),
                 record(3).to_json_line(),
             ]
@@ -1150,7 +1185,10 @@ mod tests {
         let writer = EvidenceWriter::spawn(8, |_| Err(std::io::Error::other("disk full")))
             .expect("writer starts");
         for t_us in 0..4 {
-            writer.send(ProbeRecord::Dropped { t_us, count: 0 });
+            writer.send(ProbeRecord::Dropped {
+                t_us: MonotonicMicros::new(t_us),
+                count: 0,
+            });
         }
         let dropped = Arc::clone(&writer.dropped);
         writer.finish();
@@ -1158,7 +1196,7 @@ mod tests {
     }
 
     /// The frame counters and presentation times of `frame` records.
-    fn frames(records: &[ProbeRecord]) -> Vec<(i64, Option<i64>)> {
+    fn frames(records: &[ProbeRecord]) -> Vec<(i64, Option<MonotonicMicros>)> {
         records
             .iter()
             .map(|record| match record {
@@ -1174,7 +1212,7 @@ mod tests {
 
     fn presented(frame_counter: i64) -> FrameTimingsState {
         FrameTimingsState::Complete {
-            presentation_us: Some(frame_counter * 100 + 50),
+            presentation_us: Some(MonotonicMicros::new(frame_counter * 100 + 50)),
             refresh_interval_us: Some(8_333),
         }
     }
@@ -1188,18 +1226,24 @@ mod tests {
         let mut queue = FrameTimingsQueue::new(64);
         let mut written = Vec::new();
         for painted in 0..4 {
-            queue.painted(painted, painted * 100);
-            written.extend(queue.take_final(1, painted, |counter| {
-                if counter == 0 || counter == painted {
-                    FrameTimingsState::Incomplete
-                } else {
-                    presented(counter)
-                }
-            }));
+            queue.painted(painted, MonotonicMicros::new(painted * 100));
+            written.extend(
+                queue.take_final(1, MonotonicMicros::new(painted), |counter| {
+                    if counter == 0 || counter == painted {
+                        FrameTimingsState::Incomplete
+                    } else {
+                        presented(counter)
+                    }
+                }),
+            );
         }
         assert_eq!(
             frames(&written),
-            vec![(0, None), (1, Some(150)), (2, Some(250))],
+            vec![
+                (0, None),
+                (1, Some(MonotonicMicros::new(150))),
+                (2, Some(MonotonicMicros::new(250))),
+            ],
             "the incomplete first frame is written once a later one completed"
         );
         assert_eq!(queue.len(), 1, "the newest frame waits for its feedback");
@@ -1208,22 +1252,30 @@ mod tests {
     #[test]
     fn an_incomplete_frame_waits_while_nothing_after_it_completed() {
         let mut queue = FrameTimingsQueue::new(64);
-        queue.painted(0, 0);
-        queue.painted(1, 100);
-        let written = queue.take_final(1, 5, |_| FrameTimingsState::Incomplete);
+        queue.painted(0, MonotonicMicros::ZERO);
+        queue.painted(1, MonotonicMicros::new(100));
+        let written = queue.take_final(1, MonotonicMicros::new(5), |_| {
+            FrameTimingsState::Incomplete
+        });
         assert!(written.is_empty());
         assert_eq!(queue.len(), 2);
-        let written = queue.take_final(1, 6, presented);
-        assert_eq!(frames(&written), vec![(0, Some(50)), (1, Some(150))]);
+        let written = queue.take_final(1, MonotonicMicros::new(6), presented);
+        assert_eq!(
+            frames(&written),
+            vec![
+                (0, Some(MonotonicMicros::new(50))),
+                (1, Some(MonotonicMicros::new(150))),
+            ]
+        );
         assert!(queue.is_empty());
     }
 
     #[test]
     fn a_frame_the_clock_dropped_is_written_without_timings() {
         let mut queue = FrameTimingsQueue::new(64);
-        queue.painted(3, 300);
-        queue.painted(4, 400);
-        let written = queue.take_final(2, 9, |counter| {
+        queue.painted(3, MonotonicMicros::new(300));
+        queue.painted(4, MonotonicMicros::new(400));
+        let written = queue.take_final(2, MonotonicMicros::new(9), |counter| {
             if counter == 3 {
                 FrameTimingsState::Missing
             } else {
@@ -1239,15 +1291,20 @@ mod tests {
         // GTK 4.24 aligns the frame time to the refresh grid (ledger A105), so
         // the probe also keeps when the frame began on the main loop.
         let mut queue = FrameTimingsQueue::new(64);
-        queue.painted_at(5, 1_000, Some(1_400));
-        let written = queue.take_final(1, 9, presented);
+        queue.painted_at(
+            5,
+            MonotonicMicros::new(1_000),
+            Some(MonotonicMicros::new(1_400)),
+        );
+        let written = queue.take_final(1, MonotonicMicros::new(9), presented);
         assert!(matches!(
             written.as_slice(),
             [ProbeRecord::Frame {
-                frame_time_us: 1_000,
-                began_us: Some(1_400),
+                frame_time_us,
+                began_us,
                 ..
-            }]
+            }] if *frame_time_us == MonotonicMicros::new(1_000)
+                && *began_us == Some(MonotonicMicros::new(1_400))
         ));
         let line = written[0].to_json_line();
         assert!(line.contains("\"began_us\":1400"), "{line}");
@@ -1257,9 +1314,11 @@ mod tests {
     fn an_over_capacity_queue_writes_its_oldest_frames() {
         let mut queue = FrameTimingsQueue::new(2);
         for counter in 0..4 {
-            queue.painted(counter, counter);
+            queue.painted(counter, MonotonicMicros::new(counter));
         }
-        let written = queue.take_final(1, 9, |_| FrameTimingsState::Incomplete);
+        let written = queue.take_final(1, MonotonicMicros::new(9), |_| {
+            FrameTimingsState::Incomplete
+        });
         assert_eq!(frames(&written), vec![(0, None), (1, None)]);
         assert_eq!(queue.len(), 2);
     }

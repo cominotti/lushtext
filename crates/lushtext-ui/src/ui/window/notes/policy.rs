@@ -84,11 +84,19 @@ pub const OPEN_EDITOR_SNAPSHOT_SLICE_ROWS: usize = 256;
 pub const NOTES_BROWSER_SOURCE_LIMITS: palette_service::NoteSourceLimits =
     palette_service::NoteSourceLimits {
         entries: None,
-        searchable_text_bytes: NOTES_BROWSER_SOURCE_TEXT_LIMIT,
-        retained_bytes: palette_service::MAX_PALETTE_NOTE_RETAINED_BYTES,
+        searchable_text_bytes: lushtext_model::values::Bytes::from_bytes(
+            NOTES_BROWSER_SOURCE_TEXT_LIMIT as u64,
+        ),
+        retained_bytes: lushtext_model::values::Bytes::from_bytes(
+            palette_service::MAX_PALETTE_NOTE_RETAINED_BYTES,
+        ),
         sidecar_entries: None,
-        sidecar_path_bytes: palette_service::MAX_PALETTE_NOTE_SIDECAR_PATH_BYTES,
-        construction_bytes: palette_service::MAX_PALETTE_NOTE_CONSTRUCTION_BYTES,
+        sidecar_path_bytes: lushtext_model::values::Bytes::from_bytes(
+            palette_service::MAX_PALETTE_NOTE_SIDECAR_PATH_BYTES,
+        ),
+        construction_bytes: lushtext_model::values::Bytes::from_bytes(
+            palette_service::MAX_PALETTE_NOTE_CONSTRUCTION_BYTES,
+        ),
         diagnostics: NOTES_BROWSER_DIAGNOSTIC_LIMIT,
         on_byte_refusal: palette_service::ByteRefusal::SkipAndCount,
     };
@@ -99,10 +107,13 @@ pub const NOTES_BROWSER_SOURCE_LIMITS: palette_service::NoteSourceLimits =
 /// Only ever narrows: a request above the production ceiling keeps it.
 #[must_use]
 pub fn notes_browser_source_limits_for_text_bytes(
-    text_bytes: usize,
+    text_bytes: lushtext_model::values::Bytes,
 ) -> palette_service::NoteSourceLimits {
+    let clamped = text_bytes
+        .as_bytes()
+        .min(NOTES_BROWSER_SOURCE_TEXT_LIMIT as u64);
     palette_service::NoteSourceLimits {
-        searchable_text_bytes: text_bytes.min(NOTES_BROWSER_SOURCE_TEXT_LIMIT),
+        searchable_text_bytes: lushtext_model::values::Bytes::from_bytes(clamped),
         ..NOTES_BROWSER_SOURCE_LIMITS
     }
 }
@@ -1009,12 +1020,21 @@ mod tests {
         assert_eq!(NOTES_BROWSER_SOURCE_LIMITS.entries, None, "no row count");
         assert_eq!(NOTES_BROWSER_SOURCE_LIMITS.sidecar_entries, None);
         assert_eq!(
-            NOTES_BROWSER_SOURCE_LIMITS.searchable_text_bytes,
+            NOTES_BROWSER_SOURCE_LIMITS.searchable_text_bytes.as_bytes(),
             0x0400_0000
         );
-        assert_eq!(NOTES_BROWSER_SOURCE_LIMITS.retained_bytes, 0x0400_0000);
-        assert_eq!(NOTES_BROWSER_SOURCE_LIMITS.sidecar_path_bytes, 0x0080_0000);
-        assert_eq!(NOTES_BROWSER_SOURCE_LIMITS.construction_bytes, 0x0600_0000);
+        assert_eq!(
+            NOTES_BROWSER_SOURCE_LIMITS.retained_bytes.as_bytes(),
+            0x0400_0000
+        );
+        assert_eq!(
+            NOTES_BROWSER_SOURCE_LIMITS.sidecar_path_bytes.as_bytes(),
+            0x0080_0000
+        );
+        assert_eq!(
+            NOTES_BROWSER_SOURCE_LIMITS.construction_bytes.as_bytes(),
+            0x0600_0000
+        );
         assert_eq!(NOTES_BROWSER_SOURCE_LIMITS.diagnostics, 1_024);
         assert_eq!(
             NOTES_BROWSER_SOURCE_LIMITS.on_byte_refusal,
@@ -1035,14 +1055,22 @@ mod tests {
     #[test]
     fn the_text_override_only_narrows() {
         assert_eq!(
-            notes_browser_source_limits_for_text_bytes(3).searchable_text_bytes,
+            notes_browser_source_limits_for_text_bytes(lushtext_model::values::Bytes::from_bytes(
+                3
+            ))
+            .searchable_text_bytes
+            .as_bytes(),
             3
         );
         assert_eq!(
-            notes_browser_source_limits_for_text_bytes(usize::MAX).searchable_text_bytes,
+            notes_browser_source_limits_for_text_bytes(lushtext_model::values::Bytes::MAX)
+                .searchable_text_bytes
+                .as_bytes(),
             0x0400_0000
         );
-        let narrowed = notes_browser_source_limits_for_text_bytes(3);
+        let narrowed = notes_browser_source_limits_for_text_bytes(
+            lushtext_model::values::Bytes::from_bytes(3),
+        );
         assert_eq!(narrowed.entries, None);
         assert_eq!(
             narrowed.on_byte_refusal,
@@ -1458,9 +1486,11 @@ mod tests {
             presentation: bookmark_excerpt::BookmarkExcerptPresentation::PlainText,
             window: bookmark_excerpt::BookmarkExcerptLineWindow {
                 first_line: lines.first().map_or(0, |(number, _)| *number),
-                target_line: lines
-                    .get(target_line_index)
-                    .map_or(0, |(number, _)| *number),
+                target_line: lushtext_model::values::LineIndex::from(
+                    lines
+                        .get(target_line_index)
+                        .map_or(0, |(number, _)| *number),
+                ),
                 target_line_index,
                 truncation,
             },

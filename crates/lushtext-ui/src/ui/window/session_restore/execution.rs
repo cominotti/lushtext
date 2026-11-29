@@ -64,9 +64,13 @@ impl LushtextWindow {
         if let Some(page) = page {
             self.restore_tab_pinned_state(&page, tab.pinned);
             if let Some(editor) = page.child().downcast_ref::<LushtextEditorPage>() {
-                editor.set_restore_position(tab.cursor_line, tab.cursor_col, tab.scroll_line);
-                if is_untitled && let Some(draft_id) = tab.draft_id.as_deref() {
-                    editor.set_draft_id(draft_id.to_string());
+                editor.set_restore_position(
+                    tab.cursor_line,
+                    tab.cursor_col,
+                    lushtext_model::values::LineIndex::from(tab.scroll_line),
+                );
+                if is_untitled && let Some(draft_id) = tab.draft_id.as_ref() {
+                    editor.set_draft_id(draft_id.clone());
                     self.check_draft_by_id(editor, draft_id);
                 }
             }

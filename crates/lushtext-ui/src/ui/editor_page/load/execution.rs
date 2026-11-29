@@ -657,8 +657,9 @@ pub(super) fn accept_admitted_load_outcome(
             let mut permit = permit;
             permit.retain_for_install(
                 lushtext_model::document::file_load::install_retained_weight(
-                    u64::try_from(loaded.content.len()).unwrap_or(u64::MAX),
-                ),
+                    lushtext_model::values::Bytes::from_usize_saturating(loaded.content.len()),
+                )
+                .as_bytes(),
             );
             install_guarded_load(editor, ticket.load_generation, loaded, Some(permit));
         }
@@ -730,8 +731,10 @@ fn install_guarded_load_now(
     let summary = loaded.metadata.summary();
     let highlight_chunked = highlight_plan_for(editor, &loaded).is_chunked();
     let chunked = policy::requires_chunked_install(
-        loaded.content.len(),
-        editor.buffer().char_count(),
+        lushtext_model::values::Bytes::from_usize_saturating(loaded.content.len()),
+        u64::try_from(editor.buffer().char_count())
+            .ok()
+            .map(lushtext_model::values::CharCount::new),
         policy::batch_exceeds_slice(summary)
             || policy::protected_install_is_sliced(loaded.metadata.profile.fold_plan.as_deref())
             || highlight_chunked,
@@ -941,7 +944,8 @@ fn highlight_plan_for(
             editor.syntax_language(),
             loaded.metadata.summary().total_bytes,
             syntax_allowed,
-            lushtext_model::document::document_scale::markdown_chunked_cap(),
+            lushtext_model::document::document_scale::markdown_chunked_cap()
+                .map(lushtext_model::values::Bytes::from_bytes),
         ),
     )
 }

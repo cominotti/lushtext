@@ -41,7 +41,7 @@ use lushtext_model::persistence::local_history::{
     LocalHistorySnapshotOrigin,
 };
 use lushtext_model::persistence::sidecar_identity::{DocumentSidecarIdentity, stable_bytes_hash};
-use lushtext_model::values::HistoryPreviewGeneration;
+use lushtext_model::values::{Bytes, HistoryPreviewGeneration, SnapshotId, UnixMillis};
 
 /// Snapshot files stay plain UTF-8 text so restore and debugging remain simple.
 const SNAPSHOT_EXTENSION: &str = "txt";
@@ -110,7 +110,7 @@ pub struct LocalHistoryPreviewRequest {
     /// Saved document whose lineage owns the snapshot.
     pub path: PathBuf,
     /// Stable snapshot identifier revalidated against current metadata.
-    pub snapshot_id: String,
+    pub snapshot_id: SnapshotId,
 }
 
 /// Cooperative cancellation observed between bounded file-read chunks.
@@ -447,14 +447,16 @@ pub fn availability_for_scale(scale: DocumentScale) -> LocalHistoryAvailability 
 #[must_use]
 pub fn availability_for_live_buffer_chars(char_count: i32) -> LocalHistoryAvailability {
     let char_count = u64::try_from(char_count).unwrap_or(u64::MAX);
-    availability_for_scale(DocumentScale::for_total_bytes(char_count.saturating_mul(4)))
+    availability_for_scale(DocumentScale::for_total_bytes(Bytes::from_bytes(
+        char_count.saturating_mul(4),
+    )))
 }
 
 /// Classify an incoming immutable UTF-8 body before GTK installation.
 #[must_use]
 pub fn availability_for_utf8_bytes(byte_len: usize) -> LocalHistoryAvailability {
     let byte_len = u64::try_from(byte_len).unwrap_or(u64::MAX);
-    availability_for_scale(DocumentScale::for_total_bytes(byte_len))
+    availability_for_scale(DocumentScale::for_total_bytes(Bytes::from_bytes(byte_len)))
 }
 
 /// Fail obsolete local-history lineage cleanup only for a specific path.
@@ -517,7 +519,7 @@ pub fn preserve_snapshot_for_path(
     path: &Path,
     text: &str,
     origin: LocalHistorySnapshotOrigin,
-    captured_at_millis: u64,
+    captured_at_millis: UnixMillis,
 ) -> Result<bool, LocalHistoryError> {
     // Normalization rewrites exactly the carriage returns.
     if text.contains('\r') {
@@ -590,7 +592,7 @@ pub fn list_snapshots_for_path_recovering(
 pub fn load_snapshot_for_path(
     data_dir: &Path,
     path: &Path,
-    snapshot_id: &str,
+    snapshot_id: &SnapshotId,
 ) -> Result<Option<LocalHistorySnapshot>, LocalHistoryError> {
     let cancellation = LocalHistoryPreviewCancellation::default();
     match load_snapshot_for_path_cancellable(data_dir, path, snapshot_id, &cancellation)? {
@@ -615,7 +617,7 @@ pub fn load_snapshot_for_path(
 pub fn load_snapshot_for_path_cancellable(
     data_dir: &Path,
     path: &Path,
-    snapshot_id: &str,
+    snapshot_id: &SnapshotId,
     cancellation: &LocalHistoryPreviewCancellation,
 ) -> Result<LocalHistoryPreviewLoadOutcome, LocalHistoryError> {
     if cancellation.is_cancelled() {
@@ -632,7 +634,7 @@ pub fn load_snapshot_for_path_cancellable(
     let Some(meta) = document
         .snapshots
         .iter()
-        .find(|meta| meta.snapshot_id == snapshot_id)
+        .find(|meta| &meta.snapshot_id == snapshot_id)
         .cloned()
     else {
         return Ok(LocalHistoryPreviewLoadOutcome::Missing);
@@ -766,7 +768,7 @@ fn capture_snapshot_for_identity_at_locked(
     origin: LocalHistorySnapshotOrigin,
     capture_policy: LocalHistoryCapturePolicy,
     retention: RetentionPolicy,
-    captured_at_millis: Option<u64>,
+    captured_at_millis: Option<UnixMillis>,
 ) -> Result<LocalHistoryCaptureOutcome, LocalHistoryError> {
     let normalized = normalize_snapshot_text(text);
     let content_hash = stable_bytes_hash(normalized.as_bytes());
@@ -997,11 +999,11 @@ fn load_document_for_identity_recovering(
 }
 
 fn document_dir(data_dir: &Path, identity: &DocumentSidecarIdentity) -> PathBuf {
-    local_history_dir(data_dir).join(&identity.sidecar_id)
+    local_history_dir(data_dir).join(identity.sidecar_id.as_str())
 }
 
-fn snapshot_path(document_dir: &Path, snapshot_id: &str) -> PathBuf {
-    document_dir.join(format!("{snapshot_id}.{SNAPSHOT_EXTENSION}"))
+fn snapshot_path(document_dir: &Path, snapshot_id: &SnapshotId) -> PathBuf {
+    document_dir.join(format!("{}.{SNAPSHOT_EXTENSION}", snapshot_id.as_str()))
 }
 
 fn repair_history_index_from_snapshots(
@@ -1033,14 +1035,15 @@ fn repair_history_index_from_snapshots(
             .path
             .file_stem()
             .and_then(OsStr::to_str)
-            .map(ToOwned::to_owned)
+            .map(SnapshotId::new)
         else {
             return Ok(LocalHistoryIndexRepair::Skipped(format!(
                 "snapshot filename {} is not valid UTF-8",
                 entry.path.display()
             )));
         };
-        let Some(captured_at_millis) = captured_millis_from_snapshot_id(&snapshot_id) else {
+        let Some(captured_at_millis) = captured_millis_from_snapshot_id(snapshot_id.as_str())
+        else {
             return Ok(LocalHistoryIndexRepair::Skipped(format!(
                 "snapshot filename {} cannot prove capture time",
                 entry.path.display()
@@ -1110,7 +1113,11 @@ fn validate_snapshot_body_size(path: &Path) -> Result<u64, LocalHistoryError> {
             path: path.to_path_buf(),
         });
     }
-    if !availability_for_scale(DocumentScale::for_total_bytes(facts.byte_size)).allows_browsing() {
+    if !availability_for_scale(DocumentScale::for_total_bytes(Bytes::from_bytes(
+        facts.byte_size,
+    )))
+    .allows_browsing()
+    {
         return Err(LocalHistoryError::SnapshotTooLarge {
             path: path.to_path_buf(),
             limit: iec_size(HISTORY_UNAVAILABLE_BYTES),
@@ -1163,7 +1170,7 @@ fn read_snapshot_text_with_cancel_check(
     Ok(Some(text.to_string()))
 }
 
-fn captured_millis_from_snapshot_id(snapshot_id: &str) -> Option<u64> {
+fn captured_millis_from_snapshot_id(snapshot_id: &str) -> Option<UnixMillis> {
     let mut parts = snapshot_id.split('-');
     if parts.next()? != "history" {
         return None;
@@ -1174,7 +1181,7 @@ fn captured_millis_from_snapshot_id(snapshot_id: &str) -> Option<u64> {
         return None;
     }
     let nanos = u128::from_str_radix(nanos_hex, 16).ok()?;
-    u64::try_from(nanos / 1_000_000).ok()
+    u64::try_from(nanos / 1_000_000).ok().map(UnixMillis::new)
 }
 
 fn normalize_snapshot_text(text: &str) -> String {
@@ -1251,7 +1258,7 @@ fn enforce_global_retention_locked(
     }
     ordered.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| right.2.cmp(&left.2)));
 
-    let mut keep_by_document: HashMap<usize, HashSet<String>> = HashMap::new();
+    let mut keep_by_document: HashMap<usize, HashSet<SnapshotId>> = HashMap::new();
     for (index, _, snapshot_id) in ordered.into_iter().take(retention.global_cap) {
         keep_by_document
             .entry(index)
@@ -1576,7 +1583,7 @@ mod tests {
         let mut coordinator = LocalHistoryPreviewCoordinator::default();
         let request = |snapshot_id: &str| LocalHistoryPreviewRequest {
             path: PathBuf::from("/workspace/file.txt"),
-            snapshot_id: snapshot_id.to_string(),
+            snapshot_id: SnapshotId::new(snapshot_id),
         };
         let first = coordinator
             .submit(request("first"))
@@ -1590,7 +1597,7 @@ mod tests {
         let latest = coordinator
             .finish(first.generation)
             .expect("latest selection starts");
-        assert_eq!(latest.request.snapshot_id, "latest");
+        assert_eq!(latest.request.snapshot_id.as_str(), "latest");
         assert_eq!(coordinator.snapshot().active_high_water, 1);
         assert_eq!(coordinator.snapshot().pending_high_water, 1);
     }
@@ -1614,8 +1621,10 @@ mod tests {
     fn seed_lineage_in_dir(document_dir: &Path, identity: DocumentSidecarIdentity, text: &str) {
         fixture::create_dir_all(document_dir);
         let meta = LocalHistorySnapshotMeta {
-            snapshot_id: lushtext_model::persistence::sidecar_identity::next_record_id("history"),
-            captured_at_millis: lushtext_model::persistence::sidecar_identity::now_epoch_millis(),
+            snapshot_id: SnapshotId::new(
+                lushtext_model::persistence::sidecar_identity::next_record_id("history"),
+            ),
+            captured_at_millis: UnixMillis::now(),
             origin: LocalHistorySnapshotOrigin::Save,
             byte_len: text.len() as u64,
             content_hash: stable_bytes_hash(text.as_bytes()),
@@ -1674,7 +1683,10 @@ mod tests {
         let nanos = 1_234_567_890_123u128;
         let valid = format!("history-{nanos:032x}-{:016x}", 7u64);
 
-        assert_eq!(captured_millis_from_snapshot_id(&valid), Some(1_234_567));
+        assert_eq!(
+            captured_millis_from_snapshot_id(&valid),
+            Some(UnixMillis::new(1_234_567))
+        );
         assert_eq!(
             captured_millis_from_snapshot_id(&format!("{valid}-extra")),
             None
@@ -1730,7 +1742,8 @@ mod tests {
         ];
 
         for (bytes, expected, allows_capture, allows_browsing) in cases {
-            let availability = availability_for_scale(DocumentScale::for_total_bytes(bytes));
+            let availability =
+                availability_for_scale(DocumentScale::for_total_bytes(Bytes::from_bytes(bytes)));
 
             assert_eq!(availability, expected);
             assert_eq!(
@@ -1965,8 +1978,9 @@ mod tests {
         let half_budget = MAX_INDEX_REPAIR_SNAPSHOT_BYTES / 2;
 
         for _ in 0..2 {
-            let snapshot_id =
-                lushtext_model::persistence::sidecar_identity::next_record_id("history");
+            let snapshot_id = SnapshotId::new(
+                lushtext_model::persistence::sidecar_identity::next_record_id("history"),
+            );
             fixture::create_sparse_file(&snapshot_path(&doc_dir, &snapshot_id), half_budget);
         }
 
@@ -2418,17 +2432,19 @@ mod tests {
         let new_identity = resolve_document_identity(&new_path).expect("new identity");
         let old_doc_dir = document_dir(dir.path(), &old_identity);
         let new_doc_dir = document_dir(dir.path(), &new_identity);
-        let snapshot_id = lushtext_model::persistence::sidecar_identity::next_record_id("history");
+        let snapshot_id = SnapshotId::new(
+            lushtext_model::persistence::sidecar_identity::next_record_id("history"),
+        );
         let target_meta = LocalHistorySnapshotMeta {
             snapshot_id: snapshot_id.clone(),
-            captured_at_millis: 20,
+            captured_at_millis: UnixMillis::new(20),
             origin: LocalHistorySnapshotOrigin::Save,
             byte_len: "target body\n".len() as u64,
             content_hash: stable_bytes_hash(b"target body\n"),
         };
         let source_meta = LocalHistorySnapshotMeta {
             snapshot_id: snapshot_id.clone(),
-            captured_at_millis: 10,
+            captured_at_millis: UnixMillis::new(10),
             origin: LocalHistorySnapshotOrigin::Baseline,
             byte_len: "source body\n".len() as u64,
             content_hash: stable_bytes_hash(b"source body\n"),
@@ -2928,22 +2944,22 @@ mod tests {
     fn deduplicate_snapshot_ids_keeps_first_seen_metadata() {
         let mut snapshots = vec![
             LocalHistorySnapshotMeta {
-                snapshot_id: "history-a".to_string(),
-                captured_at_millis: 30,
+                snapshot_id: SnapshotId::new("history-a"),
+                captured_at_millis: UnixMillis::new(30),
                 origin: LocalHistorySnapshotOrigin::Save,
                 byte_len: 3,
                 content_hash: "first".to_string(),
             },
             LocalHistorySnapshotMeta {
-                snapshot_id: "history-b".to_string(),
-                captured_at_millis: 20,
+                snapshot_id: SnapshotId::new("history-b"),
+                captured_at_millis: UnixMillis::new(20),
                 origin: LocalHistorySnapshotOrigin::Baseline,
                 byte_len: 3,
                 content_hash: "second".to_string(),
             },
             LocalHistorySnapshotMeta {
-                snapshot_id: "history-a".to_string(),
-                captured_at_millis: 10,
+                snapshot_id: SnapshotId::new("history-a"),
+                captured_at_millis: UnixMillis::new(10),
                 origin: LocalHistorySnapshotOrigin::Periodic,
                 byte_len: 3,
                 content_hash: "duplicate".to_string(),
@@ -2953,24 +2969,24 @@ mod tests {
         deduplicate_snapshot_ids(&mut snapshots);
 
         assert_eq!(snapshots.len(), 2);
-        assert_eq!(snapshots[0].snapshot_id, "history-a");
+        assert_eq!(snapshots[0].snapshot_id, SnapshotId::new("history-a"));
         assert_eq!(snapshots[0].content_hash, "first");
-        assert_eq!(snapshots[1].snapshot_id, "history-b");
+        assert_eq!(snapshots[1].snapshot_id, SnapshotId::new("history-b"));
     }
 
     #[test]
     fn remove_snapshot_files_deletes_present_files_and_ignores_missing() {
         let dir = TempDir::new().expect("tempdir");
         let present = LocalHistorySnapshotMeta {
-            snapshot_id: "history-present".to_string(),
-            captured_at_millis: 1,
+            snapshot_id: SnapshotId::new("history-present"),
+            captured_at_millis: UnixMillis::new(1),
             origin: LocalHistorySnapshotOrigin::Save,
             byte_len: 4,
             content_hash: "present".to_string(),
         };
         let missing = LocalHistorySnapshotMeta {
-            snapshot_id: "history-missing".to_string(),
-            captured_at_millis: 2,
+            snapshot_id: SnapshotId::new("history-missing"),
+            captured_at_millis: UnixMillis::new(2),
             origin: LocalHistorySnapshotOrigin::Save,
             byte_len: 4,
             content_hash: "missing".to_string(),

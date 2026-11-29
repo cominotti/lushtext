@@ -40,7 +40,7 @@ use std::sync::Arc;
 
 use super::document_scale;
 use super::protected_fold::{FoldPlan, FoldPlanner};
-use crate::values::CharCount;
+use crate::values::{Bytes, CharCount};
 
 /// UTF-8 encoding of U+2029 PARAGRAPH SEPARATOR, the only multibyte delimiter.
 const PARAGRAPH_SEPARATOR_UTF8: [u8; 3] = [0xE2, 0x80, 0xA9];
@@ -417,11 +417,11 @@ impl ProfileConfig {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DocumentProfile {
     /// Size of the document in UTF-8 bytes.
-    pub total_bytes: u64,
+    pub total_bytes: Bytes,
     /// Paragraphs in the document (GTK lines; an empty document has one).
     pub paragraph_count: u64,
     /// Length of the longest paragraph in characters, delimiter excluded.
-    pub longest_paragraph_chars: u64,
+    pub longest_paragraph_chars: CharCount,
     /// Paragraphs longer than each [`ProfileThresholds`] entry.
     pub long_paragraph_counts: [u64; PROFILE_THRESHOLD_COUNT],
     /// Character offsets where paragraphs longer than threshold 0 start,
@@ -431,7 +431,7 @@ pub struct DocumentProfile {
     pub offsets_truncated: bool,
     /// Largest character sum of any `r_batch` consecutive paragraphs (the sum
     /// of all of them when there are fewer).
-    pub worst_batch_chars: u64,
+    pub worst_batch_chars: CharCount,
     /// The Protected View fold plan (`long-line-protected-view` task 2.2):
     /// present only when the accumulator was asked to plan
     /// ([`ParagraphProfileAccumulator::with_fold_plan`]) and the profile is
@@ -444,13 +444,13 @@ pub struct DocumentProfile {
 impl DocumentProfile {
     /// The profile of an empty buffer (an untitled tab).
     pub const EMPTY: Self = Self {
-        total_bytes: 0,
+        total_bytes: Bytes::ZERO,
         paragraph_count: 1,
-        longest_paragraph_chars: 0,
+        longest_paragraph_chars: CharCount::ZERO,
         long_paragraph_counts: [0; PROFILE_THRESHOLD_COUNT],
         long_paragraph_offsets: Vec::new(),
         offsets_truncated: false,
-        worst_batch_chars: 0,
+        worst_batch_chars: CharCount::ZERO,
         fold_plan: None,
     };
 
@@ -482,11 +482,11 @@ impl DocumentProfile {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ProfileSummary {
     /// Size of the document in UTF-8 bytes.
-    pub total_bytes: u64,
+    pub total_bytes: Bytes,
     /// Length of the longest paragraph in characters, delimiter excluded.
-    pub longest_paragraph_chars: u64,
+    pub longest_paragraph_chars: CharCount,
     /// Largest character sum of any `r_batch` consecutive paragraphs.
-    pub worst_batch_chars: u64,
+    pub worst_batch_chars: CharCount,
 }
 
 impl ProfileSummary {
@@ -494,18 +494,19 @@ impl ProfileSummary {
     #[must_use]
     pub const fn max(self, other: Self) -> Self {
         Self {
-            total_bytes: if self.total_bytes > other.total_bytes {
+            total_bytes: if self.total_bytes.as_bytes() > other.total_bytes.as_bytes() {
                 self.total_bytes
             } else {
                 other.total_bytes
             },
-            longest_paragraph_chars: if self.longest_paragraph_chars > other.longest_paragraph_chars
+            longest_paragraph_chars: if self.longest_paragraph_chars.get()
+                > other.longest_paragraph_chars.get()
             {
                 self.longest_paragraph_chars
             } else {
                 other.longest_paragraph_chars
             },
-            worst_batch_chars: if self.worst_batch_chars > other.worst_batch_chars {
+            worst_batch_chars: if self.worst_batch_chars.get() > other.worst_batch_chars.get() {
                 self.worst_batch_chars
             } else {
                 other.worst_batch_chars
@@ -627,15 +628,15 @@ impl ParagraphLengthFold {
 
     /// The profile of the folded paragraphs, for a document of `total_bytes`.
     #[must_use]
-    pub fn into_profile(self, total_bytes: u64) -> DocumentProfile {
+    pub fn into_profile(self, total_bytes: Bytes) -> DocumentProfile {
         DocumentProfile {
             total_bytes,
             paragraph_count: self.paragraphs,
-            longest_paragraph_chars: self.longest,
+            longest_paragraph_chars: CharCount::new(self.longest),
             long_paragraph_counts: self.counts,
             long_paragraph_offsets: self.offsets[..self.offsets_len].to_vec(),
             offsets_truncated: self.truncated,
-            worst_batch_chars: self.worst,
+            worst_batch_chars: CharCount::new(self.worst),
             fold_plan: None,
         }
     }
@@ -799,7 +800,7 @@ impl ParagraphProfileAccumulator {
     #[must_use]
     pub fn finish(mut self) -> DocumentProfile {
         self.close_paragraph(self.open_start, self.open_chars);
-        let mut profile = self.fold.into_profile(self.total_bytes);
+        let mut profile = self.fold.into_profile(Bytes::from_bytes(self.total_bytes));
         if let Some(planner) = self.planner
             && document_scale::protects_by_length(profile.longest_paragraph_chars)
         {
@@ -836,7 +837,10 @@ mod tests {
                 1,
                 "{delimiter:?}"
             );
-            assert_eq!(profile.longest_paragraph_chars, N_VISIBLE + 1);
+            assert_eq!(
+                profile.longest_paragraph_chars,
+                CharCount::new(N_VISIBLE + 1)
+            );
         }
     }
 
@@ -968,19 +972,19 @@ mod tests {
     #[test]
     fn summary_max_is_componentwise() {
         let a = ProfileSummary {
-            total_bytes: 1,
-            longest_paragraph_chars: 5,
-            worst_batch_chars: 3,
+            total_bytes: Bytes::from_bytes(1),
+            longest_paragraph_chars: CharCount::new(5),
+            worst_batch_chars: CharCount::new(3),
         };
         let b = ProfileSummary {
-            total_bytes: 2,
-            longest_paragraph_chars: 4,
-            worst_batch_chars: 6,
+            total_bytes: Bytes::from_bytes(2),
+            longest_paragraph_chars: CharCount::new(4),
+            worst_batch_chars: CharCount::new(6),
         };
         let both = ProfileSummary {
-            total_bytes: 2,
-            longest_paragraph_chars: 5,
-            worst_batch_chars: 6,
+            total_bytes: Bytes::from_bytes(2),
+            longest_paragraph_chars: CharCount::new(5),
+            worst_batch_chars: CharCount::new(6),
         };
         assert_eq!(a.max(b), both);
         assert_eq!(b.max(a), both);
@@ -1036,15 +1040,15 @@ mod tests {
     #[test]
     fn profile_measures_paragraphs_without_their_delimiters() {
         let found = profile("abc\r\nde\u{2029}fghij\r", small_config(2, 8));
-        assert_eq!(found.total_bytes, 16);
+        assert_eq!(found.total_bytes, Bytes::from_bytes(16));
         // Paragraphs: 3, 2, 5, and the empty last line.
         assert_eq!(found.paragraph_count, 4);
-        assert_eq!(found.longest_paragraph_chars, 5);
+        assert_eq!(found.longest_paragraph_chars, CharCount::new(5));
         assert_eq!(found.long_paragraph_counts, [2, 1, 1, 0, 0, 0]);
         // Character offsets of the paragraphs over 2: "abc" at 0, "fghij" at 8.
         assert_eq!(found.long_paragraph_offsets, vec![0, 8]);
         assert!(!found.offsets_truncated);
-        assert_eq!(found.worst_batch_chars, 7);
+        assert_eq!(found.worst_batch_chars, CharCount::new(7));
     }
 
     #[test]
@@ -1058,9 +1062,9 @@ mod tests {
     #[test]
     fn density_is_one_window_when_paragraphs_are_fewer_than_r_batch() {
         let found = profile("ab\ncd", small_config(5, 2));
-        assert_eq!(found.worst_batch_chars, 4);
+        assert_eq!(found.worst_batch_chars, CharCount::new(4));
         let found = profile("a\nbbb\ncc\nd", small_config(2, 2));
-        assert_eq!(found.worst_batch_chars, 5);
+        assert_eq!(found.worst_batch_chars, CharCount::new(5));
     }
 
     #[test]
@@ -1277,11 +1281,11 @@ mod tests {
         // The reference itself, pinned to known values (`push_str` is
         // compared with it above).
         let found = profile_per_character("ab\r\ncde\u{2029}\u{2019}\r");
-        assert_eq!(found.total_bytes, 14);
+        assert_eq!(found.total_bytes, Bytes::from_bytes(14));
         assert_eq!(found.paragraph_count, 4);
-        assert_eq!(found.longest_paragraph_chars, 3);
+        assert_eq!(found.longest_paragraph_chars, CharCount::new(3));
         assert_eq!(found.long_paragraph_counts, [1, 0, 0, 0, 0, 0]);
         assert_eq!(found.long_paragraph_offsets, vec![4]);
-        assert_eq!(found.worst_batch_chars, 5);
+        assert_eq!(found.worst_batch_chars, CharCount::new(5));
     }
 }

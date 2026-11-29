@@ -6,7 +6,7 @@
 //! bookmark, note, and local-history sidecars may be migrated afterward, so this
 //! model records what still needs retry if that background work is interrupted.
 
-use crate::values::MigrationGeneration;
+use crate::values::{MigrationGeneration, UnixSecs};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -77,9 +77,9 @@ pub struct MigrationEntry {
     /// Path after the user-visible rename.
     pub new_path: PathBuf,
     /// Creation timestamp in epoch seconds.
-    pub created_at_secs: u64,
+    pub created_at_secs: UnixSecs,
     /// Last mutation timestamp in epoch seconds.
-    pub updated_at_secs: u64,
+    pub updated_at_secs: UnixSecs,
     /// Per-kind retry and completion state.
     pub kinds: Vec<MigrationKindState>,
 }
@@ -92,7 +92,7 @@ impl MigrationEntry {
         old_path: PathBuf,
         new_path: PathBuf,
         kinds: &[MigrationKind],
-        now_secs: u64,
+        now_secs: UnixSecs,
     ) -> Self {
         let mut entry = Self {
             generation,
@@ -113,7 +113,7 @@ impl MigrationEntry {
     }
 
     /// Ensure all requested kinds have a state record on this entry.
-    pub fn ensure_kinds(&mut self, kinds: &[MigrationKind], now_secs: u64) {
+    pub fn ensure_kinds(&mut self, kinds: &[MigrationKind], now_secs: UnixSecs) {
         for kind in kinds {
             if self.kinds.iter().any(|state| state.kind == *kind) {
                 continue;
@@ -204,7 +204,7 @@ mod tests {
             PathBuf::from("/old"),
             PathBuf::from("/new"),
             &[MigrationKind::Bookmarks],
-            42,
+            UnixSecs::new(42),
         );
 
         assert!(entry.matches_paths(Path::new("/old"), Path::new("/new")));

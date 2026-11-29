@@ -130,6 +130,19 @@ fn boundary_primitive_units_flags_exposed_signatures_only() {
             let delay_ms: u64 = 10;
             let _ = (line_number, delay_ms);
         }
+
+        pub struct FfiWrapper {
+            /// lushtext-lint: allow(boundary_primitive_units) — GTK FFI byte length.
+            pub max_bytes: usize,
+        }
+
+        impl FfiWrapper {
+            /// lushtext-lint: allow(boundary_primitive_units) — GTK IM contract.
+            pub fn delete_surrounding(&mut self, offset: i32, n_chars: i32) -> bool {
+                let _ = (offset, n_chars);
+                false
+            }
+        }
         "#,
         RuleId::BoundaryPrimitiveUnits,
     );

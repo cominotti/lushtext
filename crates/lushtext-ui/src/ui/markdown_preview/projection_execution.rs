@@ -15,8 +15,6 @@
 //! longer describes the buffer; it fails the render loudly rather than
 //! projecting onto a document it cannot account for.
 
-use std::sync::atomic::Ordering;
-
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use glib::translate::IntoGlib;
 use gtk4::pango;
@@ -272,10 +270,8 @@ impl LushtextMarkdownPreview {
         self.cancel_pending_markdown_planning();
         self.cancel_deferred_markdown_work();
         self.cancel_queued_image_work();
-        let generation = self.imp().render_session.borrow_mut().cancel().get();
-        self.imp()
-            .render_generation
-            .store(generation, Ordering::Release);
+        let generation = self.imp().render_session.borrow_mut().cancel();
+        self.imp().render_generation.store(generation);
     }
 }
 

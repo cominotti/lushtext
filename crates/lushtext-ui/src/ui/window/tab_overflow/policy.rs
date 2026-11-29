@@ -306,8 +306,11 @@ pub const SELECTION_REVEAL_READINESS_US: i64 = 8_000_000;
 /// `tab-overflow` readiness blocker at `now_us` (both monotonic): for less
 /// than [`SELECTION_REVEAL_READINESS_US`].
 #[must_use]
-pub const fn reveal_holds_readiness(started_at_us: i64, now_us: i64) -> bool {
-    now_us.saturating_sub(started_at_us) < SELECTION_REVEAL_READINESS_US
+pub const fn reveal_holds_readiness(
+    started_at_us: lushtext_model::values::MonotonicMicros,
+    now_us: lushtext_model::values::MonotonicMicros,
+) -> bool {
+    started_at_us.saturating_elapsed(now_us).as_us() < SELECTION_REVEAL_READINESS_US.cast_unsigned()
 }
 
 /// Where a selection reveal stands between two frames.
@@ -318,7 +321,7 @@ pub struct RevealProgress {
     /// The strip's total width at the previous allocated frame.
     pub upper_px: Option<Sp>,
     /// The frame time of the announcement, once it was made.
-    pub announced_at_us: Option<i64>,
+    pub announced_at_us: Option<lushtext_model::values::MonotonicMicros>,
 }
 
 /// What one frame of the selection reveal does.
@@ -353,7 +356,7 @@ pub const fn reveal_frame(
     extent: StripScrollExtent,
     pinned_overflows: bool,
     frame: u32,
-    frame_time_us: i64,
+    frame_time_us: lushtext_model::values::MonotonicMicros,
 ) -> (RevealStep, RevealProgress) {
     if frame > SELECTION_REVEAL_MAX_FRAMES {
         return (RevealStep::End, progress);
@@ -384,8 +387,8 @@ pub const fn reveal_frame(
         ),
         Some(announced_at_us)
             if still
-                && frame_time_us.saturating_sub(announced_at_us)
-                    >= SELECTION_REVEAL_SCROLL_WINDOW_US =>
+                && announced_at_us.saturating_elapsed(frame_time_us).as_us()
+                    >= SELECTION_REVEAL_SCROLL_WINDOW_US.cast_unsigned() =>
         {
             (RevealStep::End, next)
         }
@@ -1048,8 +1051,13 @@ mod tests {
             .iter()
             .zip(1u32..)
             .map(|(&(value, page, upper, time), frame)| {
-                let (step, next) =
-                    reveal_frame(progress, extent(value, page, upper), pinned, frame, time);
+                let (step, next) = reveal_frame(
+                    progress,
+                    extent(value, page, upper),
+                    pinned,
+                    frame,
+                    lushtext_model::values::MonotonicMicros::new(time),
+                );
                 progress = next;
                 step
             })
@@ -1103,7 +1111,7 @@ mod tests {
             extent(20, 1000, 5000),
             false,
             SELECTION_REVEAL_MAX_FRAMES + 1,
-            0,
+            lushtext_model::values::MonotonicMicros::ZERO,
         );
         assert_eq!(step, RevealStep::End);
         let (step, _) = reveal_frame(
@@ -1111,23 +1119,30 @@ mod tests {
             extent(20, 1000, 5000),
             false,
             SELECTION_REVEAL_MAX_FRAMES,
-            0,
+            lushtext_model::values::MonotonicMicros::ZERO,
         );
         assert_eq!(step, RevealStep::Wait);
     }
 
     #[test]
     fn a_reveal_holds_readiness_for_a_bounded_time_only() {
-        assert!(reveal_holds_readiness(1_000, 1_000));
+        use lushtext_model::values::MonotonicMicros;
         assert!(reveal_holds_readiness(
-            1_000,
-            1_000 + SELECTION_REVEAL_READINESS_US - 1
+            MonotonicMicros::new(1_000),
+            MonotonicMicros::new(1_000)
+        ));
+        assert!(reveal_holds_readiness(
+            MonotonicMicros::new(1_000),
+            MonotonicMicros::new(1_000 + SELECTION_REVEAL_READINESS_US - 1)
         ));
         assert!(!reveal_holds_readiness(
-            1_000,
-            1_000 + SELECTION_REVEAL_READINESS_US
+            MonotonicMicros::new(1_000),
+            MonotonicMicros::new(1_000 + SELECTION_REVEAL_READINESS_US)
         ));
-        assert!(!reveal_holds_readiness(i64::MIN, i64::MAX));
+        assert!(!reveal_holds_readiness(
+            MonotonicMicros::new(i64::MIN),
+            MonotonicMicros::new(i64::MAX)
+        ));
     }
 
     #[test]

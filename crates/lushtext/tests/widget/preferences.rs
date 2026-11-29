@@ -988,7 +988,14 @@ fn test_data_page_states_when_only_the_newest_preserved_drafts_are_listed() {
             listing.drafts[255].body.stamp_secs,
         )
     });
-    assert_eq!(stamps, Some((300, 45)), "the newest 256, newest first");
+    assert_eq!(
+        stamps,
+        Some((
+            lushtext_model::values::UnixSecs::new(300),
+            lushtext_model::values::UnixSecs::new(45),
+        )),
+        "the newest 256, newest first"
+    );
     prefs.close();
     drop(window);
 }
@@ -1131,10 +1138,14 @@ fn test_preserved_drafts_over_the_bound_notify_once_and_the_review_action_opens_
     );
 
     // A later placement without material growth publishes nothing more.
-    draft_service::fixture::write_body(data_dir.path(), "untitled-00000000000000bb", "kept")
-        .expect("draft body");
-    draft_service::set_aside::keep_copy(data_dir.path(), "untitled-00000000000000bb", 7)
-        .expect("placement");
+    let kept_id = lushtext_model::values::DraftId::from("untitled-00000000000000bb");
+    draft_service::fixture::write_body(data_dir.path(), &kept_id, "kept").expect("draft body");
+    draft_service::set_aside::keep_copy(
+        data_dir.path(),
+        &kept_id,
+        lushtext_model::values::UnixSecs::new(7),
+    )
+    .expect("placement");
     window.autosave_tick_for_test();
     wait_until(Duration::from_secs(10), || {
         let state = app.set_aside_review_state();
@@ -1163,8 +1174,12 @@ fn test_preserved_drafts_over_the_bound_notify_once_and_the_review_action_opens_
 
     // After the review, even material growth publishes no further notice.
     seed_set_aside_bodies_from(data_dir.path(), 200, 100);
-    draft_service::set_aside::keep_copy(data_dir.path(), "untitled-00000000000000bb", 8)
-        .expect("placement");
+    draft_service::set_aside::keep_copy(
+        data_dir.path(),
+        &kept_id,
+        lushtext_model::values::UnixSecs::new(8),
+    )
+    .expect("placement");
     window.autosave_tick_for_test();
     crate::common::flush_after_delay(Duration::from_millis(300));
     assert_eq!(app.set_aside_review_state().notices_published, 1);

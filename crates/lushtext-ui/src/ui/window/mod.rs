@@ -209,12 +209,15 @@ impl LushtextWindow {
     pub(in crate::ui::window) fn new_composed(
         app: &libadwaita::Application,
         warmed: bool,
-        origin_us: i64,
+        origin_us: lushtext_model::values::MonotonicMicros,
     ) -> Self {
         let started_us = crate::ui::construction_spans::now_us();
         let window: Self = Object::builder().property("application", app).build();
         window.begin_construction_record(started_us);
-        window.begin_composition(warmed, origin_us.min(started_us));
+        window.begin_composition(
+            warmed,
+            lushtext_model::values::MonotonicMicros::new(origin_us.get().min(started_us.get())),
+        );
         let mut stages = construction::ConstructionStages::new(&window);
         stages.run("join_draft_journal", || {
             window.join_process_draft_journal(app);

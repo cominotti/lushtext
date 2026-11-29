@@ -270,6 +270,8 @@ impl LushtextEditorPage {
 
     /// Apply an input method's `delete-surrounding` to the held text when it
     /// falls inside it. Returns whether it did.
+    ///
+    /// lushtext-lint: allow(boundary_primitive_units) — GTK IM contract.
     pub(super) fn delete_surrounding_in_held_text(&self, offset: i32, n_chars: i32) -> bool {
         if !self.has_held_text() || super::edit_lock::own_edit_in_progress() {
             return false;
@@ -926,7 +928,13 @@ impl LushtextEditorPage {
             })
             .map_or_else(
                 || "Untitled".to_owned(),
-                |name| crate::ui::accessibility::bounded_announcement_text(&name, 64).into_owned(),
+                |name| {
+                    crate::ui::accessibility::bounded_announcement_text(
+                        &name,
+                        lushtext_model::values::CharCount::new(64),
+                    )
+                    .into_owned()
+                },
             )
     }
 
@@ -934,13 +942,16 @@ impl LushtextEditorPage {
     /// interval per notice (Protected View's `notice_due`).
     fn publish_held_notice(&self, notice: HeldNotice, text: &str, kind: MessageKind) {
         let state = self.held_state();
-        let now = glib::monotonic_time();
+        let now = lushtext_model::values::MonotonicMicros::new(glib::monotonic_time());
         let mut times = state.notice_times.get();
         let slot = notice.slot();
-        if !super::protected_view::policy::notice_due(times[slot], now) {
+        if !super::protected_view::policy::notice_due(
+            times[slot].map(lushtext_model::values::MonotonicMicros::new),
+            now,
+        ) {
             return;
         }
-        times[slot] = Some(now);
+        times[slot] = Some(now.get());
         state.notice_times.set(times);
         self.update_held_evidence(|e| e.notices = e.notices.saturating_add(1));
         if let Some(window) = self.root().and_downcast::<LushtextWindow>() {

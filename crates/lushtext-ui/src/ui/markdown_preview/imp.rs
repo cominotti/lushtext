@@ -119,7 +119,7 @@ pub struct LushtextMarkdownPreview {
     /// Latest render or projection work deferred by detached-generation pressure.
     pub(super) deferred_work: RefCell<Option<super::seams::PendingMarkdownWork>>,
     /// Atomic mirror used by workers to destroy stale plans before GTK delivery.
-    pub(super) render_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pub(super) render_generation: std::sync::Arc<super::seams::AtomicRenderGeneration>,
     /// Count of plan, source, or batch-tail payloads destroyed away from GTK.
     pub(super) plain_retirement_jobs: std::sync::Arc<std::sync::atomic::AtomicU64>,
     /// Plain payloads queued or active on the bounded worker facility.
@@ -266,9 +266,8 @@ impl ObjectImpl for LushtextMarkdownPreview {
         if let Some(retired) = self.deferred_work.take() {
             self.obj().retire_markdown_work(retired);
         }
-        let generation = self.render_session.borrow_mut().cancel().get();
-        self.render_generation
-            .store(generation, std::sync::atomic::Ordering::Release);
+        let generation = self.render_session.borrow_mut().cancel();
+        self.render_generation.store(generation);
         if let Some(snapshot) = self.source_snapshot.take() {
             snapshot.dispose();
         }

@@ -134,12 +134,10 @@ impl LushtextWindow {
                 window.schedule_all_tabs_resnapshot();
             }
         });
-        let previous = self
-            .imp()
-            .tab_overflow
-            .page_watches
-            .borrow_mut()
-            .insert(page.as_ptr() as usize, (page.downgrade(), [title, pinned]));
+        let previous = self.imp().tab_overflow.page_watches.borrow_mut().insert(
+            crate::ui::widget_ptr_key(page),
+            (page.downgrade(), [title, pinned]),
+        );
         if let Some(previous) = previous {
             release_page_watch(previous);
         }
@@ -151,7 +149,7 @@ impl LushtextWindow {
             .tab_overflow
             .page_watches
             .borrow_mut()
-            .remove(&(page.as_ptr() as usize));
+            .remove(&crate::ui::widget_ptr_key(page));
         if let Some(watch) = watch {
             release_page_watch(watch);
         }

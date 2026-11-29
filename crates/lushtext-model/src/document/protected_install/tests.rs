@@ -281,11 +281,11 @@ fn edges_hold_every_property() {
                 SliceBudget::BYTES_ONLY,
                 SliceBudget {
                     bytes: 7,
-                    chars: u64::MAX,
+                    chars: None,
                 },
                 SliceBudget {
                     bytes: 50,
-                    chars: 3,
+                    chars: Some(crate::values::CharCount::new(3)),
                 },
             ] {
                 check(text, &ranges, budget, limits(tail));

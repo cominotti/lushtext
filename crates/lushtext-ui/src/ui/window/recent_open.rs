@@ -137,7 +137,7 @@ impl LushtextWindow {
         let rows = recent_documents::visible_rows_for_open_set(
             &entries,
             &open_identities,
-            recent_documents::now_secs(),
+            lushtext_model::values::UnixSecs::now(),
         );
         self.imp().open_popover.set_recent_rows(rows);
         self.imp().recent_documents.rows_dirty.set(false);

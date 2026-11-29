@@ -17,6 +17,7 @@ use crate::common::{
 };
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
+use lushtext_model::values::{DraftId, LineIndex, UnixSecs};
 use lushtext_services::{persistence::draft_service, persistence::json_store};
 use lushtext_ui::ui::window::{
     LushtextWindow, set_draft_mutation_delays_for_test, set_first_dirty_autosave_delay_for_test,
@@ -95,14 +96,14 @@ fn write_document(dir: &Path, name: &str, text: &str) -> PathBuf {
     path
 }
 
-fn manifest_lists(draft_id: &str) -> bool {
+fn manifest_lists(draft_id: &DraftId) -> bool {
     draft_service::load_manifest(&json_store::data_dir())
         .expect("load manifest")
         .find_by_id(draft_id)
         .is_some()
 }
 
-fn body_of(draft_id: &str) -> Option<String> {
+fn body_of(draft_id: &DraftId) -> Option<String> {
     draft_service::read_draft(&json_store::data_dir(), draft_id).expect("read draft body")
 }
 
@@ -257,7 +258,7 @@ fn test_the_same_file_opened_in_two_windows_keeps_one_editor() {
     );
 }
 
-fn seed_manifest_and_session(data_dir: &Path, path: &Path, draft_id: &str) {
+fn seed_manifest_and_session(data_dir: &Path, path: &Path, draft_id: &DraftId) {
     use lushtext_model::persistence::draft::{BackingMtime, DraftEntry, DraftManifest};
     use lushtext_model::persistence::session::{SessionData, SessionTab};
     use lushtext_services::{editor_io, persistence::session_service};
@@ -265,11 +266,11 @@ fn seed_manifest_and_session(data_dir: &Path, path: &Path, draft_id: &str) {
         data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
-                draft_id,
+                draft_id.clone(),
                 path,
                 editor_io::mtime_secs(path)
                     .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
-                1,
+                UnixSecs::new(1),
             )],
             cleanup_continuation: None,
         },
@@ -281,7 +282,7 @@ fn seed_manifest_and_session(data_dir: &Path, path: &Path, draft_id: &str) {
             tabs: vec![SessionTab {
                 path: Some(path.to_path_buf()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -313,7 +314,7 @@ fn test_a_session_save_from_one_window_keeps_the_other_windows_tabs() {
         session
             .tabs
             .iter()
-            .any(|tab| tab.draft_id.as_deref() == Some(untitled_id.as_str())),
+            .any(|tab| tab.draft_id.as_ref().map(DraftId::as_str) == Some(untitled_id.as_str())),
         "window B's session save dropped window A's untitled tab: {session:?}"
     );
     assert!(

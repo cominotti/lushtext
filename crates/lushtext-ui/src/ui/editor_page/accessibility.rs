@@ -82,7 +82,11 @@ impl LushtextEditorPage {
                     .map(|name| name.to_string_lossy().into_owned())
             })
             .unwrap_or_else(|| "Untitled".to_string());
-        a11y::bounded_announcement_text(&identity, EDITOR_IDENTITY_LIMIT).into_owned()
+        a11y::bounded_announcement_text(
+            &identity,
+            lushtext_model::values::CharCount::from_usize_saturating(EDITOR_IDENTITY_LIMIT),
+        )
+        .into_owned()
     }
 
     fn editor_accessible_description(&self, identity: &str, preview_only: bool) -> String {
@@ -157,12 +161,10 @@ mod tests {
     fn the_editor_identity_keeps_a_long_file_name_whole() {
         let name = format!("BUG-0120-{}.md", "a".repeat(100));
         assert_eq!(name.chars().count(), 112);
-        assert_eq!(
-            a11y::bounded_announcement_text(&name, EDITOR_IDENTITY_LIMIT),
-            name
-        );
+        let limit = lushtext_model::values::CharCount::from_usize_saturating(EDITOR_IDENTITY_LIMIT);
+        assert_eq!(a11y::bounded_announcement_text(&name, limit), name);
         let too_long = "b".repeat(EDITOR_IDENTITY_LIMIT + 1);
-        assert!(a11y::bounded_announcement_text(&too_long, EDITOR_IDENTITY_LIMIT).ends_with("..."));
+        assert!(a11y::bounded_announcement_text(&too_long, limit).ends_with("..."));
         assert_eq!(EDITOR_IDENTITY_LIMIT, 128);
     }
 }

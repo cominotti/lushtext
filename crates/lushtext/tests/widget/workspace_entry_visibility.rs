@@ -795,7 +795,7 @@ fn test_bookmark_inside_hidden_folder_is_browsable_and_row_appears_when_revealed
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            lushtext_model::values::LineIndex::ZERO,
             Some("hidden bookmark".to_owned()),
         )],
     )

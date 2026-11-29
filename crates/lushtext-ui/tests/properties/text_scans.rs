@@ -183,8 +183,12 @@ proptest! {
         collect_markers in any::<bool>(),
     ) {
         let policy = MinimapAnalysisPolicy {
-            warning_line_chars,
-            wrapped_line_chars,
+            warning_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+                warning_line_chars,
+            ),
+            wrapped_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+                wrapped_line_chars,
+            ),
             marker_limit,
         };
         let mut per_character = MinimapAnalysisAccumulator::new(policy, collect_markers);

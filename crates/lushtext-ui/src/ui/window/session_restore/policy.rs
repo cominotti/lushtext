@@ -366,7 +366,7 @@ impl SessionRestorePolicy {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum SessionTabIdentity {
     Path(std::path::PathBuf),
-    Draft(String),
+    Draft(lushtext_model::values::DraftId),
 }
 
 /// Resolve one descriptor's merge identity, or `None` when it has none.
@@ -459,7 +459,7 @@ pub(super) fn merge_persisted_session_with_current(
 /// Total retained bytes of one startup preload graph, keys and shell included.
 #[must_use]
 pub(super) fn startup_preloads_retained_bytes(
-    preloaded: &HashMap<String, PreloadedDraftRestore>,
+    preloaded: &HashMap<lushtext_model::values::DraftId, PreloadedDraftRestore>,
 ) -> u64 {
     let preload_bytes = preloaded
         .iter()
@@ -471,11 +471,15 @@ pub(super) fn startup_preloads_retained_bytes(
                     PreloadedDraftRestore::Skip(_) => 0,
                 })
         })
-        .saturating_add(preloaded.capacity().saturating_mul(
-            std::mem::size_of::<(String, PreloadedDraftRestore)>().saturating_add(1),
-        ));
+        .saturating_add(
+            preloaded.capacity().saturating_mul(
+                std::mem::size_of::<(lushtext_model::values::DraftId, PreloadedDraftRestore)>()
+                    .saturating_add(1),
+            ),
+        );
     u64::try_from(
-        std::mem::size_of::<HashMap<String, PreloadedDraftRestore>>().saturating_add(preload_bytes),
+        std::mem::size_of::<HashMap<lushtext_model::values::DraftId, PreloadedDraftRestore>>()
+            .saturating_add(preload_bytes),
     )
     .unwrap_or(u64::MAX)
 }
@@ -486,7 +490,7 @@ pub(super) fn startup_preloads_retained_bytes(
 /// clearing an unusually metadata-heavy map is safe and keeps release builds
 /// from silently owning more memory than the progress lane accounted for.
 pub(super) fn fit_startup_preloads_to_reservation(
-    preloaded: &mut HashMap<String, PreloadedDraftRestore>,
+    preloaded: &mut HashMap<lushtext_model::values::DraftId, PreloadedDraftRestore>,
     retained_byte_limit: u64,
 ) -> u64 {
     let mut retained_bytes = startup_preloads_retained_bytes(preloaded);
@@ -593,8 +597,10 @@ mod tests {
     fn tab(path: Option<&str>) -> SessionTab {
         SessionTab {
             path: path.map(PathBuf::from),
-            draft_id: path.is_none().then(|| "untitled-policy".to_string()),
-            cursor_line: 0,
+            draft_id: path
+                .is_none()
+                .then(|| lushtext_model::values::DraftId::from("untitled-policy")),
+            cursor_line: lushtext_model::values::LineIndex::ZERO,
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -608,8 +614,8 @@ mod tests {
     ) -> SessionTab {
         SessionTab {
             path,
-            draft_id,
-            cursor_line,
+            draft_id: draft_id.map(lushtext_model::values::DraftId::from),
+            cursor_line: lushtext_model::values::LineIndex::from(cursor_line),
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -868,7 +874,9 @@ mod tests {
         let named = session_tab(None, Some("untitled-1".to_string()), 0);
         assert_eq!(
             session_tab_identity(&named),
-            Some(SessionTabIdentity::Draft("untitled-1".to_string()))
+            Some(SessionTabIdentity::Draft(
+                lushtext_model::values::DraftId::from("untitled-1")
+            ))
         );
 
         // And a merge must therefore keep both empty-id tabs.
@@ -1171,11 +1179,11 @@ mod tests {
     fn preload_graph_demotes_bodies_and_clears_metadata_when_needed() {
         let mut preloaded = HashMap::from([
             (
-                "first".to_string(),
+                lushtext_model::values::DraftId::from("first"),
                 PreloadedDraftRestore::content(String::with_capacity(2_048)),
             ),
             (
-                "second".to_string(),
+                lushtext_model::values::DraftId::from("second"),
                 PreloadedDraftRestore::content(String::with_capacity(2_048)),
             ),
         ]);
@@ -1192,9 +1200,10 @@ mod tests {
             )
         }));
 
-        let metadata_only_limit =
-            u64::try_from(std::mem::size_of::<HashMap<String, PreloadedDraftRestore>>())
-                .expect("HashMap shell fits u64");
+        let metadata_only_limit = u64::try_from(std::mem::size_of::<
+            HashMap<lushtext_model::values::DraftId, PreloadedDraftRestore>,
+        >())
+        .expect("HashMap shell fits u64");
         let retained = fit_startup_preloads_to_reservation(&mut preloaded, metadata_only_limit);
         assert!(preloaded.is_empty());
         assert!(retained <= metadata_only_limit);
@@ -1234,10 +1243,13 @@ mod tests {
         );
 
         assert_eq!(merged.tabs.len(), 20_001);
-        assert_eq!(merged.tabs[9_999].cursor_line, 7);
-        assert_eq!(merged.tabs[19_999].cursor_line, 0);
+        assert_eq!(merged.tabs[9_999].cursor_line.get(), 7);
+        assert_eq!(merged.tabs[19_999].cursor_line.get(), 0);
         assert_eq!(
-            merged.tabs[20_000].draft_id.as_deref(),
+            merged.tabs[20_000]
+                .draft_id
+                .as_ref()
+                .map(lushtext_model::values::DraftId::as_str),
             Some("new-untitled")
         );
         assert_eq!(merged.active_tab_index, Some(20_000));

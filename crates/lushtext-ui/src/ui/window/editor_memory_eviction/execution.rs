@@ -239,7 +239,10 @@ pub(super) fn apply_decision(window: &LushtextWindow, decision: EditorMemoryBudg
             }
         }
 
-        match policy::continuation_step(actual_projected, !candidates.is_empty()) {
+        match policy::continuation_step(
+            lushtext_model::values::Bytes::from_bytes(actual_projected),
+            !candidates.is_empty(),
+        ) {
             ContinuationStep::Continue => glib::ControlFlow::Continue,
             step => {
                 let outcome = step
@@ -287,7 +290,7 @@ fn candidate_pages(
     for index in 0..tab_view.n_pages() {
         let page = tab_view.nth_page(index);
         if let Some(editor) = page.child().downcast_ref::<LushtextEditorPage>() {
-            let editor_id = EditorId::new(editor.as_ptr() as usize);
+            let editor_id = editor.editor_id();
             if candidate_ids.contains(&editor_id) {
                 pages.insert(editor_id, (page.downgrade(), editor.downgrade()));
             }

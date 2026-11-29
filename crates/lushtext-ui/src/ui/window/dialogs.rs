@@ -52,7 +52,7 @@ use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::gio;
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
-use lushtext_model::values::{DraftGeneration, SharedPath, SharedStr};
+use lushtext_model::values::{DraftGeneration, SharedPath};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -162,7 +162,7 @@ impl super::LushtextWindow {
         let path = SharedPath::from(path);
         let old_path = editor.file_path().map(SharedPath::from);
         let old_canonical_path = editor.canonical_file_path().map(SharedPath::from);
-        let old_draft_id = editor.draft_id().map(SharedStr::from);
+        let old_draft_id = editor.draft_id();
         let editor = editor.clone();
         let editor_for_result = editor.clone();
         let window = self.clone();
@@ -172,7 +172,7 @@ impl super::LushtextWindow {
                 &editor_for_result,
                 old_path.as_deref(),
                 old_canonical_path.as_deref(),
-                old_draft_id.as_deref(),
+                old_draft_id.as_ref(),
                 &path_for_result,
                 save_result,
             );
@@ -236,7 +236,7 @@ impl super::LushtextWindow {
         editor: &LushtextEditorPage,
         old_path: Option<&Path>,
         old_canonical_path: Option<&Path>,
-        old_draft_id: Option<&str>,
+        old_draft_id: Option<&lushtext_model::values::DraftId>,
         path: &Path,
         save_result: Result<(), crate::ui::editor_page::EditorSaveError>,
     ) {
@@ -312,7 +312,7 @@ impl super::LushtextWindow {
                 let retry_path = SharedPath::from(path);
                 let retry_old_path = old_path.map(SharedPath::from);
                 let retry_old_canonical_path = old_canonical_path.map(SharedPath::from);
-                let retry_old_draft_id = old_draft_id.map(SharedStr::from);
+                let retry_old_draft_id = old_draft_id.cloned();
                 self.confirm_lossy_save(&editor_for_dialog, &preview, move || {
                     let editor_for_result = editor.clone();
                     let window_for_retry = window.clone();
@@ -325,7 +325,7 @@ impl super::LushtextWindow {
                             &editor_for_result,
                             retry_old_path.as_deref(),
                             retry_old_canonical_path.as_deref(),
-                            retry_old_draft_id.as_deref(),
+                            retry_old_draft_id.as_ref(),
                             &retry_path_for_result,
                             retry_result,
                         );

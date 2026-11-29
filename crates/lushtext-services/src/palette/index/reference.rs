@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::filesystem::metadata as fs_metadata;
 use crate::workspace::file_tree;
-use lushtext_model::values::SharedPath;
+use lushtext_model::values::{Bytes, SharedPath};
 use lushtext_model::workspace::palette::{
     FileOrdinal, PaletteFileIdentity, PaletteFileIdentityFailure, ScoredResult, SearchResultItem,
 };
@@ -190,9 +190,10 @@ impl ReferenceBuildLedger {
     }
 
     fn publish(self, metrics: &mut FileIndexBuildMetrics, retained_index_bytes: u64) {
-        metrics.current_build_bytes = retained_index_bytes;
-        metrics.peak_build_bytes = self.peak_build_bytes.max(retained_index_bytes);
-        metrics.retained_index_bytes = retained_index_bytes;
+        metrics.current_build_bytes = Bytes::from_bytes(retained_index_bytes);
+        metrics.peak_build_bytes =
+            Bytes::from_bytes(self.peak_build_bytes.max(retained_index_bytes));
+        metrics.retained_index_bytes = Bytes::from_bytes(retained_index_bytes);
     }
 }
 
@@ -391,7 +392,7 @@ impl ReferenceFileIndex {
             "incremental file-index charges must match the installed ownership graph"
         );
         ledger.publish(&mut metrics, retained_index_bytes);
-        debug_assert!(metrics.peak_build_bytes <= MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
+        debug_assert!(metrics.peak_build_bytes.as_bytes() <= MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
         debug_assert!(retained_index_bytes <= MAX_FILE_INDEX_RETAINED_BYTES);
         ReferenceBuildOutcome::Complete { index, metrics }
     }
@@ -1004,13 +1005,13 @@ fn collect_pending_directories(
             &dir,
             remaining,
             0,
-            traversal.ledger.remaining_build_bytes(),
+            Bytes::from_bytes(traversal.ledger.remaining_build_bytes()),
             || traversal.cancellation.is_cancelled(),
             traversal.visibility,
         );
         if !traversal
             .ledger
-            .observe_scratch_peak(scan.peak_retained_bytes)
+            .observe_scratch_peak(scan.peak_retained_bytes.as_bytes())
         {
             traversal.metrics.truncation = Some(FileIndexTruncationReason::BuildByteLimit);
             return true;
@@ -1034,11 +1035,14 @@ fn collect_pending_directories(
                 .truncation
                 .get_or_insert(FileIndexTruncationReason::DirectoryRetentionLimit);
         }
-        if !traversal.ledger.try_charge_scratch(scan.retained_bytes) {
+        if !traversal
+            .ledger
+            .try_charge_scratch(scan.retained_bytes.as_bytes())
+        {
             traversal.metrics.truncation = Some(FileIndexTruncationReason::BuildByteLimit);
             return true;
         }
-        let scan_charge = scan.retained_bytes;
+        let scan_charge = scan.retained_bytes.as_bytes();
         let scan_byte_truncated = scan.byte_truncated;
 
         // The entry loop signals a whole-traversal exit through `early_return`

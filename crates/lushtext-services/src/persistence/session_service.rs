@@ -120,6 +120,7 @@ pub fn save_ordered(
 mod tests {
     use super::*;
     use lushtext_model::persistence::session::SessionTab;
+    use lushtext_model::values::{DraftId, LineIndex};
     use tempfile::TempDir;
 
     /// Create a file-backed session tab.
@@ -127,7 +128,7 @@ mod tests {
         SessionTab {
             path: Some(path.into()),
             draft_id: None,
-            cursor_line,
+            cursor_line: LineIndex::new(cursor_line),
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -138,8 +139,8 @@ mod tests {
     fn untitled(draft_id: &str) -> SessionTab {
         SessionTab {
             path: None,
-            draft_id: Some(draft_id.to_string()),
-            cursor_line: 0,
+            draft_id: Some(DraftId::new(draft_id)),
+            cursor_line: LineIndex::ZERO,
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -182,7 +183,7 @@ mod tests {
             tabs: vec![SessionTab {
                 path: Some("/tmp/file.rs".into()),
                 draft_id: None,
-                cursor_line: 10,
+                cursor_line: LineIndex::new(10),
                 cursor_col: 5,
                 scroll_line: 8,
                 pinned: true,
@@ -194,7 +195,7 @@ mod tests {
         let loaded = load(dir.path()).expect("expected operation to succeed");
 
         assert_eq!(loaded.tabs.len(), 1);
-        assert_eq!(loaded.tabs[0].cursor_line, 10);
+        assert_eq!(loaded.tabs[0].cursor_line, LineIndex::new(10));
         assert_eq!(loaded.active_tab_index, Some(0));
         assert!(loaded.tabs[0].pinned);
     }
@@ -217,8 +218,8 @@ mod tests {
         assert_eq!(loaded.tabs.len(), 3);
         assert_eq!(loaded.tabs[0].path, Some("/tmp/file.rs".into()));
         assert_eq!(loaded.tabs[1].path, None);
-        assert_eq!(loaded.tabs[1].draft_id, Some("untitled-0".into()));
-        assert_eq!(loaded.tabs[2].draft_id, Some("untitled-1".into()));
+        assert_eq!(loaded.tabs[1].draft_id, Some(DraftId::new("untitled-0")));
+        assert_eq!(loaded.tabs[2].draft_id, Some(DraftId::new("untitled-1")));
         assert_eq!(loaded.active_tab_index, Some(1));
     }
 

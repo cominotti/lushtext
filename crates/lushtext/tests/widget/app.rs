@@ -12,6 +12,7 @@ use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::{GtkApplicationExt, TextBufferExt};
 use gtk4::{IconTheme, gdk};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
+use lushtext_model::values::LineIndex;
 use lushtext_services::{
     editor_io, instrumentation::test_isolation, persistence::json_store,
     persistence::session_service,
@@ -495,7 +496,7 @@ fn test_open_activation_keeps_explicit_file_active_after_session_restore() {
             tabs: vec![SessionTab {
                 path: Some(restored),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -528,7 +529,7 @@ fn test_open_activation_bypasses_restored_failed_placeholder_after_file_becomes_
             tabs: vec![SessionTab {
                 path: Some(restored_missing.clone()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -746,7 +747,7 @@ fn test_open_activation_stays_selected_after_session_restore_failure_settles() {
             tabs: vec![SessionTab {
                 path: Some(restored_missing.clone()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,

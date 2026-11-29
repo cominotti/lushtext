@@ -114,7 +114,7 @@ fn restored_session(dir: &std::path::Path, count: usize, active: usize) -> Sessi
             SessionTab {
                 path: Some(path),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: lushtext_model::values::LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -710,7 +710,7 @@ fn test_a_restored_session_publishes_the_controls_once_at_its_terminal() {
             SessionTab {
                 path: Some(path),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: lushtext_model::values::LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,

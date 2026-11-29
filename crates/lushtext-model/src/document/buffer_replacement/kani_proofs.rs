@@ -85,18 +85,24 @@ fn paced_slices_hold_both_budgets_unless_one_paragraph() {
     let budget = any_budget();
     cut(paragraphs, budget, |slice, first, end| {
         let alone = end - first == 1;
-        assert!(alone || (slice.bytes() <= budget.bytes && slice.chars() <= budget.chars));
+        assert!(
+            alone
+                || (slice.bytes() <= budget.bytes
+                    && budget.chars.is_none_or(|cap| slice.chars() <= cap.get()))
+        );
         // A slice ends only where the next paragraph would break a budget:
         // the cut is the longest prefix the budgets allow.
         if end < paragraphs.len() {
             let next = paragraphs[end];
             assert!(
                 slice.bytes().saturating_add(next.bytes) > budget.bytes
-                    || slice.chars().saturating_add(next.chars) > budget.chars
+                    || budget
+                        .chars
+                        .is_some_and(|cap| slice.chars().saturating_add(next.chars) > cap.get())
             );
         }
         kani::cover!(
-            alone && slice.chars() > budget.chars,
+            alone && budget.chars.is_some_and(|cap| slice.chars() > cap.get()),
             "an over-budget paragraph goes alone"
         );
         kani::cover!(end - first == 3, "a three-paragraph slice");
@@ -113,7 +119,7 @@ fn paced_slices_without_the_visible_budget_exceed_v_slice() {
     let paragraphs = &lengths[..count];
     let bytes_only = SliceBudget {
         bytes: kani::any(),
-        chars: u64::MAX,
+        chars: None,
     };
     cut(paragraphs, bytes_only, |slice, first, end| {
         assert!(end - first == 1 || slice.chars() <= V_SLICE);
@@ -130,7 +136,7 @@ fn the_paced_budget_follows_batch_density() {
     let budget = SliceBudget::for_profile(summary);
     assert_eq!(
         batch_exceeds_slice(summary),
-        summary.worst_batch_chars > V_SLICE
+        summary.worst_batch_chars.get() > V_SLICE
     );
     if batch_exceeds_slice(summary) {
         assert_eq!(budget, SliceBudget::PACED);

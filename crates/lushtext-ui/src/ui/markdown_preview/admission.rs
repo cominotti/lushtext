@@ -88,9 +88,14 @@ impl LushtextMarkdownPreview {
                     return SnapshotMarkdownPlanOutcome::Empty;
                 }
                 let source_bytes = source.len();
+                let source_size = lushtext_model::values::Bytes::from_bytes(
+                    u64::try_from(source_bytes).unwrap_or(u64::MAX),
+                );
                 if source_bytes > MAX_MARKDOWN_SOURCE_BYTES {
                     drop(source);
-                    return SnapshotMarkdownPlanOutcome::SourceLimited { source_bytes };
+                    return SnapshotMarkdownPlanOutcome::SourceLimited {
+                        source_bytes: source_size,
+                    };
                 }
                 let reservation = if let Some(source_weight) = source.reservation_weight() {
                     crate::ui::plain_disposal::try_reserve_replacement_for_gtk(
@@ -102,14 +107,20 @@ impl LushtextMarkdownPreview {
                 };
                 let Some(reservation) = reservation else {
                     drop(source);
-                    return SnapshotMarkdownPlanOutcome::CapacityUnavailable { source_bytes };
+                    return SnapshotMarkdownPlanOutcome::CapacityUnavailable {
+                        source_bytes: source_size,
+                    };
                 };
                 let source = source.into_inner_on_worker();
                 let plan = match lower_inline_footnotes(&source) {
                     InlineFootnoteLowering::Lowered(lowered) => plan_markdown(&lowered),
                     InlineFootnoteLowering::Unchanged => plan_markdown(&source),
-                    InlineFootnoteLowering::Limited => inline_footnote_limited_plan(source.len()),
-                    InlineFootnoteLowering::Cancelled => source_limited_markdown_plan(source.len()),
+                    InlineFootnoteLowering::Limited => inline_footnote_limited_plan(
+                        lushtext_model::values::Bytes::from_usize_saturating(source.len()),
+                    ),
+                    InlineFootnoteLowering::Cancelled => source_limited_markdown_plan(
+                        lushtext_model::values::Bytes::from_usize_saturating(source.len()),
+                    ),
                 };
                 SnapshotMarkdownPlanOutcome::Planned(reservation.own(plan))
             },
@@ -181,7 +192,9 @@ impl LushtextMarkdownPreview {
             self.start_render_plan(
                 generation,
                 crate::ui::plain_disposal::DisposalOwned::small_unreserved(
-                    source_limited_markdown_plan(markdown.len()),
+                    source_limited_markdown_plan(
+                        lushtext_model::values::Bytes::from_usize_saturating(markdown.len()),
+                    ),
                 ),
                 context,
             );
@@ -191,13 +204,22 @@ impl LushtextMarkdownPreview {
             let Some(reservation) =
                 crate::ui::plain_disposal::try_reserve_for_gtk(MARKDOWN_PLAN_RESERVATION_BYTES)
             else {
-                self.finish_markdown_capacity_pressure(generation, markdown.len());
+                self.finish_markdown_capacity_pressure(
+                    generation,
+                    lushtext_model::values::Bytes::from_bytes(
+                        u64::try_from(markdown.len()).unwrap_or(u64::MAX),
+                    ),
+                );
                 return;
             };
             let plan = match lower_inline_footnotes(markdown) {
                 InlineFootnoteLowering::Lowered(lowered) => plan_markdown(&lowered),
                 InlineFootnoteLowering::Unchanged => plan_markdown(markdown),
-                InlineFootnoteLowering::Limited => inline_footnote_limited_plan(markdown.len()),
+                InlineFootnoteLowering::Limited => {
+                    inline_footnote_limited_plan(lushtext_model::values::Bytes::from_bytes(
+                        u64::try_from(markdown.len()).unwrap_or(u64::MAX),
+                    ))
+                }
                 InlineFootnoteLowering::Cancelled => return,
             };
             self.start_render_plan(generation, reservation.own(plan), context);
@@ -224,9 +246,11 @@ impl LushtextMarkdownPreview {
     pub(super) fn finish_markdown_capacity_pressure(
         &self,
         generation: RenderGeneration,
-        source_bytes: usize,
+        source_bytes: lushtext_model::values::Bytes,
     ) {
-        debug_assert!(source_bytes <= MAX_MARKDOWN_SOURCE_BYTES);
+        debug_assert!(
+            source_bytes.as_bytes() <= u64::try_from(MAX_MARKDOWN_SOURCE_BYTES).unwrap_or(u64::MAX)
+        );
         self.show_markdown_memory_pressure();
         self.imp()
             .render_session
@@ -262,7 +286,9 @@ impl LushtextMarkdownPreview {
             self.start_render_plan(
                 generation,
                 crate::ui::plain_disposal::DisposalOwned::small_unreserved(
-                    source_limited_markdown_plan(source_bytes),
+                    source_limited_markdown_plan(
+                        lushtext_model::values::Bytes::from_usize_saturating(source_bytes),
+                    ),
                 ),
                 context,
             );
@@ -293,8 +319,7 @@ impl LushtextMarkdownPreview {
         }
         self.cancel_queued_image_work();
         let generation = imp.render_session.borrow_mut().begin();
-        imp.render_generation
-            .store(generation.get(), Ordering::Release);
+        imp.render_generation.store(generation);
         #[cfg(feature = "test-utils")]
         {
             imp.projection_dispatch_count.set(0);

@@ -661,6 +661,7 @@ fn line_extension() -> (usize, usize, usize, LineThresholds) {
 #[kani::unwind(3)]
 fn skipped_line_crosses_no_threshold() {
     let (running, content_bytes, chars, thresholds) = line_extension();
+    let content_bytes = lushtext_model::values::Bytes::from_usize_saturating(content_bytes);
     if !paragraph_may_cross(running, content_bytes, thresholds) {
         let reached = running.saturating_add(chars);
         for threshold in [thresholds.wrapped, thresholds.warning]
@@ -687,6 +688,7 @@ fn skipped_line_crosses_no_threshold() {
 fn skipped_line_crosses_no_threshold_per_character() {
     let (running, content_bytes, chars, thresholds) = line_extension();
     kani::assume(chars <= 4);
+    let content_bytes = lushtext_model::values::Bytes::from_usize_saturating(content_bytes);
     if !paragraph_may_cross(running, content_bytes, thresholds) {
         let mut count = running;
         for _ in 0..chars {

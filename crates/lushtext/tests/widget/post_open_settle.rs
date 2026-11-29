@@ -15,6 +15,7 @@ use crate::common::{
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use lushtext_model::document::buffer_replacement::V_SLICE;
+use lushtext_model::values::{LineIndex, TabWidth};
 use lushtext_services::coordination::notifications::{
     InlineActionNotification, InlineNotificationStyle,
 };
@@ -330,7 +331,10 @@ fn test_editorconfig_is_applied_before_the_first_insert() {
     let editor = opened(&window, &path);
     let evidence = editor.load_evidence();
     assert!(evidence.formatting_applied_before_insert);
-    assert_eq!(editor.formatting_overrides().tab_width, Some(7));
+    assert_eq!(
+        editor.formatting_overrides().tab_width,
+        Some(TabWidth::from_u32_clamped(7))
+    );
     assert_eq!(editor.source_view().tab_width(), 7);
 }
 
@@ -669,7 +673,10 @@ fn test_a_user_action_during_a_replacement_leaves_bookmark_lines_alone() {
     let buffer = editor.buffer();
     buffer.place_cursor(&buffer.iter_at_line(300).expect("line 300"));
     let _ = editor.toggle_bookmark_at_cursor();
-    assert_eq!(editor.bookmark_records().first().map(|b| b.line), Some(300));
+    assert_eq!(
+        editor.bookmark_records().first().map(|b| b.line),
+        Some(LineIndex::new(300))
+    );
     let changes = std::rc::Rc::new(std::cell::Cell::new(0u32));
     let counted = changes.clone();
     editor.connect_bookmarks_changed(move || counted.set(counted.get() + 1));

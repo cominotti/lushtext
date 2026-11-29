@@ -42,3 +42,19 @@ pub mod status_bar;
 pub mod theme;
 pub mod window;
 pub(crate) mod workspace_visibility;
+
+/// Derive an opaque process-local key identifying a GTK widget or GLib object.
+#[must_use]
+pub(crate) fn widget_ptr_key(
+    object: &impl gtk4::glib::object::ObjectType,
+) -> lushtext_model::values::WidgetPtrKey {
+    lushtext_model::values::WidgetPtrKey::new(
+        gtk4::glib::object::ObjectType::as_ptr(object) as usize
+    )
+}
+
+/// Derive an opaque process-local key identifying a `gio::ListStore`.
+#[must_use]
+pub(crate) fn store_key(store: &gtk4::gio::ListStore) -> lushtext_model::values::StoreKey {
+    lushtext_model::values::StoreKey::new(gtk4::glib::object::ObjectType::as_ptr(store) as usize)
+}

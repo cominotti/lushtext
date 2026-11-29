@@ -15,6 +15,7 @@ use lushtext_model::persistence::migration_ledger::{MigrationKind, MigrationLedg
 use lushtext_model::persistence::note::RichNoteBody;
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 use lushtext_model::persistence::sidecar_identity::{DocumentSidecarIdentity, stable_path_hash};
+use lushtext_model::values::{DraftId, LineIndex, SidecarId, UnixSecs};
 use lushtext_model::workspace::content_search::{
     ContentSearchOptions, SavedSearch, SearchHistoryEntry, SearchQuerySpec,
 };
@@ -114,7 +115,7 @@ fn golden_v1_fixtures_parse_supported_payloads() {
     assert_eq!(session.tabs.len(), 2);
     assert!(session.tabs[0].pinned);
     assert_eq!(
-        session.tabs[1].draft_id.as_deref(),
+        session.tabs[1].draft_id.as_ref().map(DraftId::as_str),
         Some("untitled-0000000000000001")
     );
 
@@ -122,7 +123,7 @@ fn golden_v1_fixtures_parse_supported_payloads() {
         fixture_bytes!("draft-manifest-v1.json"),
         KIND_DRAFT_MANIFEST,
     );
-    assert_eq!(manifest.drafts[0].draft_id, "deb09d05810ef629");
+    assert_eq!(manifest.drafts[0].draft_id.as_str(), "deb09d05810ef629");
 
     let bookmark: BookmarkDocument = parse_fixture(
         fixture_bytes!("bookmark-sidecar-v1.json"),
@@ -130,9 +131,9 @@ fn golden_v1_fixtures_parse_supported_payloads() {
     );
     assert_eq!(
         bookmark.identity.sidecar_id,
-        stable_path_hash(Path::new("/tmp/project/src/main.rs"))
+        SidecarId::from(stable_path_hash(Path::new("/tmp/project/src/main.rs")))
     );
-    assert_eq!(bookmark.bookmarks[0].line, 2);
+    assert_eq!(bookmark.bookmarks[0].line, LineIndex::new(2));
 
     let document_note: DocumentNoteDocument = parse_fixture(
         fixture_bytes!("document-note-sidecar-v1.json"),
@@ -278,14 +279,15 @@ fn recovery_loader_reports_oversized_v1_metadata_without_panicking() {
     fixture::write_text(&path, fixture_str!("session-v1.json"));
 
     let config = RecoveryLoadConfig::new(dir.path(), &path, RecoveryMetadataClass::Session)
-        .with_max_bytes(4);
+        .with_max_bytes(lushtext_model::values::Bytes::from_bytes(4));
     let loaded = load_enveloped_json_or_default::<SessionData>(&config, KIND_SESSION);
 
     assert!(loaded.value.tabs.is_empty());
     assert_eq!(loaded.outcome, RecoveryLoadOutcome::QuarantinedDefault);
     assert!(matches!(
         loaded.diagnostics[0].problem,
-        RecoveryProblem::Oversized { max_bytes: 4, .. }
+        RecoveryProblem::Oversized { max_bytes, .. }
+            if max_bytes == lushtext_model::values::Bytes::from_bytes(4)
     ));
 }
 
@@ -618,7 +620,7 @@ fn sample_session(path: &Path) -> SessionData {
         tabs: vec![SessionTab {
             path: Some(path.to_path_buf()),
             draft_id: None,
-            cursor_line: 12,
+            cursor_line: LineIndex::new(12),
             cursor_col: 2,
             scroll_line: 9,
             pinned: true,
@@ -632,8 +634,8 @@ fn sample_draft_manifest(path: &Path) -> DraftManifest {
         drafts: vec![DraftEntry::file_backed(
             stable_path_hash(path),
             path,
-            lushtext_model::persistence::draft::BackingMtime::Known(1),
-            2,
+            lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1)),
+            UnixSecs::new(2),
         )],
         cleanup_continuation: None,
     }
@@ -644,10 +646,10 @@ fn sample_bookmark_document(identity: DocumentSidecarIdentity) -> BookmarkDocume
         identity,
         bookmarks: vec![BookmarkRecord {
             id: BookmarkId("bookmark-fixture".to_string()),
-            line: 2,
+            line: LineIndex::new(2),
             label: Some("Entry".to_string()),
-            created_at_secs: 1,
-            updated_at_secs: 2,
+            created_at_secs: UnixSecs::new(1),
+            updated_at_secs: UnixSecs::new(2),
         }],
     }
 }

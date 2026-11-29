@@ -31,7 +31,7 @@ use lushtext_model::persistence::draft::{
     DraftEntry, DraftManifest, DraftManifestAuthority, FileDraftRestoreSkip, PreloadedDraftRestore,
     PreloadedDraftSkip,
 };
-use lushtext_model::values::{DraftGeneration, LoadGeneration};
+use lushtext_model::values::{DraftGeneration, DraftId, LoadGeneration};
 use lushtext_services::persistence::draft_service;
 
 use super::InjectedDraftTestError;
@@ -42,7 +42,7 @@ use crate::ui::window::LushtextWindow;
 /// Main-thread editor token paired with one accepted autosave snapshot.
 pub(super) struct DirtyDraftCompletion {
     /// Stable identity accepted by the body writer.
-    pub(super) draft_id: String,
+    pub(super) draft_id: DraftId,
     /// Dirty generation that may be cleared after manifest acceptance.
     pub(super) dirty_generation: DraftGeneration,
     /// Weak target so pending work never retains a closed tab.
@@ -59,7 +59,7 @@ pub(super) struct DirtyDraftCompletion {
 /// registered.
 pub(super) struct DirtyDraftCandidate {
     /// Stable identity captured before snapshotting begins.
-    pub(super) draft_id: String,
+    pub(super) draft_id: DraftId,
     /// Live path used to record file freshness metadata.
     pub(super) original_path: Option<PathBuf>,
     /// Generation that must still match before publishing the snapshot.
@@ -103,7 +103,7 @@ impl DirtyDraftCandidate {
 /// buffer a real candidate holds.
 fn claim_token<T>(
     owner: T,
-    owner_id: &str,
+    owner_id: &DraftId,
     token: draft_service::RegisteredDraft,
 ) -> Result<(T, draft_service::RegisteredDraft), (T, draft_service::RegisteredDraft)> {
     if token.draft_id() == owner_id {
@@ -274,7 +274,7 @@ pub(super) enum GuardedPreloadedDraftRestore {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct DraftRestoreFacts {
-    pub(super) draft_id: Option<String>,
+    pub(super) draft_id: Option<DraftId>,
     pub(super) path: Option<PathBuf>,
     pub(super) dirty_generation: DraftGeneration,
     pub(super) load_generation: LoadGeneration,
@@ -286,7 +286,7 @@ pub(super) fn draft_restore_is_current(
     facts: &DraftRestoreFacts,
 ) -> bool {
     facts.manifest_entry.as_ref() == Some(&ticket.entry)
-        && facts.draft_id.as_deref() == Some(ticket.entry.draft_id.as_str())
+        && facts.draft_id.as_ref() == Some(&ticket.entry.draft_id)
         && facts.path == ticket.expected_path
         && facts.dirty_generation == ticket.dirty_generation
         && facts.load_generation == ticket.load_generation
@@ -329,7 +329,7 @@ impl DraftRestoreTicket {
 /// potentially large manifest allocation on the main loop.
 pub(super) struct OrphanCleanupUiResult {
     pub(super) outcome: draft_service::DraftOrphanCleanupOutcome,
-    pub(super) committed_by_id: HashMap<String, draft_service::DraftEntryFingerprint>,
+    pub(super) committed_by_id: HashMap<DraftId, draft_service::DraftEntryFingerprint>,
 }
 
 /// A queued delete whose worker must first preserve the body.
@@ -431,7 +431,7 @@ pub struct DraftState {
     /// Completeness and durable replacement authority for the in-memory manifest.
     pub manifest_authority: Cell<DraftManifestAuthority>,
     /// Draft restore outcomes preloaded during session restore and consumed once.
-    pub preloaded: RefCell<DisposalOwned<HashMap<String, PreloadedDraftRestore>>>,
+    pub preloaded: RefCell<DisposalOwned<HashMap<DraftId, PreloadedDraftRestore>>>,
     /// Autosave / mutation execution lane and coalesced autosave rerun flag.
     mutation: Cell<DraftMutationPhase>,
     /// Main-thread intent allocator shared by autosave and deletion workflows.
@@ -439,20 +439,20 @@ pub struct DraftState {
     /// Compact deletes waiting behind an earlier draft mutation.
     pub(super) pending_deletes: RefCell<VecDeque<DraftMutationIntent>>,
     /// IDs represented in `pending_deletes`, keeping common admission O(1).
-    pub(super) pending_delete_ids: RefCell<HashSet<String>>,
+    pub(super) pending_delete_ids: RefCell<HashSet<DraftId>>,
     /// Current deletion intents whose durable manifest removal may outlive a
     /// failed body deletion and must remain explicit on a later retry.
-    pub(super) delete_tombstones: RefCell<HashMap<String, DraftMutationIntent>>,
+    pub(super) delete_tombstones: RefCell<HashMap<DraftId, DraftMutationIntent>>,
     /// Stale file-backed drafts whose queued delete must first preserve the body.
-    pub(super) stale_preservations: RefCell<HashMap<String, PendingPreservation>>,
+    pub(super) stale_preservations: RefCell<HashMap<DraftId, PendingPreservation>>,
     /// Draft ids whose recovery body is queued or being read for restore.
-    pub(super) restore_pending_ids: RefCell<HashMap<String, usize>>,
+    pub(super) restore_pending_ids: RefCell<HashMap<DraftId, usize>>,
     /// Unrestored recovery bodies whose set-aside copy failed.
-    pub(super) unrestored_copy_retries: RefCell<HashMap<String, (DraftEntry, u32, u64)>>,
+    pub(super) unrestored_copy_retries: RefCell<HashMap<DraftId, (DraftEntry, u32, u64)>>,
     /// Cancellation token for the active chunked autosave or close buffer copy.
     active_snapshot: RefCell<ActiveDraftSnapshot>,
     /// Draft IDs explicitly discarded during an in-progress close flow.
-    pub close_discard_ids: RefCell<HashSet<String>>,
+    pub close_discard_ids: RefCell<HashSet<DraftId>>,
     /// Serialized non-preloaded recovery reads, including startup budget skips.
     pub(super) lazy_restore_queue: RefCell<VecDeque<DraftRestoreTicket>>,
     /// Whether one lazy draft body is currently crossing the worker boundary.
@@ -468,7 +468,7 @@ pub struct DraftState {
     /// This window's membership in the application's shared draft journal.
     pub(super) journal_membership: RefCell<DraftJournalMembership>,
     /// Draft ids whose autosave this window holds because another window owns them.
-    pub(super) claim_holds_reported: RefCell<HashSet<String>>,
+    pub(super) claim_holds_reported: RefCell<HashSet<DraftId>>,
 }
 
 impl DraftState {
@@ -748,7 +748,7 @@ mod tests {
 
     fn untitled_token(draft_id: &str) -> draft_service::RegisteredDraft {
         draft_service::RegisteredDraft::without_registration(
-            draft_id,
+            &DraftId::from(draft_id),
             draft_service::journal_core::RegistrationFacts {
                 file_backed: false,
                 registered_in_known_manifest: false,
@@ -762,16 +762,17 @@ mod tests {
     /// own id, and gives both values back otherwise.
     #[test]
     fn into_writable_refuses_a_token_for_a_different_id() {
-        let (owner, token) = claim_token("candidate", "untitled-a", untitled_token("untitled-a"))
+        let untitled_a = DraftId::from("untitled-a");
+        let (owner, token) = claim_token("candidate", &untitled_a, untitled_token("untitled-a"))
             .expect("a token for the candidate's own id is accepted");
         assert_eq!(owner, "candidate");
-        assert_eq!(token.draft_id(), "untitled-a");
+        assert_eq!(token.draft_id().as_str(), "untitled-a");
 
-        let (owner, token) = claim_token("candidate", "untitled-a", untitled_token("untitled-b"))
+        let (owner, token) = claim_token("candidate", &untitled_a, untitled_token("untitled-b"))
             .expect_err("a token for another id is refused");
         assert_eq!(owner, "candidate", "the refused candidate comes back");
         assert_eq!(
-            token.draft_id(),
+            token.draft_id().as_str(),
             "untitled-b",
             "the refused token comes back for its own candidate"
         );
@@ -779,10 +780,12 @@ mod tests {
 
     fn entry(id: &str, saved_at_secs: u64) -> DraftEntry {
         DraftEntry::file_backed(
-            id,
+            DraftId::from(id),
             format!("/{id}.rs"),
-            lushtext_model::persistence::draft::BackingMtime::Known(saved_at_secs),
-            saved_at_secs,
+            lushtext_model::persistence::draft::BackingMtime::Known(
+                lushtext_model::values::UnixSecs::new(saved_at_secs),
+            ),
+            lushtext_model::values::UnixSecs::new(saved_at_secs),
         )
     }
 
@@ -854,7 +857,7 @@ mod tests {
         );
 
         let mut reused = restore_facts();
-        reused.draft_id = Some("different".to_string());
+        reused.draft_id = Some(DraftId::from("different"));
         assert!(
             !draft_restore_is_current(&ticket, &reused),
             "a different draft id must reject the restore"

@@ -10,8 +10,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::filesystem::{
-    DirectoryScanPolicy, FileKind, PathStatus, metadata as fs_metadata, read as fs_read,
-    tree as fs_tree,
+    DirectoryScanPolicy, FileKind, FileTimestamp, PathStatus, metadata as fs_metadata,
+    read as fs_read, tree as fs_tree,
 };
 use crate::persistence::app_data_layout::{AppDataLayout, AppDataLocation};
 use crate::persistence::format_upgrade::diagnostics::{
@@ -19,6 +19,7 @@ use crate::persistence::format_upgrade::diagnostics::{
     FormatScanBounds, latest_format_version,
 };
 use crate::persistence::format_upgrade::legacy::ConverterRegistry;
+use lushtext_model::values::Bytes;
 use lushtext_model::workspace::WorkspacesFile;
 
 use crate::persistence::json_format;
@@ -166,8 +167,8 @@ impl FormatInventoryItem {
 pub(crate) struct FormatItemFileFacts {
     /// File length in bytes.
     pub byte_size: u64,
-    /// Last modification time as seconds since the Unix epoch, if available.
-    pub modified_at_secs: Option<u64>,
+    /// Last modification timestamp, if available.
+    pub modified_at: Option<FileTimestamp>,
 }
 
 /// Accumulates one bounded, read-only metadata scan.
@@ -522,7 +523,7 @@ pub(crate) fn scan_with_registry(
 fn classify_path(
     path: &Path,
     kind: FormatMetadataKind,
-    max_metadata_bytes: u64,
+    max_metadata_bytes: Bytes,
     registry: &ConverterRegistry,
 ) -> (FormatClassification, Option<FormatItemFileFacts>) {
     match fs_metadata::path_status(path) {
@@ -568,12 +569,13 @@ fn classify_path(
         );
     }
 
-    if file_facts.byte_size > max_metadata_bytes {
+    if file_facts.byte_size > max_metadata_bytes.as_bytes() {
         return (
             FormatClassification::Damaged {
                 detail: format!(
                     "metadata file is {} bytes, above {} byte limit",
-                    file_facts.byte_size, max_metadata_bytes
+                    file_facts.byte_size,
+                    max_metadata_bytes.as_bytes()
                 ),
             },
             Some(file_facts),
@@ -609,7 +611,7 @@ fn item_file_facts(path: &Path) -> Result<FormatItemFileFacts, ItemFileFactsErro
     fs_metadata::file_facts(path)
         .map(|facts| FormatItemFileFacts {
             byte_size: facts.byte_size,
-            modified_at_secs: facts.modified_at_secs,
+            modified_at: facts.modified_at,
         })
         .map_err(ItemFileFactsError::from)
 }
@@ -1181,7 +1183,7 @@ mod tests {
         let path = dir.path().join("session.json");
         fixture::write_text(&path, "{");
         let bounds = FormatScanBounds {
-            max_metadata_bytes: 1,
+            max_metadata_bytes: Bytes::from_bytes(1),
             ..FormatScanBounds::default()
         };
 

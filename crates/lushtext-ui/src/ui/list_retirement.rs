@@ -203,7 +203,7 @@ fn run_turn(inner: &RetirementInner) -> bool {
             }
         }
         let mut units = 0usize;
-        while turn_continues(elapsed(), units) {
+        while turn_continues(lushtext_model::values::Micros::from_us(elapsed()), units) {
             let Some(next) = retirement_unit_cut(job.model.rows_len()) else {
                 break;
             };

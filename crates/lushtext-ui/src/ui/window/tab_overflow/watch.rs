@@ -143,7 +143,8 @@ pub(crate) struct TabOverflowState {
     /// The re-snapshot of an open popup after a tab change.
     pub(super) resnapshot: gtk_lush_settle::Debounce,
     /// Each tab page's title and pinned handlers, by page address.
-    pub(super) page_watches: RefCell<std::collections::HashMap<usize, PageWatch>>,
+    pub(super) page_watches:
+        RefCell<std::collections::HashMap<lushtext_model::values::WidgetPtrKey, PageWatch>>,
 }
 
 /// Disconnect a page's title and pinned handlers, if the page is still alive.
@@ -254,9 +255,9 @@ impl TabOverflowState {
     /// is still publishing or retiring rows.
     pub(crate) fn blocks_readiness(&self) -> bool {
         let reveal_blocks = match &*self.reveal.borrow() {
-            SelectionRevealPhase::Running { reveal, .. } => {
-                reveal.blocks_readiness(glib::monotonic_time())
-            }
+            SelectionRevealPhase::Running { reveal, .. } => reveal.blocks_readiness(
+                lushtext_model::values::MonotonicMicros::new(glib::monotonic_time()),
+            ),
             SelectionRevealPhase::Idle | SelectionRevealPhase::Owed(_) => false,
         };
         self.reconcile.pending()

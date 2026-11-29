@@ -273,7 +273,11 @@ fn test_session_restore_scrolls_without_a_caret_and_keeps_the_cursor() {
     fixture::write_text(&path, &body);
     let page = LushtextEditorPage::new();
     let _window = present(&page);
-    page.set_restore_position(1, 40_000, 1);
+    page.set_restore_position(
+        lushtext_model::values::LineIndex::new(1),
+        40_000,
+        lushtext_model::values::LineIndex::new(1),
+    );
     load_and_wait(&page, &path);
     assert!(page.is_protected_view());
     assert_eq!(insert_offset(&page), 0, "no caret is placed");

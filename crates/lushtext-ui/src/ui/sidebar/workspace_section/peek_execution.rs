@@ -741,7 +741,7 @@ fn format_metadata(snapshot: &PeekSnapshot) -> String {
     let size = format_file_size(snapshot.byte_size);
     let modified = snapshot
         .modified_at_secs
-        .and_then(format_modified_time)
+        .and_then(|secs| format_modified_time(secs.get()))
         .unwrap_or_else(|| UNKNOWN_MODIFIED_LABEL.to_string());
 
     match snapshot.preview_state {

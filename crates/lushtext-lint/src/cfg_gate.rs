@@ -195,25 +195,43 @@ pub fn attrs_have_negated_test_gate(attrs: &[Attribute]) -> bool {
     })
 }
 
-/// Parses `#[allow(lushtext_lint::<rule>)]` or `#[expect(lushtext_lint::<rule>)]` exemptions.
+/// Parses `#[allow(lushtext_lint::<rule>)]` or doc `lushtext-lint: allow(<rule>)` exemptions.
 pub fn suppressed_rules(attrs: &[Attribute]) -> BTreeSet<RuleId> {
     let mut rules = BTreeSet::new();
     for attr in attrs {
+        if attr.path().is_ident("doc")
+            && let Ok(nv) = attr.meta.require_name_value()
+            && let syn::Expr::Lit(expr_lit) = &nv.value
+            && let syn::Lit::Str(lit) = &expr_lit.lit
+        {
+            let text = lit.value();
+            if let Some((_, rest)) = text.split_once("lushtext-lint: allow(")
+                && let Some((name, _)) = rest.split_once(')')
+                && let Some(rule) = RuleId::parse(name.trim())
+            {
+                rules.insert(rule);
+            }
+            continue;
+        }
         if !(attr.path().is_ident("allow") || attr.path().is_ident("expect")) {
             continue;
         }
         let _ = attr.parse_nested_meta(|meta| {
-            let mut segs = meta.path.segments.iter();
-            if let (Some(first), Some(second), None) = (segs.next(), segs.next(), segs.next())
-                && first.ident == "lushtext_lint"
-                && let Some(rule) = RuleId::parse(&second.ident.to_string())
-            {
-                rules.insert(rule);
-            }
+            extract_rule_from_meta(&meta, &mut rules);
             Ok(())
         });
     }
     rules
+}
+
+fn extract_rule_from_meta(meta: &ParseNestedMeta<'_>, rules: &mut BTreeSet<RuleId>) {
+    let mut segs = meta.path.segments.iter();
+    if let (Some(first), Some(second), None) = (segs.next(), segs.next(), segs.next())
+        && first.ident == "lushtext_lint"
+        && let Some(rule) = RuleId::parse(&second.ident.to_string())
+    {
+        rules.insert(rule);
+    }
 }
 
 /// Returns `true` if the parsed Rust file contains a top-level `#![cfg(test)]`.

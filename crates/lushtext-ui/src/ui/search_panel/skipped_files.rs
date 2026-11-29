@@ -149,7 +149,7 @@ mod model_imp {
         /// is listed.
         pub(super) listed: Cell<Option<u32>>,
         /// When the dialog began opening (monotonic µs), for the growth span.
-        pub(super) opened_us: Cell<i64>,
+        pub(super) opened_us: Cell<lushtext_model::values::MonotonicMicros>,
     }
 
     #[glib::object_subclass]

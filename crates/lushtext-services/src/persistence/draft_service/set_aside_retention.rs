@@ -19,7 +19,7 @@
 //! - **R4** the bound and notice decisions never panic, and none of them feeds
 //!   the deletion decision.
 
-use crate::filesystem::FileIdentity;
+use crate::filesystem::{FileIdentity, FileTimestamp};
 
 /// Preserved bodies past which the user is asked to review the area.
 ///
@@ -131,10 +131,10 @@ pub struct SetAsideFingerprint {
     pub byte_size: u64,
     /// Device and inode, when the filesystem reports them.
     pub identity: Option<FileIdentity>,
-    /// Modification time in nanoseconds, when reported. Set-aside files are
+    /// Modification timestamp, when reported. Set-aside files are
     /// never rewritten in place, so this also tells a new file apart from an
     /// earlier one that reused its freed name and inode.
-    pub modified_at_nanos: Option<u128>,
+    pub modified_at: Option<FileTimestamp>,
 }
 
 /// The user's decision about preserved bodies.

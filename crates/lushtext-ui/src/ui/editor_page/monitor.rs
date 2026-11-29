@@ -27,7 +27,7 @@ use super::{InlineAlertLifetime, LushtextEditorPage};
 pub struct MonitorState {
     pub file_monitor: RefCell<Option<gio::FileMonitor>>,
     pub monitor_debounce: Debounce,
-    pub last_known_mtime: Cell<Option<u64>>,
+    pub last_known_mtime: Cell<Option<lushtext_model::values::UnixSecs>>,
 }
 
 impl LushtextEditorPage {

@@ -10,6 +10,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{glib, graphene, pango};
+use lushtext_model::values::WidgetPtrKey;
 
 use super::{CssAttributesState, covers, logical_size, pixels_ceil, rescale_line_height};
 
@@ -38,11 +39,11 @@ pub(super) struct FontLineMetrics {
 }
 
 thread_local! {
-    static FONT_METRICS: RefCell<HashMap<(usize, String), Rc<FontLineMetrics>>> =
+    static FONT_METRICS: RefCell<HashMap<(WidgetPtrKey, String), Rc<FontLineMetrics>>> =
         RefCell::new(HashMap::new());
-    static CSS_ATTRIBUTES: RefCell<HashMap<String, CssAttributesState>> =
+    static CSS_ATTRIBUTES: RefCell<HashMap<(Option<WidgetPtrKey>, String), CssAttributesState>> =
         RefCell::new(HashMap::new());
-    static MEASURING_LAYOUTS: RefCell<HashMap<(usize, String), (pango::Layout, pango::Font)>> =
+    static MEASURING_LAYOUTS: RefCell<HashMap<(WidgetPtrKey, String), (pango::Layout, pango::Font)>> =
         RefCell::new(HashMap::new());
 }
 
@@ -240,7 +241,7 @@ impl LushtextRowText {
         if !font.has_char('x') || !font.has_char('…') {
             return None;
         }
-        let key = (font.as_ptr() as usize, self.classes_key());
+        let key = (crate::ui::widget_ptr_key(&font), self.classes_key());
         let cached = FONT_METRICS.with(|cache| cache.borrow().get(&key).cloned());
         let metrics = if let Some(metrics) = cached {
             metrics
@@ -334,7 +335,7 @@ impl LushtextRowText {
         let Some(font) = self.load_primary_font() else {
             return self.new_layout("");
         };
-        let key = (font.as_ptr() as usize, self.classes_key());
+        let key = (crate::ui::widget_ptr_key(&font), self.classes_key());
         if let Some((layout, _)) = MEASURING_LAYOUTS.with(|cache| cache.borrow().get(&key).cloned())
         {
             return layout;
@@ -378,8 +379,8 @@ impl LushtextRowText {
         // in pixels of its font size), so the font is part of the key.
         let font = self
             .load_primary_font()
-            .map_or(0, |font| font.as_ptr() as usize);
-        let key = format!("{font:x}|{}", self.classes_key());
+            .map(|font| crate::ui::widget_ptr_key(&font));
+        let key = (font, self.classes_key());
         let cached = CSS_ATTRIBUTES.with(|cache| cache.borrow().get(&key).cloned());
         let state = cached.unwrap_or_else(|| {
             let probe = gtk4::Label::new(Some(LINE_PROBE));

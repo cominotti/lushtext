@@ -35,6 +35,7 @@ use gtk4::prelude::*;
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_model::persistence::draft::{BackingMtime, DraftEntry, DraftManifestAuthority};
+use lushtext_model::values::{Bytes, DraftId, UnixSecs};
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::persistence::draft_service::journal_core;
 use lushtext_services::{editor_io, persistence::draft_service, persistence::json_store};
@@ -121,7 +122,7 @@ impl LushtextWindow {
                 candidates,
                 Vec::new(),
                 DraftPipelineFailures {
-                    body_write: refused,
+                    body_write: refused.into_iter().map(DraftId::into_string).collect(),
                     ..DraftPipelineFailures::default()
                 },
             );
@@ -143,7 +144,7 @@ impl LushtextWindow {
     /// refused.
     fn register_new_draft_ids_then<F>(&self, candidates: Vec<DirtyDraftCandidate>, then: F)
     where
-        F: FnOnce(&Self, Vec<WritableDraftCandidate>, Vec<String>) + 'static,
+        F: FnOnce(&Self, Vec<WritableDraftCandidate>, Vec<DraftId>) + 'static,
     {
         let trusted = self.imp().drafts.manifest_authority.get().is_trusted();
         // The journal core mints the body-write token directly when no
@@ -178,7 +179,7 @@ impl LushtextWindow {
                 })
                 .collect()
         };
-        let registrations: Vec<(String, Option<std::path::PathBuf>)> = staged
+        let registrations: Vec<(DraftId, Option<std::path::PathBuf>)> = staged
             .iter()
             .filter_map(|staged| match staged {
                 StagedDraftCandidate::NeedsRegistration(candidate) => {
@@ -202,7 +203,7 @@ impl LushtextWindow {
                 let entries = registrations
                     .into_iter()
                     .map(|(draft_id, original_path)| {
-                        let now = editor_io::now_epoch_secs();
+                        let now = UnixSecs::now();
                         match original_path {
                             Some(path) => {
                                 let backing = editor_io::mtime_secs(&path)
@@ -340,7 +341,7 @@ impl LushtextWindow {
     fn collect_draft_candidates(
         &self,
         require_draft_dirty: bool,
-        discarded_draft_ids: &HashSet<String>,
+        discarded_draft_ids: &HashSet<DraftId>,
     ) -> (Vec<DirtyDraftCandidate>, usize) {
         let tab_view = &self.imp().tab_view;
         let mut dirty_tabs = Vec::new();
@@ -432,8 +433,8 @@ impl LushtextWindow {
                     // Chunked capture yields to GTK. A mismatch is unconfirmed and
                     // must block close rather than publish stale text.
                     if !captured_snapshot_is_current(
-                        editor.draft_id().as_deref(),
-                        candidate.draft_id.as_str(),
+                        editor.draft_id().as_ref(),
+                        &candidate.draft_id,
                         editor.draft_generation(),
                         candidate.dirty_generation,
                         SnapshotLivenessFacts {
@@ -466,7 +467,7 @@ impl LushtextWindow {
                             delay_draft_body_for_test();
                             fail_next_draft_body_for_test()?;
                             draft_service::write_draft(&data_dir, &registered, &text)?;
-                            let now = editor_io::now_epoch_secs();
+                            let now = UnixSecs::now();
                             let entry = match original_path {
                                 Some(path) => {
                                     let backing = editor_io::mtime_secs(&path)
@@ -517,14 +518,14 @@ impl LushtextWindow {
         if buffer_snapshot::buffer_requires_chunked_snapshot(&candidate.buffer) {
             let snapshot = buffer_snapshot::snapshot_buffer_text_async_budgeted(
                 candidate.buffer,
-                automatic_draft_limit(),
+                Bytes::from_bytes(automatic_draft_limit()),
                 finish_snapshot,
             );
             self.imp().drafts.set_close_snapshot(snapshot);
         } else {
             finish_snapshot(buffer_snapshot::snapshot_buffer_text_direct_budgeted(
                 &candidate.buffer,
-                automatic_draft_limit(),
+                Bytes::from_bytes(automatic_draft_limit()),
             ));
         }
     }
@@ -543,7 +544,7 @@ impl LushtextWindow {
                 failures.snapshot_cancelled += 1;
                 continue;
             };
-            if editor.draft_id().as_deref() == Some(completion.draft_id.as_str())
+            if editor.has_draft_id(&completion.draft_id)
                 && editor.draft_generation() == completion.dirty_generation
                 && editor.is_modified()
                 && !editor.is_evicted()
@@ -688,8 +689,8 @@ impl LushtextWindow {
                     // Capture spans main-loop turns. Discard stale text and
                     // request a new pass when identity or generation changed.
                     if !captured_snapshot_is_current(
-                        editor.draft_id().as_deref(),
-                        candidate.draft_id.as_str(),
+                        editor.draft_id().as_ref(),
+                        &candidate.draft_id,
                         editor.draft_generation(),
                         candidate.dirty_generation,
                         SnapshotLivenessFacts {
@@ -724,7 +725,7 @@ impl LushtextWindow {
                             fail_next_draft_body_for_test()?;
                             let result = draft_service::write_draft(&data_dir, &registered, &text)
                                 .map(|()| {
-                                    let now = editor_io::now_epoch_secs();
+                                    let now = UnixSecs::now();
                                     match original_path {
                                         Some(path) => {
                                             let backing = editor_io::mtime_secs(&path).map_or(
@@ -751,7 +752,7 @@ impl LushtextWindow {
                                 Ok(entry) => accepted.push(AcceptedDraft { entry, completion }),
                                 Err(error) => {
                                     tracing::warn!("Failed to write draft: {error}");
-                                    failures.body_write.push(completion.draft_id);
+                                    failures.body_write.push(completion.draft_id.into_string());
                                 }
                             }
                             window.drive_dirty_draft_pipeline(candidates, accepted, failures);
@@ -763,7 +764,7 @@ impl LushtextWindow {
                     let mut failures = failures;
                     failures.over_limit += 1;
                     if let Some(editor) = candidate.editor.upgrade()
-                        && editor.draft_id().as_deref() == Some(candidate.draft_id.as_str())
+                        && editor.has_draft_id(&candidate.draft_id)
                         && editor.draft_generation() == candidate.dirty_generation
                     {
                         Self::show_automatic_recovery_limit(&editor);
@@ -783,14 +784,14 @@ impl LushtextWindow {
         if buffer_snapshot::buffer_requires_chunked_snapshot(&candidate.buffer) {
             let snapshot = buffer_snapshot::snapshot_buffer_text_async_budgeted(
                 candidate.buffer,
-                automatic_draft_limit(),
+                Bytes::from_bytes(automatic_draft_limit()),
                 finish_snapshot,
             );
             self.imp().drafts.set_autosave_snapshot(snapshot);
         } else {
             finish_snapshot(buffer_snapshot::snapshot_buffer_text_direct_budgeted(
                 &candidate.buffer,
-                automatic_draft_limit(),
+                Bytes::from_bytes(automatic_draft_limit()),
             ));
         }
     }
@@ -840,8 +841,7 @@ impl LushtextWindow {
                                 };
                                 // Durability covers only this captured generation;
                                 // a newer edit must remain dirty for a later pass.
-                                if editor.draft_id().as_deref()
-                                    == Some(completion.draft_id.as_str())
+                                if editor.has_draft_id(&completion.draft_id)
                                     && editor.draft_generation() == completion.dirty_generation
                                     && window
                                         .imp()
@@ -985,7 +985,7 @@ fn finish_registration(
     staged: Vec<StagedDraftCandidate>,
     mut tokens: Vec<draft_service::RegisteredDraft>,
     committed: bool,
-) -> (Vec<WritableDraftCandidate>, Vec<String>) {
+) -> (Vec<WritableDraftCandidate>, Vec<DraftId>) {
     let mut writable = Vec::new();
     let mut refused = Vec::new();
     for staged in staged {
@@ -1007,7 +1007,7 @@ fn finish_registration(
         ) {
             tokens
                 .iter()
-                .position(|token| token.draft_id() == candidate.draft_id)
+                .position(|token| token.draft_id() == &candidate.draft_id)
                 .map(|index| tokens.swap_remove(index))
         } else {
             None

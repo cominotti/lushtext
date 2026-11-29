@@ -18,6 +18,7 @@ use crate::persistence::recovery_metadata::{
 };
 use lushtext_model::persistence::folder_note::{FolderNoteDocument, FolderNoteIdentity};
 use lushtext_model::persistence::note::{RichNoteBody, RichNoteMergeDecision};
+use lushtext_model::values::Bytes;
 use lushtext_model::workspace::{WorkspaceConfig, WorkspaceScope};
 
 use super::note_storage::{self, NoteStorageError};
@@ -196,14 +197,14 @@ pub fn load_for_folder_recovering(
     Ok(load_for_identity_recovering(
         data_dir,
         &identity,
-        crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES,
+        Bytes::from_bytes(crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES),
     ))
 }
 
 pub(crate) fn load_for_identity_recovering(
     data_dir: &Path,
     identity: &FolderNoteIdentity,
-    max_bytes: u64,
+    max_bytes: Bytes,
 ) -> FolderNoteLoad {
     let mut diagnostics = Vec::new();
     let path = folder_note_sidecar_path(data_dir, identity);
@@ -236,7 +237,7 @@ pub(crate) fn load_for_identity_recovering(
 fn load_folder_note_sidecar(
     data_dir: &Path,
     path: &Path,
-    max_bytes: u64,
+    max_bytes: Bytes,
 ) -> crate::persistence::recovery_metadata::RecoveryLoad<Option<FolderNoteDocument>> {
     note_storage::load_json_file_recovering_with_max_bytes::<FolderNoteDocument>(
         data_dir,
@@ -371,7 +372,9 @@ pub fn move_folder_tree(
             let load = load_folder_note_sidecar(
                 data_dir,
                 &sidecar_path,
-                crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES,
+                Bytes::from_bytes(
+                    crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES,
+                ),
             );
             note_storage::trace_recovery_diagnostics(&load.diagnostics);
             let Some(document) = load.value else {
@@ -494,7 +497,9 @@ pub fn list_folder_notes_for_scope_recovering(
             let load = load_for_identity_recovering(
                 data_dir,
                 &identity,
-                crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES,
+                Bytes::from_bytes(
+                    crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES,
+                ),
             );
             diagnostics.extend(load.diagnostics);
             let Some(document) = load.document else {
@@ -528,6 +533,7 @@ fn rebase_folder_note_identity(
 mod tests {
     use super::*;
     use crate::filesystem::fixture;
+    use lushtext_model::values::UnixSecs;
     use lushtext_model::workspace::{WorkspaceConfig, WorkspaceFolder, WorkspaceId};
     use tempfile::TempDir;
 
@@ -540,8 +546,8 @@ mod tests {
             identity: FolderNoteIdentity::from_folders(folder.to_path_buf(), folder.to_path_buf()),
             note: RichNoteBody {
                 text: text.to_string(),
-                created_at_secs: 1,
-                updated_at_secs,
+                created_at_secs: UnixSecs::new(1),
+                updated_at_secs: UnixSecs::new(updated_at_secs),
             },
         }
     }
@@ -839,8 +845,8 @@ mod tests {
                 identity: old_identity,
                 note: RichNoteBody {
                     text: "newer source folder note".to_string(),
-                    created_at_secs: 1,
-                    updated_at_secs: 20,
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(20),
                 },
             },
         )
@@ -851,8 +857,8 @@ mod tests {
                 identity: new_identity,
                 note: RichNoteBody {
                     text: "older target folder note".to_string(),
-                    created_at_secs: 1,
-                    updated_at_secs: 10,
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(10),
                 },
             },
         )
@@ -867,7 +873,7 @@ mod tests {
             .expect("load merged note")
             .expect("merged note exists");
         assert_eq!(loaded.note.text, "newer source folder note");
-        assert_eq!(loaded.note.updated_at_secs, 20);
+        assert_eq!(loaded.note.updated_at_secs, UnixSecs::new(20));
     }
 
     #[test]
@@ -889,8 +895,8 @@ mod tests {
                 identity: old_identity,
                 note: RichNoteBody {
                     text: "source folder note".to_string(),
-                    created_at_secs: 1,
-                    updated_at_secs: 10,
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(10),
                 },
             },
         )
@@ -901,8 +907,8 @@ mod tests {
                 identity: new_identity,
                 note: RichNoteBody {
                     text: "target folder note".to_string(),
-                    created_at_secs: 1,
-                    updated_at_secs: 10,
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(10),
                 },
             },
         )
@@ -940,7 +946,7 @@ mod tests {
 
         assert_eq!(merged.identity, target_identity);
         assert_eq!(merged.note.text, "newer target note");
-        assert_eq!(merged.note.updated_at_secs, 20);
+        assert_eq!(merged.note.updated_at_secs, UnixSecs::new(20));
     }
 
     #[test]
@@ -959,7 +965,7 @@ mod tests {
 
         assert_eq!(merged.identity, target_identity);
         assert_eq!(merged.note.text, "same note");
-        assert_eq!(merged.note.updated_at_secs, 10);
+        assert_eq!(merged.note.updated_at_secs, UnixSecs::new(10));
     }
 
     #[test]

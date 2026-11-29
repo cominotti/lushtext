@@ -55,7 +55,7 @@ impl LushtextEditorPage {
     /// published within the quiet interval.
     pub(crate) fn publish_protected_notice(&self, notice: ProtectedNotice) {
         let state = self.protected_notice_state();
-        let now = glib::monotonic_time();
+        let now = lushtext_model::values::MonotonicMicros::new(glib::monotonic_time());
         let mut times = state.notice_times.get();
         if !notice_due(times.last(notice), now) {
             return;

@@ -35,18 +35,18 @@ pub struct TabManagementState {
     ///
     /// The `connect_close_page` signal checks this set so a bulk close can
     /// reuse the existing close machinery without spawning one dialog per tab.
-    pub preconfirmed_close_pages: RefCell<HashSet<usize>>,
+    pub preconfirmed_close_pages: RefCell<HashSet<lushtext_model::values::WidgetPtrKey>>,
     /// Tracks which tab pages already have pinned-state signal wiring attached.
     ///
     /// Pages can be created during session restore before the explicit tab
     /// workflow setup runs, so this guard prevents duplicate signal hookups.
-    pub configured_pages: RefCell<HashSet<usize>>,
+    pub configured_pages: RefCell<HashSet<lushtext_model::values::WidgetPtrKey>>,
     /// Pages whose close this window confirmed (`close_page_finish(.., true)`).
     ///
     /// `AdwTabView` reports a close and a transfer to another window with the
     /// same `page-detached`; only a page in this set is torn down, so a
     /// transferred tab keeps its load, its file monitor and its held text.
-    pub closing_pages: RefCell<HashSet<usize>>,
+    pub closing_pages: RefCell<HashSet<lushtext_model::values::WidgetPtrKey>>,
 }
 
 impl Default for TabManagementState {
@@ -73,8 +73,8 @@ pub(super) fn collect_tab_pages(window: &LushtextWindow) -> Vec<libadwaita::TabP
 }
 
 /// Convert a tab page into a stable hash-set key for this process.
-pub(super) fn tab_page_key(page: &libadwaita::TabPage) -> usize {
-    page.as_ptr() as usize
+pub(super) fn tab_page_key(page: &libadwaita::TabPage) -> lushtext_model::values::WidgetPtrKey {
+    crate::ui::widget_ptr_key(page)
 }
 
 /// Use the editor title when available so status messages do not include the

@@ -8,6 +8,7 @@ use super::*;
 use crate::filesystem::fixture;
 use crate::filesystem::{metadata as fs_metadata, read as fs_read, write as fs_write};
 use crate::search::search_backup;
+use lushtext_model::values::{Bytes, LineNumber};
 use lushtext_model::workspace::content_search::{
     MAX_REPLACE_PREVIEW_ROWS, ReplacePreviewIneligibleFile, ReplaceSkipReason, Replacement,
 };
@@ -30,7 +31,7 @@ fn make_replacement(
     Replacement {
         match_id: lushtext_model::workspace::content_search::SearchMatchId::from_index(0),
         path: path.to_path_buf(),
-        line_number,
+        line_number: LineNumber::try_new(line_number).unwrap_or(LineNumber::ONE),
         original_line: original_line.to_string().into(),
         replaced_line,
         replacement: replacement.to_string().into(),
@@ -115,7 +116,10 @@ fn undo_descriptors_retain_paths_only_never_file_bytes() {
         weight < 4 * 1024,
         "a descriptor holds paths and digests, not the 4 MiB file: {weight}"
     );
-    assert_eq!(outcome.metrics.undo_descriptor_bytes, weight);
+    assert_eq!(
+        outcome.metrics.undo_descriptor_bytes,
+        Bytes::from_bytes(weight)
+    );
 }
 
 #[test]
@@ -696,7 +700,7 @@ fn replace_all_failure_heavy_summary_is_exact_bounded_and_content_free() {
         .map(|index| Replacement {
             match_id: lushtext_model::workspace::content_search::SearchMatchId::from_index(index),
             path: dir.path().join(format!("missing-{index:05}.txt")),
-            line_number: 1,
+            line_number: LineNumber::ONE,
             original_line: private_line.clone(),
             replaced_line: "done".to_string(),
             replacement: replacement.clone(),
@@ -1108,7 +1112,9 @@ fn the_engine_reports_a_stale_line_and_invalid_utf8_split_across_chunks() {
     for chunk in 1..=4 {
         assert_eq!(
             engine("needle\nother\n", &stale, chunk).0,
-            ReplacementTextOutcome::StaleLine { line_number: 2 }
+            ReplacementTextOutcome::StaleLine {
+                line_number: LineNumber::from_usize_clamped(2),
+            }
         );
     }
     let replacements = [make_replacement(&path, 1, "needle", "x", 0..6)];
@@ -1152,8 +1158,7 @@ fn malformed_ranges_are_rejected_before_any_byte_is_read() {
         make_replacement(&path, 1, "needle", "x", 0..4),
         make_replacement(&path, 1, "needle", "y", 2..6),
     ];
-    let zero_line = make_replacement(&path, 0, "needle", "x", 0..6);
-    for replacements in [vec![reversed], overlapping.to_vec(), vec![zero_line]] {
+    for replacements in [vec![reversed], overlapping.to_vec()] {
         let mut refs: Vec<&Replacement> = replacements.iter().collect();
         assert!(matches!(
             plan_edits(&mut refs, || false),
@@ -1182,9 +1187,9 @@ fn the_engine_buffers_only_targeted_lines() {
         ReplacementTextOutcome::Replaced { .. }
     ));
     assert!(
-        summary.metrics.retained_line_bytes <= 16,
+        summary.metrics.retained_line_bytes.as_bytes() <= 16,
         "an untargeted 1 MiB line is streamed, not buffered: {}",
-        summary.metrics.retained_line_bytes
+        summary.metrics.retained_line_bytes.as_bytes()
     );
 }
 
@@ -1243,14 +1248,14 @@ fn bounded_domain_edit_sets(singles: &[Replacement]) -> Vec<Vec<Replacement>> {
             for range in bounded_ranges(&first.original_line, first.match_range.end) {
                 let second = make_replacement(
                     &first.path,
-                    first.line_number,
+                    first.line_number.get(),
                     &first.original_line,
                     replacement,
                     range,
                 );
                 sets.push(vec![first.clone(), second]);
             }
-            for line_number in first.line_number + 1..=3 {
+            for line_number in first.line_number.get() + 1..=3 {
                 for line in BOUNDED_LINES {
                     for range in bounded_ranges(line, 0) {
                         let second =
@@ -1436,7 +1441,7 @@ fn check_bounded_source(
                 }
                 let targeted = |index: usize| {
                     let line = line_of(source, index);
-                    edits.iter().any(|edit| edit.line_number == line)
+                    edits.iter().any(|edit| edit.line_number.get() == line)
                 };
                 if seams
                     .iter()
@@ -2674,7 +2679,7 @@ fn streaming_line_discovery_observes_cancellation_between_dense_chunks() {
     let streamed = stream_bounded(
         &file,
         u64::MAX,
-        64,
+        Bytes::from_bytes(64),
         || {
             let next = checks.get() + 1;
             checks.set(next);
@@ -2775,7 +2780,7 @@ fn test_apply_replacements_rejects_entry_one_byte_over_undo_cap_without_write() 
         1
     );
     assert!(outcome.undo_backup.is_empty());
-    assert_eq!(outcome.metrics.undo_live_bytes, 0);
+    assert_eq!(outcome.metrics.undo_live_bytes, Bytes::ZERO);
     assert_eq!(fixture::read_text(&file), "needle\n");
     assert!(!fs_metadata::exists(&search_backup::body_path(
         journal.path(),

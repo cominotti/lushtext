@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
+use lushtext_model::values::LineNumber;
 use lushtext_model::workspace::content_search::{
     BoundedDiagnosticSample, MAX_REPLACE_DIAGNOSTIC_BYTES, MAX_REPLACE_DIAGNOSTIC_ENTRIES,
     Replacement, UndoPayloadLedger,
@@ -63,7 +64,7 @@ impl ReplaceUndoFile {
                 self.line_index,
             ),
             path,
-            line_number: u64::try_from(self.line_index + 1).unwrap_or(u64::MAX),
+            line_number: LineNumber::from_usize_clamped(self.line_index + 1),
             original_line: self.lines[self.line_index].clone().into(),
             replaced_line: String::new(),
             replacement: self.replacement.clone().into(),
