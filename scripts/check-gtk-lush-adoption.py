@@ -22,7 +22,6 @@ EXPECTED_PACKAGES = {
     "gtk-lush-viewport",
     "gtk-lush-widgets",
     "gtk-lush-proof-harness",
-    "gtk-lush-proof-spine",
 }
 LUSHTEXT_PACKAGES = {
     "lushtext",

@@ -84,7 +84,7 @@ capabilities, missing capabilities, and isolated runtime metadata.
 `required_invariant_ids`, and `required_animation_invariant_ids`.
 
 `artifact-envelope` requires `ok`, `status`, `command`, `detail`, `version`,
-and `data`. The `version` object carries the proof-spine schema version and the
+and `data`. The `version` object carries the proof schema version and the
 tool version. For `artifact-summary` envelopes, `data` remains the
 automation-client-compatible bounded summary object with case rows, invariant
 IDs, warning/comparison details, optional engine/parity metadata, and artifact

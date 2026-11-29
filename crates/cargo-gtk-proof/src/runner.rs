@@ -12,7 +12,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gtk_lush_proof_spine::{ArtifactEnvelope, ProofStatus};
 use serde_json::{Value, json};
 
 use crate::{
@@ -22,7 +21,9 @@ use crate::{
         optional_surface, pixel_anchor_box, png_rect, png_rect_from_value, row_offset, safe_name,
         scroll_anchor, selected_surface_rows as select_surface_rows, surface_box, visual_geometry,
     },
-    host, live, model, png, policy, read_json_value, warnings, write_envelope,
+    host, live,
+    model::{self, ArtifactEnvelope, ProofStatus},
+    png, policy, read_json_value, warnings, write_envelope,
 };
 
 /// Theme and font metrics can place the 600px source cap a few pixels around
@@ -34,7 +35,7 @@ const OPEN_POPOVER_LIST_CAP_TOLERANCE: i64 = 12;
 /// GtkPopover snapshots include a small rendered shadow beyond the content box.
 const OPEN_POPOVER_VIEWPORT_SHADOW_TOLERANCE: i64 = 8;
 
-/// Execute the `run` subcommand and write one proof-spine envelope.
+/// Execute the `run` subcommand and write one artifact envelope.
 pub(crate) fn handle_run(
     args: &[String],
     stdout: &mut impl Write,

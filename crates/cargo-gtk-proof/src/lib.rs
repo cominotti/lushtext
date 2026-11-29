@@ -14,7 +14,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use gtk_lush_proof_spine::{ArtifactEnvelope, ProofStatus};
+use crate::model::{ArtifactEnvelope, ProofStatus};
 use serde_json::Value;
 
 mod artifacts;

@@ -16,9 +16,7 @@ mod tasks_page;
 mod viewport_page;
 mod widgets_page;
 
-use proof_pages::{
-    ProofHarnessOwners, ProofSpineOwners, build_proof_harness_page, build_proof_spine_page,
-};
+use proof_pages::{ProofHarnessOwners, build_proof_harness_page};
 use settle_page::{SettleOwners, build_settle_page};
 use signals_page::{SignalOwners, build_signals_page};
 use tasks_page::{TaskOwners, build_tasks_page};
@@ -50,7 +48,6 @@ fn build_ui(app: &libadwaita::Application) {
     let (viewport_page, viewport_owners) = build_viewport_page();
     let (widgets_page, widget_owners) = build_widgets_page();
     let (proof_harness_page, proof_harness_owners) = build_proof_harness_page();
-    let (proof_spine_page, proof_spine_owners) = build_proof_spine_page();
 
     let _signals_page = stack.add_titled(&signals_page, Some("signals"), "Signals");
     let _settle_page = stack.add_titled(&settle_page, Some("settle"), "Settle");
@@ -59,7 +56,6 @@ fn build_ui(app: &libadwaita::Application) {
     let _widgets_page = stack.add_titled(&widgets_page, Some("widgets"), "Widgets");
     let _proof_harness_page =
         stack.add_titled(&proof_harness_page, Some("proof-harness"), "Proof Harness");
-    let _proof_spine_page = stack.add_titled(&proof_spine_page, Some("proof-spine"), "Proof Spine");
 
     let shell = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     shell.append(&sidebar);
@@ -79,7 +75,6 @@ fn build_ui(app: &libadwaita::Application) {
         viewport_owners,
         widget_owners,
         proof_harness_owners,
-        proof_spine_owners,
     });
 
     let window = libadwaita::ApplicationWindow::builder()
@@ -103,7 +98,6 @@ struct LabOwners {
     viewport_owners: ViewportOwners,
     widget_owners: WidgetOwners,
     proof_harness_owners: ProofHarnessOwners,
-    proof_spine_owners: ProofSpineOwners,
 }
 
 impl LabOwners {
@@ -114,12 +108,10 @@ impl LabOwners {
         let viewport_registrations = self.viewport_owners.registration_count();
         let render_hold_active = self.widget_owners.render_hold_active();
         let harness_attempts = self.proof_harness_owners.attempt_summary();
-        let proof_sequence = self.proof_spine_owners.snapshot_sequence();
         format!(
             "signals={signal_registrations}; settle_pending={settle_pending}; \
              task_generation={task_generation}; viewport_registrations={viewport_registrations}; \
-             render_hold_active={render_hold_active}; harness={harness_attempts}; \
-             proof_sequence={proof_sequence}"
+             render_hold_active={render_hold_active}; harness={harness_attempts}"
         )
     }
 }

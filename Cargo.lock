@@ -222,7 +222,6 @@ dependencies = [
  "gio",
  "glib",
  "gtk-lush-proof-harness",
- "gtk-lush-proof-spine",
  "serde",
  "serde_json",
  "sha2",
@@ -964,7 +963,6 @@ dependencies = [
  "gio",
  "glib",
  "gtk-lush-proof-harness",
- "gtk-lush-proof-spine",
  "gtk-lush-settle",
  "gtk-lush-signals",
  "gtk-lush-tasks",
@@ -972,7 +970,6 @@ dependencies = [
  "gtk-lush-widgets",
  "gtk4",
  "libadwaita",
- "serde_json",
  "workspace-hack",
 ]
 
@@ -995,14 +992,6 @@ dependencies = [
  "glib",
  "gtk4",
  "tempfile",
-]
-
-[[package]]
-name = "gtk-lush-proof-spine"
-version = "0.0.0"
-dependencies = [
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1335,7 +1324,6 @@ version = "0.8.3"
 dependencies = [
  "criterion",
  "encoding_rs",
- "gtk-lush-proof-spine",
  "memchr",
  "proptest",
  "serde",
@@ -2548,7 +2536,6 @@ dependencies = [
  "glib-sys",
  "gobject-sys",
  "log",
- "memchr",
  "num-traits",
  "once_cell",
  "pango",

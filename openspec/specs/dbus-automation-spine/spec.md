@@ -436,98 +436,33 @@ Automation snapshots SHALL expose bounded visual-geometry state needed by smoke 
 - **THEN** the snapshot includes bounded app-owned minimap surfaces and pixel-anchor rectangles for the minimap viewport top edge, viewport fill, viewport bottom edge, and first content row when available
 - **AND** screenshot-derived pixel comparison remains responsible for proving rendered-pixel stability
 
-### Requirement: Automation1 adopts reusable proof spine without public drift
-LushText's Automation1 implementation SHALL adopt `gtk-lush-proof-spine`
-primitives behind its existing D-Bus surface. The migration MUST preserve the
-documented bus name, object path, interface name, methods, properties, signals,
-readiness predicates, snapshot field meanings, workflow-event semantics, action
-catalog behavior, status vocabulary, and privacy boundaries except for
-explicitly documented additive fields.
-
-#### Scenario: D-Bus introspection diff is stable
-- **WHEN** Automation1 introspection is compared before and after the spine
-  migration
-- **THEN** existing public members and signatures are unchanged
-- **AND** any additive member or field is documented in `docs/automation.md`,
-  `docs/automation-reference.md`, the action catalog reference where relevant,
-  and automation client self-tests
-
-#### Scenario: Existing readiness clients still work
-- **WHEN** an existing client waits for `idle`, `visual-geometry-settled`, or
-  another documented predicate through Automation1
-- **THEN** the readiness result uses the same predicate name and semantic
-  meaning as before the migration
-- **AND** unknown predicates still fail explicitly rather than falling back to
-  broad idle waits
-
 ### Requirement: Automation snapshot mapping remains bounded
-The Automation1 adapter SHALL map LushText app state into proof-spine snapshot
-objects without broadening the exposed data surface. Snapshot serialization
-MUST remain bounded to documented diagnostics and MUST preserve existing
-redaction or omission behavior for private state. For workflows that expose a
-typed evidence surface, the adapter SHALL project snapshot fields from that
-evidence surface rather than independently re-deriving the same state from
-widgets, and the externally visible snapshot contract MUST remain unchanged by
-that projection.
+The Automation1 adapter SHALL map LushText app state into bounded Automation1 snapshot objects without broadening the exposed data surface. Snapshot serialization MUST remain bounded to documented diagnostics and MUST preserve existing redaction or omission behavior for private state. For workflows that expose a typed evidence surface, the adapter SHALL project snapshot fields from that evidence surface rather than independently re-deriving the same state from widgets, and the externally visible snapshot contract MUST remain unchanged by that projection.
 
 #### Scenario: Visual geometry fields remain safe
-- **WHEN** a visual proof tool reads an Automation1 snapshot after layout
-  settles
-- **THEN** it can access documented safe surface names, rectangles,
-  visibility, allocation sizes, scroll anchors, scale factor, and readiness
-  detail
-- **AND** it cannot access arbitrary widget pointers, document contents, note
-  bodies, draft bodies, local-history contents, or private persistence IDs
+- **WHEN** a visual proof tool reads an Automation1 snapshot after layout settles
+- **THEN** it can access documented safe surface names, rectangles, visibility, allocation sizes, scroll anchors, scale factor, and readiness detail
+- **AND** it cannot access arbitrary widget pointers, document contents, note bodies, draft bodies, local-history contents, or private persistence IDs
 
 #### Scenario: Snapshot field meanings do not change
-- **WHEN** a smoke test compares representative pre-migration and
-  post-migration snapshots for the same app state
-- **THEN** fields such as active tab metadata, visible surfaces, search state,
-  minimap state, preview state, workflow readiness, and recent notifications
-  retain their documented meanings
+- **WHEN** a smoke test compares representative pre-migration and post-migration snapshots for the same app state
+- **THEN** fields such as active tab metadata, visible surfaces, search state, minimap state, preview state, workflow readiness, and recent notifications retain their documented meanings
 - **AND** any intentionally additive field is optional for older clients
 
 #### Scenario: Migrated workflow state is projected, not re-derived
-- **WHEN** a workflow exposes a typed evidence surface and an automation snapshot
-  reports that workflow's state
-- **THEN** the adapter reads the evidence surface and projects the documented
-  snapshot fields from it
-- **AND** it does not maintain a second independent derivation of the same state
-  from widget properties
+- **WHEN** a workflow exposes a typed evidence surface and an automation snapshot reports that workflow's state
+- **THEN** the adapter reads the evidence surface and projects the documented snapshot fields from it
+- **AND** it does not maintain a second independent derivation of the same state from widget properties
 
 #### Scenario: Projection does not widen the external surface
-- **WHEN** an evidence surface exposes internal fields that are not part of the
-  documented automation contract
+- **WHEN** an evidence surface exposes internal fields that are not part of the documented automation contract
 - **THEN** those fields are not serialized into the snapshot
 - **AND** existing redaction and omission behavior for private state is preserved
 
 #### Scenario: Evidence-to-snapshot drift is detected
-- **WHEN** an evidence surface gains, removes, or renames a field that a snapshot
-  projects
-- **THEN** `make check-automation-docs` fails until the automation documentation is
-  updated
+- **WHEN** an evidence surface gains, removes, or renames a field that a snapshot projects
+- **THEN** `make check-automation-docs` fails until the automation documentation is updated
 - **AND** the failure names both the evidence field and the affected snapshot field
-
-### Requirement: Automation documentation proves spine migration
-The Automation1 spine migration SHALL be backed by documentation and drift
-checks. `make check-automation-docs` and
-`make automation-client-self-test` MUST pass after the migration, and the docs
-MUST explain which parts are reusable proof-spine concepts versus LushText's
-app-specific D-Bus contract.
-
-#### Scenario: Docs distinguish generic spine from LushText Automation1
-- **WHEN** maintainers read the automation guide and developer reference
-- **THEN** they can see that readiness/snapshot/value-object concepts are
-  backed by `gtk-lush-proof-spine`
-- **AND** they can also see that the D-Bus object, action names, snapshot field
-  selection, and app workflows remain LushText-specific
-
-#### Scenario: Drift check catches undocumented adapter changes
-- **WHEN** a spine adapter change alters an exposed action, D-Bus member,
-  snapshot field, readiness predicate, scenario helper flag, status name, or
-  stability classification
-- **THEN** `make check-automation-docs` fails until the documentation and
-  client self-test coverage are updated
 
 ### Requirement: Automation SHALL support accessibility scenario readiness
 The automation spine SHALL expose bounded readiness and state needed by accessibility scenarios to drive normal user-visible actions and wait for accessibility-sensitive UI settlement without mutating private widgets.
@@ -860,3 +795,23 @@ The visual-geometry snapshot SHALL expose `all-tabs-popover`, `all-tabs-popover-
 #### Scenario: Popover closed
 - **WHEN** the All Tabs popover closes
 - **THEN** all three popover surfaces are absent with reason `popover-closed`
+
+### Requirement: Automation1 owns canonical readiness and snapshot types without D-Bus drift
+LushText's Automation1 implementation SHALL own its canonical readiness, workflow-event, and snapshot types directly in `lushtext_model::automation` and `ui/automation.rs` without `gtk-lush-proof-spine`. It MUST preserve the documented bus name, object path, interface name, methods, properties, signals, readiness predicates, snapshot field meanings, workflow-event semantics, action catalog behavior, status vocabulary, and privacy boundaries.
+
+#### Scenario: D-Bus introspection diff is stable
+- **WHEN** Automation1 introspection is compared before and after retiring `gtk-lush-proof-spine`
+- **THEN** existing public members and signatures are unchanged
+- **AND** any additive member or field is documented in `docs/automation.md`, `docs/automation-reference.md`, the action catalog reference where relevant, and automation client self-tests
+
+#### Scenario: Existing readiness clients still work
+- **WHEN** an existing client waits for `idle`, `visual-geometry-settled`, or another documented predicate through Automation1
+- **THEN** the readiness result uses the same predicate name and semantic meaning
+- **AND** unknown predicates still fail explicitly rather than falling back to broad idle waits
+
+### Requirement: Automation documentation drift checks remain enforced
+Automation documentation and drift checks (`make check-automation-docs` and `make automation-client-self-test`) SHALL remain enforced and explain that `lushtext_model::automation` owns the canonical Automation1 readiness, workflow-event, and snapshot types directly.
+
+#### Scenario: Drift check catches undocumented adapter changes
+- **WHEN** an Automation1 adapter or model change alters an exposed action, D-Bus member, snapshot field, readiness predicate, scenario helper flag, status name, or stability classification
+- **THEN** `make check-automation-docs` fails until the documentation and client self-test coverage are updated
