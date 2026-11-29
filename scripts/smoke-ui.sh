@@ -93,6 +93,15 @@ run_vg_direct() {
         "${base_args[@]}"
 }
 
+run_vg_recorded() {
+    run_recorded 'invowk cmd smoke visual-geometry' "$TEMP_SCOPE" vg -- cargo run -q -p cargo-gtk-proof -- run \
+        --artifact-dir "$artifact_dir/visual-geometry" \
+        --scenario-dir scripts/visual-geometry-scenarios \
+        --binary "$repo_root/target/debug/lushtext" \
+        --composition-hold-binary "$repo_root/target/composition-hold/debug/lushtext" \
+        "${base_args[@]}"
+}
+
 run_recorded() {
     local gate=$1
     shift
@@ -153,7 +162,7 @@ case "$lane" in
                 ./scripts/run-visual-smoke.sh --artifact-dir "$artifact_dir/visual" \
                 --read-fault-binary "$repo_root/target/smoke-read-faults/debug/lushtext" &
             p2=$!
-            run_recorded 'invowk cmd smoke visual-geometry' run_vg_direct &
+            run_vg_recorded &
             p3=$!
             rc=0
             wait "$p1" || { code=$?; if [[ "$rc" -eq 0 ]]; then rc=$code; fi; }
@@ -169,7 +178,7 @@ case "$lane" in
             run_recorded 'invowk cmd smoke visual' "$TEMP_SCOPE" visual -- \
                 ./scripts/run-visual-smoke.sh --artifact-dir "$artifact_dir/visual" \
                 --read-fault-binary "$repo_root/target/smoke-read-faults/debug/lushtext"
-            run_recorded 'invowk cmd smoke visual-geometry' run_vg_direct
+            run_vg_recorded
         fi
         ;;
     a11y-pair)
@@ -205,7 +214,7 @@ case "$lane" in
         build_debug
         build_composition_hold
         cargo build -q -p cargo-gtk-proof
-        run_recorded 'invowk cmd smoke visual-geometry' run_vg_direct
+        run_vg_recorded
         ;;
     automation)
         build_debug
