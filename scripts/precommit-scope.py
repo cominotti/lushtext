@@ -17,7 +17,7 @@ Usage:
   scripts/precommit-scope.py axioms-changed-worktree   # exit 0 when branch/worktree touches GTK axioms vs merge-base
   scripts/precommit-scope.py stock-fixtures-changed-range B H
   scripts/precommit-scope.py stock-fixtures-changed-worktree [BASE]
-  scripts/precommit-scope.py stamp-write               # record clean git write-tree stamp after make check
+  scripts/precommit-scope.py stamp-write               # record clean git write-tree stamp after invowk cmd check
   scripts/precommit-scope.py stamp-valid               # exit 0 only when clean tree matches recent stamp
   scripts/precommit-scope.py check-includes            # fail when a Rust build input is allowlisted
   scripts/precommit-scope.py --self-test
@@ -31,7 +31,7 @@ and every such path is on the documentation allowlist:
   and gtk-agentic-debugging/SKILL.md), and *.md at the repository root.
 
 Any other commit, an empty one, and any git error exit 1, so the hook falls
-back to the full `make pre-commit`. It reads the index git hands the hook
+back to the full `invowk cmd verify pre-commit`. It reads the index git hands the hook
 (`GIT_INDEX_FILE`), so it sees exactly what is being committed.
 
 check-includes keeps the allowlist honest: it fails when a compile-time input
@@ -71,7 +71,8 @@ SHARED_BUILD_EXACT = frozenset(
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
-        "Makefile",
+        "invowkfile.cue",
+        "scripts/tooling-pins.toml",
         ".github/workflows/ci.yml",
         "scripts/headless-session",
         "scripts/bounded-log-scan.sh",
@@ -95,7 +96,6 @@ TOOLING_ONLY_CONFIG_EXACT = frozenset(
         "sonar-project.properties",
         "ruff.toml",
         "ty.toml",
-        "scripts/tooling-pins.toml",
         "scripts/lint-advisory-policy.toml",
     }
 )
@@ -174,7 +174,8 @@ STOCK_FIXTURES_EXACT = frozenset(
     {
         "Cargo.toml",
         "rust-toolchain.toml",
-        "Makefile",
+        "invowkfile.cue",
+        "scripts/tooling-pins.toml",
         ".github/workflows/ci.yml",
         "scripts/precommit-scope.py",
     }
@@ -838,60 +839,113 @@ def _smoke_overlap_findings(repo: Path) -> list[str]:
     return findings
 
 
-def _parse_makefile_targets(text: str) -> dict[str, tuple[list[str], list[str]]]:
-    targets: dict[str, tuple[list[str], list[str]]] = {}
-    current: str | None = None
-    target_re = re.compile(r"^([A-Za-z0-9_-]+):(.*)$")
+def _parse_run_one_cases(text: str) -> dict[str, str]:
+    cases: dict[str, str] = {}
+    in_run_one = False
+    current_name: str | None = None
+    body: list[str] = []
+    case_re = re.compile(r"^\s{8}([a-z0-9-]+)\)\s*$")
     for line in text.splitlines():
-        if not line.startswith("\t") and not line.lstrip().startswith("#"):
-            m = target_re.match(line)
-            if m and not m.group(2).startswith("="):
-                current = m.group(1)
-                prereqs = [tok for tok in m.group(2).split() if tok and not tok.startswith("#")]
-                targets.setdefault(current, ([], []))[0].extend(prereqs)
-                continue
-        if current is not None and (line.startswith("\t") or line.strip() == ""):
-            targets[current][1].append(line)
-        else:
-            current = None
-    return targets
-
-
-def _makefile_policy_findings(makefile: Path) -> list[str]:
-    findings: list[str] = []
-    targets = _parse_makefile_targets(makefile.read_text(encoding="utf-8"))
-    if "check-policy" not in targets:
-        return ["Makefile is missing check-policy target"]
-    if "check-policy-scripts" not in targets:
-        return ["Makefile is missing check-policy-scripts target"]
-
-    check_policy_deps = set(targets["check-policy"][0])
-    check_policy_scripts_deps = set(targets["check-policy-scripts"][0])
-    excluded_from_scripts = {"check-hakari", "check-visual-proof-policy", "check-blueprint"}
-
-    missing = sorted((check_policy_deps - excluded_from_scripts) - check_policy_scripts_deps)
-    if missing:
-        findings.append(f"Makefile check-policy-scripts is missing check-policy target(s): {', '.join(missing)}")
-    forbidden = sorted(check_policy_scripts_deps & excluded_from_scripts)
-    if forbidden:
-        findings.append(f"Makefile check-policy-scripts must not include Cargo/Blueprint target(s): {', '.join(forbidden)}")
-
-    # Expand transitive recipe lines reachable from check-policy-scripts.
-    seen: set[str] = set()
-    queue = ["check-policy-scripts"]
-    recipe_chunks: list[str] = []
-    while queue:
-        name = queue.pop()
-        if name in seen or name not in targets:
+        if not in_run_one:
+            if line.strip() == "run_one() {":
+                in_run_one = True
             continue
-        seen.add(name)
-        deps, lines = targets[name]
-        recipe_chunks.extend(lines)
-        queue.extend(deps)
-    joined_recipes = "\n".join(recipe_chunks)
+        if line.strip() == "esac":
+            if current_name is not None:
+                cases[current_name] = "\n".join(body)
+            break
+        m = case_re.match(line)
+        if m:
+            if current_name is not None:
+                cases[current_name] = "\n".join(body)
+            current_name = m.group(1)
+            body = []
+        elif current_name is not None:
+            if line.strip() == ";;":
+                cases[current_name] = "\n".join(body)
+                current_name = None
+                body = []
+            else:
+                body.append(line)
+    return cases
+
+
+def _parse_run_suite_checks(text: str, mode_name: str) -> list[str] | None:
+    lines = text.splitlines()
+    in_case = False
+    collecting = False
+    items: list[str] = []
+    for line in lines:
+        stripped = line.strip()
+        if not in_case:
+            if stripped == f"{mode_name})":
+                in_case = True
+            continue
+        if stripped == ";;":
+            break
+        if stripped.startswith("run_suite"):
+            collecting = True
+            rest = stripped[len("run_suite") :].strip()
+            if rest.endswith("\\"):
+                items.extend(rest[:-1].split())
+            elif rest:
+                items.extend(rest.split())
+                collecting = False
+            continue
+        if collecting:
+            if stripped.endswith("\\"):
+                items.extend(stripped[:-1].split())
+            else:
+                items.extend(stripped.split())
+                collecting = False
+    return items if in_case and items else None
+
+
+def _invowk_policy_findings(invowkfile: Path, check_policy_sh: Path, repo: Path | None = None) -> list[str]:
+    findings: list[str] = []
+    if not invowkfile.is_file():
+        return [f"missing {invowkfile.name}"]
+    if not check_policy_sh.is_file():
+        return ["missing scripts/check-policy.sh"]
+
+    invowk_text = invowkfile.read_text(encoding="utf-8")
+    for expected in ('"./scripts/check-policy.sh full"', '"./scripts/check-policy.sh scripts"', '"./scripts/check-policy.sh docs"'):
+        if expected not in invowk_text:
+            findings.append(f"invowkfile.cue is missing {expected}")
+
+    policy_text = check_policy_sh.read_text(encoding="utf-8")
+    cases = _parse_run_one_cases(policy_text)
+    full_checks = _parse_run_suite_checks(policy_text, "full")
+    scripts_checks = _parse_run_suite_checks(policy_text, "scripts")
+    if full_checks is None:
+        return [*findings, "scripts/check-policy.sh is missing full) run_suite list"]
+    if scripts_checks is None:
+        return [*findings, "scripts/check-policy.sh is missing scripts) run_suite list"]
+
+    excluded_from_scripts = {"hakari", "visual-proof-policy", "blueprint"}
+    missing = sorted((set(full_checks) - excluded_from_scripts) - set(scripts_checks))
+    if missing:
+        findings.append(f"check-policy.sh scripts) is missing full) check(s): {', '.join(missing)}")
+    forbidden = sorted(set(scripts_checks) & excluded_from_scripts)
+    if forbidden:
+        findings.append(f"check-policy.sh scripts) must not include Cargo/Blueprint check(s): {', '.join(forbidden)}")
+
+    body_chunks = [cases.get(name, "") for name in scripts_checks]
+    m_scripts = re.search(r"^\s*scripts\)\s*$", policy_text, re.M)
+    if m_scripts is not None:
+        end_idx = policy_text.find(";;", m_scripts.end())
+        if end_idx != -1:
+            body_chunks.append(policy_text[m_scripts.start() : end_idx])
+    joined = "\n".join(body_chunks)
+    if repo is not None:
+        for driver in sorted(set(re.findall(r"scripts/[A-Za-z0-9_.-]+\.sh", joined))):
+            driver_path = repo / driver
+            if driver_path.is_file():
+                body_chunks.append(driver_path.read_text(encoding="utf-8", errors="replace"))
+        joined = "\n".join(body_chunks)
     for script in sorted(TOOLING_ONLY_SCRIPT_EXACT):
-        if script not in joined_recipes:
-            findings.append(f"tooling-only script {script} is not exercised by Makefile check-policy-scripts")
+        if script not in joined:
+            findings.append(f"tooling-only script {script} is not exercised by check-policy.sh scripts)")
     return findings
 
 
@@ -900,9 +954,7 @@ def check_includes(repo: Path) -> list[str]:
     for source in rust_sources(repo):
         findings += include_findings(repo, source, source.read_text(encoding="utf-8", errors="replace"))
     findings += _smoke_overlap_findings(repo)
-    makefile = repo / "Makefile"
-    if makefile.is_file():
-        findings += _makefile_policy_findings(makefile)
+    findings += _invowk_policy_findings(repo / "invowkfile.cue", repo / "scripts/check-policy.sh", repo)
     return findings
 
 
@@ -1270,7 +1322,8 @@ def self_test() -> None:
         for unlisted in (
             "scripts/kani-shards.py",
             "scripts/precommit-scope.py",
-            "Makefile",
+            "scripts/tooling-pins.toml",
+            "invowkfile.cue",
             ".github/workflows/ci.yml",
             "scripts/unknown-new.py",
         ):
@@ -1294,18 +1347,27 @@ def self_test() -> None:
         res = subprocess.run(scope_cmd, cwd=scope_repo, capture_output=True, text=True, check=True)
         assert res.stdout.strip() == "tooling-only", res.stdout
 
-        # check-includes invariants against synthetic Rust + Makefile fixtures.
+        # check-includes invariants against synthetic Rust + Invowk/check-policy.sh fixtures.
         assert not is_gtk_lush_path("scripts/check-gtk-lush-policy.py")
         assert not is_gtk_lush_path("scripts/check-gtk-lush-adoption.py")
         tool_src = fixture / "crates/c/manifest_ref.rs"
         manifest_case = 'fn p() -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/proof-strength.py") }\n'
         assert include_findings(fixture, tool_src, manifest_case), "CARGO_MANIFEST_DIR reference to tooling-only must fail"
 
-        bad_mk = scratch / "bad_Makefile"
-        bad_mk.write_text("check-policy: check-foo\ncheck-policy-scripts:\n\techo none\n")
-        mk_findings = _makefile_policy_findings(bad_mk)
-        assert any("missing check-policy target(s): check-foo" in msg for msg in mk_findings), mk_findings
-        assert any("is not exercised by Makefile check-policy-scripts" in msg for msg in mk_findings), mk_findings
+        bad_invowk = scratch / "bad_invowkfile.cue"
+        bad_invowk.write_text('cmds: [{name: "check policy"}]\n')
+        bad_cp = scratch / "bad_check_policy.sh"
+        bad_cp.write_text(
+            "run_one() {\n    case \"$name\" in\n        foo)\n            echo none\n            ;;\n    esac\n}\n"
+            "case \"$mode\" in\n    full)\n        run_suite \\\n            foo\n        ;;\n"
+            "    scripts)\n        run_suite \\\n            bar\n        ;;\nesac\n"
+        )
+        cp_findings = _invowk_policy_findings(bad_invowk, bad_cp)
+        assert any("check-policy.sh scripts) is missing full) check(s): foo" in msg for msg in cp_findings), cp_findings
+        assert any("is not exercised by check-policy.sh scripts)" in msg for msg in cp_findings), cp_findings
+        assert any("invowkfile.cue is missing" in msg for msg in cp_findings), cp_findings
+        missing_findings = _invowk_policy_findings(scratch / "missing.cue", bad_cp)
+        assert any("missing missing.cue" in msg for msg in missing_findings), missing_findings
 
         bad_smoke = scratch / "bad_smoke"
         (bad_smoke / "scripts").mkdir(parents=True)

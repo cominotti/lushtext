@@ -359,12 +359,12 @@ def check_smoke_summary_freshness(
         (
             REPO_ROOT / "build/smoke/accessibility/summary.json",
             "accessibility-smoke",
-            "make accessibility-smoke",
+            "invowk cmd smoke accessibility",
         ),
         (
             REPO_ROOT / "build/smoke/visual/summary.json",
             "visual-smoke",
-            "make visual-smoke",
+            "invowk cmd smoke visual",
         ),
     )
     for path, lane, command in summaries:
@@ -406,7 +406,7 @@ def smoke_summary_freshness_required(
 
     When `base_ref` is None (pre-commit working-tree check), only dirty
     accessibility-relevant files require fresh proof. Passing `base_ref` (used
-    by `.githooks/pre-push` and `make check-smoke-proof`) closes hole S7(b) by
+    by `.githooks/pre-push` and `invowk cmd check smoke-proof`) closes hole S7(b) by
     also requiring fresh smoke proof whenever `base_ref...HEAD` modified
     accessibility-relevant files, failing closed if the branch diff cannot be read.
     """
@@ -769,7 +769,7 @@ def run_self_test() -> None:
         "source_fingerprint": {"sha256": "digest"},
     }
     if smoke_summary_release_issues(
-        release_summary, "accessibility-smoke", "make accessibility-smoke", "digest"
+        release_summary, "accessibility-smoke", "invowk cmd smoke accessibility", "digest"
     ):
         raise AssertionError("release-grade smoke summary fixture failed freshness checks")
     focused_summary = dict(release_summary)
@@ -777,7 +777,7 @@ def run_self_test() -> None:
     focused_summary["matrix_coverage"] = {"focused_run": True}
     if len(
         smoke_summary_release_issues(
-            focused_summary, "accessibility-smoke", "make accessibility-smoke", "digest"
+            focused_summary, "accessibility-smoke", "invowk cmd smoke accessibility", "digest"
         )
     ) != 2:
         raise AssertionError("focused smoke summary fixture did not trip release checks")
@@ -785,7 +785,7 @@ def run_self_test() -> None:
     stale_summary["source_fingerprint"] = {"sha256": "stale"}
     if len(
         smoke_summary_release_issues(
-            stale_summary, "accessibility-smoke", "make accessibility-smoke", "digest"
+            stale_summary, "accessibility-smoke", "invowk cmd smoke accessibility", "digest"
         )
     ) != 1:
         raise AssertionError("stale smoke summary fixture did not trip freshness check")

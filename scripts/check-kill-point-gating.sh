@@ -12,7 +12,7 @@
 #   2. the feature is declared only by its three Cargo.toml lines (services,
 #      core's forward, and the binary's forward), and no other manifest line names it;
 #   3. `--features crash-kill-points` (or `-F`, `--features=`, or a feature
-#      list holding it) appears only in the Makefile's smoke build line.
+#      list holding it) appears only in scripts/smoke-kill-points-build.sh's build line.
 #
 # Mentions in comments, scripts and documentation are not gating sites.
 #
@@ -22,8 +22,9 @@ set -euo pipefail
 
 SELF="scripts/check-kill-point-gating.sh"
 GATE_FILE="crates/lushtext-services/src/instrumentation/kill_point.rs"
+SMOKE_BUILD_FILE="scripts/smoke-kill-points-build.sh"
 # shellcheck disable=SC2016,SC1003
-SMOKE_BUILD_LINE='CARGO_PROFILE_DEV_DEBUG=$(SMOKE_PROFILE_DEBUG) cargo build -p lushtext --features crash-kill-points --target-dir "$(SMOKE_TARGET_DIR)" && \'
+SMOKE_BUILD_LINE='CARGO_PROFILE_DEV_DEBUG="$SMOKE_PROFILE_DEBUG" cargo build -p lushtext --features crash-kill-points --target-dir "$SMOKE_TARGET_DIR" && \'
 
 # Forget any repository a calling git hook exported (testing.md).
 while IFS= read -r var; do
@@ -100,16 +101,16 @@ check_tree() {
             while IFS= read -r line; do
                 local number=${line%%:*} text=${line#*:}
                 text=$(sed -E 's/^[[:space:]]+//' <<<"$text")
-                if [[ "$file" == "Makefile" && "$text" == "$SMOKE_BUILD_LINE" ]]; then
+                if [[ "$file" == "$SMOKE_BUILD_FILE" && "$text" == "$SMOKE_BUILD_LINE" ]]; then
                     smoke_lines=$((smoke_lines + 1))
                 else
-                    fail "$file:$number: enables crash-kill-points outside the Makefile's smoke build line" || status=1
+                    fail "$file:$number: enables crash-kill-points outside $SMOKE_BUILD_FILE's smoke build line" || status=1
                 fi
             done <<<"$hits"
         fi
     done
     if [[ "$smoke_lines" -ne 1 ]]; then
-        fail "Makefile: expected exactly one smoke build line enabling crash-kill-points, found $smoke_lines" || status=1
+        fail "$SMOKE_BUILD_FILE: expected exactly one smoke build line enabling crash-kill-points, found $smoke_lines" || status=1
     fi
     return "$status"
 }
@@ -122,7 +123,7 @@ self_test() {
     local tmp=$SELF_TEST_DIR
     make_tree() {
         local dir=$1
-        mkdir -p "$dir/crates/lushtext-services/src/instrumentation" "$dir/crates/lushtext-ui/src" "$dir/crates/lushtext"
+        mkdir -p "$dir/crates/lushtext-services/src/instrumentation" "$dir/crates/lushtext-ui/src" "$dir/crates/lushtext" "$dir/scripts"
         printf '#[cfg(feature = "crash-kill-points")]\npub fn reach() {}\n' \
             >"$dir/$GATE_FILE"
         printf '[features]\ncrash-kill-points = []\n' >"$dir/crates/lushtext-services/Cargo.toml"
@@ -130,7 +131,7 @@ self_test() {
             >"$dir/crates/lushtext-ui/Cargo.toml"
         printf '[features]\ncrash-kill-points = ["lushtext-ui/crash-kill-points"]\n' \
             >"$dir/crates/lushtext/Cargo.toml"
-        printf 'smoke:\n\t%s\n# crash-kill-points is mentioned here\n' "$SMOKE_BUILD_LINE" >"$dir/Makefile"
+        printf '#!/usr/bin/env bash\n%s\n# crash-kill-points is mentioned here\n' "$SMOKE_BUILD_LINE" >"$dir/$SMOKE_BUILD_FILE"
         printf 'Build with --features crash-kill-points.\n' >"$dir/README.md"
     }
     local -a cases=(clean rust manifest default-feature command missing-smoke)
@@ -145,7 +146,7 @@ self_test() {
                 && mkdir -p "$dir/crates/extra" && mv "$dir/crates/extra.Cargo.toml" "$dir/crates/extra/Cargo.toml" ;;
             default-feature) printf 'default = ["crash-kill-points"]\n' >>"$dir/crates/lushtext/Cargo.toml" ;;
             command) printf 'cargo build --release --features "smoke,crash-kill-points"\n' >"$dir/build.sh" ;;
-            missing-smoke) printf 'smoke:\n\ttrue\n' >"$dir/Makefile" ;;
+            missing-smoke) printf '#!/usr/bin/env bash\ntrue\n' >"$dir/$SMOKE_BUILD_FILE" ;;
         esac
         set +e
         check_tree "$dir" 2>"$tmp/$name.err"

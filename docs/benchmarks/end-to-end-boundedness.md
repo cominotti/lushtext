@@ -35,7 +35,7 @@ cargo bench -p lushtext-services --features test-utils --bench benchmarks end_to
 The group emits `end-to-end-boundedness-evidence` with retained file/note
 counts, searchable bytes, deterministic cancellation progress, coordinator
 ownership, canonical pre-top-k examination, cleanup page size, reconciliation
-range size, and replacement slice constants. `make performance-smoke` includes
+range size, and replacement slice constants. `invowk cmd smoke performance` includes
 the same group as a coarse regression tripwire.
 
 Plain and service tests additionally cover canonical aliases, traversal faults,

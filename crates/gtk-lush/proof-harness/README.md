@@ -169,7 +169,7 @@ valid only inside a session. Both return `SessionLaunchError` (the status to
 exit with and the line to print) instead of starting anything when the host
 lacks a tool or an option is invalid.
 
-**Static gate.** LushText's `make check-session-hygiene` fails on any tracked
+**Static gate.** LushText's `invowk cmd check session-hygiene` fails on any tracked
 code outside this module that names a session command, and on drift of the
 profile and the fragments.
 

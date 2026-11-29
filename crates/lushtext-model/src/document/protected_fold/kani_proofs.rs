@@ -16,7 +16,7 @@
 //! values of at most `head_cap`, and `FoldThresholds::new` requires
 //! `r_fold · head_cap` to fit (Kani checks every addition for overflow).
 //!
-//! Compiled only under `cfg(kani)` (`make kani`, shard `core-protected-fold`).
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`, shard `core-protected-fold`).
 
 use super::{
     A28_MAX_ZOOM_PERCENT, A28_MEASURED_ADVANCE_UNITS, A28_SAFE_CHARS, FoldLocation, FoldRange,

@@ -17,7 +17,7 @@ value without turning every LushText feature into an extraction project.
   dependencies, and broad upstreaming are dormant tracks. They require a
   dedicated maintainer-approved OpenSpec change with refreshed evidence.
 - Existing local gates remain first-class: policy, adoption, doctests,
-  examples, MSRV, public-API advisory, proof, and `make check`.
+  examples, MSRV, public-API advisory, proof, and `invowk cmd check`.
 
 ## Use Existing Primitives First
 
@@ -89,14 +89,14 @@ Choose the narrowest lane that matches the change, then broaden when risk
 requires it:
 
 ```sh
-make check-gtk-lush-policy
-make check-gtk-lush-adoption
-make gtk-lush-doctests
-make gtk-lush-examples
-make gtk-lush-msrv
-make gtk-lush-api-advisory
-make check-agent-docs
-make check
+invowk cmd check gtk-lush-policy
+invowk cmd gtk-lush adoption
+invowk cmd gtk-lush doctests
+invowk cmd gtk-lush examples
+invowk cmd gtk-lush msrv
+invowk cmd gtk-lush api-advisory
+invowk cmd check agent-docs
+invowk cmd check
 git diff --check
 ```
 

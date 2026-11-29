@@ -30,8 +30,8 @@ into the gitignored `build/formal-evaluation/tools/`.
 ## Commands
 
 ```sh
-make formal-evaluation FORMAL_EVAL_TARGET=install
-make formal-evaluation FORMAL_EVAL_TARGET=t1     # or t2, t3, all
+invowk cmd kani formal-eval --target install
+invowk cmd kani formal-eval --target t1     # or t2, t3, all
 ```
 
 Individual checks, with `QUINT_HOME=build/formal-evaluation/tools/quint-home`:

@@ -193,12 +193,12 @@ flatpak install --user cominotti dev.cominotti.lushtext
 Build and install the Flatpak from the current source tree:
 
 ```sh
-make flatpak-install
+invowk cmd flatpak install
 flatpak run dev.cominotti.lushtext
 ```
 
 The Flatpak uses `org.gnome.Platform` 51 and the matching GNOME SDK.
-`make flatpak-install` adds the user Flathub remote when needed and installs
+`invowk cmd flatpak install` adds the user Flathub remote when needed and installs
 missing runtime, SDK, and Rust SDK-extension dependencies before building.
 Every checkout and worktree installs through one shared local repository,
 `~/.local/share/lushtext-flatpak-install/repo`, so deleting a checkout never
@@ -207,14 +207,14 @@ development build's `lushtext-origin` remote.
 Both targets build a staged copy of what git sees in the checkout (tracked
 files with your local edits, plus untracked files that are not ignored), so
 build output and other ignored files never enter the Flatpak build.
-Use `make flatpak` for a build-only check. After dependency changes, refresh
+Use `invowk cmd flatpak build` for a build-only check. After dependency changes, refresh
 the vendored Cargo sources with:
 
 ```sh
-make cargo-sources
+invowk cmd flatpak cargo-sources
 ```
 
-To refresh the lockfile itself, use `make update-deps-cooldown`: it updates
+To refresh the lockfile itself, use `invowk cmd dev update-deps-cooldown`: it updates
 under a 7-day publish-age cooldown at the 1.98.0 MSRV (it needs the Rust
 1.100.0 toolchain for that), then regenerates `workspace-hack` and the vendored
 sources, checks the workspace with Rust 1.98.0, and runs `cargo deny`.
@@ -236,7 +236,7 @@ a real release build.
 Check the current external gates without mutating Snap Store state:
 
 ```sh
-make snap-store-readiness
+invowk cmd snap readiness
 ```
 
 When the Snap becomes buildable, the intended posture is strict confinement,
@@ -362,8 +362,8 @@ Stored state can include document text:
 From a source checkout, the safest reset entry point is:
 
 ```sh
-make clear-lushtext-xdg DRY_RUN=1
-make clear-lushtext-xdg
+invowk cmd dev clear-xdg --dry-run
+invowk cmd dev clear-xdg
 ```
 
 The target removes only LushText-owned XDG paths and the Flatpak app-private
@@ -386,8 +386,8 @@ user-selected files and workspace folders across local paths, not only under
 the home directory. It does not request network access.
 
 Portal and sandbox diagnostics are intentionally observability-only for this
-release line. `make check-flatpak-permissions` validates the source manifest,
-and `make portal-sandbox-smoke` records runtime permission artifacts without
+release line. `invowk cmd check flatpak-permissions` validates the source manifest,
+and `invowk cmd smoke portal-sandbox` records runtime permission artifacts without
 migrating LushText to portals-only access.
 
 | Permission | Why it is used |
@@ -517,7 +517,7 @@ dependencies, Blueprint tooling, headless GTK test helpers, and desktop
 debugging tools:
 
 ```sh
-make dev-tools
+invowk cmd dev tools
 ```
 
 On Fedora Toolbx this uses `sudo dnf install`. It does not layer packages onto
@@ -526,55 +526,55 @@ a Silverblue host unless `LUSHTEXT_DEV_TOOLS_ALLOW_RPM_OSTREE=1` is set.
 ### Common Developer Commands
 
 ```sh
-make build             # Release build
-make build-debug       # Debug build
-make run               # Debug build + fresh GNOME desktop staging
-make test              # Unit + integration + widget tests
-make fmt               # Apply rustfmt everywhere, including widget tests cargo fmt cannot reach
-make check             # fmt + all-feature Clippy + fast policy audits (+ clean-tree stamp)
-make pre-commit        # repo static pre-commit gate
-make smoke-ui          # Pre-build once + run accessibility, visual, and visual-geometry smokes
-make check-smoke-proof # Verify branch-level live smoke freshness (zero-Cargo on non-visual diffs)
-make verify-local-fast # check + bins check + strict rustdoc + bench --no-run
-make verify-local      # Full local CI parity (docs-only fast path, auto-selected smokes)
-make install-git-hooks
+invowk cmd build             # Release build
+invowk cmd build debug       # Debug build
+invowk cmd run               # Debug build + fresh GNOME desktop staging
+invowk cmd test              # Unit + integration + widget tests
+invowk cmd fmt               # Apply rustfmt everywhere, including widget tests cargo fmt cannot reach
+invowk cmd check             # fmt + all-feature Clippy + fast policy audits (+ clean-tree stamp)
+invowk cmd verify pre-commit        # repo static pre-commit gate
+invowk cmd smoke ui          # Pre-build once + run accessibility, visual, and visual-geometry smokes
+invowk cmd check smoke-proof # Verify branch-level live smoke freshness (zero-Cargo on non-visual diffs)
+invowk cmd verify fast # check + bins check + strict rustdoc + bench --no-run
+invowk cmd verify local      # Full local CI parity (docs-only fast path, auto-selected smokes)
+invowk cmd dev install-hooks
 ```
 
-`make run` asks any already-running LushText instance to quit before launching
+`invowk cmd run` asks any already-running LushText instance to quit before launching
 the freshly built debug binary. If the existing app refuses to close, the
 launcher fails instead of activating stale code.
 
-Run `make install-git-hooks` once per checkout to configure the repo-managed
-hooks in `.githooks/`. `.githooks/pre-commit` runs `make pre-commit` (reusing a
-30-minute clean-worktree `git write-tree` stamp when `make check` already
+Run `invowk cmd dev install-hooks` once per checkout to configure the repo-managed
+hooks in `.githooks/`. `.githooks/pre-commit` runs `invowk cmd verify pre-commit` (reusing a
+30-minute clean-worktree `git write-tree` stamp when `invowk cmd check` already
 passed on that exact tree), except that a commit touching only documentation
 (`docs/`, `openspec/`, `.claude/`, `.agents/`, root `*.md`) skips the Clippy
-step (`make pre-commit-docs`). `.githooks/pre-push` runs `make check-smoke-proof`
-so UI branches cannot be pushed without fresh smokes (`make smoke-ui`);
-`make check` always runs the full static gate.
+step (`invowk cmd verify pre-commit-docs`). `.githooks/pre-push` runs `invowk cmd check smoke-proof`
+so UI branches cannot be pushed without fresh smokes (`invowk cmd smoke ui`);
+`invowk cmd check` always runs the full static gate.
 
-Local mutation runs (`make mutants-smoke|diff|full`), the proof-strength
+Local mutation runs (`invowk cmd mutants smoke|diff|full`), the proof-strength
 worktree and the Flatpak builder state keep their build trees outside the
 checkout, in the build cache root `~/.cache/lushtext-build`
 (`LUSHTEXT_BUILD_CACHE` or `XDG_CACHE_HOME` move it; `scripts/build-cache.sh`).
 Mutation runs use a small host-wide pool of in-place slots there and exit with
-status 75 when every slot is busy. `make build-cache-prune` removes the
+status 75 when every slot is busy. `invowk cmd cache prune` removes the
 directories of checkouts that no longer exist.
 
 On a workstation shared by several agents or terminals, run heavy commands
 through `scripts/heavy.sh -- <command>` (commands that admit their own memory
-scopes, such as `make test`, `make mutants-*`, `make kani` and
-`make proof-strength`, through `scripts/heavy.sh --envelope <size> --
+scopes, such as `invowk cmd test`, `invowk cmd mutants *`, `invowk cmd kani` and
+`invowk cmd kani proof-strength`, through `scripts/heavy.sh --envelope <size> --
 <command>`), timing measurements through
 `scripts/measure.sh -- <command>`, and waits through `scripts/wait-for.sh`; they
 implement the lock protocol in `.agents/rules/verification-runs.md`
-("Shared-machine agent work"), and `make check-agent-helpers` self-tests them.
+("Shared-machine agent work"), and `invowk cmd check agent-helpers` self-tests them.
 Programme changes run one agent per stage through the versioned workflow
 `.claude/workflows/programme-change.js`, with tested helpers for
 implementation slots (`scripts/impl-slots.sh`), append-only tree-keyed gate
 records (`scripts/gate-trees.sh`), the drain-first quiet gate of timing verdicts
 (`scripts/quiet-gate.py`) and fast-lane eligibility
-(`scripts/check-fast-lane.py`); `make check-workflow-scripts` checks the
+(`scripts/check-fast-lane.py`); `invowk cmd check workflow-scripts` checks the
 workflow scripts and runs their stub-agent harnesses. The rules are in `.agents/rules/parallel-agent-work.md`.
 
 ### UI Templates
@@ -585,8 +585,8 @@ runtime GResource inputs for direct Cargo, Meson, Flatpak, and Snap builds.
 Do not hand-edit generated `.ui` files; edit the matching `.blp`, then run:
 
 ```sh
-make blueprint-generate
-make check-blueprint
+invowk cmd blueprint generate
+invowk cmd check blueprint
 ```
 
 ## Contributor Map
@@ -640,8 +640,8 @@ Cargo workspace:
   the GTK Lush family that holds an isolated probe, the `axiom_probes` runner,
   and a unified runnable sample (`sample --axiom <id>`) for each GTK behaviour
   LushText designs rely on (the GTK axiom ledger), so each belief about GTK
-  can be watched on a desktop (`make gtk-axiom-sample AXIOM=<id>`) and checked
-  headless (`make gtk-axioms`) without building LushText.
+  can be watched on a desktop (`invowk cmd gtk-axioms sample --axiom <id>`) and checked
+  headless (`invowk cmd gtk-axioms`) without building LushText.
 - `crates/gtk-lush-adoption-lab` - maintained second-consumer GTK app for GTK
   Lush adoption validation.
 - `crates/cargo-gtk-proof` - workspace visual proof tool outside the GTK Lush
@@ -748,7 +748,7 @@ The convention is normative in
 with the ordered procedure in the `lushtext-workflow` agent skill. Per-workflow
 status, owned pure policy, seam value objects, and risk tiers live in
 [`docs/workflow-readability-matrix.md`](docs/workflow-readability-matrix.md), and
-`make check-workflow-boundaries` checks conformance — including that every module
+`invowk cmd check workflow-boundaries` checks conformance — including that every module
 in a migrated role home is declared by its row and that the externally reachable
 `*_for_test` count stays within the recorded ceiling. The migration programme is
 closed; its rationale, measured baseline, and deferred work are recorded in
@@ -768,7 +768,7 @@ workspace-sidebar width presets, the side-by-side preview-width clamp, and the
 document scale policy (its monotonicity, the GTK-matching paragraph-boundary
 function and slice choice, the paragraph profile's independence of slicing,
 and the edit-time paragraph watch against recomputation).
-`make kani` runs them with the pinned Kani version; ordinary builds and tests
+`invowk cmd kani` runs them with the pinned Kani version; ordinary builds and tests
 need no Kani install. CI runs every shard of the lane weekly and on dispatch,
 and the fast shards gated `pull-request` (among them `widgets-geometry` and
 `core-geometry-policies`) on every pull request, within per-shard wall-time and
@@ -778,7 +778,7 @@ the only maintained tool: a comparison of Quint and TLA+ on the same protocols
 ([`docs/next/formal-verification-quint-vs-tlaplus.md`](docs/next/formal-verification-quint-vs-tlaplus.md))
 and an evaluation of the Verus deductive verifier on unbounded claims
 ([`docs/next/formal-verification-verus.md`](docs/next/formal-verification-verus.md)).
-Both rerun through `make formal-evaluation`, and their disposable models live
+Both rerun through `invowk cmd kani formal-eval`, and their disposable models live
 in `formal/evaluation/`.
 
 Kani proves the pure cores; shell conformance checks that the imperative code
@@ -787,11 +787,11 @@ fallible filesystem call records each action and injects faults and crashes,
 and `crates/lushtext-services/src/instrumentation/conformance/` replays both the real
 durable-write primitives (`write_shell.rs`) and the draft journal (`draft_service.rs`)
 through their proven cores and the same models the Kani harnesses run, after
-every action (an exhaustive enumeration in `make test`, generated properties
+every action (an exhaustive enumeration in `invowk cmd test`, generated properties
 `shell_conformance_write.rs` and `shell_conformance_drafts.rs` plus its reach
-test in `make test-prop`).
+test in `invowk cmd test prop`).
 
-`make proof-strength` measures how much of each Kani-checked module the
+`invowk cmd kani proof-strength` measures how much of each Kani-checked module the
 proofs actually pin: it runs cargo-mutants' mutants of the module against its
 Kani harnesses and against the tests, and reports the kill rates of both; see
 [`docs/mutation-testing.md`](docs/mutation-testing.md). It is a local
@@ -808,18 +808,18 @@ evidence lives in [`docs/gtk-lush-adoption/`](docs/gtk-lush-adoption/). Use the
 family-specific checks when touching that area:
 
 ```sh
-make check-gtk-lush-policy
-make check-gtk-lush-adoption
-make gtk-lush-doctests
-make gtk-lush-examples
-make gtk-lush-msrv
-make gtk-lush-api-advisory
-make gtk-axioms                        # every GTK axiom probe + sample --check, headless (GTK_LUSH_AXIOMS_INCLUDE_SLOW=0 skips slow probes)
-make gtk-axiom-sample AXIOM=A9         # watch one axiom on your desktop (CHECK=1: headless verdict)
-make gtk-axioms-runtimes               # local only: rerun the samples inside installed GNOME SDKs, with a per-SDK summary (GTK_AXIOMS_ONLY=A28,A79 for a subset)
+invowk cmd check gtk-lush-policy
+invowk cmd gtk-lush adoption
+invowk cmd gtk-lush doctests
+invowk cmd gtk-lush examples
+invowk cmd gtk-lush msrv
+invowk cmd gtk-lush api-advisory
+invowk cmd gtk-axioms                        # every GTK axiom probe + sample --check, headless (GTK_LUSH_AXIOMS_INCLUDE_SLOW=0 skips slow probes)
+invowk cmd gtk-axioms sample --axiom A9         # watch one axiom on your desktop (CHECK=1: headless verdict)
+invowk cmd gtk-axioms runtimes               # local only: rerun the samples inside installed GNOME SDKs, with a per-SDK summary (GTK_AXIOMS_ONLY=A28,A79 for a subset)
 ```
 
-On any GTK or Libadwaita version change, run `make gtk-axioms` first: a failing
+On any GTK or Libadwaita version change, run `invowk cmd gtk-axioms` first: a failing
 probe is an axiom change to review against its dependent designs before
 anything else (`.agents/rules/build.md`, "GTK Axioms and Toolkit Updates").
 
@@ -828,8 +828,8 @@ anything else (`.agents/rules/build.md`, "GTK Axioms and Toolkit Updates").
 The normal local baseline is:
 
 ```sh
-make test
-make check
+invowk cmd test
+invowk cmd check
 ```
 
 Widget tests require a display server; the repo runner uses the private
@@ -839,12 +839,10 @@ session starts through one session helper (`scripts/headless-session`, the
 private, monitored system bus, so no test reaches the host's RealtimeKit or
 Bluetooth daemons, quiet media only where a screenshot needs them, and an
 AT-SPI bus only in accessibility sessions. A session that touched the host
-fails with `SESSION-HYGIENE:` lines and status 93, and `make
-check-session-hygiene` keeps every lane on the helper. CI splits the widget
-suite into the shards of `scripts/widget-shards.py`, one job each; `make
-check-widget-shards` fails when a widget test belongs to no shard or to two,
-and `make test-widget-shard WIDGET_SHARD=<shard>` reproduces one. Locally,
-`make test` and `make test-widget` run those shards in parallel, each in its
+fails with `SESSION-HYGIENE:` lines and status 93, and `invowk cmd check session-hygiene` keeps every lane on the helper. CI splits the widget
+suite into the shards of `scripts/widget-shards.py`, one job each; `invowk cmd check widget-shards` fails when a widget test belongs to no shard or to two,
+and `invowk cmd test widget-shard --shard <shard>` reproduces one. Locally,
+`invowk cmd test` and `invowk cmd test widget` run those shards in parallel, each in its
 own memory-capped headless session (needs a systemd user manager), and end
 with a per-shard summary; `WIDGET_PARALLEL=0` runs the whole suite in one
 serial session instead. A widget failure seen only on CI is reproduced first
@@ -856,14 +854,13 @@ risks that the widget harness cannot honestly prove, use the smoke lanes in
 automation, crash-recovery, portal/sandbox, accessibility, and performance
 smoke coverage.
 
-Responsiveness with long-line documents is measured by `make
-responsiveness-smoke` (`RESPONSIVENESS_TIER=quick|full`): it builds a separate
+Responsiveness with long-line documents is measured by `invowk cmd smoke responsiveness` (`RESPONSIVENESS_TIER=quick|full`): it builds a separate
 measurement binary with the smoke-only `responsiveness-probes` feature into
-`target/responsiveness/` (`make responsiveness-build`), runs it headless on
+`target/responsiveness/` (`invowk cmd smoke responsiveness-build`), runs it headless on
 synthetic fixtures from `scripts/generate-long-line-fixtures.py`, and reports
 main-loop stalls, frame gaps and input-to-frame latency against the budgets in
 `crates/lushtext-model/src/budgets/responsiveness_budget.rs`. It runs nightly and on demand, never as a
-pull-request gate, and is not part of `make end-user-smoke`; the measured
+pull-request gate, and is not part of `invowk cmd smoke end-user`; the measured
 values live in [`docs/next/long-line-documents.md`](docs/next/long-line-documents.md).
 
 Every test lane runs under `scripts/with-temp-scope.sh`, which gives it a
@@ -889,8 +886,8 @@ and the cross-pipeline resource evidence lives in
 [`docs/benchmarks/bounded-interactive-pipelines.md`](docs/benchmarks/bounded-interactive-pipelines.md):
 
 ```sh
-make bench
-make bench-report
+invowk cmd bench
+invowk cmd bench report
 ```
 
 Benchmarks seed their data through test-only fixture helpers, so a direct
@@ -903,7 +900,7 @@ Cargo invocation needs the feature: `cargo bench -p lushtext-ui --features test-
 | Language | Rust 1.98.0+, Edition 2024 |
 | GUI | GTK4 0.11 + Libadwaita 0.9 + GtkSourceView 5 0.11 |
 | Config | GSettings |
-| Build | Cargo workspace + Makefile (dev), Meson (Flatpak/installed) |
+| Build | Cargo workspace + Invowk (`invowkfile.cue`, dev), Meson (Flatpak/installed) |
 | Toolkit | Ships on the GNOME 51 runtime (GTK 4.24, Libadwaita 1.10, GtkSourceView 5.22); source floor GNOME 50 (GTK 4.22, Libadwaita 1.9, GtkSourceView 5.20) |
 | Packaging | Flatpak (`org.gnome.Platform` 51); Snap scaffold in preparation (GNOME 50 platform) |
 | License | GPL-3.0-or-later |

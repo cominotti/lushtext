@@ -1,6 +1,6 @@
 # Responsiveness lane
 
-How `make responsiveness-smoke` drives a run, which classes of result fail it,
+How `invowk cmd smoke responsiveness` drives a run, which classes of result fail it,
 and how to turn runs into a verdict. The rules (smoke-only feature never
 shipped, synthetic fixtures only, verdicts only under the reference
 precondition) are in [`.agents/rules/build.md`](../../.agents/rules/build.md),
@@ -84,7 +84,7 @@ part into its own artifact directory, joined for one report:
 
 ```
 scripts/responsiveness-smoke-driver.py merge-runs --artifact-dir <out> --from <part>...
-scripts/responsiveness-smoke-driver.py report --artifact-dir <out> [--axiom-observations <make gtk-axioms log>]
+scripts/responsiveness-smoke-driver.py report --artifact-dir <out> [--axiom-observations <invowk cmd gtk-axioms log>]
 ```
 
 Repetitions of a case measured by several parts accumulate. Parts whose

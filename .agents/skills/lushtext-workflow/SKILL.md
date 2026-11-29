@@ -1,6 +1,6 @@
 ---
 name: lushtext-workflow
-description: "Procedure for adding or restructuring a LushText workflow under the readability convention: the WFR-* matrix row, role home, policy.rs, seam value objects, coordination names, evidence.rs and its proofs, and the gate order. Use when a change under crates/lushtext-ui/src/ui/** adds or moves a module, changes a workflow's policy, evidence surface or matrix row, or when make check-workflow-boundaries fails."
+description: "Procedure for adding or restructuring a LushText workflow under the readability convention: the WFR-* matrix row, role home, policy.rs, seam value objects, coordination names, evidence.rs and its proofs, and the gate order. Use when a change under crates/lushtext-ui/src/ui/** adds or moves a module, changes a workflow's policy, evidence surface or matrix row, or when invowk cmd check workflow-boundaries fails."
 ---
 
 The convention is normative in `.agents/rules/workflow-convention.md`. This skill
@@ -38,7 +38,7 @@ Extract the pure decisions before wiring anything. No `gtk4`, `glib`, `gio`,
 `libadwaita`, or `sourceview5` import.
 
 ```bash
-make mutants-list | grep 'ui/<your-path>/policy.rs'
+invowk cmd mutants list | grep 'ui/<your-path>/policy.rs'
 ```
 
 An empty result means the file is outside the mutation scope — usually a
@@ -110,9 +110,9 @@ See [references/gate-order.md](references/gate-order.md). Two hazards worth
 knowing before you start: untracked files are invisible to every diff-aware gate,
 and any edit under `crates/lushtext-ui/src/ui/`, `resources/ui/`, or
 `resources/style/` (or automation/smoke sources) voids the accessibility, visual,
-and visual-geometry summaries (`make check-smoke-proof` at `pre-push` /
-`verify-local`; edits solely under `crates/lushtext/tests/widget/` still run
-`make check-accessibility-policy` static checks and `make test-widget-headless`).
+and visual-geometry summaries (`invowk cmd check smoke-proof` at `pre-push` /
+`invowk cmd verify local`; edits solely under `crates/lushtext/tests/widget/` still run
+`invowk cmd check accessibility-policy` static checks and `invowk cmd test widget-headless`).
 
 ## What not to do
 

@@ -34,7 +34,7 @@ jobs:
             echo "Mutation CI is enabled."
           else
             echo "Mutation CI is disabled; mutation tests are local-only."
-            echo "Use make mutants-smoke, make mutants-diff, or make mutants-full locally."
+            echo "Use invowk cmd mutants smoke, invowk cmd mutants diff, or invowk cmd mutants full locally."
             echo "Set repository variable LUSHTEXT_ENABLE_MUTATION_CI=true to re-enable CI mutation lanes."
           fi
 

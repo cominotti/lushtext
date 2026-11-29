@@ -12,7 +12,7 @@
 //! The policy is integer-only apart from those stored fractions, which it only
 //! compares: the split-view fraction is formed in the GTK adapter.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`); ordinary builds and tests
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`); ordinary builds and tests
 //! never see this module. The harnesses check the functions that ship.
 
 use super::WorkspaceSidebarWidthPreset;

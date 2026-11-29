@@ -116,21 +116,16 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Cache Python Sonar-parity tools
-        uses: actions/cache@v4
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
         with:
-          path: ~/.local/bin
-          key: python-tools-ubuntu-${{ runner.arch }}-${{ hashFiles('scripts/tooling-pins.toml') }}
-
-      - name: Install Python Sonar-parity tools
-        run: |
-          ./scripts/install-ci-tool.sh ruff ty
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          tools: invowk ruff ty
+          cache-key-os: ubuntu
 
       - name: Run docs-only policy audits
         env:
           LUSHTEXT_REQUIRE_PYTHON_TOOLS: "1"
-        run: make check-policy-docs
+        run: invowk cmd check policy-docs
 
   lint-tooling:
     name: Lint (Tooling-only)
@@ -146,21 +141,16 @@ jobs:
         with:
           components: rustfmt
 
-      - name: Cache Python Sonar-parity tools
-        uses: actions/cache@v4
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
         with:
-          path: ~/.local/bin
-          key: python-tools-ubuntu-${{ runner.arch }}-${{ hashFiles('scripts/tooling-pins.toml') }}
-
-      - name: Install Python Sonar-parity tools
-        run: |
-          ./scripts/install-ci-tool.sh ruff ty
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          tools: invowk ruff ty
+          cache-key-os: ubuntu
 
       - name: Run formatting and script policy audits
         env:
           LUSHTEXT_REQUIRE_PYTHON_TOOLS: "1"
-        run: make pre-commit-tooling
+        run: invowk cmd verify pre-commit-tooling
 
   lint:
     name: Lint
@@ -203,19 +193,17 @@ jobs:
         with:
           shared-key: fedora-45
 
-      - name: Cache Python Sonar-parity tools
-        uses: actions/cache@v4
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
         with:
-          path: ~/.local/bin
-          key: python-tools-fedora-45-${{ runner.arch }}-${{ hashFiles('scripts/tooling-pins.toml') }}
+          tools: invowk ruff ty
+          cache-key-os: fedora-45
 
-      - name: Install Python Sonar-parity tools
-        run: |
-          ./scripts/install-ci-tool.sh ruff ty
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Check invowkfile
+        run: invowk cmd check invowkfile
 
       - name: Check formatting
-        run: make check-fmt
+        run: invowk cmd check fmt
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -227,60 +215,60 @@ jobs:
         run: cargo check -p lushtext --bins --locked
 
       - name: Filesystem boundary policy
-        run: make check-filesystem-boundary
+        run: invowk cmd check filesystem-boundary
 
       - name: Hexagonal crate boundaries
-        run: make check-hexagonal-boundaries
+        run: invowk cmd check hexagonal-boundaries
 
       - name: Domain value types
-        run: make check-domain-value-types
+        run: invowk cmd check domain-value-types
 
       - name: Error contracts
-        run: make check-error-contracts
+        run: invowk cmd check error-contracts
 
       - name: Idiomatic state machines and C-ism ceilings
-        run: make check-idiomatic-state
+        run: invowk cmd check idiomatic-state
 
       - name: Two-Zone Arc safety and cold generic-Fn ceilings
-        run: make check-arc-safety
+        run: invowk cmd check arc-safety
 
       - name: Agent guidance and skill policy
-        run: make check-agent-skills
+        run: invowk cmd check agent-skills
 
       - name: Workflow timeout policy
-        run: make check-workflow-timeouts
+        run: invowk cmd check workflow-timeouts
 
       - name: Flatpak CI build policy
-        run: make check-flatpak-ci-builds
+        run: invowk cmd check flatpak-ci-builds
 
       - name: Explicit-SIMD policy
-        run: make check-explicit-simd
+        run: invowk cmd check explicit-simd
 
       - name: Workflow boundary policy
-        run: make check-workflow-boundaries
+        run: invowk cmd check workflow-boundaries
 
       - name: Python script hygiene
         env:
           LUSHTEXT_REQUIRE_PYTHON_TOOLS: "1"
-        run: make check-python-hygiene
+        run: invowk cmd check python-hygiene
 
       - name: Blueprint template drift and contract
-        run: make check-blueprint
+        run: invowk cmd check blueprint
 
       - name: GTK Lush family policy
-        run: make check-gtk-lush-policy
+        run: invowk cmd check gtk-lush-policy
 
       - name: GTK Lush adoption evidence policy
-        run: make gtk-lush-adoption-matrix
+        run: invowk cmd gtk-lush matrix
 
       - name: GTK axiom ledger and sample checks
-        run: make check-gtk-axioms
+        run: invowk cmd check gtk-axioms
 
       - name: Headless session hygiene policy
-        run: make check-session-hygiene
+        run: invowk cmd check session-hygiene
 
       - name: Cargo public-api install script self-test
-        run: make check-cargo-public-api-install
+        run: invowk cmd check cargo-public-api-install
 
       - name: Rustdoc lint gate
         run: |
@@ -309,7 +297,15 @@ jobs:
             gettext \
             git \
             curl \
-            python3
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.0
@@ -327,19 +323,19 @@ jobs:
         run: ./scripts/with-temp-scope.sh nextest -- cargo nextest run --workspace
 
       - name: Check visual proof policy parity
-        run: make check-visual-proof-policy
+        run: invowk cmd check visual-proof-policy
 
       - name: Run GTK Lush doctests
         if: needs.scope.outputs.gtk_lush_changed == 'true'
-        run: make gtk-lush-doctests
+        run: invowk cmd gtk-lush doctests
 
       - name: Compile GTK Lush standalone examples
         if: needs.scope.outputs.gtk_lush_changed == 'true'
-        run: make gtk-lush-examples
+        run: invowk cmd gtk-lush examples
 
       - name: Check GTK Lush stock adoption fixtures
         if: needs.scope.outputs.stock_fixtures_changed == 'true'
-        run: make gtk-lush-stock-fixtures
+        run: invowk cmd gtk-lush stock-fixtures
 
   gtk-lush-msrv:
     name: GTK Lush MSRV
@@ -357,8 +353,18 @@ jobs:
         run: |
           dnf --disablerepo=fedora-cisco-openh264 --no-docs --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 --setopt=minrate=100k --setopt=timeout=30 install -y \
             gtk4-devel \
+            curl \
             gcc \
-            git
+            git \
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install Rust MSRV toolchain
         uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master as of 2026-03-27
@@ -370,7 +376,7 @@ jobs:
           shared-key: fedora-45-gtk-lush-msrv
 
       - name: Check GTK Lush family at MSRV
-        run: make gtk-lush-msrv GTK_LUSH_MSRV="${GTK_LUSH_MSRV}"
+        run: invowk cmd gtk-lush msrv --msrv "${GTK_LUSH_MSRV}"
 
   gtk-lush-api-advisory:
     name: GTK Lush API Advisory
@@ -387,13 +393,21 @@ jobs:
         run: |
           dnf --disablerepo=fedora-cisco-openh264 --no-docs --setopt=install_weak_deps=False --setopt=fastestmirror=True --setopt=max_parallel_downloads=10 --setopt=minrate=100k --setopt=timeout=30 install -y \
             gtk4-devel \
+            curl \
             gcc \
             gawk \
             git \
             gzip \
             libcurl-devel \
             openssl-devel \
+            python3 \
             tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       # Dated nightly toolchains are not published as dtolnay/rust-toolchain
       # action refs; the dated pin must flow through the toolchain input. The
@@ -408,7 +422,7 @@ jobs:
         with:
           shared-key: fedora-45-gtk-lush-api
 
-      # Offline: a fake crate and a fake cargo (make check-cargo-public-api-install).
+      # Offline: a fake crate and a fake cargo (invowk cmd check cargo-public-api-install).
       - name: Self-test the cargo-public-api install script
         run: ./scripts/install-cargo-public-api.sh --self-test
 
@@ -420,7 +434,7 @@ jobs:
           ./scripts/install-cargo-public-api.sh
 
       - name: Run advisory GTK Lush API checks
-        run: make gtk-lush-api-advisory GTK_LUSH_PUBLIC_API_TOOLCHAIN="${GTK_LUSH_PUBLIC_API_TOOLCHAIN}"
+        run: invowk cmd gtk-lush api-advisory --toolchain "${GTK_LUSH_PUBLIC_API_TOOLCHAIN}"
 
       - name: Upload GTK Lush public API snapshots
         if: always()
@@ -460,8 +474,10 @@ jobs:
             gtk4-devel \
             libadwaita-devel \
             gtksourceview5-devel \
+            curl \
             gcc \
             git \
+            gzip \
             mutter \
             dbus-daemon \
             dbus-tools \
@@ -469,7 +485,15 @@ jobs:
             xdg-desktop-portal \
             xdg-desktop-portal-gtk \
             python3 \
+            tar \
             adwaita-mono-fonts
+
+      - name: Setup pinned tooling
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true' && needs.scope.outputs.axioms_changed == 'true'
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install Rust toolchain
         if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true' && needs.scope.outputs.axioms_changed == 'true'
@@ -492,7 +516,7 @@ jobs:
       # `skipped (slow): <id>`; the nightly responsiveness workflow runs them.
       - name: Run GTK axiom probes and sample checks
         if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true' && needs.scope.outputs.axioms_changed == 'true'
-        run: make gtk-axioms GTK_LUSH_AXIOMS_INCLUDE_SLOW=0
+        run: invowk cmd gtk-axioms --include-slow false
 
   gtk-axioms-floor:
     # The same probes and representative unified `sample` CLI checks on the GNOME 50 source floor (GTK 4.22,
@@ -522,8 +546,10 @@ jobs:
             gtk4-devel \
             libadwaita-devel \
             gtksourceview5-devel \
+            curl \
             gcc \
             git \
+            gzip \
             mutter \
             dbus-daemon \
             dbus-tools \
@@ -531,7 +557,15 @@ jobs:
             xdg-desktop-portal \
             xdg-desktop-portal-gtk \
             python3 \
+            tar \
             adwaita-mono-fonts
+
+      - name: Setup pinned tooling
+        if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true' && needs.scope.outputs.axioms_changed == 'true'
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-44
 
       - name: Install Rust toolchain
         if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true' && needs.scope.outputs.axioms_changed == 'true'
@@ -554,7 +588,7 @@ jobs:
       # `skipped (slow): <id>`; the nightly responsiveness workflow runs them.
       - name: Run GTK axiom probes and sample checks
         if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true' && needs.scope.outputs.axioms_changed == 'true'
-        run: make gtk-axioms GTK_LUSH_AXIOMS_INCLUDE_SLOW=0
+        run: invowk cmd gtk-axioms --include-slow false
 
   property-tests:
     name: Property Tests
@@ -577,7 +611,16 @@ jobs:
             gcc \
             gettext \
             git \
-            curl
+            curl \
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.0
@@ -590,7 +633,7 @@ jobs:
         run: curl -LsSf "https://get.nexte.st/${CARGO_NEXTEST_VERSION}/linux" | tar zxf - -C "${CARGO_HOME:-$HOME/.cargo}/bin"
 
       - name: Run property tests
-        run: make test-prop
+        run: invowk cmd test prop
 
   fuzz-corpus-replay:
     name: Fuzz Corpus Replay
@@ -610,9 +653,19 @@ jobs:
             gtk4-devel \
             libadwaita-devel \
             gtksourceview5-devel \
+            curl \
             gcc \
             gettext \
-            git
+            git \
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.0
@@ -626,7 +679,7 @@ jobs:
         # workspace nextest runs intentionally skip it. This explicit stable
         # lane keeps the committed corpus covered without installing nightly,
         # cargo-fuzz, sanitizer tooling, or a C++ compiler.
-        run: make fuzz-corpus-replay
+        run: invowk cmd fuzz corpus-replay
 
   widget-shards:
     name: Widget Shard Table
@@ -642,7 +695,7 @@ jobs:
       - name: Check the widget shard table and export it
         id: table
         # `github-outputs` runs the same membership and budget checks as
-        # `make check-widget-shards` and exits non-zero before exporting
+        # `invowk cmd check widget-shards` and exits non-zero before exporting
         # anything if one fails, so a broken table runs no shard.
         run: ./scripts/widget-shards.py github-outputs >> "$GITHUB_OUTPUT"
 
@@ -655,7 +708,7 @@ jobs:
     runs-on: ubuntu-latest
     # Policy ceiling (scripts/check-workflow-timeouts.py). Each shard's
     # recorded runner wall time must stay within 20 minutes of it
-    # (`make check-widget-shards`); split a shard, never raise this.
+    # (`invowk cmd check widget-shards`); split a shard, never raise this.
     timeout-minutes: 30
     strategy:
       fail-fast: false

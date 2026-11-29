@@ -23,7 +23,7 @@
 # checkout's real path. <path> defaults to the checkout holding this script.
 # `checkout-path` prints the same directory without creating anything, for
 # callers that resolve the location before they know they will write there
-# (the Makefile's variables, proof-strength.py's import).
+# (`scripts/tooling-pins.toml`, proof-strength.py's import).
 #
 # `prune` removes:
 #   1. checkout directories whose recorded `checkout-path` is no longer a directory;
@@ -32,7 +32,7 @@
 #      (`cache/`, `downloads/`, `checksums/` and `ccache/` are kept).
 # Mutation slots (`<root>/mutants`) and live checkouts' remaining directories are kept.
 #
-# `audit` (in `make check-build-cache-helpers`) fails when the Makefile,
+# `audit` (in `invowk cmd check build-cache-helpers`) fails when `invowkfile.cue`,
 # scripts/ or .githooks/:
 #   1. export CARGO_INCREMENTAL=1 anywhere (a lane that keeps incremental
 #      leaves the variable unset, design D3);
@@ -189,16 +189,218 @@ prune() {
 }
 
 
-# Makefile targets that build in the checkout's shared build dir (audit 2),
+# Invowk commands that build in the checkout's shared build dir (audit 2),
 # and the scripts they run.
-SHARED_BUILD_TARGETS='build|build-debug|run|test|test-unit|test-pkg|test-int|test-prop|test-prop-deep|test-widget|test-widget-headless|test-widget-shard|check-clippy|clippy-pkg|check-pkg|check|pre-commit|pre-commit-docs'
-SHARED_BUILD_SCRIPTS='scripts/run-widget-tests.sh scripts/widget-shards.py'
+SHARED_BUILD_COMMANDS='build|build debug|run|test|test unit|test pkg|test int|test prop|test prop-deep|test widget|test widget-headless|test widget-shard|test search-retirement-release|test workspace-row-states|check clippy|check clippy-pkg|check pkg|check|verify pre-commit|verify pre-commit-docs|verify pre-commit-tooling|verify fast|verify local'
+SHARED_BUILD_SCRIPTS='scripts/run-widget-tests.sh scripts/widget-shards.py scripts/verify-local.sh scripts/check-policy.sh scripts/smoke-ui.sh scripts/test-tasks.sh scripts/dev-tasks.sh'
 BUILD_PATH_WORDS='CARGO_TARGET_DIR|CARGO_BUILD_BUILD_DIR|build-dir|target-dir|--state-dir|state-dir|flatpak-builder|mutants|proof-strength'
+
+check_invowk_shared_build_incremental() {
+    local invowkfile=$1
+    python3 -I - "$invowkfile" "$SHARED_BUILD_COMMANDS" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+invowkfile = Path(sys.argv[1])
+shared = set(sys.argv[2].split("|"))
+text = invowkfile.read_text(encoding="utf-8")
+
+# Locate `cmds: [` outside strings/comments and split top-level `{ ... }` command blocks.
+n = len(text)
+i = 0
+in_str = None
+in_comment = False
+cmds_start = None
+while i < n:
+    ch = text[i]
+    if in_comment:
+        if ch == "\n":
+            in_comment = False
+        i += 1
+        continue
+    if in_str is not None:
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if in_str == '"""' and text.startswith('"""', i):
+            in_str = None
+            i += 3
+            continue
+        if in_str == '"' and ch == '"':
+            in_str = None
+        i += 1
+        continue
+    if text.startswith("//", i):
+        in_comment = True
+        i += 2
+        continue
+    if text.startswith('"""', i):
+        in_str = '"""'
+        i += 3
+        continue
+    if ch == '"':
+        in_str = '"'
+        i += 1
+        continue
+    if text.startswith("cmds:", i):
+        j = i + 5
+        while j < n and text[j] in " \t\r\n":
+            j += 1
+        if j < n and text[j] == "[":
+            cmds_start = j + 1
+            break
+    i += 1
+
+if cmds_start is None:
+    print(f"build-cache audit: {invowkfile} is missing 'cmds: ['", file=sys.stderr)
+    sys.exit(1)
+
+blocks = []
+i = cmds_start
+depth = 0
+block_start = None
+in_str = None
+in_comment = False
+bracket_depth = 1
+while i < n and bracket_depth > 0:
+    ch = text[i]
+    if in_comment:
+        if ch == "\n":
+            in_comment = False
+        i += 1
+        continue
+    if in_str is not None:
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if in_str == '"""' and text.startswith('"""', i):
+            in_str = None
+            i += 3
+            continue
+        if in_str == '"' and ch == '"':
+            in_str = None
+        i += 1
+        continue
+    if text.startswith("//", i):
+        in_comment = True
+        i += 2
+        continue
+    if text.startswith('"""', i):
+        in_str = '"""'
+        i += 3
+        continue
+    if ch == '"':
+        in_str = '"'
+        i += 1
+        continue
+    if ch == "[":
+        if depth == 0:
+            bracket_depth += 1
+    elif ch == "]":
+        if depth == 0:
+            bracket_depth -= 1
+            if bracket_depth == 0:
+                break
+    elif ch == "{":
+        if depth == 0:
+            block_start = i
+        depth += 1
+    elif ch == "}":
+        depth -= 1
+        if depth == 0 and block_start is not None:
+            blocks.append(text[block_start : i + 1])
+            block_start = None
+    i += 1
+
+def top_level_name(block: str) -> str | None:
+    """Return the command object's own top-level `name:` string, ignoring nested fields."""
+    depth = 0
+    in_s = None
+    in_c = False
+    idx = 0
+    m_len = len(block)
+    while idx < m_len:
+        ch = block[idx]
+        if in_c:
+            if ch == "\n":
+                in_c = False
+            idx += 1
+            continue
+        if in_s is not None:
+            if ch == "\\" and idx + 1 < m_len:
+                idx += 2
+                continue
+            if in_s == '"""' and block.startswith('"""', idx):
+                in_s = None
+                idx += 3
+                continue
+            if in_s == '"' and ch == '"':
+                in_s = None
+            idx += 1
+            continue
+        if block.startswith("//", idx):
+            in_c = True
+            idx += 2
+            continue
+        if block.startswith('"""', idx):
+            in_s = '"""'
+            idx += 3
+            continue
+        if ch == '"':
+            in_s = '"'
+            idx += 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth -= 1
+        elif depth == 1 and block.startswith("name:", idx) and (idx == 0 or block[idx - 1] in " \t\r\n{,"):
+            rest = block[idx + 5 :].lstrip()
+            m_q = re.match(r'"([^"]+)"', rest)
+            if m_q:
+                return m_q.group(1)
+        idx += 1
+    return None
+
+
+defined_names = set()
+hits = []
+for block in blocks:
+    cmd_name = top_level_name(block)
+    if not cmd_name:
+        continue
+    defined_names.add(cmd_name)
+    if cmd_name in shared and "CARGO_INCREMENTAL" in block:
+        hits.append(cmd_name)
+
+# Fail closed against misspelled SHARED_BUILD_COMMANDS when checking a full invowkfile.
+if "verify local" in defined_names or len(defined_names) > 10:
+    missing_shared = sorted(shared - defined_names)
+    if missing_shared:
+        print(
+            f"build-cache audit: SHARED_BUILD_COMMANDS missing in {invowkfile}: {', '.join(missing_shared)}",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+if hits:
+    print(
+        f"build-cache audit: shared-build-dir invowk command(s) set CARGO_INCREMENTAL: {', '.join(hits)}",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+PY
+}
 
 audit() {
     local repo=${1:-$here/..} found=0 files f inc1 cache_name
     repo=$(cd "$repo" && pwd)
-    files=$(cd "$repo" && { [ -f Makefile ] && echo Makefile; find scripts .githooks -type f 2>/dev/null; } | grep -v -e '^scripts/build-cache\.sh$' -e '__pycache__' | sort)
+    if [ ! -f "$repo/invowkfile.cue" ]; then
+        echo "build-cache audit: missing $repo/invowkfile.cue" >&2
+        return 1
+    fi
+    files=$(cd "$repo" && { echo invowkfile.cue; find scripts .githooks -type f 2>/dev/null; } | grep -v -e '^scripts/build-cache\.sh$' -e '__pycache__' | sort)
     inc1='CARGO_INCREMENTAL''=1'
     cache_name='lushtext''-build'
     for f in $files; do
@@ -217,11 +419,7 @@ audit() {
             found=1
         fi
     done
-    if [ -f "$repo/Makefile" ] && awk -v targets="^($SHARED_BUILD_TARGETS):" '
-            $0 ~ targets { on = 1; print FILENAME ":" NR ": " $0; next }
-            on && /^\t/ { print FILENAME ":" NR ": " $0; next }
-            { on = 0 }' "$repo/Makefile" | grep 'CARGO_INCREMENTAL'; then
-        echo "build-cache audit: a shared-build-dir Makefile target sets CARGO_INCREMENTAL" >&2
+    if ! check_invowk_shared_build_incremental "$repo/invowkfile.cue"; then
         found=1
     fi
     for f in $SHARED_BUILD_SCRIPTS; do
@@ -312,18 +510,40 @@ self_test() {
     # The audit: each rule fails on its fixture, a clean tree and this one pass.
     local fx=$dir/audit
     mkdir -p "$fx/scripts" "$fx/.githooks"
-    printf 'test:\n\tcargo test\nkani:\n\tCARGO_INCREMENTAL=0 cargo kani\n' >"$fx/Makefile"
+    ! "$me" audit "$fx" >/dev/null 2>&1 || fail "missing invowkfile.cue passed the audit" || return
+    cat >"$fx/invowkfile.cue" <<'EOF'
+_env_allow: ["CARGO_INCREMENTAL"]
+cmds: [
+	{name: "test", implementations: [{script: {content: "cargo test"}}]},
+	{name: "kani", implementations: [{script: {content: "CARGO_INCREMENTAL=0 cargo kani"}}]},
+]
+EOF
     # shellcheck disable=SC2016 # the fixtures are literal script text
     printf '#!/bin/sh\nXDG_CACHE_HOME=$dir/cache ./app\n' >"$fx/scripts/smoke.sh"
     "$me" audit "$fx" >/dev/null 2>&1 || fail "the clean audit fixture failed" || return
-    printf 'mutants:\n\tCARGO_INCREMENTAL=%s cargo mutants\n' 1 >>"$fx/Makefile"
+    printf 'cmds: [{name: "mutants", implementations: [{script: {content: "CARGO_INCREMENTAL=%s cargo mutants"}}]}]\n' 1 >"$fx/invowkfile.cue"
     ! "$me" audit "$fx" >/dev/null 2>&1 || fail "an exported incremental=1 passed the audit" || return
-    printf 'test:\n\tcargo test\ncheck-clippy:\n\tCARGO_INCREMENTAL=0 cargo clippy\n' >"$fx/Makefile"
-    ! "$me" audit "$fx" >/dev/null 2>&1 || fail "CARGO_INCREMENTAL in check-clippy passed the audit" || return
-    printf 'test:\n\tcargo test\n' >"$fx/Makefile"
+    cat >"$fx/invowkfile.cue" <<'EOF'
+cmds: [
+	{name: "test", implementations: [{script: {content: "cargo test"}}]},
+	{name: "test widget-headless", flags: [{name: "serial", type: "bool"}], implementations: [{script: {content: "CARGO_INCREMENTAL=0 cargo test --test widget"}}]},
+]
+EOF
+    ! "$me" audit "$fx" >/dev/null 2>&1 || fail "CARGO_INCREMENTAL in test widget-headless passed the audit" || return
+    cat >"$fx/invowkfile.cue" <<'EOF'
+cmds: [
+	{name: "test", implementations: [{script: {content: "cargo test"}}]},
+	{name: "check clippy", flags: [{name: "name", type: "string"}], implementations: [{script: {content: "CARGO_INCREMENTAL=0 cargo clippy"}}]},
+]
+EOF
+    ! "$me" audit "$fx" >/dev/null 2>&1 || fail "CARGO_INCREMENTAL in check clippy passed the audit" || return
+    printf 'cmds: [{name: "test", implementations: [{script: {content: "cargo test"}}]}]\n' >"$fx/invowkfile.cue"
     printf 'export CARGO_INCREMENTAL=0\n' >"$fx/scripts/run-widget-tests.sh"
     ! "$me" audit "$fx" >/dev/null 2>&1 || fail "CARGO_INCREMENTAL in run-widget-tests.sh passed the audit" || return
     rm "$fx/scripts/run-widget-tests.sh"
+    printf 'export CARGO_INCREMENTAL=0\n' >"$fx/scripts/verify-local.sh"
+    ! "$me" audit "$fx" >/dev/null 2>&1 || fail "CARGO_INCREMENTAL in verify-local.sh passed the audit" || return
+    rm "$fx/scripts/verify-local.sh"
     # shellcheck disable=SC2016
     printf 'CARGO_BUILD_BUILD_DIR=${XDG_CACHE_HOME:-$HOME/.cache}/x cargo build\n' >"$fx/scripts/b.sh"
     ! "$me" audit "$fx" >/dev/null 2>&1 || fail "a build dir under XDG_CACHE_HOME passed the audit" || return

@@ -7,7 +7,7 @@
 //! every observation here as a [`ProbeRecord`]. This module owns everything
 //! about that evidence that needs no toolkit:
 //!
-//! - the one-line JSON encoding the `make responsiveness-smoke` driver reads
+//! - the one-line JSON encoding the `invowk cmd smoke responsiveness` driver reads
 //!   (`scripts/responsiveness-smoke-driver.py`), with a stable `kind` per
 //!   record and every time in `g_get_monotonic_time()` microseconds, which is
 //!   `CLOCK_MONOTONIC` and therefore Python's `time.monotonic()`;

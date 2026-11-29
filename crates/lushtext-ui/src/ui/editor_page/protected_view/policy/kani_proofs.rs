@@ -30,7 +30,7 @@
 //! table against the toolkit's bindings is the widget enumeration test's job
 //! (task 4.7), not these harnesses'.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`).
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`).
 
 use super::{
     ActionDisposition, AdmittedRecord, FindBatchLimits, FindMatch, N_INSPECT_WIDTH,

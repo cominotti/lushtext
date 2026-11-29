@@ -25,7 +25,7 @@
 //! `ui/window/editor_memory_eviction/` is GTK coordination, not this policy,
 //! and is not modelled here.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`); ordinary builds and tests
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`); ordinary builds and tests
 //! never see this module. The harnesses check the functions that ship.
 
 use super::{

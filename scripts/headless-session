@@ -13,7 +13,7 @@
 # an unsupported host, 93 for SESSION-HYGIENE. This shim names no session
 # command itself: the session bus, the private system bus, the compositor and
 # the quiet media daemons are started only by the helper
-# (`make check-session-hygiene` enforces it). `gtk-lush-session --help` lists
+# (`invowk cmd check session-hygiene` enforces it). `gtk-lush-session --help` lists
 # the profiles and options.
 #
 # GTK_LUSH_SESSION_BIN, when set to an executable, is used as is (lanes that
@@ -32,7 +32,7 @@ unsupported=77
 # exec_helper <bin> [args...]: exec the helper, retrying briefly; it returns
 # only when every try failed. Every `cargo build`, fresh or not, re-uplifts
 # target/debug/gtk-lush-session (it removes the file, then links a new
-# inode), and several lanes build it at once (`make test` starts every widget
+# inode), and several lanes build it at once (`invowk cmd test` starts every widget
 # shard together), so for an instant the path is missing, or exec fails with
 # "Text file busy" while it is written; the copy takes milliseconds. Once
 # running, the helper re-executes itself through its own /proc exe link,

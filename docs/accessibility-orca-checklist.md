@@ -81,7 +81,7 @@ the exact host, GTK, AT-SPI, Orca, compositor, or fixture limitation.
 | Reason manual Orca was not run | `command -v orca` exited 1; Orca is not installed or not on `PATH` in this GNOME/Wayland session. |
 | Host session evidence | `WAYLAND_DISPLAY=wayland-0`, `DISPLAY=:0`, `XDG_CURRENT_DESKTOP=GNOME` |
 | Outcome | caveat |
-| Alternate evidence plan | Treat screen-reader speech behavior as unverified on this host; require a later normal GNOME session with Orca installed before release-grade speech sign-off. Current automated alternate evidence is `make accessibility-smoke`, `make visual-smoke`, `make visual-geometry-smoke`, `make test-widget-headless`, and `make check-policy`. |
+| Alternate evidence plan | Treat screen-reader speech behavior as unverified on this host; require a later normal GNOME session with Orca installed before release-grade speech sign-off. Current automated alternate evidence is `invowk cmd smoke accessibility`, `invowk cmd smoke visual`, `invowk cmd smoke visual-geometry`, `invowk cmd test widget-headless`, and `invowk cmd check policy`. |
 | Privacy boundary | Synthetic fixtures and bounded artifact summaries only; no private document, note, draft, local-history, or sidecar body text reviewed. |
 
 ## Sign-Off

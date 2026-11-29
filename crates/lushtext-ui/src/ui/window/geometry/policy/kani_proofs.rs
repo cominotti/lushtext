@@ -17,7 +17,7 @@
 //! field, so no decision can read what is currently on screen. The feedback
 //! loop from an allocated width back into a breakpoint is not modelled here.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`); ordinary builds and tests
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`); ordinary builds and tests
 //! never see this module. The harnesses check the functions that ship.
 
 use lushtext_model::values::Sp;

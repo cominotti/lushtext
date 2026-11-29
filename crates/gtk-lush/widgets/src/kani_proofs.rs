@@ -3,7 +3,7 @@
 //! Kani proof harnesses over the crate's two pure `ViewportSliceBin`
 //! decisions, [`viewport_slice`] and [`classify_child_scroll`].
 //!
-//! Compiled only under `cfg(kani)` (`make kani`); ordinary builds, tests, and
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`); ordinary builds, tests, and
 //! the stable-toolchain gates never see this module. The harnesses check the
 //! functions that ship, not a copy of them.
 //!

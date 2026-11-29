@@ -13,7 +13,7 @@
 //! `GTK_LUSH_AXIOMS_INCLUDE_SLOW=1`. It refuses with
 //! exit `77`, before touching GTK, unless `GTK_LUSH_AXIOMS_HEADLESS=1` is set,
 //! so it can never flash probe windows across a live desktop.
-//! `make gtk-axiom-sample AXIOM=<id> CHECK=1` sets it inside a private
+//! `invowk cmd gtk-axioms sample --axiom <id> --check` sets it inside a private
 //! headless session.
 //!
 //! **`--help`, `-h`, or any other argument:** print the usage and exit (`0`,
@@ -196,7 +196,7 @@ fn check(axiom: AxiomId) -> ExitCode {
     if std::env::var(HEADLESS_ENV).as_deref() != Ok("1") {
         eprintln!(
             "refusing --check: it opens probe windows, so it runs only in a private headless \
-             session. Use `make gtk-axiom-sample AXIOM={axiom} CHECK=1`."
+             session. Use `invowk cmd gtk-axioms sample --axiom {axiom} --check`."
         );
         return ExitCode::from(REFUSED_EXIT_CODE);
     }

@@ -72,7 +72,7 @@ const DEFAULTS = {
   'lens:code-review-2': (_l, prompt) => crText({ pr: prOf(prompt), body: '- b.rs:9 leak' }),
   lens: () => ({ status: 'ran', skill_ran: 'stub', examined: ['crates/x.rs: checklist 1-5'], findings: [], findings_file: 'f.md' }),
   apply: () => ({ verdict: 'ready', applied: 'apply-applied', rejected: 'apply-rejected', gates: 'apply-gates', head: H2, tree: T2, summary: 'apply-summary' }),
-  verify: () => ({ head: H2, tree: T2, clean: true, head_match: true, tree_match: true, pushed: true, lens_head_is_ancestor: true, scope: 'full', gated_exit: 0, test_exit: 0, docs_exit: 1, tooling_exit: 1, smokes: 'none', smoke_gates: ['make visual-geometry-smoke', 'make accessibility-smoke', 'make visual-smoke'].map(g => `--SMOKE-GATE-- 1 ${g}`).join('\n') }),
+  verify: () => ({ head: H2, tree: T2, clean: true, head_match: true, tree_match: true, pushed: true, lens_head_is_ancestor: true, scope: 'full', gated_exit: 0, test_exit: 0, docs_exit: 1, tooling_exit: 1, smokes: 'none', smoke_gates: ['invowk cmd smoke visual-geometry', 'invowk cmd smoke accessibility', 'invowk cmd smoke visual'].map(g => `--SMOKE-GATE-- 1 ${g}`).join('\n') }),
   merge: () => ({ verdict: 'merged', reason: 'merged', merge_commit: MC, archive_commit: 'a1', final_tree: T2, notes: 'n' }),
   postmerge: () => postmergeReading(),
 }
@@ -80,9 +80,9 @@ const DEFAULTS = {
 // main, whether the origin/main merge brought commits in, UI-prefix overlap,
 // and one lookup exit per gate, printed by the shell.
 function postmergeReading({ tree = T2, treeMatch = true, applyTree = true, onMain = true, mergedIn = false, scopeBr = 'full', scopeIn = 'full', ui = false, exits = {} } = {}) {
-  const gates = ['make check', 'make test', 'make pre-commit-docs', 'make pre-commit-tooling', 'make visual-geometry-smoke', 'make accessibility-smoke', 'make visual-smoke']
+  const gates = ['invowk cmd check', 'invowk cmd test', 'invowk cmd verify pre-commit-docs', 'invowk cmd verify pre-commit-tooling', 'invowk cmd smoke visual-geometry', 'invowk cmd smoke accessibility', 'invowk cmd smoke visual']
   return { merge_tree: tree, tree_match: treeMatch, apply_tree: applyTree, on_main: onMain, merged_in: mergedIn, scope_br: scopeBr, scope_in: scopeIn, ui_line: ui === true ? 'yes' : ui === false ? 'no' : ui,
-    gates_stdout: gates.map(g => `--GATE-- ${g in exits ? exits[g] : ((g === 'make check' || g === 'make test') ? 0 : 1)} ${g}`).join('\n') }
+    gates_stdout: gates.map(g => `--GATE-- ${g in exits ? exits[g] : ((g === 'invowk cmd check' || g === 'invowk cmd test') ? 0 : 1)} ${g}`).join('\n') }
 }
 
 function kindOf(label) {
@@ -737,7 +737,7 @@ const CASES = {
     const ok = await run({ ...BASE, mode: 'new' })
     check(ok.result.verdict === 'merged' && ok.work.at(-1) === 'postmerge:demo', JSON.stringify(ok.work))
     const p = ok.prompts['postmerge:demo']
-    check(has(p, `'${MC}^{commit}'`) && has(p, `'${T2}^{tree}'`) && has(p, '--tree') && has(p, "'make test'") && has(p, '--change demo'), p)
+    check(has(p, `'${MC}^{commit}'`) && has(p, `'${T2}^{tree}'`) && has(p, '--tree') && has(p, "'invowk cmd test'") && has(p, '--change demo'), p)
     // One unified smoke predicate everywhere (smokeCheck, apply-verify, merge, post-merge):
     // both canonical classifiers (is_relevant and any_visual_sensitive/cargo-gtk-proof),
     // never an inline copy like RELEVANT_PREFIXES.
@@ -751,9 +751,9 @@ const CASES = {
       ['the merge commit is not a hash', () => ({ ...DEFAULTS.merge(), merge_commit: "x'; rm -rf /" }), null],
       ['another tree on main', null, () => postmergeReading({ tree: '5'.repeat(40), treeMatch: false })],
       ['not on main', null, () => postmergeReading({ onMain: false })],
-      ['make test not on record', null, () => postmergeReading({ exits: { 'make test': 1 } })],
+      ['invowk cmd test not on record', null, () => postmergeReading({ exits: { 'invowk cmd test': 1 } })],
       ['a no-op merge whose tree is not the apply tree', () => ({ ...DEFAULTS.merge(), final_tree: '6'.repeat(40) }), () => postmergeReading({ tree: '6'.repeat(40), applyTree: false })],
-      ['smokes owed after a merge that brought UI files', null, () => postmergeReading({ mergedIn: true, ui: true, exits: { 'make visual-smoke': 1, 'make accessibility-smoke': 0, 'make visual-geometry-smoke': 0 } })],
+      ['smokes owed after a merge that brought UI files', null, () => postmergeReading({ mergedIn: true, ui: true, exits: { 'invowk cmd smoke visual': 1, 'invowk cmd smoke accessibility': 0, 'invowk cmd smoke visual-geometry': 0 } })],
       ['a dead reading', null, () => null],
     ]) {
       const o = {}
@@ -764,14 +764,14 @@ const CASES = {
     }
     const owed = await run({ ...BASE, mode: 'new' }, { merge: () => ({ verdict: 'merged-archive-owed', reason: 'kani', merge_commit: MC, notes: '' }) })
     check(has(owed.result.stopped, 'final_tree'), `merged-archive-owed without final_tree passed: ${JSON.stringify(owed.result)}`)
-    const merged = await run({ ...BASE, mode: 'new' }, { postmerge: () => postmergeReading({ mergedIn: true, ui: true, exits: { 'make visual-smoke': 0, 'make accessibility-smoke': 0, 'make visual-geometry-smoke': 0 } }) })
+    const merged = await run({ ...BASE, mode: 'new' }, { postmerge: () => postmergeReading({ mergedIn: true, ui: true, exits: { 'invowk cmd smoke visual': 0, 'invowk cmd smoke accessibility': 0, 'invowk cmd smoke visual-geometry': 0 } }) })
     check(merged.result.verdict === 'merged' && !merged.result.stopped, JSON.stringify(merged.result))
     const quiet = await run({ ...BASE, mode: 'new' }, { postmerge: () => postmergeReading({ mergedIn: true, ui: false }) })
     check(!quiet.result.stopped, `smokes were owed with no UI overlap: ${quiet.result.stopped}`)
     // A classifier that failed is not "no UI file", and a missing helper is no pass.
     const failedUi = await run({ ...BASE, mode: 'new' }, { postmerge: () => postmergeReading({ mergedIn: true, ui: 'failed' }) })
-    check(has(failedUi.result.stopped, 'make visual-smoke'), `a failed UI classifier owed no smokes: ${JSON.stringify(failedUi.result)}`)
-    const noHelper = await run({ ...BASE, mode: 'new' }, { postmerge: () => postmergeReading({ exits: { 'make check': 99, 'make test': 99 } }) })
+    check(has(failedUi.result.stopped, 'invowk cmd smoke visual'), `a failed UI classifier owed no smokes: ${JSON.stringify(failedUi.result)}`)
+    const noHelper = await run({ ...BASE, mode: 'new' }, { postmerge: () => postmergeReading({ exits: { 'invowk cmd check': 99, 'invowk cmd test': 99 } }) })
     check(has(noHelper.result.stopped, 'lookup exit 99'), JSON.stringify(noHelper.result))
     check(has(p, '|| OK=no') && has(p, '--GATE-- 99'), 'the reading does not fail closed on a helper missing from origin/main')
     const nm = await run({ ...BASE, mode: 'new', no_merge: 'pending' }, { merge: () => ({ verdict: 'ready', reason: 'pending', notes: '' }) })
@@ -780,7 +780,7 @@ const CASES = {
   async 'every stage that records gates names the gate strings the post-merge check looks up'() {
     const r = await run({ ...BASE, mode: 'new' })
     for (const label of ['implement-1:demo', 'apply:demo', 'merge:demo']) {
-      for (const g of ['make check', 'make test', 'make visual-geometry-smoke', 'make accessibility-smoke', 'make visual-smoke']) {
+      for (const g of ['invowk cmd check', 'invowk cmd test', 'invowk cmd smoke visual-geometry', 'invowk cmd smoke accessibility', 'invowk cmd smoke visual']) {
         check(has(r.prompts[label], `'${g}'`), `${label} does not name the gate string '${g}'`)
       }
     }
@@ -788,44 +788,44 @@ const CASES = {
   async 'Merging step 2: a non-empty origin/main merge reruns every gate on the post-merge tree'() {
     const r = await run({ ...BASE, mode: 'new' })
     const p = r.prompts['merge:demo']
-    check(has(p, 'run every gate "Merging" step 2 lists') && has(p, 'make test in full') && !has(p, 'only as "Durability" says'), p)
+    check(has(p, 'run every gate "Merging" step 2 lists') && has(p, 'invowk cmd test in full') && !has(p, 'only as "Durability" says'), p)
     // The smokes are owed when either side hits is_relevant or any_visual_sensitive/cargo-gtk-proof
     // (the union the post-merge check applies), never only where both sides intersect.
     check(has(p, 'when either side hits is_relevant or any_visual_sensitive/cargo-gtk-proof') && !/overlap/i.test(p), `the merge prompt words the smoke condition as an overlap: ${p}`)
     check(has(p, 'final_tree'), 'the merge prompt does not ask for the final tree')
   },
   // Fable fix check 2, H1: a no-op merge reruns nothing only for a gate on
-  // record, and a missing make test record stops the run before the merge stage.
-  async 'H1: make test is looked up on the apply tree before the merge stage'() {
+  // record, and a missing invowk cmd test record stops the run before the merge stage.
+  async 'H1: invowk cmd test is looked up on the apply tree before the merge stage'() {
     const r = await run({ ...BASE, mode: 'new' })
     const v = r.prompts['verify:demo']
     // Its own lookup call: several --gate values on one call count any one as a pass.
-    check(has(v, `--gate 'make check'; echo "--GATED-EXIT $?--"`) && has(v, `--gate 'make test'; echo "--TEST-EXIT $?--"`), v)
+    check(has(v, `--gate 'invowk cmd check'; echo "--GATED-EXIT $?--"`) && has(v, `--gate 'invowk cmd test'; echo "--TEST-EXIT $?--"`), v)
     for (const test_exit of [1, 99, undefined]) {
       const s = await run({ ...BASE, mode: 'new' }, { verify: () => ({ ...DEFAULTS.verify(), test_exit }) })
-      check(has(s.result.stopped, 'no clean make test pass') && !s.work.some(l => l.startsWith('merge:')), `${test_exit}: ${JSON.stringify(s.result)}`)
+      check(has(s.result.stopped, 'no clean invowk cmd test pass') && !s.work.some(l => l.startsWith('merge:')), `${test_exit}: ${JSON.stringify(s.result)}`)
     }
     // The merge prompt's no-op sentence scopes by verify-scope-range and requires record lookup before gh pr merge.
     const m = r.prompts['merge:demo']
-    check(!has(m, 'rerun nothing') && has(m, 'verify-scope-range origin/main HEAD') && has(m, 'make check and make test on full') && has(m, 'each in its own call') && has(m, 'run now, through scripts/gate-trees.sh record') && has(m, 'otherwise return blocked'), m)
+    check(!has(m, 'rerun nothing') && has(m, 'verify-scope-range origin/main HEAD') && has(m, 'invowk cmd check and invowk cmd test on full') && has(m, 'each in its own call') && has(m, 'run now, through scripts/gate-trees.sh record') && has(m, 'otherwise return blocked'), m)
     // The apply stage classifies scope and runs the matching gates after its commit, through record.
     const a = r.prompts['apply:demo']
-    check(has(a, 'verify-scope-range origin/main HEAD') && has(a, 'make check and the full make test') && a.indexOf('Commit /simplify') >= 0 && a.indexOf('make check and the full make test') > a.indexOf('Commit /simplify'), a)
+    check(has(a, 'verify-scope-range origin/main HEAD') && has(a, 'invowk cmd check and the full invowk cmd test') && a.indexOf('Commit /simplify') >= 0 && a.indexOf('invowk cmd check and the full invowk cmd test') > a.indexOf('Commit /simplify'), a)
     // A review-only run without merge stops on the same reading.
     const ro = await run({ ...RO }, { verify: () => ({ ...DEFAULTS.verify(), test_exit: 1 }) })
-    check(has(ro.result.stopped, 'no clean make test pass'), JSON.stringify(ro.result))
-    // Tooling-only and docs-only trees pass with pre-commit-tooling / pre-commit-docs without fabricating make test.
+    check(has(ro.result.stopped, 'no clean invowk cmd test pass'), JSON.stringify(ro.result))
+    // Tooling-only and docs-only trees pass with pre-commit-tooling / pre-commit-docs without fabricating invowk cmd test.
     const toolOk = await run({ ...BASE, mode: 'new' }, {
       verify: () => ({ ...DEFAULTS.verify(), scope: 'tooling-only', gated_exit: 1, test_exit: 1, tooling_exit: 0 }),
-      postmerge: () => postmergeReading({ scopeBr: 'tooling-only', scopeIn: 'tooling-only', exits: { 'make check': 1, 'make test': 1, 'make pre-commit-tooling': 0 } }),
+      postmerge: () => postmergeReading({ scopeBr: 'tooling-only', scopeIn: 'tooling-only', exits: { 'invowk cmd check': 1, 'invowk cmd test': 1, 'invowk cmd verify pre-commit-tooling': 0 } }),
     })
     check(toolOk.result.verdict === 'merged' && !toolOk.result.stopped, JSON.stringify(toolOk.result))
     // A tooling-only branch whose non-empty origin/main merge brings in full commits takes the stricter tier (full).
     const escalated = await run({ ...BASE, mode: 'new' }, {
       verify: () => ({ ...DEFAULTS.verify(), scope: 'tooling-only', gated_exit: 1, test_exit: 1, tooling_exit: 0 }),
-      postmerge: () => postmergeReading({ mergedIn: true, scopeBr: 'tooling-only', scopeIn: 'full', exits: { 'make check': 1, 'make test': 1, 'make pre-commit-tooling': 0 } }),
+      postmerge: () => postmergeReading({ mergedIn: true, scopeBr: 'tooling-only', scopeIn: 'full', exits: { 'invowk cmd check': 1, 'invowk cmd test': 1, 'invowk cmd verify pre-commit-tooling': 0 } }),
     })
-    check(has(escalated.result.stopped, 'make test'), `merged full commits must escalate scope to full: ${JSON.stringify(escalated.result)}`)
+    check(has(escalated.result.stopped, 'invowk cmd test'), `merged full commits must escalate scope to full: ${JSON.stringify(escalated.result)}`)
   },
   // Pre-commit enforces static checks only while live smokes move to pre-push
   // and verify-local: any branch touching smoke-relevant files in
@@ -840,29 +840,29 @@ const CASES = {
     check(has(r.prompts['apply:demo'], 'after your commit or before your final gates'), r.prompts['apply:demo'])
     check(has(r.prompts['verify:demo'], '--SMOKES--') && has(r.prompts['verify:demo'], '--SMOKE-GATE--'), r.prompts['verify:demo'])
     check(has(r.prompts['apply:demo'], 'owed lane(s)'), r.prompts['apply:demo'])
-    const recorded = ['make visual-geometry-smoke', 'make accessibility-smoke', 'make visual-smoke'].map(g => `--SMOKE-GATE-- 0 ${g}`).join('\n')
-    const ok = await run({ ...BASE, mode: 'new' }, { verify: () => ({ ...DEFAULTS.verify(), smokes: 'both', smoke_gates: recorded }), postmerge: () => postmergeReading({ exits: { 'make visual-smoke': 0, 'make accessibility-smoke': 0, 'make visual-geometry-smoke': 0 } }) })
+    const recorded = ['invowk cmd smoke visual-geometry', 'invowk cmd smoke accessibility', 'invowk cmd smoke visual'].map(g => `--SMOKE-GATE-- 0 ${g}`).join('\n')
+    const ok = await run({ ...BASE, mode: 'new' }, { verify: () => ({ ...DEFAULTS.verify(), smokes: 'both', smoke_gates: recorded }), postmerge: () => postmergeReading({ exits: { 'invowk cmd smoke visual': 0, 'invowk cmd smoke accessibility': 0, 'invowk cmd smoke visual-geometry': 0 } }) })
     check(ok.result.verdict === 'merged' && !ok.result.stopped, JSON.stringify(ok.result))
-    // Visual-only branch (`vg`) passes with only make visual-geometry-smoke recorded.
+    // Visual-only branch (`vg`) passes with only invowk cmd smoke visual-geometry recorded.
     const vgOnly = await run({ ...BASE, mode: 'new' }, {
-      verify: () => ({ ...DEFAULTS.verify(), smokes: 'vg', smoke_gates: '--SMOKE-GATE-- 0 make visual-geometry-smoke' }),
-      postmerge: () => postmergeReading({ mergedIn: true, ui: 'vg', exits: { 'make visual-geometry-smoke': 0 } }),
+      verify: () => ({ ...DEFAULTS.verify(), smokes: 'vg', smoke_gates: '--SMOKE-GATE-- 0 invowk cmd smoke visual-geometry' }),
+      postmerge: () => postmergeReading({ mergedIn: true, ui: 'vg', exits: { 'invowk cmd smoke visual-geometry': 0 } }),
     })
     check(vgOnly.result.verdict === 'merged' && !vgOnly.result.stopped, `vgOnly: ${JSON.stringify(vgOnly.result)}`)
     // Accessibility-only branch (`a11y`) passes with accessibility-smoke + visual-smoke recorded.
     const a11yOnly = await run({ ...BASE, mode: 'new' }, {
-      verify: () => ({ ...DEFAULTS.verify(), smokes: 'a11y', smoke_gates: '--SMOKE-GATE-- 0 make accessibility-smoke\n--SMOKE-GATE-- 0 make visual-smoke' }),
-      postmerge: () => postmergeReading({ mergedIn: true, ui: 'a11y', exits: { 'make accessibility-smoke': 0, 'make visual-smoke': 0 } }),
+      verify: () => ({ ...DEFAULTS.verify(), smokes: 'a11y', smoke_gates: '--SMOKE-GATE-- 0 invowk cmd smoke accessibility\n--SMOKE-GATE-- 0 invowk cmd smoke visual' }),
+      postmerge: () => postmergeReading({ mergedIn: true, ui: 'a11y', exits: { 'invowk cmd smoke accessibility': 0, 'invowk cmd smoke visual': 0 } }),
     })
     check(a11yOnly.result.verdict === 'merged' && !a11yOnly.result.stopped, `a11yOnly: ${JSON.stringify(a11yOnly.result)}`)
-    const missing = await run({ ...BASE, mode: 'new' }, { verify: () => ({ ...DEFAULTS.verify(), smokes: 'both', smoke_gates: recorded.replace('--SMOKE-GATE-- 0 make visual-smoke', '--SMOKE-GATE-- 1 make visual-smoke') }) })
-    check(has(missing.result.stopped, 'make visual-smoke') && !missing.work.some(l => l.startsWith('merge:')), JSON.stringify(missing.result))
+    const missing = await run({ ...BASE, mode: 'new' }, { verify: () => ({ ...DEFAULTS.verify(), smokes: 'both', smoke_gates: recorded.replace('--SMOKE-GATE-- 0 invowk cmd smoke visual', '--SMOKE-GATE-- 1 invowk cmd smoke visual') }) })
+    check(has(missing.result.stopped, 'invowk cmd smoke visual') && !missing.work.some(l => l.startsWith('merge:')), JSON.stringify(missing.result))
     // After a no-op merge the post-merge check owes the same records.
     const post = await run({ ...BASE, mode: 'new' }, { verify: () => ({ ...DEFAULTS.verify(), smokes: 'both', smoke_gates: recorded }), postmerge: () => postmergeReading({ mergedIn: false }) })
-    check(has(post.result.stopped, 'make visual-smoke'), `a no-op merge of a tree that owed smoke records owed none after the merge: ${JSON.stringify(post.result)}`)
+    check(has(post.result.stopped, 'invowk cmd smoke visual'), `a no-op merge of a tree that owed smoke records owed none after the merge: ${JSON.stringify(post.result)}`)
     // Removed `"hook"` shortcut must fail closed to all three smoke records.
     const hookDenied = await run({ ...BASE, mode: 'new' }, { verify: () => ({ ...DEFAULTS.verify(), smokes: 'hook' }) })
-    check(has(hookDenied.result.stopped, 'make visual-smoke') || has(hookDenied.result.stopped, 'make visual-geometry-smoke'), `hook shortcut was still accepted: ${JSON.stringify(hookDenied.result)}`)
+    check(has(hookDenied.result.stopped, 'invowk cmd smoke visual') || has(hookDenied.result.stopped, 'invowk cmd smoke visual-geometry'), `hook shortcut was still accepted: ${JSON.stringify(hookDenied.result)}`)
     // Only `none` (no smoke-relevant file in origin/main...HEAD) waives smoke records.
     const q = await run({ ...BASE, mode: 'new' }, { verify: () => ({ ...DEFAULTS.verify(), smokes: 'none' }) })
     check(q.result.verdict === 'merged' && !q.result.stopped, `none: ${JSON.stringify(q.result)}`)

@@ -185,7 +185,7 @@ class WorkspaceTopology:
         if (
             is_under(path, ".github/workflows")
             or is_under(path, "scripts")
-            or name == "Makefile"
+            or name == "invowkfile.cue"
         ):
             categories.add("release-automation")
         if name == "Cargo.lock" or name == "Cargo.toml":

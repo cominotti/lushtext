@@ -24,10 +24,10 @@ checkouts stay out of git under `build/gtk-lush-adoption/`.
 ## Local Checks
 
 ```sh
-make gtk-lush-adoption-matrix
-make gtk-lush-adoption-lab
-make gtk-lush-stock-fixtures
-make check-gtk-lush-adoption
+invowk cmd gtk-lush matrix
+invowk cmd gtk-lush adoption-lab
+invowk cmd gtk-lush stock-fixtures
+invowk cmd gtk-lush adoption
 ```
 
 The stock fixture check uses committed files and path dependencies only. It does

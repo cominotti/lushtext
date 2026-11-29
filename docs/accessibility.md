@@ -398,7 +398,7 @@ selected tab first (up to 2^20 characters), or when its tab is first shown,
 when GTK reports its text as inserted, once. That one report is a recorded
 exception for large documents: a 32 MiB document is one 32 MiB text change,
 and past D-Bus's 128 MiB message limit GTK sends nothing (measured, design D7
-of `defer-background-tab-layout`). `make accessibility-smoke` waits on
+of `defer-background-tab-layout`). `invowk cmd smoke accessibility` waits on
 `accessibility-settled`, which includes the `window-composition` blocker.
 
 ### Protected View and the Line Inspector
@@ -494,13 +494,13 @@ Accessibility proof is intentionally layered:
 
 | Lane | Command | What it proves |
 | --- | --- | --- |
-| Widget tests | `make test-widget-headless` | GTK state, focus restoration, row recycling, metadata helper behavior, and keyboard wiring while the accessibility bridge is disabled. |
-| Accessibility smoke | `make accessibility-smoke` | AT-SPI-visible names, roles, focus paths, editor text evidence, scenario manifests, warning scans, and unsupported-host reasons. |
-| Visual geometry smoke | `make visual-geometry-smoke` | Same-session protected regions, focus/fixed-control geometry, screenshot-derived pixel anchors, and current visual-proof policy summaries. |
-| Visual smoke | `make visual-smoke` | Rendered desktop screenshots for representative states, compact layouts, dense rows, dialogs, dark/high-contrast/large-text/reduced-motion variants, transparency/readability, and other user-visible surfaces. |
-| Policy checks | `make check-accessibility-policy`, `make check-visual-proof-policy`, `make check-smoke-proof`, `make check-automation-docs` | Static helper/anchor/parity audits (`check-policy`), branch-level smoke freshness (`make check-smoke-proof`, enforced by `pre-push` and `verify-local`), and automation docs drift checks. |
-| Combined UI smoke pass | `make smoke-ui` | Single shared pre-build plus parallel execution (`SMOKE_PARALLEL=1`) of `accessibility-smoke`, `visual-smoke`, and `visual-geometry-smoke`. |
-| Responsiveness smoke | `make responsiveness-smoke` | Cost of the accessibility bridge itself on long-line documents: every case also runs with the AT bridge on and a `pyatspi` listener for text-changed, caret-moved and selection-changed events. It adds no anchors and asserts no accessible names; it is the evidence for ledger axiom A35. |
+| Widget tests | `invowk cmd test widget-headless` | GTK state, focus restoration, row recycling, metadata helper behavior, and keyboard wiring while the accessibility bridge is disabled. |
+| Accessibility smoke | `invowk cmd smoke accessibility` | AT-SPI-visible names, roles, focus paths, editor text evidence, scenario manifests, warning scans, and unsupported-host reasons. |
+| Visual geometry smoke | `invowk cmd smoke visual-geometry` | Same-session protected regions, focus/fixed-control geometry, screenshot-derived pixel anchors, and current visual-proof policy summaries. |
+| Visual smoke | `invowk cmd smoke visual` | Rendered desktop screenshots for representative states, compact layouts, dense rows, dialogs, dark/high-contrast/large-text/reduced-motion variants, transparency/readability, and other user-visible surfaces. |
+| Policy checks | `invowk cmd check accessibility-policy`, `invowk cmd check visual-proof-policy`, `invowk cmd check smoke-proof`, `invowk cmd check automation-docs` | Static helper/anchor/parity audits (`check-policy`), branch-level smoke freshness (`invowk cmd check smoke-proof`, enforced by `pre-push` and `verify-local`), and automation docs drift checks. |
+| Combined UI smoke pass | `invowk cmd smoke ui` | Single shared pre-build plus parallel execution (`SMOKE_PARALLEL=1`) of `accessibility-smoke`, `visual-smoke`, and `visual-geometry-smoke`. |
+| Responsiveness smoke | `invowk cmd smoke responsiveness` | Cost of the accessibility bridge itself on long-line documents: every case also runs with the AT bridge on and a `pyatspi` listener for text-changed, caret-moved and selection-changed events. It adds no anchors and asserts no accessible names; it is the evidence for ledger axiom A35. |
 
 Every scenario in the accessibility, visual, and visual-geometry lanes should
 declare the relevant matrix row ids from
@@ -509,7 +509,7 @@ diagnostic evidence; release-grade accessibility coverage needs unfiltered
 current-tree summaries or an explicit scoped release note that names any matrix
 rows intentionally left uncovered.
 
-`make accessibility-smoke` writes bounded artifacts under
+`invowk cmd smoke accessibility` writes bounded artifacts under
 `build/smoke/accessibility` by default:
 
 - `summary.json` and `summary.txt`
@@ -544,11 +544,11 @@ both automated and manual evidence:
 
 1. Run the normal release preflight and preserve the end-user smoke artifacts
    described in `docs/end-user-coverage.md`.
-2. Run `make accessibility-smoke` on a host with AT-SPI, D-Bus, Mutter, and the
+2. Run `invowk cmd smoke accessibility` on a host with AT-SPI, D-Bus, Mutter, and the
    required Python accessibility bindings. Review `summary.json` and do not
    count unsupported cases as verified coverage.
-3. Run `make smoke-ui` (or `make visual-geometry-smoke`, `make visual-smoke`, and
-   `make accessibility-smoke`) followed by `make check-smoke-proof` when the
+3. Run `invowk cmd smoke ui` (or `invowk cmd smoke visual-geometry`, `invowk cmd smoke visual`, and
+   `invowk cmd smoke accessibility`) followed by `invowk cmd check smoke-proof` when the
    release changes focus styling, row factories, transient surfaces, CSS,
    visual smoke tooling, or geometry that affects keyboard or low-vision users.
 4. Perform a manual Orca check in a normal GNOME session for the changed

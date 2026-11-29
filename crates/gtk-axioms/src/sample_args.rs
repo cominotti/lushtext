@@ -135,7 +135,7 @@ pub fn classify_sample_args(arguments: &[String], flags: &SampleFlags) -> Sample
 #[must_use]
 pub fn sample_usage(program: &str, flags: &SampleFlags) -> String {
     let mut text = format!(
-        "usage: {program} --axiom <id> [--check | --help]\n\n  (no mode flag)  open the interactive window on the current desktop session\n  --axiom <id>    select an axiom (e.g. A9 or A109)\n  --check         run the probe and print its verdict; only inside a private headless\n                  session (`make gtk-axiom-sample AXIOM=<id> CHECK=1`)\n  -h, --help      print this text\n"
+        "usage: {program} --axiom <id> [--check | --help]\n\n  (no mode flag)  open the interactive window on the current desktop session\n  --axiom <id>    select an axiom (e.g. A9 or A109)\n  --check         run the probe and print its verdict; only inside a private headless\n                  session (`invowk cmd gtk-axioms sample --axiom <id> --check`)\n  -h, --help      print this text\n"
     );
     if !flags.modes.is_empty() {
         text.push_str(&format!(

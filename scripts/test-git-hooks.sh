@@ -26,6 +26,42 @@ fail() {
     exit 1
 }
 
+mkdir -p "$TMP_ROOT/bin"
+cat >"$TMP_ROOT/bin/invowk" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+log="${INVOWK_TEST_LOG:-.git/invowk-calls.log}"
+if [[ "${1-}" != "cmd" ]]; then
+    echo "stub invowk: expected 'cmd', got '$*'" >&2
+    exit 2
+fi
+shift
+subcmd="$*"
+case "$subcmd" in
+    "verify pre-commit"|"verify pre-commit-docs"|"verify pre-commit-tooling")
+        printf '%s\n' "$subcmd" >> "$log"
+        ;;
+    "check smoke-proof")
+        base_ref="${SMOKE_PROOF_BASE_REF-origin/main}"
+        printf 'check smoke-proof %s\n' "$base_ref" >> "$log"
+        if [[ -n "$base_ref" ]] && ! git rev-parse --verify --quiet "${base_ref}^{commit}" >/dev/null 2>&1; then
+            echo "bad base ref" >&2
+            exit 1
+        fi
+        if [[ -f .git/fail-smoke-proof ]]; then
+            echo "smoke proof missing" >&2
+            exit 1
+        fi
+        ;;
+    *)
+        echo "stub invowk: unexpected subcommand '$subcmd'" >&2
+        exit 2
+        ;;
+esac
+EOF
+chmod +x "$TMP_ROOT/bin/invowk"
+export PATH="$TMP_ROOT/bin:$PATH"
+
 init_fixture() {
     local name=$1
     local repo="$TMP_ROOT/$name"
@@ -40,21 +76,7 @@ init_fixture() {
     mkdir -p "$repo/scripts" "$repo/docs" "$repo/crates/lushtext-ui/src/ui"
     cp "$REPO_ROOT/scripts/precommit-scope.py" "$repo/scripts/precommit-scope.py"
     chmod +x "$repo/scripts/precommit-scope.py"
-
-    cat >"$repo/Makefile" <<'EOF'
-LOG ?= .git/make-calls.log
-.PHONY: pre-commit pre-commit-docs pre-commit-tooling check-smoke-proof
-pre-commit:
-	@echo "pre-commit" >> "$(LOG)"
-pre-commit-docs:
-	@echo "pre-commit-docs" >> "$(LOG)"
-pre-commit-tooling:
-	@echo "pre-commit-tooling" >> "$(LOG)"
-check-smoke-proof:
-	@echo "check-smoke-proof $(SMOKE_PROOF_BASE_REF)" >> "$(LOG)"
-	@if [ -n "$(SMOKE_PROOF_BASE_REF)" ] && ! git rev-parse --verify --quiet "$(SMOKE_PROOF_BASE_REF)^{commit}" >/dev/null 2>&1; then echo "bad base ref" >&2; exit 1; fi
-	@if [ -f .git/fail-smoke-proof ]; then echo "smoke proof missing" >&2; exit 1; fi
-EOF
+    printf 'invowk_version: ">=0.19.0"\n' >"$repo/invowkfile.cue"
 
     git -C "$repo" add -A
     git -C "$repo" -c core.hooksPath=/dev/null commit -q -m "initial"
@@ -65,76 +87,85 @@ EOF
 }
 
 REPO=$(init_fixture "hooks")
-LOG="$REPO/.git/make-calls.log"
+LOG="$REPO/.git/invowk-calls.log"
+export INVOWK_TEST_LOG="$LOG"
 
-# 1. Docs-only commit uses pre-commit-docs and skips full pre-commit.
+# 1. Docs-only commit uses verify pre-commit-docs and skips full verify pre-commit.
 : >"$LOG"
 echo "updated docs" >>"$REPO/docs/guide.md"
 git -C "$REPO" add docs/guide.md
 git -C "$REPO" commit -q -m "docs: update guide"
-grep -Fxq "pre-commit-docs" "$LOG" || fail "docs-only commit did not run pre-commit-docs"
-if grep -Fxq "pre-commit" "$LOG"; then
-    fail "docs-only commit unexpectedly ran full pre-commit"
+grep -Fxq "verify pre-commit-docs" "$LOG" || fail "docs-only commit did not run verify pre-commit-docs"
+if grep -Fxq "verify pre-commit" "$LOG"; then
+    fail "docs-only commit unexpectedly ran full verify pre-commit"
 fi
 
-# 1b. Tooling-only commit uses pre-commit-tooling and skips full pre-commit (no Clippy).
+# 1b. Tooling-only commit uses verify pre-commit-tooling and skips full verify pre-commit (no Clippy).
 : >"$LOG"
 echo "# tooling policy" >"$REPO/scripts/proof-strength.py"
 git -C "$REPO" add scripts/proof-strength.py
 git -C "$REPO" commit -q -m "chore: update tooling script"
-grep -Fxq "pre-commit-tooling" "$LOG" || fail "tooling-only commit did not run pre-commit-tooling"
-if grep -Fxq "pre-commit" "$LOG"; then
-    fail "tooling-only commit unexpectedly ran full pre-commit"
+grep -Fxq "verify pre-commit-tooling" "$LOG" || fail "tooling-only commit did not run verify pre-commit-tooling"
+if grep -Fxq "verify pre-commit" "$LOG"; then
+    fail "tooling-only commit unexpectedly ran full verify pre-commit"
 fi
 
-# 1c. Mixed tooling + Rust commit falls back to full pre-commit.
+# 1c. Mixed tooling + Rust commit falls back to full verify pre-commit.
 : >"$LOG"
 echo "# tooling + rust" >>"$REPO/scripts/proof-strength.py"
 echo "pub fn mixed() {}" >"$REPO/crates/lushtext-ui/src/ui/mixed.rs"
 git -C "$REPO" add scripts/proof-strength.py crates/lushtext-ui/src/ui/mixed.rs
 git -C "$REPO" commit -q -m "feat: mixed commit"
-grep -Fxq "pre-commit" "$LOG" || fail "mixed tooling + Rust commit did not run full pre-commit"
+grep -Fxq "verify pre-commit" "$LOG" || fail "mixed tooling + Rust commit did not run full verify pre-commit"
 
-# 2. Unstamped Rust commit runs full pre-commit.
+# 2. Unstamped Rust commit runs full verify pre-commit.
 : >"$LOG"
 echo "pub fn x() {}" >"$REPO/crates/lushtext-ui/src/ui/x.rs"
 git -C "$REPO" add crates/lushtext-ui/src/ui/x.rs
 git -C "$REPO" commit -q -m "feat: add x"
-grep -Fxq "pre-commit" "$LOG" || fail "unstamped code commit did not run pre-commit"
+grep -Fxq "verify pre-commit" "$LOG" || fail "unstamped code commit did not run verify pre-commit"
 
-# 3. Working-tree stamp (edit -> stamp-write -> git add -> commit) skips pre-commit.
+# 3. Working-tree stamp (edit -> stamp-write -> git add -> commit) skips verify pre-commit.
 : >"$LOG"
 echo "pub fn y() {}" >"$REPO/crates/lushtext-ui/src/ui/y.rs"
 (cd "$REPO" && python3 -B ./scripts/precommit-scope.py stamp-write >/dev/null 2>&1)
 git -C "$REPO" add crates/lushtext-ui/src/ui/y.rs
 git -C "$REPO" commit -q -m "feat: add y"
-if grep -Fxq "pre-commit" "$LOG" || grep -Fxq "pre-commit-docs" "$LOG"; then
-    fail "clean stamped commit unexpectedly ran make pre-commit"
+if grep -Fxq "verify pre-commit" "$LOG" || grep -Fxq "verify pre-commit-docs" "$LOG"; then
+    fail "clean stamped commit unexpectedly ran invowk cmd verify pre-commit"
 fi
 
-# 4. Dirty worktree invalidates stamp and forces full pre-commit.
+# 4. Dirty worktree invalidates stamp and forces full verify pre-commit.
 : >"$LOG"
 echo "pub fn z() {}" >"$REPO/crates/lushtext-ui/src/ui/z.rs"
 git -C "$REPO" add crates/lushtext-ui/src/ui/z.rs
 (cd "$REPO" && python3 -B ./scripts/precommit-scope.py stamp-write >/dev/null 2>&1)
 echo "// unstaged" >>"$REPO/crates/lushtext-ui/src/ui/z.rs"
 git -C "$REPO" commit -q -m "feat: add z"
-grep -Fxq "pre-commit" "$LOG" || fail "dirty worktree bypassed full pre-commit"
+grep -Fxq "verify pre-commit" "$LOG" || fail "dirty worktree bypassed full verify pre-commit"
 git -C "$REPO" checkout -- crates/lushtext-ui/src/ui/z.rs
 
-# 5. pre-push blocks push when check-smoke-proof fails.
+# 4b. Fail-closed when invowkfile.cue is absent.
+git -C "$REPO" rm -q invowkfile.cue
+if git -C "$REPO" commit -q -m "chore: missing invowkfile" 2>/dev/null; then
+    fail "pre-commit allowed commit without invowkfile.cue"
+fi
+git -C "$REPO" reset -q HEAD invowkfile.cue
+git -C "$REPO" checkout -q -- invowkfile.cue
+
+# 5. pre-push blocks push when check smoke-proof fails.
 : >"$LOG"
 touch "$REPO/.git/fail-smoke-proof"
 if git -C "$REPO" push -q -u origin feature/test 2>/dev/null; then
-    fail "pre-push allowed push while check-smoke-proof failed"
+    fail "pre-push allowed push while check smoke-proof failed"
 fi
-grep -Fq "check-smoke-proof origin/main" "$LOG" || fail "pre-push did not invoke check-smoke-proof with origin/main"
+grep -Fq "check smoke-proof origin/main" "$LOG" || fail "pre-push did not invoke check smoke-proof with origin/main"
 
-# 6. pre-push succeeds once check-smoke-proof passes.
+# 6. pre-push succeeds once check smoke-proof passes.
 rm -f "$REPO/.git/fail-smoke-proof"
 : >"$LOG"
 git -C "$REPO" push -q -u origin feature/test
-grep -Fq "check-smoke-proof origin/main" "$LOG" || fail "pre-push skipped check-smoke-proof on pass path"
+grep -Fq "check smoke-proof origin/main" "$LOG" || fail "pre-push skipped check smoke-proof on pass path"
 
 # 6b. pre-push fails closed when SMOKE_PROOF_BASE_REF does not resolve.
 git -C "$REPO" -c core.hooksPath=/dev/null commit -q --allow-empty -m "chore: trigger push"
@@ -142,17 +173,51 @@ if SMOKE_PROOF_BASE_REF="refs/heads/does-not-exist" git -C "$REPO" push -q origi
     fail "pre-push failed open on an unresolvable SMOKE_PROOF_BASE_REF"
 fi
 
-# 7. pre-push skips check-smoke-proof on ref deletion and tag pushes.
+# 6c. pre-push propagates explicit empty SMOKE_PROOF_BASE_REF="" for worktree mode.
+: >"$LOG"
+SMOKE_PROOF_BASE_REF="" git -C "$REPO" push -q origin feature/test
+grep -Fxq "check smoke-proof " "$LOG" || fail "pre-push did not preserve empty SMOKE_PROOF_BASE_REF"
+
+# 6d. pre-push fails closed when invowkfile.cue is absent.
+git -C "$REPO" rm -q invowkfile.cue
+git -C "$REPO" -c core.hooksPath=/dev/null commit -q -m "chore: remove invowkfile"
+if git -C "$REPO" push -q origin feature/test 2>/dev/null; then
+    fail "pre-push allowed push without invowkfile.cue"
+fi
+git -C "$REPO" -c core.hooksPath=/dev/null reset -q --hard HEAD~1
+
+# 6e. Both hooks fail closed when invowk is absent from PATH.
+git -C "$REPO" -c core.hooksPath=/dev/null commit -q --allow-empty -m "chore: trigger pre-push missing invowk"
+saved_path=$PATH
+export PATH="/usr/bin:/bin"
+if command -v invowk >/dev/null 2>&1; then
+    : # System invowk in /usr/bin: test via empty PATH minus invowk bin
+else
+    echo "no invowk doc" >>"$REPO/docs/guide.md"
+    git -C "$REPO" add docs/guide.md
+    if git -C "$REPO" commit -q -m "docs: missing invowk" 2>/dev/null; then
+        fail "pre-commit allowed commit without invowk on PATH"
+    fi
+    git -C "$REPO" reset -q HEAD docs/guide.md
+    git -C "$REPO" checkout -q -- docs/guide.md
+    if git -C "$REPO" push -q origin feature/test 2>/dev/null; then
+        fail "pre-push allowed push without invowk on PATH"
+    fi
+fi
+export PATH="$saved_path"
+git -C "$REPO" push -q origin feature/test
+
+# 7. pre-push skips check smoke-proof on ref deletion and tag pushes.
 touch "$REPO/.git/fail-smoke-proof"
 : >"$LOG"
 git -C "$REPO" tag -a v0.0.1-test -m "test tag"
 git -C "$REPO" push -q origin v0.0.1-test
-if grep -Fq "check-smoke-proof" "$LOG"; then
-    fail "pre-push ran check-smoke-proof on a tag push"
+if grep -Fq "check smoke-proof" "$LOG"; then
+    fail "pre-push ran check smoke-proof on a tag push"
 fi
 git -C "$REPO" push -q origin --delete feature/test
-if grep -Fq "check-smoke-proof" "$LOG"; then
-    fail "pre-push ran check-smoke-proof on a branch deletion"
+if grep -Fq "check smoke-proof" "$LOG"; then
+    fail "pre-push ran check smoke-proof on a branch deletion"
 fi
 rm -f "$REPO/.git/fail-smoke-proof"
 

@@ -368,7 +368,7 @@ mod tests {
         }
     }
 
-    /// Task 3.6: the data `make run-format-upgrade-newer-manual-test` prepares
+    /// Task 3.6: the data `invowk cmd dev manual-format-upgrade --mode newer` prepares
     /// (a session of version 999 and a draft body), plus an undo journal whose
     /// streamed entry a newer build wrote. The entry is a future-version
     /// blocker that never offers Convert, and Start Fresh moves its raw body

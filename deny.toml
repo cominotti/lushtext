@@ -26,7 +26,7 @@ skip-tree = [
 ]
 # Version-scoped duplicate majors that are upstream-structural: no LushText
 # manifest can unify them, and a `--precise` hold on the newer side would be
-# undone by the next `make update-deps-cooldown` and keep upstream fixes out.
+# undone by the next `invowk cmd dev update-deps-cooldown` and keep upstream fixes out.
 # Each entry names the lagging crates and is removed when they move.
 skip = [
     { crate = "syn@2", reason = "clap_derive >= 4.6.4 moved to syn 3 while tracing-attributes, zerocopy-derive and the generated workspace-hack stay on syn 2; remove when tracing-attributes and zerocopy-derive use syn 3 (rust-1-100-adoption, 2026-11-14)" },

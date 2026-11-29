@@ -97,7 +97,7 @@ const MINIMAP_NATIVE_VIEWPORT_SURFACE: &str = "minimap-native-viewport";
 /// Static D-Bus introspection contract exported beside the dispatcher.
 ///
 /// Keeping the XML near the method/property handlers makes review drift
-/// obvious, and `make check-automation-docs` turns any new member into a
+/// obvious, and `invowk cmd check automation-docs` turns any new member into a
 /// documentation requirement.
 const INTROSPECTION_XML: &str = r#"
 <node>

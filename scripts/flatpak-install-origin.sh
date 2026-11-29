@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# The development Flatpak's install origin (`make flatpak-install`).
+# The development Flatpak's install origin (`invowk cmd flatpak install`).
 #
 #   scripts/flatpak-install-origin.sh path
 #   scripts/flatpak-install-origin.sh install <repo> <ref> -- <export command...>
@@ -35,7 +35,7 @@
 #
 # `check` fails when any user `<prefix>[0-9]*-origin` remote, enabled or
 # disabled, has a file:// URL with no OSTree repository (config and summary)
-# behind it, and prints the one-line fix; `make verify-flatpak-identity` runs
+# behind it, and prints the one-line fix; `invowk cmd flatpak verify-identity` runs
 # it. `check --installed` is the post-condition of `install`.
 #
 # LUSHTEXT_FLATPAK_APP_ID (default dev.cominotti.lushtext) and
@@ -163,14 +163,14 @@ cmd_check() {
                 else
                     echo "  It is disabled, so refreshes stay quiet, but the development build installed from it can no longer be updated."
                 fi
-                echo "  Fix: run 'make flatpak-install' from any LushText checkout (it points $origin at $shared_uri),"
+                echo "  Fix: run 'invowk cmd flatpak install' from any LushText checkout (it points $origin at $shared_uri),"
                 echo "  or 'flatpak uninstall --user $app_id//master' to drop the development build; flatpak then removes the remote."
                 if [[ "$name" != "$origin" ]]; then
                     echo "  If nothing is installed from '$name', 'flatpak remote-delete --user $name' removes it."
                 fi
             } >&2
         elif [[ "$path" != "$shared" ]]; then
-            echo "warning: the Flatpak remote '$name' ($state) points at $url, not the shared install repository $shared_uri; it breaks when that directory is deleted. 'make flatpak-install' repoints it."
+            echo "warning: the Flatpak remote '$name' ($state) points at $url, not the shared install repository $shared_uri; it breaks when that directory is deleted. 'invowk cmd flatpak install' repoints it."
         else
             echo "Install origin: $name ($state) at $url"
         fi

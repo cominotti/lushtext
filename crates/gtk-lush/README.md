@@ -29,14 +29,14 @@ Current baseline evidence lives in `docs/gtk-lush-adoption/`.
 Run the family-specific checks with:
 
 ```sh
-make check-gtk-lush-policy
-make check-gtk-lush-adoption
-make gtk-lush-adoption-lab
-make gtk-lush-stock-fixtures
-make gtk-lush-adoption-matrix
-make gtk-lush-doctests
-make gtk-lush-examples
-make gtk-lush-msrv
-make gtk-lush-api-advisory
-make gtk-axioms
+invowk cmd check gtk-lush-policy
+invowk cmd gtk-lush adoption
+invowk cmd gtk-lush adoption-lab
+invowk cmd gtk-lush stock-fixtures
+invowk cmd gtk-lush matrix
+invowk cmd gtk-lush doctests
+invowk cmd gtk-lush examples
+invowk cmd gtk-lush msrv
+invowk cmd gtk-lush api-advisory
+invowk cmd gtk-axioms
 ```

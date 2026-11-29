@@ -19,7 +19,7 @@
 //! - an empty state flushes nothing.
 //!
 //! The batch's lookup and counters are covered by the unit tests in
-//! `settings_write_batch.rs`. Compiled only under `cfg(kani)` (`make kani`).
+//! `settings_write_batch.rs`. Compiled only under `cfg(kani)` (`invowk cmd kani`).
 
 use super::{KeyWriteState, RecordOutcome};
 

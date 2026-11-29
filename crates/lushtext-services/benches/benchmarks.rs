@@ -778,14 +778,14 @@ fn bench_open_tab_paths(index: &FileIndex) -> HashSet<PathBuf> {
 /// (`file_index_scale`, `file_index_scale_rebuild`,
 /// `palette_pipeline_hardening_1048576`). Their setup runs in the group
 /// function, before Criterion's filter, so without the gate every filtered
-/// run (`make performance-smoke` runs one per filter) would build a
+/// run (`invowk cmd smoke performance` runs one per filter) would build a
 /// 2^20-file index and write the D9 tree to disk.
 const SCALE_BENCH_ENV: &str = "LUSHTEXT_BENCH_SCALE";
 
 fn scale_benches_enabled(group: &str) -> bool {
     let enabled = std::env::var_os(SCALE_BENCH_ENV).is_some_and(|value| value == "1");
     if !enabled {
-        eprintln!("skipping {group}: set {SCALE_BENCH_ENV}=1 (make bench) to run it");
+        eprintln!("skipping {group}: set {SCALE_BENCH_ENV}=1 (invowk cmd bench) to run it");
     }
     enabled
 }
@@ -826,7 +826,7 @@ fn bench_file_path(index: &FileIndex, position: usize) -> PathBuf {
 }
 
 /// `scale-file-index`: rapid queries over the maximum index (the MODIFIED
-/// performance scenario), in `make bench` only.
+/// performance scenario), in `invowk cmd bench` only.
 fn bench_palette_pipeline_hardening_maximum(c: &mut Criterion) {
     if !scale_benches_enabled("palette_pipeline_hardening_1048576") {
         return;
@@ -1189,7 +1189,7 @@ fn bench_file_index_rebuild(c: &mut Criterion) {
     }
 
     // `scale-file-index` D9: the monorepo-shaped tree on disk at 2^17 files
-    // (the 2^20 tree runs in `file_index_scale_rebuild`, `make bench` only).
+    // (the 2^20 tree runs in `file_index_scale_rebuild`, `invowk cmd bench` only).
     let d9 = tempfile::TempDir::new().expect("D9 tree temp directory");
     let d9_files = 128 * 1024;
     let _ = palette::workspace_index_fixture::write(

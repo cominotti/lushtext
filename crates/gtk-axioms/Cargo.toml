@@ -22,7 +22,7 @@ sourceview5 = { workspace = true }
 gtk-lush-proof-harness = { workspace = true }
 
 # The GTK axiom probe runner: one isolated child process per catalogued probe,
-# under a private `mutter --headless` session (`make gtk-axioms`). It needs a
+# under a private `mutter --headless` session (`invowk cmd gtk-axioms`). It needs a
 # compositor, so `.config/nextest.toml` excludes it from default workspace
 # nextest runs.
 [[test]]

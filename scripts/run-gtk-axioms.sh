@@ -7,16 +7,16 @@
 #       The probe binary (one isolated test per probed axiom, headless), plus
 #       representative unified `sample` CLI smoke checks (--help, live-desktop
 #       exit 77, and --check on plain and custom-flag axioms) in one private
-#       headless session. This is `make gtk-axioms`, and the CI `gtk-axioms`
+#       headless session. This is `invowk cmd gtk-axioms`, and the CI `gtk-axioms`
 #       job. Probes marked slow in the catalogue run only with
-#       GTK_LUSH_AXIOMS_INCLUDE_SLOW=1 (local `make gtk-axioms` and the nightly
+#       GTK_LUSH_AXIOMS_INCLUDE_SLOW=1 (local `invowk cmd gtk-axioms` and the nightly
 #       responsiveness workflow set it; the pull-request job does not);
 #       otherwise the probe runner and the sample print `skipped (slow): <id>`.
 #   scripts/run-gtk-axioms.sh sample <id> [--check]
 #       One sample. With --check it runs headless and exits with the verdict
 #       (0 holds, 1 violated, 2 fixture invalid). Without it the sample opens
 #       its interactive window on the current desktop session, for a person to
-#       watch. This is `make gtk-axiom-sample AXIOM=<id> [CHECK=1]`.
+#       watch. This is `invowk cmd gtk-axioms sample --axiom <id> [--check]`.
 #   scripts/run-gtk-axioms.sh runtimes [--only <ids>] [<sdk-ref>...]
 #       LOCAL ONLY. Build the samples inside each installed GNOME SDK (default
 #       org.gnome.Sdk//50 (the source floor), org.gnome.Sdk//51 (the shipped
@@ -26,7 +26,7 @@
 #       gtk-rs feature flags bind a binary to the SDK it was built against, so
 #       each SDK gets its own target directory. An SDK that is not installed
 #       is skipped and reported; nothing is installed. This is
-#       `make gtk-axioms-runtimes`. `--only A28,A79` builds and checks only
+#       `invowk cmd gtk-axioms runtimes`. `--only A28,A79` builds and checks only
 #       the named samples (an unknown id fails the run), for interleaved
 #       re-test rounds. The sandbox has no session bus, so a sample whose
 #       fixture drives the compositor's RemoteDesktop (A59-A61, A64, A97)

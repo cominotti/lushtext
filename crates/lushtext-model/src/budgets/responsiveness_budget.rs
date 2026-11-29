@@ -12,7 +12,7 @@
 //! 2026-10-11).
 //!
 //! The values were set by the maintainer on 2026-10-11 as working values and
-//! are confirmed or revised by the reference run of `make responsiveness-smoke`
+//! are confirmed or revised by the reference run of `invowk cmd smoke responsiveness`
 //! that `probe-long-line-toolkit-costs` records. A change to any of them cites
 //! the measurement run that justifies it. Later changes (`document-scale-policy`,
 //! `long-line-protected-view`) read these constants and never restate the

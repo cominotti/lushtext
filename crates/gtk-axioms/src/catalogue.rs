@@ -7,7 +7,7 @@
 //! Append one [`Axiom`] entry here with the next unused id, in id order. When
 //! a minimal fixture isolates it, give it a probe in `src/probes/aNN.rs` and a
 //! registration in `examples/sample/registry.rs` (`examples/sample.rs`);
-//! `make check-policy` fails until the ledger, this catalogue, the probe, and
+//! `invowk cmd check policy` fails until the ledger, this catalogue, the probe, and
 //! the sample registry all agree. The crate README walks through the whole step.
 //!
 use crate::{AxiomId, Observation, probes};
@@ -28,7 +28,7 @@ pub struct Axiom {
     /// Whether the probe runs for seconds by design (a fixture that must
     /// reach a toolkit time limit). The pull-request probe job skips slow
     /// probes and reports each as `skipped (slow): <id>`; local
-    /// `make gtk-axioms` and the nightly workflow run them
+    /// `invowk cmd gtk-axioms` and the nightly workflow run them
     /// (`GTK_LUSH_AXIOMS_INCLUDE_SLOW=1`), and the ledger row says where.
     pub slow: bool,
     /// The toolkit release from which the axiom's newer verdict holds, for an
@@ -43,7 +43,7 @@ pub struct Axiom {
 }
 
 /// The environment switch that makes runners include slow probes: they run
-/// only when it is `1`. Local `make gtk-axioms` and the nightly
+/// only when it is `1`. Local `invowk cmd gtk-axioms` and the nightly
 /// responsiveness workflow set it; the pull-request `GTK Axioms` job does not.
 pub const INCLUDE_SLOW_ENV: &str = "GTK_LUSH_AXIOMS_INCLUDE_SLOW";
 

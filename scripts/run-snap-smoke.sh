@@ -11,7 +11,7 @@
 #
 # It SKIPS cleanly (exit 0 with a clear message) when the tooling or the GNOME 50
 # platform snap required to build a GTK 4.22 snap is unavailable, so it is safe to
-# wire into `make` and CI before the platform dependency lands.
+# wire into `invowk` and CI before the platform dependency lands.
 #
 # Usage: scripts/run-snap-smoke.sh
 

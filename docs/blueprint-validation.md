@@ -12,13 +12,13 @@ pixel-diff images.
 ## Commands
 
 ```sh
-make blueprint-generate
-make check-blueprint
+invowk cmd blueprint generate
+invowk cmd check blueprint
 ./scripts/blueprint-templates.sh lint
 ./scripts/compare-blueprint-visuals.sh --baseline-ref <commit-or-ref>
 ```
 
-`make check-blueprint` is blocking. It compiles every `.blp`, checks generated
+`invowk cmd check blueprint` is blocking. It compiles every `.blp`, checks generated
 `.ui` drift, and runs the generated UI template contract audit.
 
 `./scripts/blueprint-templates.sh lint` is a curated advisory gate. It runs
@@ -33,7 +33,7 @@ For automated GtkBuilder diagnostics after GTK, Libadwaita, GResource, and
 LushText composite widget types are initialized, use the dedicated smoke lane:
 
 ```sh
-make builder-diagnostics-smoke
+invowk cmd smoke builder-diagnostics
 ```
 
 The target writes raw logs, command lines, runtime metadata, standalone
@@ -45,9 +45,9 @@ The target writes raw logs, command lines, runtime metadata, standalone
 Provider modes:
 
 ```sh
-LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=auto make builder-diagnostics-smoke
-LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=host make builder-diagnostics-smoke
-LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=container make builder-diagnostics-smoke
+LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=auto invowk cmd smoke builder-diagnostics
+LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=host invowk cmd smoke builder-diagnostics
+LUSHTEXT_BUILDER_DIAGNOSTICS_PROVIDER=container invowk cmd smoke builder-diagnostics
 ```
 
 `auto` prefers a host GTK build that proves `GTK_DEBUG` support, then falls
@@ -81,7 +81,7 @@ evidence.
 
 ## Compile Warning Policy
 
-Unknown `blueprint-compiler compile` warnings fail `make check-blueprint`.
+Unknown `blueprint-compiler compile` warnings fail `invowk cmd check blueprint`.
 There are no accepted known warning classes today; new warning families must be
 fixed or classified by a spec before publication.
 

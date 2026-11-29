@@ -38,11 +38,11 @@ Then:
   a local run is the only evidence before merge. When a change edits a harness
   or a module a scheduled shard reads, run **that shard once**, after the code
   is final (not after every edit), detached so an agent interruption cannot
-  kill it (`setsid nohup scripts/heavy.sh --envelope 16G -- make kani
+  kill it (`setsid nohup scripts/heavy.sh --envelope 16G -- invowk cmd kani
   KANI_SHARD=<shard>`; `heavy.sh` also waits for a running timing campaign).
 - **No proven module touched:** the spec records "Kani: none (no proven
   module touched)" and no stage runs Kani. Never run every shard locally: a
-  full `make kani` belongs to the weekly or dispatched CI lane. A GTK bump does
+  full `invowk cmd kani` belongs to the weekly or dispatched CI lane. A GTK bump does
   not touch the proofs, and a Kani version bump is proved by that lane.
 - **Review:** a reviewer reruns a shard only when its own fixes touched that
   shard's harness inputs.
@@ -66,19 +66,19 @@ Then:
     section) of a shard whose figure is pending; otherwise the stage-3 runs
     stand.
   - A pending record names its owning change, so the archive cannot forget
-    it: `make check-kani-shards` refuses the archive commit while the figure
+    it: `invowk cmd check kani-shards` refuses the archive commit while the figure
     is pending.
 
 ## Proof strength
 
-`make proof-strength` runs only when a change adds or changes harnesses (or
+`invowk cmd kani proof-strength` runs only when a change adds or changes harnesses (or
 the properties they assert), or when a programme record asks for it:
 
 - When only tests, property suites, or `scripts/proof-strength.py`'s test scope
-  changed (and Kani harnesses were already verified via `make kani KANI_SHARD=...`),
+  changed (and Kani harnesses were already verified via `invowk cmd kani --shard ...`),
   run `PROOF_STRENGTH_ARM=tests` only.
 - When the Kani arm is owed, use `PROOF_STRENGTH_TIER=ci` (the default in both
-  `Makefile` and `scripts/proof-strength.py`).
+  `scripts/tooling-pins.toml` (`[rust].kani_version`) and `scripts/proof-strength.py`).
 - Reserve `PROOF_STRENGTH_TIER=all` for explicit `local`-tier harness audits,
   always sharded (`PROOF_STRENGTH_ARM=kani PROOF_STRENGTH_SHARD=k/n
   PROOF_STRENGTH_WORKTREE="$(scripts/build-cache.sh checkout-path)/proof-strength/wt$k"`)
@@ -91,9 +91,9 @@ the properties they assert), or when a programme record asks for it:
 ## GTK axioms
 
 - On a GTK, GtkSourceView, Pango, GLib or Libadwaita version change, run
-  `make gtk-axioms` **first**, before anything else (`build.md`).
+  `invowk cmd gtk-axioms` **first**, before anything else (`build.md`).
 - Otherwise run only the samples of the axioms the change adds, edits or newly
-  relies on (`make gtk-axiom-sample AXIOM=<id> CHECK=1`, or
+  relies on (`invowk cmd gtk-axioms sample --axiom <id> --check`, or
   `scripts/run-gtk-axioms.sh runtimes --only <ids>` inside SDKs).
 - On pull requests CI runs the probes on the shipped toolkit and on the
   GNOME 50 floor, and both jobs are required to merge. Both skip probes marked
@@ -163,10 +163,10 @@ the properties they assert), or when a programme record asks for it:
 
 Commit locally per task group during implementation without running UI smokes,
 so work survives an interruption. Because `.githooks/pre-push` enforces
-`make check-smoke-proof` once a branch carries smoke-relevant diffs against
+`invowk cmd check smoke-proof` once a branch carries smoke-relevant diffs against
 `origin/main`, standalone Review-Before-Smoke workflows complete code review
-and fixes before running `make smoke-ui` and pushing the UI branch (while
-multi-stage pipelines that push UI commits before review run `make smoke-ui`
+and fixes before running `invowk cmd smoke ui` and pushing the UI branch (while
+multi-stage pipelines that push UI commits before review run `invowk cmd smoke ui`
 before pushing them). A resumed stage reads the branch, `tasks.md` and the
 handoff directory before redoing anything.
 
@@ -179,7 +179,7 @@ How parallel changes take implementation slots, queue measurements and merge
 is in [`parallel-agent-work.md`](./parallel-agent-work.md).
 
 **The helpers are THE way agents run heavy work, measurements, and waits.**
-Each has a `--self-test`; `make check-agent-helpers` (in `make check-policy`)
+Each has a `--self-test`; `invowk cmd check agent-helpers` (in `invowk cmd check policy`)
 runs those three, `scripts/with-memory-cap.sh`'s, the CI image lane's
 (`scripts/ci-image-widget-test.sh`, [`build.md`](./build.md), "CI image
 lane") and `shellcheck`, against temporary locks and private slices only.
@@ -197,7 +197,7 @@ every worktree (resolved from `git rev-parse --git-common-dir`;
 `target/responsiveness-measure.intent` and `LOCK` =
 `target/responsiveness-measure.lock`.
 
-- **Heavy work** — `cargo build`/`check`/`clippy`/`test`, `make test`, Kani,
+- **Heavy work** — `cargo build`/`check`/`clippy`/`test`, `invowk cmd test`, Kani,
   cargo-mutants, proof-strength, smoke lanes, and `git commit` (its hook runs
   Clippy) — goes through `scripts/heavy.sh`. It takes one place in the
   admission order (a ticket, kept across its retries; none when its command
@@ -241,10 +241,10 @@ every worktree (resolved from `git rev-parse --git-common-dir`;
 
   | Lane | Run it as |
   | --- | --- |
-  | `make test`, `make test-widget`, `make test-widget-headless` | `heavy.sh --envelope 16G` (the 16G widget build, then 2G per shard) |
-  | `make mutants-smoke`, `mutants-diff`, `mutants-full` | `heavy.sh --envelope <MUTANTS_MEMORY_MAX>` (36G by default) |
-  | `make kani` | `heavy.sh --envelope 16G` (`KANI_MEMORY_MAX`; `heavy.sh -- make kani` runs it in place at 12G) |
-  | `make proof-strength` | `heavy.sh --envelope 16G` (`PROOF_STRENGTH_MEMORY_MAX`) |
+  | `invowk cmd test`, `invowk cmd test widget`, `invowk cmd test widget-headless` | `heavy.sh --envelope 16G` (the 16G widget build, then 2G per shard) |
+  | `invowk cmd mutants smoke`, `invowk cmd mutants diff`, `invowk cmd mutants full` | `heavy.sh --envelope <MUTANTS_MEMORY_MAX>` (36G by default) |
+  | `invowk cmd kani` | `heavy.sh --envelope 16G` (`KANI_MEMORY_MAX`; `heavy.sh -- invowk cmd kani` runs it in place at 12G) |
+  | `invowk cmd kani proof-strength` | `heavy.sh --envelope 16G` (`PROOF_STRENGTH_MEMORY_MAX`) |
 
   `--mem none` is only for commands that admit nothing (`git commit`, the CI
   image lane, Docker). Any other capped admission above 1G whose process
@@ -286,7 +286,7 @@ every worktree (resolved from `git rev-parse --git-common-dir`;
 - **Never wait for other work while holding a lock**, least of all `LOCK`
   exclusively. `measure.sh` does nothing but run its command.
 
-**Mutation slots never wait.** A local `make mutants-*` run takes its mirror
+**Mutation slots never wait.** A local `invowk cmd mutants *` run takes its mirror
 slots with a non-blocking lock (`.agents/rules/build.md`, "Mutation Testing"):
 waiting for a slot held by another agent would mean waiting while holding
 `LOCK` shared. Exit status 75 means every slot is busy and names the holders;
@@ -297,8 +297,8 @@ inside one `heavy.sh`.
 commit ...` (`heavy.sh` does not pass stdin, so give the message with `-F`), or
 by hand `flock -s target/responsiveness-measure.intent true && flock -s
 target/responsiveness-measure.lock git commit ...` from the main checkout. A
-docs-only commit skips Clippy via `make pre-commit-docs` (`check-fmt` +
-zero-Cargo `check-policy-docs`). The
+docs-only commit skips Clippy via `invowk cmd verify pre-commit-docs` (`invowk cmd check fmt` +
+zero-Cargo `invowk cmd check policy-docs`). The
 gate order before a commit is in [`testing.md`](./testing.md).
 
 **Waiting.** Use `scripts/wait-for.sh`, or `tail --pid=<pid> -f /dev/null` / a
@@ -308,7 +308,7 @@ command line. Prefer `--pid` whenever the PID is known, and wait on processes
 you started. `--name` matches the kernel's process name exactly (at most 15
 characters). `wait-for.sh` exits 0 when the condition holds, 124 on
 `--timeout`, and 2 on a usage error. Its self-test fails if `pgrep -f` or
-`pkill -f` appears in `scripts/`, the `Makefile`, `.githooks/`, `.github/` or
+`pkill -f` appears in `scripts/`, `invowkfile.cue`, `.githooks/`, `.github/` or
 `.agents/skills/`, except on a line marked `agent-pgrep-f-ok: <reason>`,
 reserved for one-shot snapshots that filter out their own shell — never a wait
 loop.

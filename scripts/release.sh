@@ -372,7 +372,7 @@ verify_cargo_sources_current() {
     flatpak-cargo-generator Cargo.lock -o "$tmp" >/dev/null
     if ! cmp -s "$tmp" "$cargo_sources_file"; then
         rm -f "$tmp"
-        die "$cargo_sources_file is stale; run make cargo-sources"
+        die "$cargo_sources_file is stale; run invowk cmd flatpak cargo-sources"
     fi
     rm -f "$tmp"
 }

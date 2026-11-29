@@ -66,17 +66,17 @@ cargo install --locked cargo-fuzz --version 0.13.1
 List configured targets:
 
 ```sh
-make fuzz-list
+invowk cmd fuzz list
 cargo +nightly fuzz list
 ```
 
 Replay committed corpus seeds on stable Rust:
 
 ```sh
-make fuzz-corpus-replay
+invowk cmd fuzz corpus-replay
 ```
 
-`make fuzz-corpus-replay` runs ordinary stable Rust tests against the committed
+`invowk cmd fuzz corpus-replay` runs ordinary stable Rust tests against the committed
 `fuzz/corpus/**` seed files. It does not invoke `cargo-fuzz`, compile
 `libfuzzer-sys`, use sanitizer flags, require nightly Rust, or need a C/C++
 compiler. Replay is read-only: it does not mutate corpus files and does not
@@ -85,12 +85,12 @@ write crash artifacts, coverage output, or generated corpus growth.
 Run bounded local smoke:
 
 ```sh
-make fuzz-smoke
-make fuzz-operation-smoke
-make fuzz-smoke FUZZ_SMOKE_RUNS=256 FUZZ_SMOKE_SECONDS=15 FUZZ_SMOKE_MAX_LEN=8192
+invowk cmd fuzz smoke
+invowk cmd fuzz operation-smoke
+invowk cmd fuzz smoke FUZZ_SMOKE_RUNS=256 FUZZ_SMOKE_SECONDS=15 FUZZ_SMOKE_MAX_LEN=8192
 ```
 
-`make fuzz-smoke` copies committed seed corpora to a temporary directory before
+`invowk cmd fuzz smoke` copies committed seed corpora to a temporary directory before
 running each target. That lets libFuzzer discover and save new inputs during the
 run without dirtying the checkout.
 
@@ -101,7 +101,7 @@ under `.claude/worktrees/`) the fuzz build resolved the outer checkout's
 workspace and failed with "current package believes it's in a workspace when
 it's not".
 
-`make fuzz-operation-smoke` runs only the structured operation target. The
+`invowk cmd fuzz operation-smoke` runs only the structured operation target. The
 operation script decoder caps raw input length at 4096 bytes, operation count at
 32 operations, generated text at 256 bytes, path suffixes at 64 bytes, and
 synthetic file/model counts at 3 entries so one fuzz case stays bounded even
@@ -144,15 +144,15 @@ corpus files are reviewable source files.
 
 ## CI Policy
 
-Fuzzing and stable corpus replay are not part of default `make test`, default
+Fuzzing and stable corpus replay are not part of default `invowk cmd test`, default
 property tests, widget tests, benchmark compile checks, or mutation testing.
 Stable corpus replay does run in the ordinary GitHub Actions CI workflow through
-`make fuzz-corpus-replay`, because it uses stable Rust and replays only
+`invowk cmd fuzz corpus-replay`, because it uses stable Rust and replays only
 committed seeds through ordinary test tooling.
 
 Coverage-guided `cargo-fuzz` smoke stays out of pull-request CI because it needs
 a nightly sanitizer build plus a separate tool install, which would make
 pull-request latency less predictable. It runs from the scheduled/manual Fuzz
 Smoke workflow with explicit target, run, time, and input-length budgets. Use
-`make fuzz-smoke` or `make fuzz-operation-smoke` locally when that latency
+`invowk cmd fuzz smoke` or `invowk cmd fuzz operation-smoke` locally when that latency
 budget is acceptable.

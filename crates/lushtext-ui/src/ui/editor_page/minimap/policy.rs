@@ -9,7 +9,7 @@
 //! scalars so the module can hold no `gtk4`, `glib`, `gio`, `libadwaita`, or
 //! `sourceview5` import. That purity is what keeps it inside the default
 //! mutation scope, which reaches `ui/**/policy.rs` by convention rather than by
-//! a hand-listed path; `make check-workflow-boundaries` fails naming the file
+//! a hand-listed path; `invowk cmd check workflow-boundaries` fails naming the file
 //! and the import if the line is ever crossed.
 //!
 //! ## Seam value objects

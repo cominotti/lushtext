@@ -28,7 +28,7 @@ Important repo facts:
 - Each widget test runs in its own child process via `LUSHTEXT_WIDGET_CHILD`.
 - The harness supports `--list --format terse`, which matters for nextest-style discovery.
 - Non-list harness executions self-supervise into a private `mutter --headless`
-  session before GTK initializes, so plain Cargo and Makefile runs cannot place
+  session before GTK initializes, so plain Cargo and unguided `invowk` runs cannot place
   widget windows on the developer's live desktop.
 - `crates/lushtext/tests/widget/common.rs` already sets up GTK, GResources, in-memory GSettings, and unique application IDs.
 - App data is isolated **before any test code runs**, not by `ensure_gtk_init()`:
@@ -53,7 +53,7 @@ use crate::common::{ensure_gtk_init, test_application, test_window};
 
 Prefer `mutter --headless` for GTK4 and Libadwaita:
 
-Use `scripts/run-widget-tests.sh --headless` or `make test-widget-headless` when possible so CI and local repro share the same wrapper, retry policy, and monitor size. `make test-widget`/`test-widget-headless` run the CI shards side by side (`scripts/widget-shards.py parallel`), each shard through that same runner in its own memory scope and session; `WIDGET_PARALLEL=0` keeps one serial session. Plain `cargo test --test widget` is still Cargo-visible by default, but it must re-launch itself into headless Mutter before running tests.
+Use `scripts/run-widget-tests.sh --headless` or `invowk cmd test widget-headless` when possible so CI and local repro share the same wrapper, retry policy, and monitor size. `invowk cmd test widget`/`invowk cmd test widget-headless` run the CI shards side by side (`scripts/widget-shards.py parallel`), each shard through that same runner in its own memory scope and session; `WIDGET_PARALLEL=0` keeps one serial session. Plain `cargo test --test widget` is still Cargo-visible by default, but it must re-launch itself into headless Mutter before running tests.
 
 ```bash
 export GDK_BACKEND=wayland
@@ -504,7 +504,7 @@ Assertion rules for widget and visual-geometry tests, which the
 - For adaptive surfaces that animate, especially `AdwBottomSheet` used by the document-properties pane, do not close the animated surface as a cleanup step in headless widget tests unless the test is specifically proving the close animation. Assert the open/compact state, then explicitly destroy the presented test window and flush once. Closing the sheet right before process teardown can make Mutter report `gdk-frame-clock: layout continuously requested` and `Trying to snapshot LushtextWindow ... without a current allocation`, even when the production UI state is correct.
 - For split-view animation regressions, add widget tests around the contracts the harness can prove: allocation sync should not rewrite persisted GSettings fractions, and cached breakpoint thresholds should only change when the effective integer threshold changes. Do not try to prove frame-rate smoothness in the widget harness; confirm that part in the real app or locally installed Flatpak after the contract tests pass.
 - For same-session visual invariants, widget tests should assert the GTK
-  allocation and scroll-anchor contract, while `make visual-geometry-smoke`
+  allocation and scroll-anchor contract, while `invowk cmd smoke visual-geometry`
   should protect unaffected chrome with exact pixel comparisons and describe
   every allowed-changing region. Do not count two unrelated screenshots from
   separate launches as proof that an unaffected element had zero pixel variance.
@@ -515,7 +515,7 @@ Assertion rules for widget and visual-geometry tests, which the
   pass or fail for the wrong reason.
 - For rendered effects such as highlights, edge lines, minimap markers, or
   overlay chrome, widget tests should assert the app-owned allocation/projection
-  and `make visual-geometry-smoke` should assert named screenshot-derived
+  and `invowk cmd smoke visual-geometry` should assert named screenshot-derived
   `pixel_anchors` for the actual pixels. If the proof policy requires a named
   pixel invariant, the root summary must include it in
   `pixel_verified_invariant_ids`, and the relevant case rows must include

@@ -16,8 +16,8 @@ This subtree contains GTK4/Libadwaita driving adapters.
   automation setup belongs on normal app/window actions.
 - UI templates are authored in `resources/ui/*.blp`; generated
   `resources/ui/*.ui` files stay committed for the GResource runtime contract.
-  Edit `.blp`, run `make blueprint-generate`, then run `make check-blueprint`.
-  Use `make lint-blueprint` for curated Blueprint lint triage that keeps
+  Edit `.blp`, run `invowk cmd blueprint generate`, then run `invowk cmd check blueprint`.
+  Use `invowk cmd blueprint lint` for curated Blueprint lint triage that keeps
   promoted diagnostics clean and bounds accepted warnings, and use
   `scripts/compare-blueprint-visuals.sh --baseline-ref <ref>` when a
   geometry-sensitive template edit needs before/after visual proof.

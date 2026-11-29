@@ -116,18 +116,18 @@ Cheap pull-request coverage should stay deterministic:
 Host-sensitive coverage stays scheduled, manual, release-only, or local until a
 lane proves stable enough for PR gating:
 
-- `make crash-recovery-smoke`
-- `make visual-smoke`
-- `make portal-sandbox-smoke`
-- `make accessibility-smoke`
-- `make performance-smoke`, whose `recovery_performance` Criterion filter
+- `invowk cmd smoke crash-recovery`
+- `invowk cmd smoke visual`
+- `invowk cmd smoke portal-sandbox`
+- `invowk cmd smoke accessibility`
+- `invowk cmd smoke performance`, whose `recovery_performance` Criterion filter
   records malformed metadata, pending migration, duplicate sidecar,
   many-lineage local-history, and first-dirty autosave fixture timings
-- `make bench-report` or `make bench-report-full`
+- `invowk cmd bench report` or `invowk cmd bench report-full`
 
 ## Crash Smoke Artifacts
 
-`make crash-recovery-smoke` stores artifacts under
+`invowk cmd smoke crash-recovery` stores artifacts under
 `build/smoke/crash-recovery` by default:
 
 - `environment.txt` for host/runtime details
@@ -149,7 +149,7 @@ draft is preserved, not yet retired). Each scenario launches a second binary
 built with the `crash-kill-points` Cargo feature and `LUSHTEXT_KILL_AT=<window>`,
 which calls `std::process::abort()` at that window, then relaunches the ordinary
 debug binary over the same data and requires that no work is lost. The feature
-exists only for this lane: `make crash-recovery-smoke` builds that binary into
+exists only for this lane: `invowk cmd smoke crash-recovery` builds that binary into
 its own `target/crash-kill-points` directory, and the release, Meson, Flatpak,
 and Snap builds never enable it, so they compile the kill points as empty inline
 functions with no environment read.

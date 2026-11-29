@@ -17,10 +17,10 @@ How to run each lane, and the lanes' internals, are in
 - Widget tests never run against the developer's live desktop session.
   `scripts/run-widget-tests.sh` has no native mode, and the widget harness
   self-supervises into a private `mutter --headless` before GTK initializes.
-- Use **`make fmt`**, not bare `cargo fmt --all`. The widget test modules enter
+- Use **`invowk cmd fmt`**, not bare `cargo fmt --all`. The widget test modules enter
   `crates/lushtext/tests/widget.rs` through a registry `build.rs` generates, so
-  rustfmt's module walk never reaches `tests/widget/*.rs`; `make fmt` and
-  `make check-fmt` run `rustfmt --edition 2024` over them as well.
+  rustfmt's module walk never reaches `tests/widget/*.rs`; `invowk cmd fmt` and
+  `invowk cmd check fmt` run `rustfmt --edition 2024` over them as well.
 
 ## Temporary Files
 
@@ -89,13 +89,13 @@ directory ([why](../../docs/memorials/2026-10-20-test-data-incidents.md)).
   after the session's services release the runtime directory, exiting 130 or
   143), and fails with `TEMP-LEAK:` when anything is left inside it. The check
   is scoped to its own run, so parallel runs and CI shards cannot blame one
-  another. `make test`, `make test-unit`/`test-int`/`test-prop`,
-  `make fuzz-corpus-replay`, `make gtk-lush-adoption-lab`,
-  `make gtk-lush-doctests`, `scripts/run-widget-tests.sh` (every CI widget
+  another. `invowk cmd test`, `invowk cmd test unit`/`invowk cmd test int`/`invowk cmd test prop`,
+  `invowk cmd fuzz corpus-replay`, `invowk cmd gtk-lush adoption-lab`,
+  `invowk cmd gtk-lush doctests`, `scripts/run-widget-tests.sh` (every CI widget
   shard and every shard of a parallel local run, each in its own scope), the CI
-  non-widget step, `make gtk-axioms`, and the visual-geometry, visual,
+  non-widget step, `invowk cmd gtk-axioms`, and the visual-geometry, visual,
   crash-recovery, and accessibility smoke targets all use it; wrap a new test
-  lane the same way. `make check-temp-scope` (in `make check`) self-tests it,
+  lane the same way. `invowk cmd check temp-scope` (in `invowk cmd check`) self-tests it,
   through `scripts/run-widget-tests.sh --self-test`, which also runs the
   bounded scan stage's self-test.
   Mutation runs are deliberately not wrapped: a mutant that breaks cleanup must
@@ -136,7 +136,7 @@ a helper a test must remember to call first
   and the XDG variables and `LUSHTEXT_DATA_DIR` unset, never against the real
   home.
 - **Scripts and self-tests that run git forget the caller's repository first.**
-  The pre-commit hook runs `make check-policy`, and inside a hook git exports
+  The pre-commit hook runs `invowk cmd check policy`, and inside a hook git exports
   `GIT_DIR`, `GIT_INDEX_FILE` and their siblings, which override `git -C`. A
   fixture's `git init` or `git add` then rewrites the repository being
   committed: a self-test once set `core.bare=true` in the checkout's
@@ -156,8 +156,7 @@ a helper a test must remember to call first
   `#[cfg(any(test, feature = "test-utils"))]`: their writers skip the durable
   write and the `RegisteredDraft` token, so production must not be able to name
   them. `test-utils` is never a default feature, and no shipping build enables
-  it directly or through a feature that implies it. `make
-  check-filesystem-boundary` and CI's default-feature
+  it directly or through a feature that implies it. `invowk cmd check filesystem-boundary` and CI's default-feature
   `cargo check -p lushtext --bins --locked` enforce it (all-feature Clippy
   cannot see a production caller of a fixture). Details: build.md, "Property
   Testing".
@@ -180,64 +179,64 @@ a helper a test must remember to call first
 
 ## Proof Obligations of a Change
 
-- **Rustdoc lint gate and local CI parity (`make verify-local-fast`,
-  `make verify-local`).** CI's `Lint` job enforces:
+- **Rustdoc lint gate and local CI parity (`invowk cmd verify fast`,
+  `invowk cmd verify local`).** CI's `Lint` job enforces:
 
   ```
   RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links -D rustdoc::private_intra_doc_links -D rustdoc::bare_urls" \
     cargo doc --workspace --no-deps
   ```
 
-  `make check` / `make pre-commit` keep fast static iteration (fmt, Clippy,
-  `check-policy`); `make verify-local-fast` adds `cargo check -p lushtext
+  `invowk cmd check` / `invowk cmd verify pre-commit` keep fast static iteration (fmt, Clippy,
+  `check-policy`); `invowk cmd verify fast` adds `cargo check -p lushtext
   --bins --locked`, the `rustdoc` gate above, and `cargo bench --no-run`;
-  `make verify-local` defaults to `VERIFY_RUN_SMOKES=auto` (classifying diffs
+  `invowk cmd verify local` defaults to `VERIFY_RUN_SMOKES=auto` (classifying diffs
   via `precommit-scope.py verify-scope-worktree` to short-circuit clean
-  `docs-only` branches to `make pre-commit-docs` or `tooling-only` diffs to
-  `make pre-commit-tooling` + `make check-smoke-proof` unless
-  `VERIFY_FORCE_FULL=1`, else running `verify-local-fast`, `cargo deny`,
-  `make test`, `make test-prop`, `make fuzz-corpus-replay`, conditional GTK Lush
+  `docs-only` branches to `invowk cmd verify pre-commit-docs` or `tooling-only` diffs to
+  `invowk cmd verify pre-commit-tooling` + `invowk cmd check smoke-proof` unless
+  `VERIFY_FORCE_FULL=1`, else running `invowk cmd verify fast`, `cargo deny`,
+  `invowk cmd test`, `invowk cmd test prop`, `invowk cmd fuzz corpus-replay`, conditional GTK Lush
   checks via `precommit-scope.py`, only the smoke lane(s) needed by the diff,
-  and `make check-smoke-proof`). Run
-  `make verify-local-fast` before opening or updating a PR, and
-  `make verify-local` before merging. Public module docs must never
+  and `invowk cmd check smoke-proof`). Run
+  `invowk cmd verify fast` before opening or updating a PR, and
+  `invowk cmd verify local` before merging. Public module docs must never
   intra-doc-link private items — drop the link and keep the name in
   backticks; never widen visibility for docs.
 - **`git add -N` new files before any diff-aware gate.**
-  `make check-smoke-proof` (`scripts/check-visual-proof-policy.py`,
-  `scripts/check-accessibility-policy.py`) and `make mutants-diff` build their
+  `invowk cmd check smoke-proof` (`scripts/check-visual-proof-policy.py`,
+  `scripts/check-accessibility-policy.py`) and `invowk cmd mutants diff` build their
   changed-file set from `git diff` + `git status`, which omits untracked paths.
   A green diff-aware gate on a worktree with untracked new source files is not
   evidence. When adding files changes a digest, re-run the affected smoke lane;
   never unstage files to keep an earlier green.
-- **Branch-level smoke freshness (`make check-smoke-proof`) and S7(b) closure.**
+- **Branch-level smoke freshness (`invowk cmd check smoke-proof`) and S7(b) closure.**
   Live smoke freshness is enforced at branch scope over `origin/main...HEAD` (or
   `SMOKE_PROOF_BASE_REF`) unioned with working-tree status by
-  `make check-smoke-proof` — called automatically by `.githooks/pre-push` and
-  `make verify-local` — rather than inside `.githooks/pre-commit`. This closes
+  `invowk cmd check smoke-proof` — called automatically by `.githooks/pre-push` and
+  `invowk cmd verify local` — rather than inside `.githooks/pre-commit`. This closes
   recorded hole S7(b) (committed UI diffs can no longer bypass smoke freshness on
   a clean branch) while letting intermediate and `/swarm` commits iterate without
   Mutter churn. Because `changed_files_digest` unions `base_ref...HEAD` with
-  working-tree status, a passing `make smoke-ui` summary survives `git add` and
+  working-tree status, a passing `invowk cmd smoke ui` summary survives `git add` and
   `git commit` as long as file bytes remain unchanged.
 - **Visual proof.** Screenshot-reported or geometry-sensitive UI fixes run
-  `make visual-geometry-smoke` (or `make smoke-ui`) when the invariant is
+  `invowk cmd smoke visual-geometry` (or `invowk cmd smoke ui`) when the invariant is
   same-session pixel stability across a layout action; a pixel-visible effect
   with a named invariant must appear in the root summary's
-  `pixel_verified_invariant_ids`. `make check-smoke-proof` fails branches with
+  `pixel_verified_invariant_ids`. `invowk cmd check smoke-proof` fails branches with
   visual-sensitive changes until a passing, unfiltered
   `build/smoke/visual-geometry/summary.json` matches the branch diff; skipped,
   filtered, name-only, rectangle-only, or stale runs do not count. Runners
   start from a clean artifact root. A bug first seen in a live window is
   captured with `scripts/lushtext-automation.py visual-geometry-capture ...` and
   replayed headless.
-- **Accessibility proof.** `make check-smoke-proof` runs
+- **Accessibility proof.** `invowk cmd check smoke-proof` runs
   `check-accessibility-policy.py --strict-current-tree --base-ref ...` and
   requires accessibility and visual smoke summaries whose source fingerprint
   matches the current relevant-file contents when any smoke-relevant path
-  changed on the branch or worktree. Meanwhile `make check-policy` runs
-  `make check-accessibility-policy` (which invokes `--static-only`) and
-  `make check-visual-proof-policy` (`--self-test` via the thin delegating shim
+  changed on the branch or worktree. Meanwhile `invowk cmd check policy` runs
+  `invowk cmd check accessibility-policy` (which invokes `--static-only`) and
+  `invowk cmd check visual-proof-policy` (`--self-test` via the thin delegating shim
   `scripts/check-visual-proof-policy.py` -> `cargo-gtk-proof` unconditionally;
   `.githooks/pre-commit` alone passes `LUSHTEXT_PRECOMMIT=1` so `--self-test`
   skips `cargo-gtk-proof` only when neither
@@ -249,27 +248,27 @@ a helper a test must remember to call first
   plus `scripts/lushtext-automation.py` and the executable smoke/AT-SPI scripts
   in `accessibility_source_fingerprint.py`. Pure Markdown documentation files
   (`docs/*.md`) stay outside runtime smoke fingerprints and are audited statically
-  by `check-accessibility-policy --static-only`, `check-automation-docs`, and
-  `check-end-user-smoke-workflow` (including under `check-policy-docs`). Per
+  by `invowk cmd check accessibility-policy` (`--static-only`), `invowk cmd check automation-docs`, and
+  `invowk cmd check end-user-smoke-workflow` (including under `invowk cmd check policy-docs`). Per
   2026-11-18 Decision 7,
   `crates/lushtext/tests/widget/` is excluded from both smoke fingerprints
   while retained in `is_policy_path` (static accessibility policy audits +
-  `make test-widget-headless`); residual risk is bounded because widget tests do
+  `invowk cmd test widget-headless`); residual risk is bounded because widget tests do
   not compile into the shipped `lushtext` binary (`cargo check -p lushtext
-  --bins --locked`) and test behavior is verified by `make test-widget-headless`.
+  --bins --locked`) and test behavior is verified by `invowk cmd test widget-headless`.
   On non-visual branches, `check-accessibility-policy.py` exits early in pure
   Python and `check-visual-proof-policy.py` delegates cleanly through the cached
   `cargo-gtk-proof` binary when built. Any edit under `crates/lushtext-ui/src/ui/`,
-  `resources/ui/`, or `resources/style/` requires `make smoke-ui` (or
-  `make verify-local`, which auto-selects it via `VERIFY_RUN_SMOKES=auto`).
-- Filesystem-sensitive changes pass `make check-agent-docs`;
-  automation-surface changes pass `make check-automation-docs`, and a change to
-  `scripts/lushtext-automation.py` also `make automation-client-self-test`;
-  Python script changes pass `make check-python-hygiene` (zero-dependency
+  `resources/ui/`, or `resources/style/` requires `invowk cmd smoke ui` (or
+  `invowk cmd verify local`, which auto-selects it via `VERIFY_RUN_SMOKES=auto`).
+- Filesystem-sensitive changes pass `invowk cmd check agent-docs`;
+  automation-surface changes pass `invowk cmd check automation-docs`, and a change to
+  `scripts/lushtext-automation.py` also `invowk cmd check automation-client`;
+  Python script changes pass `invowk cmd check python-hygiene` (zero-dependency
   Sonar-parity AST + regex checks plus pinned `ruff` and `ty` configured in
   `ruff.toml`, `ty.toml`, and `scripts/tooling-pins.toml`; fails closed on
   missing tools in CI or whenever Python/config files changed; all in
-  `make check-policy`).
+  `invowk cmd check policy`).
 - **Path-keyed gates.** A gate is path-keyed when a configuration file or policy
   implementation selects what it protects by naming files literally (exact
   path, an explicit scope entry, a `line:column` anchor) rather than by a
@@ -289,21 +288,21 @@ a helper a test must remember to call first
   assertion in each one's self-tests; prove the re-key by running the gate on
   the final state, because a gate that matches nothing passes; and do not
   weaken the gate. Prefer a prefix or naming-convention key when re-keying.
-- Workflow-readability changes pass `make check-workflow-boundaries` (in
-  `make check-policy`); the convention is
+- Workflow-readability changes pass `invowk cmd check workflow-boundaries` (in
+  `invowk cmd check policy`); the convention is
   [`workflow-convention.md`](./workflow-convention.md).
 
 ## Gate Order Before a Commit
 
 Run the cheap static gates while iterating:
-`make fmt`, `make check` (`make check-fmt` + all-feature `make check-clippy` +
-`make check-policy`, which writes a 30-minute clean-worktree `git write-tree`
+`invowk cmd fmt`, `invowk cmd check` (`invowk cmd check fmt` + all-feature `invowk cmd check clippy` +
+`invowk cmd check policy`, which writes a 30-minute clean-worktree `git write-tree`
 stamp so an unchanged `git commit -S` can reuse it without re-running Clippy),
-and `make verify-local-fast` (`cargo check -p lushtext --bins --locked`,
+and `invowk cmd verify fast` (`cargo check -p lushtext --bins --locked`,
 strict `rustdoc`, `cargo bench --no-run`). Complete `/swarm` code review and
 review fixes (plus any standalone In-PR archive) **before** running
-`make smoke-ui GATE_TREES_CHANGE=<change>` once and `make verify-local`
-(including `make check-smoke-proof`) on the exact final `HEAD^{tree}`, then push
+`invowk cmd smoke ui --change <change>` once and `invowk cmd verify local`
+(including `invowk cmd check smoke-proof`) on the exact final `HEAD^{tree}`, then push
 (enforced by `.githooks/pre-push`) and merge. Commit through `scripts/heavy.sh`
 (see verification-runs.md, "Shared-machine agent work").
 
@@ -320,7 +319,7 @@ Verification (Kani)".
   (`ui/window/geometry/policy/kani_proofs.rs`, not a sibling of `policy.rs`),
   so it reaches private helpers without widening their visibility and no
   `cfg(kani)` code lands inside a `ui/**/policy.rs` mutation-scope file. The
-  name is how `.cargo/mutants.toml` and `make check-workflow-boundaries` treat
+  name is how `.cargo/mutants.toml` and `invowk cmd check workflow-boundaries` treat
   it as verification code; an ungated or orphaned `kani_proofs.rs` is a finding.
 - **Harness style.** Use only `kani::any`, `kani::assume`, `kani::cover!`,
   `#[kani::unwind]`, `#[kani::should_panic]`, and `#[kani::solver(...)]` (the
@@ -336,8 +335,8 @@ Verification (Kani)".
   `.agents/skills/gtk4-libadwaita-internals/references/gtk-axiom-ledger.md`.
 - **Membership.** Every harness belongs to exactly one shard and appears in
   the `ORACLES` table (or an explicit `NOT_ORACLE_*` exception) of
-  `scripts/kani-shards.py`; `make check-kani-shards` fails otherwise. Run new
-  harnesses through `make kani`, never a bare `cargo kani`, so the memory cap
+  `scripts/kani-shards.py`; `invowk cmd check kani-shards` fails otherwise. Run new
+  harnesses through `invowk cmd kani`, never a bare `cargo kani`, so the memory cap
   applies.
 
 ## GTK Axiom Probes and Samples
@@ -349,7 +348,7 @@ Toolkit Updates".
   `pub(super) const FLAGS: SampleFlags` and `pub(super) fn run_mode(args: &[String]) -> ExitCode`,
   wires them into `examples/sample/registry.rs`, and routes CLI checks through
   `support::dispatch(registry::SAMPLES)` so flags are checked before GTK starts;
-  `make check-gtk-axioms` fails an unguarded or unwired entry.
+  `invowk cmd check gtk-axioms` fails an unguarded or unwired entry.
 - **Never run a sample without `--check` (or a measurement mode) outside a
   private headless session**: with no argument it opens its interactive window
   on whatever desktop it was started from.
@@ -368,7 +367,7 @@ Toolkit Updates".
 ## Runtime Warnings
 
 **GTK/pixman warnings are bugs, not noise.** When running the app via
-`make run`, stderr must be free of:
+`invowk cmd run`, stderr must be free of:
 
 - `*** BUG *** In pixman_region32_init_rect: Invalid rectangle passed` — a
   widget is being allocated with zero or negative dimensions, typically a raw
@@ -383,5 +382,5 @@ Before considering a UI change complete, run the app and exercise the affected
 feature (toggle sidebar, resize window, open/close tabs, etc.) while watching
 stderr, and fix the root cause rather than suppressing the warning. A change
 touching a `GtkRevealer` or a heavy animated sidebar subtree also needs a real
-`make run` cycle with restored workspaces and an stderr check for
+`invowk cmd run` cycle with restored workspaces and an stderr check for
 `Trying to measure …` warnings; widget tests are not sufficient.

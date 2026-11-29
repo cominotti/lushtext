@@ -29,12 +29,12 @@ desktop session can be reached.
 1. **Confirm the session context**
    - Record `DISPLAY`, `WAYLAND_DISPLAY`, `XDG_SESSION_TYPE`, and `DBUS_SESSION_BUS_ADDRESS`.
    - Probe tool availability before assuming screenshot, D-Bus, or input-injection helpers will work.
-   - If any tool required for the next live action is missing, pause and ask the human to install it, run `make dev-tools`, or provide a different path.
+   - If any tool required for the next live action is missing, pause and ask the human to install it, run `invowk cmd dev tools`, or provide a different path.
 2. **Decide between fresh launch and existing-instance watch**
    - Fresh launch is best when startup logs matter.
    - Existing-instance watch is safer when the user already has unsaved work in the app.
-   - `make run` is the fresh-launch path for LushText: it asks any already-running `dev.cominotti.lushtext` owner to quit before launching the freshly built debug binary, and fails if that owner refuses to close.
-   - If the user may have unsaved work, prefer existing-instance watch mode instead of starting a fresh `make run`.
+   - `invowk cmd run` is the fresh-launch path for LushText: it asks any already-running `dev.cominotti.lushtext` owner to quit before launching the freshly built debug binary, and fails if that owner refuses to close.
+   - If the user may have unsaved work, prefer existing-instance watch mode instead of starting a fresh `invowk cmd run`.
    - Do not treat `cargo run` printing `Running target/debug/...` as proof that you are observing a newly launched GUI process.
 3. **Keep the launcher in a PTY**
    - Run it in a PTY-backed session the runner keeps open (for example Codex's `functions.exec_command` with `tty: true`).

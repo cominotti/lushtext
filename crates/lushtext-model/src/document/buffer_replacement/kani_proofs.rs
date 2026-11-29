@@ -10,7 +10,7 @@
 //! that turns a document into those lengths is `paragraph_boundary`'s, pinned
 //! by C1's per-character harnesses and its Pango agreement test, not here.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`, shard
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`, shard
 //! `core-post-open-settle`).
 
 use super::{PacedSlice, ParagraphLength, SliceBudget, V_SLICE, batch_exceeds_slice};

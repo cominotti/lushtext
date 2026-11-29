@@ -3,7 +3,7 @@
 #
 # Fixture test for scripts/flatpak-install-origin.sh against REAL flatpak, in a
 # private FLATPAK_USER_DIR under this run's own TMPDIR (never the real user
-# installation). It pins the flatpak behaviour `make flatpak-install` relies on
+# installation). It pins the flatpak behaviour `invowk cmd flatpak install` relies on
 # (origin naming, reuse by textual URL, the silent skip a disabled origin with a
 # matching URL causes, pruning of the previous origin) and the guard built on
 # it. Every install goes through the production `install` subcommand, with
@@ -156,7 +156,7 @@ grep -q "lushtext-origin" "$scratch/check1.log" || fail "check does not name the
 grep -q "file://$scratch/deleted-checkout-cache" "$scratch/check1.log" || fail "check does not name the URL"
 grep -q "enabled" "$scratch/check1.log" || fail "check does not name the enabled state"
 grep -q "server has no summary file" "$scratch/check1.log" || fail "check does not name the symptom"
-grep -q "make flatpak-install" "$scratch/check1.log" || fail "check does not print the fix"
+grep -q "invowk cmd flatpak install" "$scratch/check1.log" || fail "check does not print the fix"
 pass
 
 # --- 2. the same origin disabled (the 2026-11-14 machine) -------------------
@@ -167,7 +167,7 @@ expect_failure "$scratch/check2.log" "$origin_script" check
 grep -q "lushtext-origin" "$scratch/check2.log" || fail "check does not name the remote"
 grep -q "disabled" "$scratch/check2.log" || fail "check does not name the disabled state"
 grep -q "can no longer be updated" "$scratch/check2.log" || fail "check does not name the stranded build"
-grep -q "make flatpak-install" "$scratch/check2.log" || fail "check does not print the fix"
+grep -q "invowk cmd flatpak install" "$scratch/check2.log" || fail "check does not print the fix"
 pass
 
 # --- path: canonical and spelling-independent -------------------------------

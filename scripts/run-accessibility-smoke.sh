@@ -10,7 +10,7 @@ source "$REPO_ROOT/scripts/smoke-common.sh"
 ARTIFACT_DIR="${LUSHTEXT_SMOKE_ARTIFACT_DIR:-build/smoke/accessibility}"
 BINARY="$REPO_ROOT/target/debug/lushtext"
 # Debug binary built with the smoke-only `smoke-read-faults` feature
-# (`make accessibility-smoke` builds it into target/smoke-read-faults). The
+# (`invowk cmd smoke accessibility` builds it into target/smoke-read-faults). The
 # failed-load cases run it with LUSHTEXT_DENY_READ naming their fixture, so the
 # load fails with "Permission denied" whatever the privileges: a mode-000 file
 # is still readable by root, and the scheduled smoke containers run as root.
@@ -559,14 +559,14 @@ report="$("$REPO_ROOT/scripts/headless-session" check-tools --profile accessibil
 [[ -x /usr/bin/python3 ]] || accessibility_skip "/usr/bin/python3 is not available."
 /usr/bin/python3 -c 'import gi, pyatspi' >/dev/null 2>&1 || accessibility_skip "system Python lacks gi/pyatspi."
 [[ -x /usr/libexec/at-spi2-registryd ]] || accessibility_skip "at-spi2-registryd is not available."
-[[ -x "$BINARY" ]] || accessibility_skip "LushText debug binary is missing. Run 'make build-debug' first."
+[[ -x "$BINARY" ]] || accessibility_skip "LushText debug binary is missing. Run 'invowk cmd build debug' first."
 
 # Run the next capture on the read-fault binary with its fixture's document
 # load denied; `end_read_fault_capture` restores the ordinary binary. A failing
 # capture exits through smoke_fail, so no restore is needed on that path.
 DEFAULT_BINARY="$BINARY"
 begin_read_fault_capture() {
-    [[ -x "$READ_FAULT_BINARY" ]] || smoke_fail "read-fault binary is missing: $READ_FAULT_BINARY (make accessibility-smoke builds it)"
+    [[ -x "$READ_FAULT_BINARY" ]] || smoke_fail "read-fault binary is missing: $READ_FAULT_BINARY (invowk cmd smoke accessibility builds it)"
     BINARY="$READ_FAULT_BINARY"
     export LUSHTEXT_DENY_READ="$1"
 }
@@ -578,7 +578,7 @@ end_read_fault_capture() {
 # smoke-list-budgets feature) with one list budget lowered, so a small fixture
 # reaches the limited state; `end_list_budget_capture` restores the default.
 begin_list_budget_capture() {
-    [[ -x "$READ_FAULT_BINARY" ]] || smoke_fail "smoke binary is missing: $READ_FAULT_BINARY (make accessibility-smoke builds it)"
+    [[ -x "$READ_FAULT_BINARY" ]] || smoke_fail "smoke binary is missing: $READ_FAULT_BINARY (invowk cmd smoke accessibility builds it)"
     BINARY="$READ_FAULT_BINARY"
     export "$1=$2"
 }

@@ -112,8 +112,8 @@ The findings a review most often raises:
 - `[FLAG]` a trait, manager type, or crate introduced to express a role split.
 - `[FLAG]` a module placed in `model/` solely to obtain test or mutation tooling
   reach, or a GTK-family import (`gtk4`, `glib`, `gio`, `libadwaita`,
-  `sourceview5`) in a `policy.rs`; `make check-workflow-boundaries` fails on the
-  second. Relocated policy needs `make mutants-diff` parity evidence.
+  `sourceview5`) in a `policy.rs`; `invowk cmd check workflow-boundaries` fails on the
+  second. Relocated policy needs `invowk cmd mutants diff` parity evidence.
 - `[FLAG]` a value passed into a parameter that names it something else, and
   `#[expect(clippy::too_many_arguments)]` at a cross-module workflow boundary
   (an unreified seam, not an accepted exception).

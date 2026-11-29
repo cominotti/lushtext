@@ -8,9 +8,9 @@
 # included. Building the manifest in place therefore made everything left in
 # a working checkout build input: `target/`, `mutants.out*/`, the agents'
 # `.claude/handoffs/` (once a `debuginfod-cache` there, owned by `nobody` and
-# unreadable, aborted `make flatpak-install` before the first compile).
+# unreadable, aborted `invowk cmd flatpak install` before the first compile).
 #
-# `make flatpak` and `make flatpak-install` instead build a copy of exactly
+# `invowk cmd flatpak build` and `invowk cmd flatpak install` instead build a copy of exactly
 # what git sees: tracked files as they are on disk (local edits included,
 # tracked files deleted on disk left out) plus untracked files that no
 # .gitignore rule excludes. The manifest is unchanged; it is built from the
@@ -29,7 +29,7 @@
 set -euo pipefail
 
 # Forget the caller's repository. Inside a git hook (the pre-commit hook runs
-# `make check-policy`, which runs the self-test) git exports GIT_DIR,
+# `invowk cmd check policy`, which runs the self-test) git exports GIT_DIR,
 # GIT_INDEX_FILE and friends, and they override `git -C`: every call here
 # would then read, and the fixture's `init`/`add` would rewrite, the
 # caller's repository instead of the one named (it once set core.bare=true in

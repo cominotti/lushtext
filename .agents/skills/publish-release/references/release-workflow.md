@@ -45,7 +45,7 @@ The helper also needs Cargo/Rust, Git signing, and reachable `origin`.
 ## Choose Version
 
 - Use explicit versions when the user gives one: `VERSION=vX.Y.Z`.
-- Use `make release-bump TYPE=patch DRY_RUN=1` to preview the next stable patch.
+- Use `invowk cmd release bump --type patch --dry-run` to preview the next stable patch.
 - If no stable tags exist, prefer an explicit `VERSION=` over `release-bump`; the bump helper starts from `v0.0.0` and may not match the package version already in the source tree.
 - Use `PRERELEASE=alpha|beta|rc` for prereleases.
 - Use `PROMOTE=1` when stable release promotion follows existing prerelease tags for that target.
@@ -104,25 +104,25 @@ If this fails because GitHub is unreachable, do not treat stanza uniqueness as c
 Run a no-mutation release preview before any real release:
 
 ```bash
-RELEASE_NOTES_FILE="$NOTES" make release VERSION=vX.Y.Z DRY_RUN=1
+RELEASE_NOTES_FILE="$NOTES" invowk cmd release --release-version vX.Y.Z --dry-run
 ```
 
 or:
 
 ```bash
-RELEASE_NOTES_FILE="$NOTES" make release-bump TYPE=patch DRY_RUN=1
+RELEASE_NOTES_FILE="$NOTES" invowk cmd release bump --type patch --dry-run
 ```
 
 The dry run does not prove the worktree is clean, because the real release checks that later. Verify cleanliness separately before the real run.
 
-To prove a change to `release.yml` itself before merge, dispatch it from the branch with `dry_run` true and an **untagged** version (for example `v0.8.4-dryrun.1`; `make release DRY_RUN=1` refuses an existing tag). The dispatch builds the dispatched commit: release metadata validates, the Flathub artifact is generated from `HEAD`, and `Release Flatpak Build` runs, while the Cominotti repository, deploy and publish jobs stay skipped. Confirm afterwards that no tag or release appeared. A dispatch with `dry_run` false is refused unless it comes from `main`.
+To prove a change to `release.yml` itself before merge, dispatch it from the branch with `dry_run` true and an **untagged** version (for example `v0.8.4-dryrun.1`; `invowk cmd release --dry-run` refuses an existing tag). The dispatch builds the dispatched commit: release metadata validates, the Flathub artifact is generated from `HEAD`, and `Release Flatpak Build` runs, while the Cominotti repository, deploy and publish jobs stay skipped. Confirm afterwards that no tag or release appeared. A dispatch with `dry_run` false is refused unless it comes from `main`.
 
 ## Real Release
 
 Real releases must run from clean `main`. Use `YES=1` only after the user has clearly asked to proceed or confirmed the release.
 
 ```bash
-RELEASE_NOTES_FILE="$NOTES" make release VERSION=vX.Y.Z YES=1
+RELEASE_NOTES_FILE="$NOTES" invowk cmd release --release-version vX.Y.Z --yes
 ```
 
 The helper should:
@@ -207,17 +207,17 @@ The default hosted backend is Cloudflare Pages direct upload. Configure `CLOUDFL
 Local generation uses the public Git tag and commit, produces signed remote descriptors, and should never ask users to install with `--no-gpg-verify`:
 
 ```bash
-make cominotti-flatpak-repo VERSION=vX.Y.Z COMINOTTI_FLATPAK_PUBLIC_KEY=/path/to/public.asc COMINOTTI_FLATPAK_GPG_KEY=<fingerprint-or-keyid>
-make verify-cominotti-flatpak-repo
-make verify-cominotti-pages-limits
+invowk cmd cominotti-flatpak repo --release-version vX.Y.Z COMINOTTI_FLATPAK_PUBLIC_KEY=/path/to/public.asc COMINOTTI_FLATPAK_GPG_KEY=<fingerprint-or-keyid>
+invowk cmd cominotti-flatpak verify
+invowk cmd cominotti-flatpak limits
 ```
 
 For CI-style metadata checks without building the full repository, use:
 
 ```bash
-COMINOTTI_FLATPAK_SKIP_BUILD=1 make cominotti-flatpak-repo VERSION=vX.Y.Z COMINOTTI_FLATPAK_PUBLIC_KEY=/path/to/public.asc
-make verify-cominotti-flatpak-repo
-make verify-cominotti-pages-limits
+COMINOTTI_FLATPAK_SKIP_BUILD=1 invowk cmd cominotti-flatpak repo --release-version vX.Y.Z COMINOTTI_FLATPAK_PUBLIC_KEY=/path/to/public.asc
+invowk cmd cominotti-flatpak verify
+invowk cmd cominotti-flatpak limits
 ```
 
 If the Pages-limit check fails, use Cloudflare R2 behind `flatpak.cominotti.dev` before falling back to GitHub Pages or Netlify.
@@ -225,8 +225,8 @@ If the Pages-limit check fails, use Cloudflare R2 behind `flatpak.cominotti.dev`
 ## Flathub Is Not Planned
 
 The Cominotti remote at `https://flatpak.cominotti.dev/` is the only Flatpak
-channel; the skipped Flathub PR step needs no report, and `make flathub-manifest`
-/ `make verify-flathub-manifest` are not part of a release (see the skill and
+channel; the skipped Flathub PR step needs no report, and `invowk cmd flathub manifest`
+/ `invowk cmd flathub verify` are not part of a release (see the skill and
 `openspec/specs/flathub-publication/spec.md`).
 
 ## Final Verification

@@ -205,7 +205,7 @@ EOF
     # the headless session (the compositor, the bus daemon, and the
     # dbus-monitor the session helper watches its buses with), which no
     # non-GTK job has. A `*packages` array is an inventory, not a spawn
-    # (`make check-session-hygiene`).
+    # (`invowk cmd check session-hygiene`).
     out="$(ci_widget_image "$CI_WORKFLOW")"
     [[ "$out" == registry.fedoraproject.org/fedora:* ]] || fail "ci.yml widget image is '$out'"
     out="$(ci_widget_dnf_command "$CI_WORKFLOW")"

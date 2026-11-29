@@ -25,7 +25,7 @@
 //! `\n`, at U+2029, or at a `\r` not followed by `\n`; `\r\n` is one delimiter
 //! ending after its `\n`; U+2028 and U+0085 never end one.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`).
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`).
 
 use super::{
     PROFILE_THRESHOLD_COUNT, ParagraphDelimiter, ParagraphProfileAccumulator, ProfileConfig,

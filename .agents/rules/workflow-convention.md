@@ -190,7 +190,7 @@ Two layers enforce it (maintainer decisions, `extend-kani-to-pure-policies`):
   `#![forbid(clippy::float_arithmetic, clippy::disallowed_methods)]` directly
   after its module documentation. `forbid` cannot be lowered by anything beneath
   it — an `allow` or `expect` on an item, an inner attribute in a child module
-  or child file, or a `cfg_attr` is a compile error (E0453) — so `make check`'s
+  or child file, or a `cfg_attr` is a compile error (E0453) — so `invowk cmd check`'s
   Clippy fails on any float arithmetic in it. `clippy::float_arithmetic` sees
   only the operators; `clippy::disallowed_methods`, configured in the root
   `clippy.toml` and allowed everywhere else by `[workspace.lints.clippy]`, adds
@@ -203,7 +203,7 @@ Two layers enforce it (maintainer decisions, `extend-kani-to-pure-policies`):
   function** that computes it, whose reason names the fractional value and its
   domain. The `expect` also fails once the function stops doing float
   arithmetic, so an admission cannot outlive its cause.
-- **The policy check.** `make check-workflow-boundaries` (rule 10) protects
+- **The policy check.** `invowk cmd check workflow-boundaries` (rule 10) protects
   every module in the table below and every `policy.rs` under
   `GEOMETRY_ROLE_HOMES` (`ui/window/geometry/`, `ui/editor_page/minimap/`,
   `ui/markdown_preview/`), which is protected at ceiling 0 with no edit. It
@@ -352,7 +352,7 @@ the expected outcome.
 
 ## The gate
 
-`make check-workflow-boundaries` (also in `make check-policy`) enforces the
+`invowk cmd check workflow-boundaries` (also in `invowk cmd check policy`) enforces the
 mechanical half; `build.md` describes what it runs and when. Amending the
 convention requires re-migrating every already-migrated workflow in the same
 change: two generations of the convention must not coexist.

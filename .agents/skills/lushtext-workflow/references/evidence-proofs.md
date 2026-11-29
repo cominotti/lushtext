@@ -116,4 +116,4 @@ repeating the guarded walk.
   `test_policy.rs`, and no override storage may compile without the test feature.
 - Widget tests needing accessibility metadata proof without a live bridge use
   `ui::accessibility::test_audit::AccessibleAudit`; it does not replace
-  `make accessibility-smoke`.
+  `invowk cmd smoke accessibility`.

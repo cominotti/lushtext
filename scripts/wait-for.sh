@@ -109,14 +109,15 @@ self_test() {
     PATH="$dir/bin:$PATH" "$me" --name "$name" --timeout 1 2>/dev/null || got=$?
     [ "$got" -eq 2 ] || { echo "wait-for self-test: a failing pgrep gave $got, expected 2" >&2; return 1; }
 
-    # No agent-facing script or make target may use `pgrep -f`/`pkill -f`:
-    # scripts, the Makefile, hooks, workflows and the skills' scripts. A
+    # No agent-facing script or Invowk command may use `pgrep -f`/`pkill -f`:
+    # scripts, invowkfile.cue, hooks, workflows and the skills' scripts. A
     # one-shot snapshot that filters out its own shell (never a wait loop)
     # may stay with an `agent-pgrep-f-ok: <reason>` comment on its line.
     local root offenders
     root=$(cd "$(dirname "$me")/.." && pwd)
+    [ -f "$root/invowkfile.cue" ] || { echo "wait-for self-test: missing $root/invowkfile.cue" >&2; return 1; }
     offenders=$(grep -rnE '(pgrep|pkill)([[:space:]]+[^|;&[:space:]]+)*[[:space:]]+(-[[:alnum:]]*f[[:alnum:]]*|--full)([[:space:]]|$)' \
-        "$root/scripts" "$root/Makefile" "$root/.githooks" "$root/.github" "$root/.agents/skills" 2>/dev/null \
+        "$root/scripts" "$root/invowkfile.cue" "$root/.githooks" "$root/.github" "$root/.agents/skills" \
         | grep -v '^[^:]*\.md:' | grep -vF "$root/scripts/wait-for.sh:" | grep -v 'agent-pgrep-f-ok: ' || true)
     [ -z "$offenders" ] || { echo "wait-for self-test: 'pgrep -f' or 'pkill -f' found:" >&2; echo "$offenders" >&2; return 1; }
     # The scan itself catches what it claims to.
@@ -127,7 +128,7 @@ self_test() {
             || { echo "wait-for self-test: the scan misses '$probe'" >&2; return 1; }
     done
 
-    echo "wait-for self-test: ok (--pid, --name, --file, --nonempty satisfied and timed out with 124; --timeout 0 checks once in every mode; deadline not overshot; --pid 0 and bad names refused; --name metacharacters literal; a pgrep failure is exit 2; no pgrep -f/pkill -f in scripts, Makefile, hooks, workflows or skill scripts)"
+    echo "wait-for self-test: ok (--pid, --name, --file, --nonempty satisfied and timed out with 124; --timeout 0 checks once in every mode; deadline not overshot; --pid 0 and bad names refused; --name metacharacters literal; a pgrep failure is exit 2; no pgrep -f/pkill -f in scripts, invowkfile.cue, hooks, workflows or skill scripts)"
 }
 
 if [ "${1:-}" = "--self-test" ]; then

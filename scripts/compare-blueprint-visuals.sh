@@ -400,8 +400,7 @@ write_report() {
         echo
         echo "| State | Baseline Size | Current Size | AE | RMSE |"
         echo "| --- | --- | --- | --- | --- |"
-        local header
-        IFS= read -r header
+        IFS= read -r _
         local state baseline_size current_size ae rmse
         while IFS=$'\t' read -r state baseline_size current_size ae rmse; do
             echo "| $state | $baseline_size | $current_size | $ae | $rmse |"
@@ -439,11 +438,15 @@ echo "baseline: creating clean worktree at $BASELINE_WT"
 git -C "$CURRENT_ROOT" worktree add --detach "$BASELINE_WT" "$BASELINE_COMMIT"
 
 echo "baseline: building debug binary"
-make -C "$BASELINE_WT" build-debug
+if [[ -f "$BASELINE_WT/invowkfile.cue" ]]; then
+    env -C "$BASELINE_WT" invowk cmd build debug
+else
+    (cd "$BASELINE_WT" && cargo build)
+fi
 
 echo "current: validating Blueprint drift and building debug binary"
-BLUEPRINT_COMPILER="$BLUEPRINT_COMPILER_BIN" make -C "$CURRENT_ROOT" check-blueprint
-make -C "$CURRENT_ROOT" build-debug
+BLUEPRINT_COMPILER="$BLUEPRINT_COMPILER_BIN" env -C "$CURRENT_ROOT" invowk cmd check blueprint
+env -C "$CURRENT_ROOT" invowk cmd build debug
 
 run_matrix "baseline" "$BASELINE_WT" "$BASELINE_WT/target/debug/lushtext" "$BASELINE_CAPTURE_TMP"
 run_matrix "current" "$CURRENT_ROOT" "$CURRENT_ROOT/target/debug/lushtext" "$CURRENT_CAPTURE_TMP"

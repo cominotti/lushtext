@@ -32,7 +32,7 @@ forced reveal.
   `self.ensure_composed(StagedSurface::Content | Workspace | Properties)` first
   in the same function. It completes that surface's stage (and the content
   stage it depends on) synchronously; the cost lands in the next frame. Rule 11
-  of `make check-workflow-boundaries` fails on a `set_visible(true)` or
+  of `invowk cmd check workflow-boundaries` fails on a `set_visible(true)` or
   `grab_focus()` of a staged receiver without it.
 - **Never force a stage from a read or a projection** (`size_allocate`, status
   bar, notifications, tab projections, sidebar row states, evidence, snapshots).
@@ -101,7 +101,7 @@ set-position metadata.
 
 Widget tests that need metadata proof but not a live accessibility bridge can
 use `ui::accessibility::test_audit::AccessibleAudit`. It complements, but does
-not replace, `make accessibility-smoke` for AT-SPI-visible focus, tree, and text
+not replace, `invowk cmd smoke accessibility` for AT-SPI-visible focus, tree, and text
 behavior.
 
 ## Realized List Rows
@@ -147,7 +147,7 @@ aborted LushText on every double click (`fix-extend-selection-abort`, ledger
 A122). `connect`, `connect_local`, `connect_closure`, `connect_unsafe` (and
 their `_id` forms) and the `emit_by_name` family are banned in
 `crates/lushtext-ui/src` outside `ui/signal_connect.rs`
-(`make check-signal-connections`, in `make check-policy`). Widget tests under
+(`invowk cmd check signal-connections`, in `invowk cmd check policy`). Widget tests under
 `crates/lushtext/tests/**` and the GTK axiom probes under
 `crates/gtk-axioms/**` are outside that gate: they connect and emit by
 name on purpose to drive the toolkit, and own their answers.
@@ -161,7 +161,7 @@ most `2` `Box<dyn Fn...>` callback slots (consolidate multi-event observers into
 GObject signals via `ui::signal_connect` carrying typed event enums, or `Rc<dyn
 Fn>` cloned outside `RefCell::borrow()` before invocation), and model multi-flag
 widget lifecycle phases as algebraic `RefCell<Phase>` / `Cell<Phase>` enums
-(`make check-idiomatic-state`).
+(`invowk cmd check idiomatic-state`).
 
 ## Action Catalog And Automation Docs
 
@@ -172,7 +172,7 @@ or automation-only target-state action must have a row in
 When adding or changing an externally observable action, update
 `docs/automation.md` and `docs/automation-reference.md`, keep the row's
 enablement, parameter, state, safety, surfaces, and coverage lanes current, and
-run `make check-automation-docs`.
+run `invowk cmd check automation-docs`.
 
 Prefer target-state actions for automation setup when the surface has toggle
 semantics (`set-*-visible`, `set-focus-mode`, `set-preview-mode`). Target-state
@@ -426,7 +426,7 @@ the `gtk-testing` skill's seam taxonomy before adding one.
 
 Widget tests that need accessibility metadata proof but not a live accessibility
 bridge can use `ui::accessibility::test_audit::AccessibleAudit`; it complements,
-but does not replace, `make accessibility-smoke`.
+but does not replace, `invowk cmd smoke accessibility`.
 
 **State-extreme coverage is mandatory for collection and browser surfaces:** If a
 widget presents rows, tabs, notes, bookmarks, snapshots, command results, search
@@ -483,4 +483,4 @@ accepting the fix.
 
 **Timed animations in the custom widget harness:** Presented-window tests do not reliably advance `AdwTimedAnimation` frame clocks under the `crates/lushtext/tests/widget.rs` subprocess harness. Do not write tests that wait for the real animation duration to elapse. If the assertion depends on the settled post-animation state, expose a narrow test-only immediate-completion path keyed off `LUSHTEXT_WIDGET_CHILD`, or assert a state transition that does not depend on frame-clock progress.
 
-**Live warnings are a separate acceptance gate:** a change touching a `GtkRevealer` or a heavy animated sidebar subtree also needs a real `make run` cycle with restored workspaces and an stderr check for `Trying to measure …` warnings; widget tests are not sufficient (`testing.md`, "Runtime Warnings").
+**Live warnings are a separate acceptance gate:** a change touching a `GtkRevealer` or a heavy animated sidebar subtree also needs a real `invowk cmd run` cycle with restored workspaces and an stderr check for `Trying to measure …` warnings; widget tests are not sufficient (`testing.md`, "Runtime Warnings").

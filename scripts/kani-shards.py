@@ -2,16 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Run the Kani proof harnesses in named shards, and check the shard table.
 
-Every `#[kani::proof]` harness belongs to exactly one shard. `make kani` runs
+Every `#[kani::proof]` harness belongs to exactly one shard. `invowk cmd kani` runs
 every shard in turn; the scheduled CI lane runs one shard per matrix job, so
 each job stays inside the repository's 30-minute job cap even though the whole
-lane takes longer than that. `check` (part of `make check-policy`, no Kani
+lane takes longer than that. `check` (part of `invowk cmd check policy`, no Kani
 needed) fails when a harness anywhere under `crates/` matches no shard or more
 than one, so a new harness can never silently drop out of CI.
 
-This table is the one source of truth for the shards, and the Makefile's
-`KANI_VERSION` for the pinned Kani: `github-outputs` hands both to
-`.github/workflows/kani.yml`, which builds its matrix from them.
+This table is the one source of truth for the shards, and
+`scripts/tooling-pins.toml` (`[rust].kani_version`) is the one source of truth
+for the pinned Kani: `github-outputs` hands both to `.github/workflows/kani.yml`,
+which builds its matrix from them.
 
 Usage:
   scripts/kani-shards.py list
@@ -37,13 +38,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 CRATES = REPO_ROOT / "crates"
-MAKEFILE = REPO_ROOT / "Makefile"
-KANI_VERSION_RE = re.compile(r"^KANI_VERSION \?= (\S+)$", re.M)
+TOOLING_PINS = REPO_ROOT / "scripts/tooling-pins.toml"
 
 # The crates that own checked code, and each crate's source root. A harness's
 # Kani name is its module path below the crate root plus its function name.
@@ -189,7 +190,7 @@ WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN = "runs 46193017450, 46193020226 (max
 CLOSE_PROTECTED_FINAL_RAISED_IN = "; raised by runs 42281883363, 42291228680 (max of the two)"
 # bound-lists-by-budget-not-count's two CI pull-request runs on PR #87:
 # 42322273437 (2.76 min, 1.63 GiB) and 42331071390 (2.53 min, 1.63 GiB);
-# the larger of the two, rounded up (the local make kani run took 1.03 min).
+# the larger of the two, rounded up (the local invowk cmd kani run took 1.03 min).
 # drill-down-palette-categories added B5 (three harnesses, 3.0 s of local
 # verification against the shard's 1.5 s before; the local run took 0.16 min
 # with the build cached, 2026-11-07). PR #89's pull-request run 42372071326
@@ -231,7 +232,7 @@ GEOMETRY_SPLIT_MEASURED_IN = (
 )
 # core-minimap-binning (bin-minimap-markers-per-row) has no CI run yet. Its
 # figures are derived the way the geometry split's were: the local run of
-# `make kani KANI_SHARD=core-minimap-binning` (2026-11-07: 6.31 min with its
+# `invowk cmd kani --shard core-minimap-binning` (2026-11-07: 6.31 min with its
 # build, peak 11.64 GiB, 11 harnesses)
 # scaled by the largest CI/local ratio of the minimap fit harnesses (the
 # core-minimap-fit shard, 8.46 CI minutes for 5.3 local minutes of verification
@@ -283,7 +284,7 @@ REPLACE_PROTOCOL_CI_MINUTES = 2.8
 REPLACE_PROTOCOL_CI_PEAK_GIB = 1.7
 REPLACE_STREAM_CI_MINUTES = 4.8
 REPLACE_STREAM_CI_PEAK_GIB = 3.5
-# The local `make kani KANI_MEASURE` runs (this workstation, 2026-11-17):
+# The local `invowk cmd kani --measure` runs (this workstation, 2026-11-17):
 # core-replace-protocol 1.66 min / 1.66 GiB on the final protocol inputs
 # (snapshot fe8c3205), core-replace-stream 3.72 min / 3.42 GiB after the
 # stage-1 revision (design D11, "Kani memory").
@@ -837,7 +838,7 @@ _BUDGET = "budgets::responsiveness_budget::kani_proofs::"
 _WRITE_BATCH = "persistence::settings_write_batch::kani_proofs::"
 _REPLACE_PROTOCOL = "search::content_search::replace::protocol::kani_proofs::"
 _REPLACE_UTF8 = "search::content_search::replace::stream::utf8::kani_proofs::"
-# document-scale-policy local seconds: the verification times of `make kani` on
+# document-scale-policy local seconds: the verification times of `invowk cmd kani` on
 # this workstation (Kani 0.68.0, 2026-10-20), cheapest first per module.
 PROFILE_CARRY_SECONDS = 13.64
 PROFILE_SPEC_SECONDS = 30.19
@@ -1299,12 +1300,15 @@ def discover() -> tuple[dict[str, list[str]], list[Path]]:
     return found, unowned
 
 
-def kani_version() -> str:
-    """The pinned Kani version, from the Makefile."""
-    match = KANI_VERSION_RE.search(MAKEFILE.read_text(encoding="utf-8"))
-    if match is None:
-        raise SystemExit("kani-shards: no `KANI_VERSION ?=` line in the Makefile")
-    return match.group(1)
+def kani_version(pins_path: Path = TOOLING_PINS) -> str:
+    """The pinned Kani version, from scripts/tooling-pins.toml."""
+    if not pins_path.is_file():
+        raise SystemExit(f"kani-shards: missing {pins_path}")
+    pins = tomllib.loads(pins_path.read_text(encoding="utf-8"))
+    version = pins.get("rust", {}).get("kani_version")
+    if not isinstance(version, str) or not version.strip():
+        raise SystemExit("kani-shards: missing [rust].kani_version in scripts/tooling-pins.toml")
+    return version.strip()
 
 
 def check(found: dict[str, list[str]], unowned: list[Path]) -> list[str]:
@@ -1440,7 +1444,7 @@ def oracle_problems(
 
 def harness_tree_problems(root: Path = REPO_ROOT) -> list[str]:
     """A file under a `kani_proofs/` directory is a child of the harness module
-    `kani_proofs.rs` beside that directory, which `make check-workflow-boundaries`
+    `kani_proofs.rs` beside that directory, which `invowk cmd check workflow-boundaries`
     (rule 9) requires to be declared `#[cfg(kani)] mod kani_proofs;`. The
     mutation scope excludes both forms by name; this keeps the directory form
     tied to a gated module file rather than a `kani_proofs/mod.rs` that rule 9
@@ -1715,7 +1719,11 @@ def self_test() -> None:
     assert module_path(root, root / "outer/inner/mod.rs") == "outer::inner"
     text = "#[kani::proof]\n#[kani::should_panic]\n#[kani::unwind(4)]\nfn one() {}\n#[kani::proof]\npub fn two() {}\n#[kani::proof]\npub(crate) fn three() {}\n"
     assert find_proof_harnesses(text) == ["one", "two", "three"]
-    assert KANI_VERSION_RE.search("X ?= 1\nKANI_VERSION ?= 0.68.0\n").group(1) == "0.68.0"
+    with tempfile.TemporaryDirectory() as tmp_pins:
+        pins_file = Path(tmp_pins) / "tooling-pins.toml"
+        pins_file.write_text('[rust]\nkani_version = "0.68.0"\n', encoding="utf-8")
+        assert kani_version(pins_file) == "0.68.0"
+    assert kani_version() == "0.68.0"
 
     # Kani's streamed output, abridged: one record per harness, with its own
     # verdict and time, and nothing picked up from lines between harnesses.
@@ -1776,8 +1784,8 @@ def self_test() -> None:
         (changes / "open-change").mkdir()
         (changes / "archive/2026-01-01-done-change").mkdir(parents=True)
         pending = {
-            "no-owner": "PENDING DISPATCH: local make kani run",
-            "provisional": "provisional: local make kani 10.6 min",
+            "no-owner": "PENDING DISPATCH: local invowk cmd kani run",
+            "provisional": "provisional: local invowk cmd kani 10.6 min",
             "archived": "PENDING DISPATCH (owed by done-change): local run",
             "absent": "PENDING DISPATCH (owed by never-created): local run",
             "archive-dir": "PENDING DISPATCH (owed by archive): local run",

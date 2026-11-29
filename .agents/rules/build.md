@@ -10,7 +10,8 @@ paths:
   - "crates/cargo-gtk-proof/**"
   - "**/benches/**"
   - "**/kani_proofs.rs"
-  - "Makefile"
+  - "invowkfile.cue"
+  - "scripts/tooling-pins.toml"
   - ".cargo/**"
   - ".config/**"
   - ".github/workflows/**"
@@ -35,18 +36,18 @@ the shared workstation, and which verification runs a change makes, is in
 
 ## Dev Builds
 
-Use `make` targets for development; `make help` prints the catalogue. For
-fast single-package feedback loops during local editing, `make clippy-pkg`,
-`make check-pkg`, and `make test-pkg` accept `PKG=<crate>` (defaulting to
-`lushtext-ui`, with `FILTER=<substring>` on `test-pkg`), keeping the shared
-`target/` debug fingerprints intact; `make build-fast` and `make test-fast`
+Use `invowk cmd` commands for development; `invowk cmd` prints the catalogue. For
+fast single-package feedback loops during local editing, `invowk cmd check clippy-pkg`,
+`invowk cmd check pkg`, and `invowk cmd test pkg` accept `PKG=<crate>` (defaulting to
+`lushtext-ui`, with `--filter <substring>` on `invowk cmd test pkg`), keeping the shared
+`target/` debug fingerprints intact; `invowk cmd build fast` and `invowk cmd test fast`
 provide an opt-in Cranelift backend (`CRANELIFT_TOOLCHAIN`, defaulting to
 `nightly-2026-08-21`) in each checkout's isolated build-cache directory while
-keeping `make check`, `make pre-commit`, CI, benchmarks, and releases on the
-pinned LLVM 1.98.0 toolchain. The Makefile auto-detects nextest for non-widget tests across the
+keeping `invowk cmd check`, `invowk cmd verify pre-commit`, CI, benchmarks, and releases on the
+pinned LLVM 1.98.0 toolchain. `invowk cmd test` auto-detects nextest for non-widget tests across the
 workspace; `.config/nextest.toml` excludes the `widget` binary (and
 `binary(=axiom_probes)`) from nextest's default filter, while widget coverage in
-`make test` flows through the shared headless `scripts/run-widget-tests.sh`
+`invowk cmd test` flows through the shared headless `scripts/run-widget-tests.sh`
 path so local verification matches CI.
 
 **Bounded warning scans.** The widget runner, the GTK axiom runner and the
@@ -63,7 +64,7 @@ soon as they are open. Any unexpected line fails the run whatever the cap
 kept; a scan that did not finish, or axiom kept lines over 1 MiB, fail it
 closed. The widget runner starts and awaits the stage in its top-level shell,
 which owns the trap ([why](../../docs/memorials/2026-10-20-test-data-incidents.md)).
-`make check-temp-scope` (in `make check-policy`) shellchecks
+`invowk cmd check temp-scope` (in `invowk cmd check policy`) shellchecks
 `bounded-log-scan.sh` and `run-widget-tests.sh` and runs
 `run-widget-tests.sh --self-test`, which runs the widget classification,
 memory-report and capture cases, the stage's self-test and the temp scope's,
@@ -84,13 +85,13 @@ it. The input-method entry is a crash guard, not a claim that the underlying
 GTK race is fixed — see `crates/gtk-lush/proof-harness/README.md` and
 `docs/next/persistent-format-hardening.md` S7B-6.
 
-**Validation gates.** These must stay aligned between the Makefile, the
+**Validation gates.** These must stay aligned between the `invowkfile.cue`, the
 pre-commit hook, CI, and contributor docs:
 
 - rustfmt and the blocking Clippy command `cargo clippy --workspace
   --all-targets --all-features -- -D warnings`, identical everywhere unless a
   narrower command is documented as a non-blocking smoke shortcut;
-- the fast policy audits, `make check-policy` (filesystem boundary, Blueprint
+- the fast policy audits, `invowk cmd check policy` (filesystem boundary, Blueprint
   drift and template contract, workflow boundaries, static accessibility policy
   (`--static-only`), visual-proof policy self-tests (`--self-test` via the
   `scripts/check-visual-proof-policy.py` shim delegating to `cargo-gtk-proof`;
@@ -99,77 +100,76 @@ pre-commit hook, CI, and contributor docs:
   `scripts/check-visual-proof-policy.py` changed in `origin/main...HEAD` or the
   working tree), `cargo-hakari` drift verification (`check-hakari`, guarded by
   `command -v cargo-hakari`), Python
-  hygiene (`make check-python-hygiene`), terminology, automation docs, the CI
+  hygiene (`invowk cmd check python-hygiene`), terminology, automation docs, the CI
   job timeouts (`check-workflow-timeouts`), the CI Flatpak build mechanism
   (`check-flatpak-ci-builds`), and more);
-- `make check-smoke-proof` — branch-level live smoke freshness over
-  `origin/main...HEAD` (enforced by `.githooks/pre-push` and `make verify-local`,
+- `invowk cmd check smoke-proof` — branch-level live smoke freshness over
+  `origin/main...HEAD` (enforced by `.githooks/pre-push` and `invowk cmd verify local`,
   closing S7(b));
-- `make verify-local-fast` and `make verify-local` — full local CI parity
+- `invowk cmd verify fast` and `invowk cmd verify local` — full local CI parity
   (`VERIFY_RUN_SMOKES=auto` default classifies via `precommit-scope.py verify-scope-worktree`
-  to short-circuit clean `docs-only` branches to `make pre-commit-docs` or
-  allowlisted `tooling-only` branches to `make pre-commit-tooling` +
+  to short-circuit clean `docs-only` branches to `invowk cmd verify pre-commit-docs` or
+  allowlisted `tooling-only` branches to `invowk cmd verify pre-commit-tooling` +
   `check-smoke-proof` unless `VERIFY_FORCE_FULL=1`; on `full`, runs
   default-feature bin check, strict `rustdoc` gate, `cargo bench --no-run`,
   `cargo deny`, unit/integration/property tests, fuzz corpus replay, conditional
   GTK Lush checks via `precommit-scope.py` with `VERIFY_ALL_GTK_LUSH=1` to
   force all, auto-selected single or full smoke lanes, and `check-smoke-proof`;
-  setting `GATE_TREES_CHANGE=<C>` records `'make pre-commit-docs'`,
-  `'make pre-commit-tooling'`, or `'make check'`, `'make test'`, and each
+  setting `GATE_TREES_CHANGE=<C>` records `'invowk cmd verify pre-commit-docs'`,
+  `'invowk cmd verify pre-commit-tooling'`, or `'invowk cmd check'`, `'invowk cmd test'`, and each
   executed smoke lane under its canonical gate string);
-- `make check-policy-docs` — pure-script subset of `check-policy` (zero Cargo
-  compilation) shared by `make pre-commit-docs` and CI `Lint (Docs-only)`;
-- `make check-policy-scripts` / `make pre-commit-tooling` — pure-script
+- `invowk cmd check policy-docs` — pure-script subset of `invowk cmd check policy` (zero Cargo
+  compilation) shared by `invowk cmd verify pre-commit-docs` and CI `Lint (Docs-only)`;
+- `invowk cmd check policy-scripts` / `invowk cmd verify pre-commit-tooling` — pure-script
   super-audit of `check-policy` (minus `check-hakari`, `check-visual-proof-policy`,
   and `check-blueprint`, substituting `check-ui-template-contract`,
   `LUSHTEXT_PRECOMMIT=1 ./scripts/check-visual-proof-policy.py --self-test`, and
   `./scripts/install-ci-tool.sh --self-test`) shared by `.githooks/pre-commit`,
   `verify-local`, and CI `Lint (Tooling-only)`;
-- `make smoke-ui` — single pre-build + parallel execution (`SMOKE_PARALLEL=1`,
-  `0` for serial) of `accessibility-smoke`, `visual-smoke`, and
-  `visual-geometry-smoke` (with optional `GATE_TREES_CHANGE=<change>` to record
+- `invowk cmd smoke ui` — single pre-build + parallel execution (`SMOKE_PARALLEL=1`,
+  `0` for serial) of `invowk cmd smoke accessibility`, `invowk cmd smoke visual`, and
+  `invowk cmd smoke visual-geometry` (with optional `GATE_TREES_CHANGE=<change>` to record
   canonical `gate-trees.sh` entries safely under `flock`);
 - `cargo deny check advisories bans sources licenses`;
 - `openspec validate --all --strict` for OpenSpec changes and specs.
 
-`make check` runs rustfmt (`make check-fmt`, which also covers the widget test
-modules), all-feature Clippy, `make check-policy`, and records a 30-minute
+`invowk cmd check` runs rustfmt (`invowk cmd check fmt`, which also covers the widget test
+modules), all-feature Clippy, `invowk cmd check policy`, and records a 30-minute
 working-tree `git write-tree` stamp via a temporary index (`scripts/precommit-scope.py
-stamp-write`, so `edit -> make check -> git add -> git commit` hits cleanly
+stamp-write`, so `edit -> invowk cmd check -> git add -> git commit` hits cleanly
 when all working-tree changes are staged, while partial staging or post-check
-edits fail closed; refuses `MERGE_HEAD`); `make pre-commit` is the same static
+edits fail closed; refuses `MERGE_HEAD`); `invowk cmd verify pre-commit` is the same static
 gate. The repo-managed Git hooks live under `.githooks/`;
-install them with `make install-git-hooks`, which sets `core.hooksPath` for
+install them with `invowk cmd dev install-hooks`, which sets `core.hooksPath` for
 this checkout and ensures both `pre-commit` and `pre-push` are executable.
 The pre-commit hook reuses the tree stamp first via
 `scripts/precommit-scope.py stamp-valid` (requiring a clean working tree whose
 `git write-tree` matches the stamped working-tree hash within 1800 s, zero
 untracked files, no `MERGE_HEAD`, and `LUSHTEXT_SKIP_PRECOMMIT_STAMP != 1`),
 else on a **docs-only commit** (`scripts/precommit-scope.py docs-only`) runs
-`make pre-commit-docs` (`check-fmt` and zero-compile `check-policy-docs`, ~3 s),
+`invowk cmd verify pre-commit-docs` (`invowk cmd check fmt` and zero-compile `invowk cmd check policy-docs`, ~3 s),
 else on an allowlisted **tooling-only commit** (`scripts/precommit-scope.py
 tooling-only`: docs plus exact allowlisted policy/audit scripts, `.githooks/`,
 `sonar-project.properties`, `ruff.toml`, `ty.toml`, `scripts/tooling-pins.toml`,
-and `scripts/lint-advisory-policy.toml`; never `Makefile`, `.github/**`,
+and `scripts/lint-advisory-policy.toml`; never `invowkfile.cue`, `.github/**`,
 `scripts/kani-shards.py`, `scripts/precommit-scope.py`, crates, or smoke/build
-runners) runs `make pre-commit-tooling` (`check-fmt` + zero-compile
-`check-policy-scripts`), and otherwise runs `make pre-commit`. Anything else,
+runners) runs `invowk cmd verify pre-commit-tooling` (`invowk cmd check fmt` + zero-compile
+`invowk cmd check policy-scripts`), and otherwise runs `invowk cmd verify pre-commit`. Anything else,
 including an empty commit, a merge, `*.md` under `crates/`, and any git error,
 runs the full gate, so every skip fails closed. `.githooks/pre-push` runs
-`make check-smoke-proof` on non-delete, non-tag pushes so smoke-relevant branch
-diffs cannot reach remote branches without fresh smokes. `make
-check-precommit-scope` (in `make check-policy`) keeps the allowlist honest: it
+`invowk cmd check smoke-proof` on non-delete, non-tag pushes so smoke-relevant branch
+diffs cannot reach remote branches without fresh smokes. `invowk cmd check precommit-scope` (in `invowk cmd check policy`) keeps the allowlist honest: it
 fails when a compile-time input of a Rust source resolves to an allowlisted
 path (an `include_str!`/`include_bytes!`/`include!` argument or a `#[path]`
 attribute, resolved against its file, or a path a `build.rs` names; an include
 it cannot resolve fails when it names one), and runs `scripts/test-git-hooks.sh`
 against isolated scratch repositories. Runtime reads of documentation stay
-allowed. `make pre-commit` and `make check` always include Clippy. A docs-only
-commit skips Clippy and runs `make pre-commit-docs` (`check-fmt` +
-zero-Cargo `check-policy-docs`); run full `make check` and Cargo commands
+allowed. `invowk cmd verify pre-commit` and `invowk cmd check` always include Clippy. A docs-only
+commit skips Clippy and runs `invowk cmd verify pre-commit-docs` (`invowk cmd check fmt` +
+zero-Cargo `invowk cmd check policy-docs`); run full `invowk cmd check` and Cargo commands
 through `scripts/heavy.sh`.
 
-`make check-agent-docs` verifies the `services::filesystem` guidance in rules
+`invowk cmd check agent-docs` verifies the `services::filesystem` guidance in rules
 and skills, runs the raw filesystem no-leftovers audit, self-tests rename-safe
 Cargo/release/test topology discovery and the agent-skill validator, and
 validates every rule's scope and every maintained skill's metadata, links and
@@ -185,9 +185,9 @@ duplicate required workflow owners, and required workflows that no longer
 trigger on `v*` tags. Do not duplicate these registries in shell or Python
 allowlists.
 
-`make check-session-hygiene` (in `make check-policy`) keeps every private
+`invowk cmd check session-hygiene` (in `invowk cmd check policy`) keeps every private
 headless session on the session helper. It scans every tracked file by kind
-(shell, Makefile recipes, workflow `run:` blocks, Containerfiles, Python
+(shell, `invowkfile.cue` recipes, workflow `run:` blocks, Containerfiles, Python
 literals, Rust literals) and fails when anything other than the helper
 (`crates/gtk-lush/proof-harness/src/session/`) names the session bus
 launcher, the bus daemon, the compositor or the media daemons, when a copy of
@@ -197,7 +197,7 @@ scanner, when the helper's quiet configuration drifts, and when the helper has
 no sanctioned spawn (a gate keyed on nothing). Version and path records come
 from `check-tools --json` instead; see its docstring for the exempt contexts.
 
-`make check-signal-connections` (in `make check-policy`) fails on a
+`invowk cmd check signal-connections` (in `invowk cmd check policy`) fails on a
 string-named signal connection or emission (`connect`, `connect_local`,
 `connect_closure`, `connect_unsafe`, their `_id` forms, and the
 `emit_by_name` family) anywhere in `crates/lushtext-ui/src` outside
@@ -207,14 +207,14 @@ scope. Its `--self-test` seeds each form, including a call split over lines.
 The rule is in [`widget-wiring.md`](./widget-wiring.md), "Signal And Binding
 Lifetimes".
 
-`make check-workflow-boundaries` (in `make check-policy`) enforces the
+`invowk cmd check workflow-boundaries` (in `invowk cmd check policy`) enforces the
 mechanical half of the workflow readability convention; the rules it checks
 are normative in [`workflow-convention.md`](./workflow-convention.md), and the
 script's own docstring lists them. `docs/workflow-readability-matrix.md` is the
 completion source of truth, and the ordered procedure is the
 `lushtext-workflow` skill.
 
-`make check-terminology` (in both `make check-policy` and `make check-policy-docs`)
+`invowk cmd check terminology` (in both `invowk cmd check policy` and `invowk cmd check policy-docs`)
 runs `scripts/check-terminology.py` (zero Cargo builds), which scans `AGENTS.md`, `README.md`,
 `data/`, `docs/`, `openspec/specs/`, `resources/ui/`, and the crate sources for
 the retired folder-root and note vocabulary, allowing it only inside the named
@@ -223,7 +223,7 @@ the only gate that reads the AppStream release notes `scripts/release.sh`
 inserts ([why](../../docs/memorials/release-terminology-guard.md)). Never quote
 the retired vocabulary in `docs/`.
 
-`make builder-diagnostics-smoke` runs runtime GtkBuilder diagnostics
+`invowk cmd smoke builder-diagnostics` runs runtime GtkBuilder diagnostics
 (`GTK_DEBUG=builder,builder-objects`, standalone templates where possible,
 manifest-backed widget probes under headless Mutter; artifacts under
 `build/smoke/builder-diagnostics`). Local runs choose `auto`, `host`, or
@@ -232,14 +232,14 @@ the debug GTK image from `.github/workflows/builder-diagnostics-runtime.yml`. A
 local unsupported-host skip is evidence about the host only, not template
 coverage.
 
-Run `make lint-advisory` after Rust/Clippy toolchain updates or lint-policy
+Run `invowk cmd lint advisory` after Rust/Clippy toolchain updates or lint-policy
 reviews. It fails if a new category appears without a classification in
 `scripts/lint-advisory-policy.toml`. Rules with `max_count = 0`, including
 `clippy::debug_assert_with_mut_call`, document release-safety invariants and
 must stay zero across every target: fix the call site instead of adding an
 allow/expect or widening its path scope.
 
-`make dev-tools` sets up a fresh checkout for deep GTK debugging or template
+`invowk cmd dev tools` sets up a fresh checkout for deep GTK debugging or template
 editing (Flatpak runtime/SDK through `flatpak-deps`, headless screenshot and
 input tooling, AT-SPI bindings, `blueprint-compiler`). It must remain idempotent
 and must not pollute the host: no shell-wide exports, no pip installs, no
@@ -248,7 +248,7 @@ dotfile edits, and no automatic rpm-ostree host layering (that requires
 
 **Live desktop runs** ([how the launcher works](../../docs/runbooks/dev-desktop-staging.md)):
 
-- `make run` must fail rather than activate stale code when an existing
+- `invowk cmd run` must fail rather than activate stale code when an existing
   `dev.cominotti.lushtext` owner refuses to quit, must quarantine a stale
   same-ID non-Flatpak `~/.local/share/applications/dev.cominotti.lushtext.desktop`
   shadow, and must refresh the applications desktop database after staging or
@@ -256,21 +256,21 @@ dotfile edits, and no automatic rpm-ostree host layering (that requires
 - All dev staging, temporary or persistent, uses a non-production ID such as
   `dev.cominotti.lushtext.Devel`; a same-ID non-Flatpak desktop file shadows
   the Flatpak export and makes GNOME Settings treat LushText as unsandboxed.
-- After Flatpak or desktop-entry work, run `make flatpak-install` immediately
-  before `make verify-flatpak-identity`, so the verifier cannot pass against an
+- After Flatpak or desktop-entry work, run `invowk cmd flatpak install` immediately
+  before `invowk cmd flatpak verify-identity`, so the verifier cannot pass against an
   older installed build. Every checkout installs through the same shared
   repository (Flatpak section below), so the install origin survives deleting
   the worktree. If the task does not authorize modifying the user's
   Flatpak installation, omit installed-state verification and report only
   build-time evidence.
-- `make clear-lushtext-xdg` is destructive: it refuses to delete when stdin is
+- `invowk cmd dev clear-xdg` is destructive: it refuses to delete when stdin is
   not a TTY unless `ASSUME_YES=1` is given. Never invoke
   `scripts/clear-lushtext-xdg.sh` speculatively to discover its usage; use
   `DRY_RUN=1` to preview.
 - For GNOME Settings File Types work, the desktop entry's explicit `MimeType=`
   line is the allowlist source of truth; inherited `gio mime` output is never
   proof that the allowlist is wrong.
-- After icon asset changes, run `make refresh-dock-icon`, which regenerates the
+- After icon asset changes, run `invowk cmd dev refresh-icon`, which regenerates the
   fixed-size PNG fallbacks from the canonical SVG and replaces the running dev
   instance.
 
@@ -281,21 +281,21 @@ the repository's **build cache root**, which only `scripts/build-cache.sh`
 computes: `${LUSHTEXT_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/lushtext-build}`.
 Each checkout gets `checkouts/<basename>-<sha256(realpath)[:16]>` there (with
 a `CACHEDIR.TAG` and a record of its real path; `checkout-path` resolves it
-without creating it, for the Makefile's `BUILD_CACHE_CHECKOUT` and
+without creating it, for `scripts/flatpak-tasks.sh`'s `build_cache_checkout` and
 `proof-strength.py`'s import), and the mutation slots live in `mutants/`.
-`make build-cache-status` reports disk usage under the root, and
-`make build-cache-prune` removes the directories of checkouts that no longer
+`invowk cmd cache status` reports disk usage under the root, and
+`invowk cmd cache prune` removes the directories of checkouts that no longer
 exist plus temporary `<checkout>/flatpak-builder/build` unpack trees inside
 live checkouts (while preserving `cache/`, `downloads/`, `checksums/`,
-`ccache/` and `mutants/`). `FLATPAK_BUILDER_FLAGS` also passes
+`ccache/` and `mutants/`). `scripts/flatpak-tasks.sh`'s `builder_flags` also passes
 `--delete-build-dirs` on new builds. Debug smoke lanes (`composition-hold-build`,
 `smoke-read-faults-build`, and `crash-recovery-smoke`'s kill-point build) share
 `SMOKE_TARGET_DIR` (`target/smoke`) with `SMOKE_PROFILE_DEBUG` (`0`) under a
 shared lock and stage each binary at its legacy path; local mutation mirror
-slots likewise receive `CARGO_PROFILE_DEV_DEBUG=$(MUTANTS_PROFILE_DEBUG)` (`0`)
-from the Makefile so neither touches the shared `target/` build-dir
-fingerprints. `make check-build-cache-helpers` (in
-`make check-policy`) self-tests the helpers and audits the Makefile, `scripts/`
+slots likewise receive `CARGO_PROFILE_DEV_DEBUG` from `scripts/mutants-bench-fuzz.sh` (`MUTANTS_PROFILE_DEBUG` (`0`)
+from the `invowkfile.cue` so neither touches the shared `target/` build-dir
+fingerprints. `invowk cmd check build-cache-helpers` (in
+`invowk cmd check policy`) self-tests the helpers and audits the `invowkfile.cue`, `scripts/`
 and `.githooks/`: nothing exports `CARGO_INCREMENTAL=1`, the widget, test,
 Clippy and dev-build targets (and `run-widget-tests.sh`, `widget-shards.py`)
 never set `CARGO_INCREMENTAL` (they share the checkout's build dir, where a
@@ -312,9 +312,9 @@ These patterns are replicated from invowk-rust and must be maintained:
 2. **rust-lld** — default linker on x86_64-linux since Rust 1.90. No manual linker override needed.
 3. **cargo-hakari** — run `cargo hakari generate` after any dependency change.
 4. **.config/nextest.toml** — configure nextest parallelism for non-widget tests here. CI pins one cargo-nextest version, `CARGO_NEXTEST_VERSION` (currently **0.9.151**), in **every** workflow that installs it (`ci.yml` and `mutation-testing.yml`; they must agree). The floor is **0.9.143**: the first release that resolves dylib and artifact paths under Cargo's build-directory layout v2 and `build.build-dir`, which a cargo newer than the pin writes. The local install is upgraded separately, with `cargo install --locked cargo-nextest --version <pin>`; cargo 1.98 still writes layout v1, so an older local nextest keeps working until the pin moves.
-5. **`rust-version`** — keep `rust-version = "1.98.0"` in `[workspace.package]`, inherited by every package, so `cargo check` surfaces MSRV violations early. `rust-toolchain.toml` (and every CI toolchain step and the Snap bootstrap) pins **1.98.0**, the compiler the shipped Flatpak's SDK extension ships (`org.freedesktop.Sdk.Extension.rust-stable//26.08`, the branch `org.gnome.Sdk//51` declares), because the binary we test and measure must be built by the same compiler as the binary we ship. Before changing the pin, check what that extension ships: `flatpak remote-info --user flathub-user runtime/org.freedesktop.Sdk.Extension.rust-stable/x86_64/26.08`. GTK Lush crates also have the `make gtk-lush-msrv` lane so their independently adoptable surface cannot drift ahead of the workspace floor.
+5. **`rust-version`** — keep `rust-version = "1.98.0"` in `[workspace.package]`, inherited by every package, so `cargo check` surfaces MSRV violations early. `rust-toolchain.toml` (and every CI toolchain step and the Snap bootstrap) pins **1.98.0**, the compiler the shipped Flatpak's SDK extension ships (`org.freedesktop.Sdk.Extension.rust-stable//26.08`, the branch `org.gnome.Sdk//51` declares), because the binary we test and measure must be built by the same compiler as the binary we ship. Before changing the pin, check what that extension ships: `flatpak remote-info --user flathub-user runtime/org.freedesktop.Sdk.Extension.rust-stable/x86_64/26.08`. GTK Lush crates also have the `invowk cmd gtk-lush msrv` lane so their independently adoptable surface cannot drift ahead of the workspace floor.
 
-   **Front-end threads.** `heavy.sh`'s wrapper passes the unstable `-Zthreads=N` to every dev unit of the checkout ("Compiler parallelism"), and upstream is renaming it (`--jobs-frontend`, then a stable `-j`). `make check-rustc-frontend-threads` compiles a crate through the wrapper with the pinned rustc; run it with `RUSTUP_TOOLCHAIN=<new pin>` before moving the pin (1.99.1 and 1.100.0 pass), and switch the wrapper to the new option in the same change if it fails.
+   **Front-end threads.** `heavy.sh`'s wrapper passes the unstable `-Zthreads=N` to every dev unit of the checkout ("Compiler parallelism"), and upstream is renaming it (`--jobs-frontend`, then a stable `-j`). `invowk cmd check rustc-frontend-threads` compiles a crate through the wrapper with the pinned rustc; run it with `RUSTUP_TOOLCHAIN=<new pin>` before moving the pin (1.99.1 and 1.100.0 pass), and switch the wrapper to the new option in the same change if it fails.
 
    **Version policy.** Some releases are never pinned, whatever the extension ships:
    - **Never Rust 1.99.0.** It miscompiles FFI `bool` returns on x86_64 (rust#163911, fixed in 1.99.1). LushText has no `extern "C" fn … -> bool` today (gtk-rs passes `gboolean`, an `i32`), but the miscompile is silent, so no build of the shipped binary may use that compiler. **1.99.1** is the floor of any 1.99 pin. If Flathub moves `rust-stable//26.08` to 1.99.0, the pin does **not** follow: LushText stays on the current pin and waits for an extension that ships 1.99.1 or later.
@@ -367,13 +367,13 @@ holds `LOCK` ([measurements and reasons](../../docs/memorials/2026-11-17-compile
   sccache off peaked at 9.5 GiB, inside the default 12G cap. Raising it, or
   the thread count, needs new peaks and an update here.
 - The answer to "how many front-end threads" is 8, and only while a command
-  is alone: one long holder of `LOCK` (a detached Kani shard, `make test`)
+  is alone: one long holder of `LOCK` (a detached Kani shard, `invowk cmd test`)
   puts every other command back on 4 jobs and 1 thread. A command that started
   alone keeps 16 jobs while others start beside it; if widget shards turn
   `FLAKY` in such a window, that overlap is the first lever.
 - Each worktree runs its own copy of `heavy.sh`: a worktree branched before
   this change gets it by merging `main`.
-- `make check-rustc-frontend-threads` (in `make check-policy`) shellchecks the
+- `invowk cmd check rustc-frontend-threads` (in `invowk cmd check policy`) shellchecks the
   wrapper, runs its fake-compiler self-test and the resolver's self-test.
 
 ## SonarQube Cloud Scope
@@ -397,13 +397,13 @@ add a documented rule-and-resource-scoped suppression with a project-specific
 rationale. Blanket ignores without a concrete first-scan finding are not
 allowed.
 
-`make sonar-local` (`scripts/sonar-local.sh`) is also the CI verifier after the
+`invowk cmd sonar local` (`scripts/sonar-local.sh`) is also the CI verifier after the
 scan upload. On a pull request it checks that pull request's analysis:
 `.github/workflows/sonarqube.yml` passes `SONAR_PULL_REQUEST` and
 `SONAR_EXPECTED_REVISION` as the PR **head** SHA, because SonarQube Cloud
 records a pull-request analysis against its head commit, never the merge ref
 `github.sha` names. Branch runs keep `github.sha`. Locally,
-`SONAR_PULL_REQUEST=<n> make sonar-local` reads one PR. When
+`SONAR_PULL_REQUEST=<n> invowk cmd sonar local` reads one PR. When
 `api/project_pull_requests/list` omits an analyzed PR, the verifier falls back
 to the latest successful REPORT task's scanner context, which is why the scan
 step passes `sonar.scm.revision` explicitly.
@@ -414,17 +414,17 @@ step passes `sonar.scm.revision` explicitly.
 2. Reference with `{ workspace = true }` in crate `Cargo.toml`.
 3. Run `cargo hakari generate` to update workspace-hack.
 4. Verify gtk-rs version alignment if adding any gtk/glib/gio/pango crate (`rust.md`, "Version Alignment").
-5. Run `make cargo-sources` to regenerate `build-aux/cargo-sources.json` for Flatpak.
+5. Run `invowk cmd flatpak cargo-sources` to regenerate `build-aux/cargo-sources.json` for Flatpak.
 
 Adding a new internal workspace crate still requires `cargo hakari generate`
-and `Cargo.lock` review. Run `make cargo-sources` whenever the lockfile or
+and `Cargo.lock` review. Run `invowk cmd flatpak cargo-sources` whenever the lockfile or
 external dependency set changes in a way that affects Flatpak vendoring; if
 the generated `build-aux/cargo-sources.json` stays byte-identical, note that
 in the verification summary.
 
 ### Dependency cooldown
 
-Refresh the lockfile with **`make update-deps-cooldown`**, never a bare
+Refresh the lockfile with **`invowk cmd dev update-deps-cooldown`**, never a bare
 `cargo update`. It runs five steps and stops at the first failure:
 
 1. `cargo +1.100.0 update` with `CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE="7 days"`
@@ -433,7 +433,7 @@ Refresh the lockfile with **`make update-deps-cooldown`**, never a bare
    `resolver = "2"` is not MSRV-aware, so the fallback to versions whose
    `rust-version` the 1.98.0 MSRV satisfies is asked for explicitly);
 2. `cargo hakari generate`;
-3. `make cargo-sources`;
+3. `invowk cmd flatpak cargo-sources`;
 4. `cargo +1.98.0 check --workspace --all-targets --all-features --locked`,
    which proves the refreshed graph builds with the pinned compiler;
 5. the whole dependency policy, `cargo deny check advisories bans sources licenses`.
@@ -451,7 +451,7 @@ It fails with a clear message when the 1.100.0 toolchain is missing.
   `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.100.0 update -p <crate> --precise <version>`,
   followed by steps 2–5. Record the exception here with its reason, versions,
   command and expiry (publish time plus seven days). Until it expires,
-  `make update-deps-cooldown` fails at step 1 with Cargo's "too new" message,
+  `invowk cmd dev update-deps-cooldown` fails at step 1 with Cargo's "too new" message,
   which is accepted and expected.
 - **Duplicate majors.** `multiple-versions = "deny"` stays. A duplicate that no
   LushText manifest can unify (an upstream crate moved to a new major while
@@ -490,7 +490,7 @@ It fails with a clear message when the 1.100.0 toolchain is missing.
   `ui/search_bar/execution.rs`; the workspace floor is therefore `"0.11.3"`.
   Applied after the cooldown run, in the root workspace and in `fuzz/`:
   `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo +1.100.0 update -p sourceview5 -p sourceview5-sys --precise 0.11.3`.
-  **Expires 2026-11-21 08:57 UTC.** Until then `make update-deps-cooldown`
+  **Expires 2026-11-21 08:57 UTC.** Until then `invowk cmd dev update-deps-cooldown`
   fails at step 1 with `failed to select a version for the requirement
   sourceview5 = "^0.11.3"` / `version 0.11.3 is too new (published … ago,
   minimum age 7 days)`, and leaves `Cargo.lock` untouched. After the expiry
@@ -505,23 +505,23 @@ so the workspace dependency enables `gtk_v4_18`; see the comment in the root
 
 GTK Lush family crates live under `crates/gtk-lush/<member>` and must stay
 independently adoptable leaf crates. They are current in-tree LushText platform
-APIs; use the family lanes while working on them: `make check-gtk-lush-policy`,
-`make check-gtk-lush-adoption`, `make gtk-lush-adoption-lab`,
-`make gtk-lush-stock-fixtures`, `make gtk-lush-adoption-matrix`,
-`make gtk-lush-doctests`, `make gtk-lush-examples`, `make gtk-lush-msrv`, and
-`make gtk-lush-api-advisory`.
+APIs; use the family lanes while working on them: `invowk cmd check gtk-lush-policy`,
+`invowk cmd gtk-lush adoption`, `invowk cmd gtk-lush adoption-lab`,
+`invowk cmd gtk-lush stock-fixtures`, `invowk cmd gtk-lush matrix`,
+`invowk cmd gtk-lush doctests`, `invowk cmd gtk-lush examples`, `invowk cmd gtk-lush msrv`, and
+`invowk cmd gtk-lush api-advisory`.
 
-`make check-gtk-lush-policy` (in `make check-policy`, with `--self-test`) fails on
+`invowk cmd check gtk-lush-policy` (in `invowk cmd check policy`, with `--self-test`) fails on
 missing family scaffolding, missing MIT/Apache license metadata, missing SPDX
-headers (including `tests/` and `benches/`), `Makefile` `GTK_LUSH_PACKAGES` /
-`GTK_LUSH_CRATES` drift, missing `publish = false` or workspace metadata on
+headers (including `tests/` and `benches/`), `scripts/tooling-pins.toml` `[gtk_lush]` (`packages` /
+`crates`) drift, missing `publish = false` or workspace metadata on
 internal tools (`cargo-gtk-proof`, `gtk-lush-adoption-lab`, `crates/gtk-axioms`),
 LushText or internal-tool (`workspace-hack`, `cargo-gtk-proof`,
 `gtk-lush-axioms`) dependencies in family crates, or runtime dependencies
 between GTK Lush family crates; internal `publish = false` tools
 (`cargo-gtk-proof`, `gtk-lush-adoption-lab`) share `workspace-hack` to unify
-dependency features. `make gtk-lush-adoption-matrix` (also in
-`make check-policy`, with `--self-test`) fails if the adoption lab, stock
+dependency features. `invowk cmd gtk-lush matrix` (also in
+`invowk cmd check policy`, with `--self-test`) fails if the adoption lab, stock
 fixtures, matrix (including file existence of all `standalone_example` and
 `stock_fixtures` paths plus `gtk-lush-adoption-lab` workspace inheritance),
 evidence documents, ignored artifact roots, or one-crate fixture dependency
@@ -531,13 +531,13 @@ what `nextest` does not exercise.
 
 `gtk-lush-api-advisory` runs `cargo-semver-checks` and `cargo-public-api`
 snapshots in advisory mode on scheduled/manual CI triggers (`schedule` /
-`workflow_dispatch`) and locally via `make gtk-lush-api-advisory` while GTK Lush
+`workflow_dispatch`) and locally via `invowk cmd gtk-lush api-advisory` while GTK Lush
 remains an internal platform. A missing published baseline may produce advisory
 output, but missing tools, command rot, or missing/empty public API snapshots
 are infrastructure failures, and the lane must leave inspectable public API
 snapshots. Once a crate publishes, its semver/public-API job must become
-blocking for that crate. `make check-cargo-public-api-install` stays active in
-both `make check-policy` and CI `Lint`.
+blocking for that crate. `invowk cmd check cargo-public-api-install` stays active in
+both `invowk cmd check policy` and CI `Lint`.
 
 CI installs `cargo-public-api` through `scripts/install-cargo-public-api.sh`,
 not `cargo install --locked cargo-public-api`: 0.52.0 (the newest release)
@@ -552,8 +552,8 @@ installs with `--locked` from the crate. The job also installs
 it) once a release locks `openssl-sys >= 0.9.114` and a `curl-sys` that builds
 there. The script enforces it: it fails when the crate's own lock already pins
 `openssl-sys` at or above the override, so the first such version bump is red
-until the override is removed. `make check-cargo-public-api-install` (in
-`make check-policy`, and a step of the advisory job itself, since CI runs no
+until the override is removed. `invowk cmd check cargo-public-api-install` (in
+`invowk cmd check policy`, and a step of the advisory job itself, since CI runs no
 `check-policy`) self-tests the script offline, with a fake crate and a fake
 `cargo`. To reproduce the CI install, run the script in a `fedora:45`
 container with the three variables from `ci.yml`.
@@ -564,7 +564,7 @@ Governance and publication gates are in `crates/gtk-lush/GOVERNANCE.md`.
 - Framework: `proptest`, wired for the property-test targets across `lushtext-model`, `lushtext-services`, `lushtext-ui`, `gtk-lush-settle` (`--lib`), and `gtk-lush-widgets` (`tests/properties.rs` plus crate-internal `--lib` properties in `slice_geometry.rs` and `scroll_request.rs`)
 - Feature: `property-tests` per crate (implies `test-utils` in `lushtext-services` and `lushtext-ui`, because the suite seeds bodies through the test-only fixture modules; honors `LUSHTEXT_PROPTEST_CASES`, bounded `1..=4096`)
 - Targets: `cargo nextest run -p lushtext-model -p lushtext-services -p lushtext-ui -p gtk-lush-widgets --features property-tests --test properties --profile property`, `cargo nextest run -p gtk-lush-widgets --features property-tests --lib --profile property`, and `cargo nextest run -p gtk-lush-settle --features property-tests --lib --profile property`
-- Makefile targets: `test-prop` (64 cases per property, the CI-safe default), `test-prop-deep` (`PROPTEST_DEEP_CASES=1024` for a manual or scheduled pass)
+- `invowkfile.cue` commands: `invowk cmd test prop` (64 cases per property, the CI-safe default), `invowk cmd test prop-deep` (`PROPTEST_DEEP_CASES=1024` or `--cases 1024` for a manual or scheduled pass)
 - Regression files: `crates/lushtext-services/proptest-regressions/properties.txt`, plus module-scoped `.txt`/`.proptest-regressions` files in `crates/lushtext-model` and `crates/lushtext-ui`
 - Docs: `docs/property-testing.md`
 
@@ -583,7 +583,7 @@ feature, and no shipping build (the `lushtext` `[dependencies]`,
 `build-aux/cargo.sh`, the Flatpak manifest, Snap) enables it, directly or
 through a feature that implies it (the check resolves those from the
 manifests). The raw backend operations only the filesystem fixture uses live in
-one gated `sys::fixture_ops` module. `make check-filesystem-boundary` enforces
+one gated `sys::fixture_ops` module. `invowk cmd check filesystem-boundary` enforces
 all of that, and CI's lint job runs `cargo check -p lushtext --bins --locked`
 with default features, the build that fails if production names a fixture.
 Unit tests get the fixtures from `cfg(test)`, the `lushtext` tests from their
@@ -631,24 +631,24 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   (`docs/next/formal-verification.md` §2). Do not add a second specification
   language without a recorded maintainer decision. The disposable Quint vs
   TLA+ and Verus evaluation models in `formal/evaluation/` run only through
-  the local-only `make formal-evaluation` (`FORMAL_EVAL_TARGET=verus-*` for
+  the local-only `invowk cmd kani formal-eval` (`FORMAL_EVAL_TARGET=verus-*` for
   Verus, run directly, never inside one `heavy.sh`: the script wraps each
-  check in its own `heavy.sh` call), which is never a prerequisite of `check`, `check-policy`,
+  check in its own `heavy.sh` call), which is never a prerequisite of `invowk cmd check`, `invowk cmd check policy`,
   `test`, `kani`, or `end-user-smoke`. `formal/evaluation/verus/proofs` and
   `formal/evaluation/verus/drift` are standalone packages in the root
   `Cargo.toml` `exclude`, built with Verus's pinned rustc and with the
   workspace toolchain respectively.
-- **Pin.** `KANI_VERSION` in the Makefile, currently `0.68.0` (CBMC 6.11.0), is
+- **Pin.** `[rust].kani_version` in `scripts/tooling-pins.toml`, currently `0.68.0` (CBMC 6.11.0), is
   the only copy: `.github/workflows/kani.yml`'s `shards` job derives it from
-  the Makefile. Kani pins its own nightly, independent of
+  the `invowkfile.cue`. Kani pins its own nightly, independent of
   `rust-toolchain.toml`; upgrades are deliberate. Install with
   `cargo install --locked kani-verifier --version 0.68.0 && cargo kani setup`.
   `cfg(kani)` is a declared expected cfg, so ordinary builds, Clippy and tests
   compile none of the harnesses.
-- **Lane.** `make kani` runs every harness, shard by shard, through
+- **Lane.** `invowk cmd kani` runs every harness, shard by shard, through
   `scripts/kani-shards.py` with its own `KANI_TARGET_DIR` (`target/kani`), and
   fails when the installed Kani is not the pinned version or any harness
-  fails; `make kani KANI_SHARD=<shard>` runs one shard
+  fails; `invowk cmd kani --shard <shard>` runs one shard
   (`scripts/kani-shards.py list`). Kani cannot run two jobs on one target
   directory. It runs with `CARGO_INCREMENTAL=0`: Kani's units sit in the
   build dir's own target-triple tree, which no other build shares, and an
@@ -674,8 +674,8 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   toolbox containers; a thrashing heavy scope is normally the one killed, and
   each scope's no-swap cap makes the kernel kill inside it first, so an oomd
   kill of a toolbox is traced to here. Agents run the lane as
-  `scripts/heavy.sh --envelope 16G -- make kani`, which gives the run its
-  `KANI_MEMORY_MAX` of 16G (`heavy.sh -- make kani` runs it in place in
+  `scripts/heavy.sh --envelope 16G -- invowk cmd kani`, which gives the run its
+  `KANI_MEMORY_MAX` of 16G (`heavy.sh -- invowk cmd kani` runs it in place in
   `heavy.sh`'s default 12G scope, and `--mem none` is refused by the recipe's
   preflight); an envelope's sub-slice is seen by systemd-oomd like a scope.
   Any command
@@ -688,7 +688,7 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   when no user manager exists (`KANI_MEMORY_MAX=none` opts out explicitly); CI
   containers run uncapped under the shard budget.
 - **Shards.** Every harness belongs to exactly one shard, and
-  `make check-kani-shards` (in `make check-policy`, no Kani needed) fails when
+  `invowk cmd check kani-shards` (in `invowk cmd check policy`, no Kani needed) fails when
   a harness anywhere under `crates/` matches no shard or several. The
   workflow's `shards` job builds its matrix from
   `scripts/kani-shards.py github-outputs`; CI runs one shard per matrix job in
@@ -698,7 +698,7 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   (`ci_minutes`, `ci_peak_gib`, and `measured_in`, the run ids it came from;
   developer-machine timing does not count). Pull requests and pushes to `main`
   run only the `pull-request` shards; the weekly schedule and
-  `workflow_dispatch` run every shard. `make check-kani-shards` fails when a
+  `workflow_dispatch` run every shard. `invowk cmd check kani-shards` fails when a
   shard is unmeasured, over 25 minutes, over 12 GiB, or gated `pull-request`
   while over 15 minutes. A record **pending dispatch** may hold a local figure
   only as `PENDING DISPATCH (owed by <change>)`, and the check fails on a
@@ -710,7 +710,7 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   shard breaks a margin, fit it by
   the order in [`docs/runbooks/kani-shards.md`](../../docs/runbooks/kani-shards.md)
   (split, then solver, then a recorded bound reduction). Never raise
-  `timeout-minutes` instead. The Kani install is cached on `KANI_VERSION`.
+  `timeout-minutes` instead. The Kani install is cached on `[rust].kani_version` (`KANI_VERSION`).
 - **Counterexamples** are triaged like a failing test: decide whether the code,
   the stated domain, or the envelope is wrong, and record the outcome in the
   programme record.
@@ -729,12 +729,12 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   Kani-checked module (optionally scoped to named functions) to its harnesses,
   cheapest first, with each harness's measured local seconds and a `ci` or
   `local` tier; `NOT_ORACLE_HARNESSES` and `NOT_ORACLE_MODULES` name the
-  deliberate exceptions with reasons. `make check-kani-shards` fails when an
+  deliberate exceptions with reasons. `invowk cmd check kani-shards` fails when an
   oracle harness is missing, a harness is in no oracle list and not excepted,
   or a harness file imports from a module that is neither, so a new harness is
-  added to both tables. `make proof-strength` (`scripts/proof-strength.py`,
+  added to both tables. `invowk cmd kani proof-strength` (`scripts/proof-strength.py`,
   `docs/mutation-testing.md`; `PROOF_STRENGTH_MEMORY_MAX`, default `16G`,
-  started as `scripts/heavy.sh --envelope 16G -- make proof-strength ...`) runs
+  started as `scripts/heavy.sh --envelope 16G -- invowk cmd kani proof-strength ...`) runs
   the module's mutants against those harnesses in a disposable worktree,
   `<checkout-cache>/proof-strength/wt` in the build cache root (results stay in
   `target/proof-strength/results`). The Kani arm pins its build dir inside the
@@ -759,16 +759,16 @@ runs every probe under `gtk-lush-proof-harness`, so `.config/nextest.toml`
 excludes `binary(=axiom_probes)` from nextest's default filter.
 
 ```
-make gtk-axioms                          # axiom_probes + representative sample --check smokes, private headless Mutter (CI job `GTK Axioms`)
-make gtk-axiom-sample AXIOM=A9           # interactive sample on the current desktop, for a person to watch
-make gtk-axiom-sample AXIOM=A9 CHECK=1   # that sample's headless verdict (exit 0 holds, 1 violated, 2 fixture invalid)
-make gtk-axioms-runtimes                 # LOCAL ONLY: sample checks inside each installed GNOME SDK (50 floor, 51 shipped, nightly); GTK_AXIOMS_ONLY=A28,A79 for a subset
-make check-gtk-axioms                    # (in check-policy) ledger, catalogue, probes, unified sample registry agree
+invowk cmd gtk-axioms                          # axiom_probes + representative sample --check smokes, private headless Mutter (CI job `GTK Axioms`)
+invowk cmd gtk-axioms sample --axiom A9           # interactive sample on the current desktop, for a person to watch
+invowk cmd gtk-axioms sample --axiom A9 --check   # that sample's headless verdict (exit 0 holds, 1 violated, 2 fixture invalid)
+invowk cmd gtk-axioms runtimes                 # LOCAL ONLY: sample checks inside each installed GNOME SDK (50 floor, 51 shipped, nightly); GTK_AXIOMS_ONLY=A28,A79 for a subset
+invowk cmd check gtk-axioms                    # (in check-policy) ledger, catalogue, probes, unified sample registry agree
 ```
 
 **Slow probes.** The runner and a sample's `--check` skip a probe marked `slow`
 unless `GTK_LUSH_AXIOMS_INCLUDE_SLOW=1`, printing `skipped (slow): <id>`. Local
-`make gtk-axioms` and `make gtk-axiom-sample` default it to `1`; the
+`invowk cmd gtk-axioms` and `invowk cmd gtk-axioms sample` default it to `1`; the
 `GTK Axioms` PR jobs run with `0`; the nightly
 `.github/workflows/responsiveness-smoke.yml` runs with `1`. A92 is marked slow.
 The text probes build GtkTextView, Pango and GtkSourceView fixtures, so the
@@ -786,10 +786,10 @@ session's own `dbus-daemon` / `libmutter-Message` / EGL lines, mutter's
 sliced-pipeline line, and the shared "headless session services" family its
 `BENIGN_NOISE_REGEX` reads from `scripts/smoke_warning_classifiers.py
 --print-regex headless-session-services` (no copy of the family lives in a
-runner; `make check-session-hygiene` fails one). The runtimes lane runs every
+runner; `invowk cmd check session-hygiene` fails one). The runtimes lane runs every
 SDK sandbox with `--no-session-bus --no-a11y-bus --no-documents-portal`
 (`SANDBOX_FLAGS`). `./scripts/run-gtk-axioms.sh --self-test` (in
-`make check-gtk-axioms`) asserts the benign lines pass and each defect class
+`invowk cmd check gtk-axioms`) asserts the benign lines pass and each defect class
 fails; a new class gets a case there, never a wider benign list
 ([why](../../docs/memorials/axiom-lane-warning-scan.md)). The scan is
 streamed and bounded ("Bounded warning scans" under Dev Builds): the output
@@ -800,10 +800,10 @@ run), and no log is written.
 **Toolkit updates.** On any GTK, Libadwaita, GtkSourceView, Pango or GLib
 version change — the CI Fedora container image, the shipped GNOME runtime in
 the Flatpak manifest (51), the GNOME 50 source floor, the Snap `core26`
-platform — run `make gtk-axioms` **first**, before any other work. A failing
+platform — run `invowk cmd gtk-axioms` **first**, before any other work. A failing
 probe is an axiom change: never adjust a probe to match the new behaviour
 first, and when the shipped runtime and the floor disagree, version-qualify the
-entry rather than rewrite it (`make check-gtk-axioms` enforces the ledger
+entry rather than rewrite it (`invowk cmd check gtk-axioms` enforces the ledger
 form). A classification of a toolkit warning
 exists only while the shipped toolkit has the defect: the widget runner's
 benign entry for GTK 4.24's `gdk_frame_timings_presented() called on
@@ -821,7 +821,7 @@ repeats module lists of the installed `/usr/share/wireplumber/wireplumber.conf`
 (the `client-context` component and the main `context.modules`) to leave
 module-rt out. On a PipeWire or WirePlumber version change, re-read those lists
 against the new defaults and update the fragment and the version in its header
-comment; then run one screencast session (`make visual-geometry-smoke`). A
+comment; then run one screencast session (`invowk cmd smoke visual-geometry`). A
 changed default that loads module-rt, a hardware monitor or reaches rtkit
 fails that run with `SESSION-HYGIENE:` lines, which is the intended signal.
 On a WirePlumber update, also re-check the readiness signal the helper waits
@@ -838,24 +838,24 @@ linking policy` line and `pw-dump-not-ready.json` in its log directory.
 - Framework: `cargo-fuzz`, isolated under `fuzz/`
 - Feature: `lushtext-ui/fuzzing`
 - Targets: `editor_bytes`, `markdown_preprocess`, `operation_script`
-- Makefile targets: `fuzz-list`, `fuzz-corpus-replay`, `fuzz-smoke`, `fuzz-operation-smoke`
+- `invowkfile.cue` commands: `invowk cmd fuzz list`, `invowk cmd fuzz corpus-replay`, `invowk cmd fuzz smoke`, `invowk cmd fuzz operation-smoke`
 - Default tool: `cargo +nightly fuzz` (override with `CARGO_FUZZ=...`)
 - Docs: `docs/fuzzing.md`
 
 The fuzz project is excluded from the normal Cargo workspace. Default
-`make test`, nextest, property, widget, benchmark, and mutation lanes must not
+`invowk cmd test`, nextest, property, widget, benchmark, and mutation lanes must not
 invoke fuzz targets or corpus replay, and must not require fuzz-only
 dependencies. CI runs stable corpus replay as its own job through
-`make fuzz-corpus-replay`; coverage-guided `cargo-fuzz` smoke stays in
+`invowk cmd fuzz corpus-replay`; coverage-guided `cargo-fuzz` smoke stays in
 scheduled/manual lanes. Local fuzz smoke needs a nightly toolchain,
 `cargo-fuzz`, and a C++ compiler for `libfuzzer-sys`.
 
 Fuzz targets must stay deterministic and must not start GTK, construct widgets,
 open file choosers, watch filesystems, use D-Bus/portals, or require a
-compositor. `make fuzz-smoke` and `make fuzz-operation-smoke` run with explicit
+compositor. `invowk cmd fuzz smoke` and `invowk cmd fuzz operation-smoke` run with explicit
 run, time, and input-length bounds against temporary corpus copies (the
 operation-script harness caps scripts at 32 operations); longer runs are manual
-or scheduled with explicit budgets. `make fuzz-corpus-replay` must stay
+or scheduled with explicit budgets. `invowk cmd fuzz corpus-replay` must stay
 read-only: no corpus mutation, no fuzz artifact or coverage writes, no
 `cargo-fuzz`, no `libfuzzer-sys`, no sanitizer flags, no nightly, and no C/C++
 compiler.
@@ -869,7 +869,7 @@ reviewed rationale for why no durable seed is appropriate.
 
 - **Dev builds**: `build.rs` in `lushtext-ui` compiles resources via `glib-build-tools`, embedded through `include_bytes!` in `lib.rs`.
 - **Installed/Flatpak builds**: `resources/meson.build` compiles resources via `gnome.compile_resources()` and installs them to `$(pkgdatadir)/`. `lib.rs` loads the `.gresource` file from `LUSHTEXT_PKGDATADIR` at runtime, falling back to `include_bytes!`.
-- **UI templates**: edit `resources/ui/*.blp`, then run `make blueprint-generate` and `make check-blueprint`. The generated `resources/ui/*.ui` files stay committed because every runtime, Meson, Flatpak, and Snap resource build consumes GtkBuilder XML; `blueprint-compiler` is a contributor and CI tool only. Unknown compile warnings are blocking. `make lint-blueprint` is curated advisory triage: promoted diagnostics stay clean and accepted findings are bounded by rule/file ceilings.
+- **UI templates**: edit `resources/ui/*.blp`, then run `invowk cmd blueprint generate` and `invowk cmd check blueprint`. The generated `resources/ui/*.ui` files stay committed because every runtime, Meson, Flatpak, and Snap resource build consumes GtkBuilder XML; `blueprint-compiler` is a contributor and CI tool only. Unknown compile warnings are blocking. `invowk cmd blueprint lint` is curated advisory triage: promoted diagnostics stay clean and accepted findings are bounded by rule/file ceilings.
 
 ## GSettings Schemas
 
@@ -883,7 +883,7 @@ reviewed rationale for why no durable seed is appropriate.
 - Framework: `cargo-mutants` 27.x, configured in `.cargo/mutants.toml`
 - Test runner: `cargo nextest`, matching the non-widget CI lane
 - Wrapper: `scripts/run-mutants.sh`
-- Makefile targets: `mutants-smoke`, `mutants-diff`, `mutants-full`, `mutants-list`
+- `invowkfile.cue` commands: `invowk cmd mutants smoke`, `invowk cmd mutants diff`, `invowk cmd mutants full`, `invowk cmd mutants list`
 - Output: `mutants.out` / `mutants.out.old` (gitignored)
 - Docs: `docs/mutation-testing.md`
 
@@ -903,7 +903,7 @@ hand-listed UI entries and the `exclude_re` entries naming GTK adapter methods
 retire when their workflow's pure logic lands in a `policy.rs`, never by being
 widened. When pure policy relocates, mutation-coverage parity is required
 evidence: record the generated and killed counts before and after the move via
-`make mutants-diff`.
+`invowk cmd mutants diff`.
 
 Default mutation runs omit `lushtext-ui/property-tests`. For survivor
 triage `scripts/run-mutants.sh` accepts `MUTANTS_RE`, `MUTANTS_EXCLUDE` and
@@ -911,7 +911,7 @@ triage `scripts/run-mutants.sh` accepts `MUTANTS_RE`, `MUTANTS_EXCLUDE` and
 when the user has asked to keep Rust build pressure low.
 
 **Local runs go in place in mirror slots** (`MUTANTS_MIRROR=1`, which the
-`mutants-smoke|diff|full` targets set). The run syncs the checkout's tracked and
+`invowk cmd mutants smoke|diff|full` sets). The run syncs the checkout's tracked and
 untracked, non-ignored files, uncommitted edits included and `.git` never, into
 `MUTANTS_LOCAL_JOBS` (default 3) slots of a host-wide pool
 (`<build-cache root>/mutants/slot-<k>`, `MUTANTS_POOL_SIZE`, default 3), and
@@ -962,14 +962,14 @@ mode used to cold-build one tree per job (5.2 GB each) into a new
   with `MUTANTS_LOCAL_BUILD_JOBS=4` and `MUTANTS_LOCAL_TEST_THREADS=4` per slot)
   stays, for builds; a run whose scope was OOM-killed is still discarded,
   because an OOM-killed test reads as caught. Agents start the targets as
-  `scripts/heavy.sh --envelope <MUTANTS_MEMORY_MAX> -- make mutants-...`
+  `scripts/heavy.sh --envelope <MUTANTS_MEMORY_MAX> -- invowk cmd mutants <lane>`
   (`--envelope 36G` by default, `24G` with `MUTANTS_MEMORY_MAX=24G`), so the
   scope is admitted against the envelope instead of waiting under `LOCK`; a
   run's own exit 75 (every slot busy) comes back unchanged.
 - **Disk.** The pool is bounded by its size, not by the number of worktrees:
   at most 3 x `MUTANTS_SLOT_MAX_GIB` (24 GiB). A warm slot holds about
   10-11 GiB per dependency set, and one past the bound is emptied and built
-  cold at its next run. `make build-cache-prune` never touches the slots.
+  cold at its next run. `invowk cmd cache prune` never touches the slots.
 
 `MUTANTS_IN_PLACE=1` without mirror mode (calling `scripts/run-mutants.sh`
 directly) mutates the checkout itself and keeps refusing a dirty worktree
@@ -989,7 +989,7 @@ mutants, narrowly enough that nearby behavior still mutates.
 integration, property, fuzz, widget, benchmark, and mutation lanes cannot prove
 honestly; keep its lane boundaries current when adding smoke checks. Each
 script owns its dependency checks, artifact paths (under `build/smoke/<lane>`)
-and skip messages; `make end-user-smoke` runs the host-supported lanes together.
+and skip messages; `invowk cmd smoke end-user` runs the host-supported lanes together.
 
 **Every private headless session starts through the session helper**:
 `scripts/headless-session` (the `gtk-lush-session` binary of
@@ -1000,7 +1000,7 @@ a private monitored system bus, quiet media, the runtime guard),
 `compositor --monitor WxH -- <child>` inside it, `run` (both), and
 `check-tools --profile P [--json]` for prerequisites and version lines. A lane
 never names the session bus launcher, the compositor or the media daemons
-itself (`make check-session-hygiene`). Profiles:
+itself (`invowk cmd check session-hygiene`). Profiles:
 
 - `widget`: no AT-SPI (`GTK_A11Y=test`), no media, no portals, plus the
   recommended pre-GTK environment (widget tests, GTK axioms, builder
@@ -1023,52 +1023,52 @@ the session touched the host. Lanes report it as its own failure class
 and verify no invariant from that case; the widget shard runner prints
 `SESSION-HYGIENE: <shard>: <class>`.
 
-- `make automation-smoke`: the app under isolated headless Mutter and a private
+- `invowk cmd smoke automation`: the app under isolated headless Mutter and a private
   D-Bus session, exercised through the automation object and
   `scripts/lushtext-automation.py`, with a runtime-log warning scan.
-- `make automation-client-self-test`: the client's parser, status envelope,
+- `invowk cmd check automation-client`: the client's parser, status envelope,
   action-parameter rendering and artifact summaries, without the app; a policy
   gate, not a replacement for real-process smoke.
-- `make visual-geometry-smoke`: same-session before/after screenshots and
+- `invowk cmd smoke visual-geometry`: same-session before/after screenshots and
   bounded geometry snapshots, protected regions compared exactly, with a
   visual-sensitive diff fingerprint.
-- `make visual-smoke` and `make accessibility-smoke` (AT-SPI bridge enabled;
+- `invowk cmd smoke visual` and `invowk cmd smoke accessibility` (AT-SPI bridge enabled;
   the widget harness runs `GTK_A11Y=test` with no AT-SPI bus and cannot prove
   this class). Both
   run their failed-load captures on a second binary built with the smoke-only
-  `smoke-read-faults` feature (`make smoke-read-faults-build`,
+  `smoke-read-faults` feature (`invowk cmd smoke read-faults-build`,
   `target/smoke-read-faults`, `LUSHTEXT_DENY_READ=<fixture>`), because a
   mode-000 fixture is still readable by root. The same binary carries
   `smoke-list-budgets` (`LUSHTEXT_SEARCH_RETAINED_BYTES`,
   `LUSHTEXT_SIDEBAR_DIRECTORY_RETAINED_BYTES`). The accessibility lane's
   warning allowlist lives once in `scripts/accessibility_warning_allowlist.py`;
   edit it there instead of embedding a second predicate copy.
-- `make command-palette-notes-smoke` and
-  `make run-command-palette-notes-manual-test`: a focused Notes palette drill
+- `invowk cmd smoke command-palette-notes` and
+  `invowk cmd dev manual-palette-notes`: a focused Notes palette drill
   and its live manual launch with isolated XDG directories; not part of
-  `make end-user-smoke`.
-- `make crash-recovery-smoke`: draft/session recovery through a real
+  `invowk cmd smoke end-user`.
+- `invowk cmd smoke crash-recovery`: draft/session recovery through a real
   `SIGKILL` and relaunch, plus a second binary built with the smoke-only
   `crash-kill-points` feature (`target/crash-kill-points`,
   `LUSHTEXT_KILL_AT`) aborted inside named protocol windows. Launches have
   roles (the driver's `LAUNCH_ROLES`): `seed` and `relaunch` always run the
   ordinary binary, and only the `victim` runs the kill-point binary, which is
   the ordinary binary plus kill points because the feature gates only
-  `services::kill_point::reach` (`make check-kill-point-gating`, in
-  `make check-policy`). The lane fails before any scenario when the ordinary
+  `services::kill_point::reach` (`invowk cmd check kill-point-gating`, in
+  `invowk cmd check policy`). The lane fails before any scenario when the ordinary
   binary, or `target/release/lushtext` if built, carries a kill-point marker
   (`KILL_POINT_MARKERS`, `assertions/no-kill-points.json`).
-- `make portal-sandbox-smoke`: Flatpak/Snap runtime state and confined checks.
+- `invowk cmd smoke portal-sandbox`: Flatpak/Snap runtime state and confined checks.
   It skips explicitly when neither runtime is available; a skip is not proof
   that confinement works, and its diagnostics must not imply a portals-only
   migration while the Flatpak keeps host filesystem access.
-- `make performance-smoke`: a small Criterion filter with coarse timing
+- `invowk cmd smoke performance`: a small Criterion filter with coarse timing
   artifacts (`PERFORMANCE_SMOKE_GROUP=search-index|io-recovery` runs one half);
-  forgiving enough to avoid shared-runner noise, distinct from `bench-report`.
-- `make responsiveness-smoke` (`RESPONSIVENESS_TIER=quick|full`): long-line
+  forgiving enough to avoid shared-runner noise, distinct from `invowk cmd bench report`.
+- `invowk cmd smoke responsiveness` (`RESPONSIVENESS_TIER=quick|full`): long-line
   responsiveness of a **separate** release binary built with the smoke-only
   `responsiveness-probes` feature into `target/responsiveness/`
-  (`make responsiveness-build`), so `target/debug/lushtext` never carries it.
+  (`invowk cmd smoke responsiveness-build`), so `target/debug/lushtext` never carries it.
   It generates synthetic fixtures only (`scripts/generate-long-line-fixtures.py`,
   seeded, written into the run's temp scope), runs with an affinity of at most
   16 CPUs taken from the inherited mask (never widened), never writes a
@@ -1080,10 +1080,10 @@ and verify no invariant from that case; the widget shard runner prints
   not failures. The nightly `quick` tier is trend evidence only; verdicts come
   from a `full` run on the reference machine under the reference
   precondition, through `scripts/measure.sh`, recorded in
-  `docs/next/long-line-documents.md`. It is not part of `make end-user-smoke`.
+  `docs/next/long-line-documents.md`. It is not part of `invowk cmd smoke end-user`.
   How to drive it and read its failure classes:
   [`docs/runbooks/responsiveness-lane.md`](../../docs/runbooks/responsiveness-lane.md).
-  `make check-responsiveness-lane` (in `make check-policy`) self-tests the
+  `invowk cmd check responsiveness-lane` (in `invowk cmd check policy`) self-tests the
   generator and driver.
 
 The default pull-request path stays bounded: wire only cheap and stable parts
@@ -1099,33 +1099,33 @@ Meson wraps Cargo for installed and Flatpak builds:
 - `build-aux/cargo.sh` bridges Meson→Cargo, exports `LUSHTEXT_PKGDATADIR` for the GResource/GSettings dual path
 - `data/meson.build` installs desktop file, metainfo, icons, GSettings schema
 - `gnome.post_install()` compiles schemas, updates icon cache and desktop database
-- `make meson-test` builds with Meson and runs the registered desktop/AppStream metadata tests
+- `invowk cmd meson test` builds with Meson and runs the registered desktop/AppStream metadata tests
 
 ## Flatpak
 
 - Manifest: `build-aux/dev.cominotti.lushtext.Flatpak.json` (local builds, `type: "dir"`)
-- **Local builds use a staged source, never the checkout.** A `dir` source copies every file under its path, ignored ones included, so building the manifest in place made `target/`, mutation output and agent handoffs build input, and an unreadable directory there (a `nobody`-owned `debuginfod-cache` under `.claude/handoffs/`) aborted `make flatpak-install` before the first compile. `make flatpak` and `make flatpak-install` therefore run `scripts/flatpak-source-tree.sh stage`, which rebuilds `<checkout-cache>/flatpak-source/tree` (`FLATPAK_SOURCE_DIR`) from exactly what git sees: tracked files as they are on disk, local edits included and deletions left out, plus untracked files no `.gitignore` excludes, with modes and symlinks kept and no `.git`. They build that copy's manifest (`FLATPAK_STAGED_MANIFEST`); `FLATPAK_MANIFEST`, CI (a clean checkout), the release manifest generators and every manifest check still read the in-tree file. The script owns its directory through a stamp, refuses a destination inside the checkout or containing it, and replaces nothing it did not stage. `make check-flatpak-source-tree` (in `make check-policy`) shellchecks and self-tests it. A file the build needs must therefore be tracked, or at least not ignored
+- **Local builds use a staged source, never the checkout.** A `dir` source copies every file under its path, ignored ones included, so building the manifest in place made `target/`, mutation output and agent handoffs build input, and an unreadable directory there (a `nobody`-owned `debuginfod-cache` under `.claude/handoffs/`) aborted `invowk cmd flatpak install` before the first compile. `invowk cmd flatpak build` and `invowk cmd flatpak install` therefore run `scripts/flatpak-source-tree.sh stage`, which rebuilds `<checkout-cache>/flatpak-source/tree` (`FLATPAK_SOURCE_DIR`) from exactly what git sees: tracked files as they are on disk, local edits included and deletions left out, plus untracked files no `.gitignore` excludes, with modes and symlinks kept and no `.git`. They build that copy's manifest (`FLATPAK_STAGED_MANIFEST`); `FLATPAK_MANIFEST`, CI (a clean checkout), the release manifest generators and every manifest check still read the in-tree file. The script owns its directory through a stamp, refuses a destination inside the checkout or containing it, and replaces nothing it did not stage. `invowk cmd check flatpak-source-tree` (in `invowk cmd check policy`) shellchecks and self-tests it. A file the build needs must therefore be tracked, or at least not ignored
 - Runtime: `org.gnome.Platform` 51 (GTK 4.24, GtkSourceView 5.22, Libadwaita 1.10), SDK extension `org.freedesktop.Sdk.Extension.rust-stable` (the SDK's `26.08` branch, Rust 1.98.0). The gtk-rs feature set stays at the GNOME 50 source floor, so compiling on 4.24 proves no newer API is used.
 - The Rust stable extension must satisfy the workspace MSRV. If a local user installation is stale after an MSRV bump, update it with `flatpak update --user org.freedesktop.Sdk.Extension.rust-stable//26.08` before treating a Flatpak build failure as an application regression.
-- `make flatpak` builds without installing; it first ensures the user Flathub remote and manifest runtime/SDK dependencies are available
+- `invowk cmd flatpak build` builds without installing; it first ensures the user Flathub remote and manifest runtime/SDK dependencies are available
 - `flatpak-builder`'s state dir (it holds the whole release Cargo build) and the app dir live in the checkout's build-cache directory, side by side on one mount because flatpak-builder hardlinks between them: `FLATPAK_STATE_DIR` (`<checkout-cache>/flatpak-builder`, passed as `--state-dir`) and `FLATPAK_BUILD_DIR` (`<checkout-cache>/flatpak-app`). The release validation build uses `<checkout-cache>/flatpak-release-builder` and `flatpak-release-app`; the Cominotti repository generator keeps its state dir beside its app dir under its output dir (`$out_dir/flatpak-builder`), because in CI that dir is on another mount than `$HOME`. A `.flatpak-builder/` or `build-flatpak/` left in the checkout by an earlier version is no longer used and is safe to delete.
-- `make flatpak-install` builds and installs the checkout into the user Flatpak installation; idempotent. It exports with `--repo` (never `--install`) into **one shared install repository**, `${XDG_DATA_HOME:-$HOME/.local/share}/lushtext-flatpak-install/repo`, computed only by `scripts/flatpak-install-origin.sh path` (`LUSHTEXT_FLATPAK_INSTALL_REPO` is a test hook, never a per-checkout setting). The installed ref's origin remote `lushtext-origin` takes that repository's `file://` URL, so it must outlive every checkout, worktree and cache: a per-checkout location (the old `.flatpak-builder/cache`, or anything a build-cache prune reclaims) dangles once deleted, `~/.cache` is disposable by XDG definition, and `make clear-lushtext-xdg` deletes `$XDG_CACHE_HOME/lushtext` and `$XDG_DATA_HOME/lushtext`. `scripts/flatpak-install-origin.sh install` then, under `flock` on `<repo>.lock`, repoints and re-enables `lushtext-origin` (flatpak reuses a disabled origin with a matching URL and skips the update with exit 0), installs, prunes the repository to its heads, and fails unless the deployed commit is the one the enabled origin serves; a failed build touches no remote
-- `make verify-flatpak-identity` starts with the install-origin guard (`flatpak-install-origin.sh check`): it fails when a `lushtext*-origin` remote, enabled or disabled, points at a path with no OSTree `config` and `summary` (GNOME Software's "server has no summary file"), and prints the one-line fix, `make flatpak-install` from any checkout (or `flatpak uninstall --user dev.cominotti.lushtext//master`). `make test-flatpak-install-origin` (in `make check-policy`) proves the guard and the flatpak behaviour it relies on against real `flatpak` in a private `FLATPAK_USER_DIR`, and prints `SKIP:` without `flatpak`, `ostree` or `flock`
-- `make check-flatpak-permissions` after automation, portal/sandbox, or packaging changes proves the manifest still declares the intentional `--filesystem=host` permission
-- `make verify-flatpak-identity` after install/export changes catches stale same-ID dev launchers and verifies `X-Flatpak`, permissions, and MIME registration
-- `build-aux/cargo-sources.json` vendors all Cargo dependencies for offline builds; regenerate after dependency changes with `make cargo-sources` (requires `flatpak-cargo-generator`). Update chain: `make update-deps-cooldown`, which runs the cooldown `cargo update` → `cargo hakari generate` → `make cargo-sources` → a `cargo +1.98.0` check → `cargo deny` (see "Dependency cooldown" under Adding Dependencies)
+- `invowk cmd flatpak install` builds and installs the checkout into the user Flatpak installation; idempotent. It exports with `--repo` (never `--install`) into **one shared install repository**, `${XDG_DATA_HOME:-$HOME/.local/share}/lushtext-flatpak-install/repo`, computed only by `scripts/flatpak-install-origin.sh path` (`LUSHTEXT_FLATPAK_INSTALL_REPO` is a test hook, never a per-checkout setting). The installed ref's origin remote `lushtext-origin` takes that repository's `file://` URL, so it must outlive every checkout, worktree and cache: a per-checkout location (the old `.flatpak-builder/cache`, or anything a build-cache prune reclaims) dangles once deleted, `~/.cache` is disposable by XDG definition, and `invowk cmd dev clear-xdg` deletes `$XDG_CACHE_HOME/lushtext` and `$XDG_DATA_HOME/lushtext`. `scripts/flatpak-install-origin.sh install` then, under `flock` on `<repo>.lock`, repoints and re-enables `lushtext-origin` (flatpak reuses a disabled origin with a matching URL and skips the update with exit 0), installs, prunes the repository to its heads, and fails unless the deployed commit is the one the enabled origin serves; a failed build touches no remote
+- `invowk cmd flatpak verify-identity` starts with the install-origin guard (`flatpak-install-origin.sh check`): it fails when a `lushtext*-origin` remote, enabled or disabled, points at a path with no OSTree `config` and `summary` (GNOME Software's "server has no summary file"), and prints the one-line fix, `invowk cmd flatpak install` from any checkout (or `flatpak uninstall --user dev.cominotti.lushtext//master`). `invowk cmd check flatpak-install-origin` (in `invowk cmd check policy`) proves the guard and the flatpak behaviour it relies on against real `flatpak` in a private `FLATPAK_USER_DIR`, and prints `SKIP:` without `flatpak`, `ostree` or `flock`
+- `invowk cmd check flatpak-permissions` after automation, portal/sandbox, or packaging changes proves the manifest still declares the intentional `--filesystem=host` permission
+- `invowk cmd flatpak verify-identity` after install/export changes catches stale same-ID dev launchers and verifies `X-Flatpak`, permissions, and MIME registration
+- `build-aux/cargo-sources.json` vendors all Cargo dependencies for offline builds; regenerate after dependency changes with `invowk cmd flatpak cargo-sources` (requires `flatpak-cargo-generator`). Update chain: `invowk cmd dev update-deps-cooldown`, which runs the cooldown `cargo update` → `cargo hakari generate` → `invowk cmd flatpak cargo-sources` → a `cargo +1.98.0` check → `cargo deny` (see "Dependency cooldown" under Adding Dependencies)
 
 ## Flatpak Release Automation
 
 The release procedure is the `publish-release` skill. Rules:
 
-- Commands: `make release VERSION=vX.Y.Z RELEASE_NOTES_FILE=...` or `make release-bump TYPE=major|minor|patch`; use `DRY_RUN=1` first. `PRERELEASE=alpha|beta|rc` starts or continues a prerelease stream, and `PROMOTE=1` is required to promote one to stable.
+- Commands: `invowk cmd release --release-version vX.Y.Z --release-notes-file ...` or `invowk cmd release bump --type major|minor|patch`; use `DRY_RUN=1` first. `PRERELEASE=alpha|beta|rc` starts or continues a prerelease stream, and `PROMOTE=1` is required to promote one to stable.
 - Real releases run from a clean `main`. The helper stages only intended release files, commits `chore(release): vX.Y.Z`, creates a signed tag, and pushes `main` plus the tag only after validation passes.
 - `RELEASE_NOTES_FILE` is mandatory for real releases: the notes become the AppStream release description in `data/dev.cominotti.lushtext.metainfo.xml.in`.
 - Version surfaces that move together: `meson.build`, `crates/lushtext/Cargo.toml`, `crates/lushtext-ui/Cargo.toml`, `crates/lushtext-services/Cargo.toml`, `crates/lushtext-model/Cargo.toml`, `Cargo.lock`, AppStream releases, and `build-aux/cargo-sources.json`.
-- The Flatpak publication channel is the Cominotti-owned remote at `https://flatpak.cominotti.dev/` (`make cominotti-flatpak-repo`, then always `make verify-cominotti-flatpak-repo` and `make verify-cominotti-pages-limits`). Cloudflare Pages is the default backend, `COMINOTTI_FLATPAK_DEPLOY_COMMAND` an override, and Cloudflare R2 the first fallback when Pages limits are exceeded.
+- The Flatpak publication channel is the Cominotti-owned remote at `https://flatpak.cominotti.dev/` (`invowk cmd cominotti-flatpak repo`, then always `invowk cmd cominotti-flatpak verify` and `invowk cmd cominotti-flatpak limits`). Cloudflare Pages is the default backend, `COMINOTTI_FLATPAK_DEPLOY_COMMAND` an override, and Cloudflare R2 the first fallback when Pages limits are exceeded.
 - Public Cominotti install instructions keep GPG verification enabled; never publish `flatpak remote-add --no-gpg-verify` for the Cominotti remote except in clearly private local-testing notes.
-- **Flathub publication is not planned, and this is a standing decision rather than a deferral.** A skipped Flathub PR is expected output: do not report it as an outstanding action, do not treat absent `FLATHUB_TOKEN` / `FLATHUB_REPOSITORY` as configuration to complete, and do not propose work to enable it. The dormant `make flathub-manifest`, `make verify-flathub-manifest` and `make verify-flathub-domain` tooling stays covered by `scripts/test-flathub-manifest.sh`. The Flathub *remote* remains the source of the GNOME runtime and SDK.
+- **Flathub publication is not planned, and this is a standing decision rather than a deferral.** A skipped Flathub PR is expected output: do not report it as an outstanding action, do not treat absent `FLATHUB_TOKEN` / `FLATHUB_REPOSITORY` as configuration to complete, and do not propose work to enable it. The dormant `invowk cmd flathub manifest`, `invowk cmd flathub verify` and `invowk cmd flathub verify-domain` tooling stays covered by `scripts/test-flathub-manifest.sh`. The Flathub *remote* remains the source of the GNOME runtime and SDK.
 
 ## Snap
 
@@ -1134,20 +1134,20 @@ The release procedure is the `publish-release` skill. Rules:
 - No `cargo-sources.json` for Snap: snap builds are online.
 - **Rust toolchain**: Ubuntu 24.04 packages `rustc` below the MSRV, so the manifest bootstraps the pinned toolchain via rustup in a `rust-toolchain` part.
 - **App schema compile**: meson's `gnome.post_install()` skips `glib-compile-schemas` under DESTDIR staging, so the part compiles `dev.cominotti.lushtext.gschema.xml` explicitly in `override-build`.
-- **GATED on the GNOME 50 platform snap**: LushText needs GTK 4.22; the extension currently provides only `gnome-46-2404` (GTK 4.14, `core24`). The `core26` / GNOME 50 platform snap is not published yet, so `make snap` is expected to fail until `base:` is switched to `core26`. Do not vendor the GNOME stack from source or lower the GTK floor to work around this.
-- Building locally: `make snap` (LXD build), `make snap-smoke` (confined smoke; skips cleanly until the platform snap exists; fails on AppArmor/seccomp denials), `make verify-snap-identity` (confinement/plugs/common-id), and `make snap-store-readiness` (non-mutating store/platform gate report; exits nonzero while a gate is pending).
+- **GATED on the GNOME 50 platform snap**: LushText needs GTK 4.22; the extension currently provides only `gnome-46-2404` (GTK 4.14, `core24`). The `core26` / GNOME 50 platform snap is not published yet, so `invowk cmd snap build` is expected to fail until `base:` is switched to `core26`. Do not vendor the GNOME stack from source or lower the GTK floor to work around this.
+- Building locally: `invowk cmd snap build` (LXD build), `invowk cmd snap smoke` (confined smoke; skips cleanly until the platform snap exists; fails on AppArmor/seccomp denials), `invowk cmd snap verify-identity` (confinement/plugs/common-id), and `invowk cmd snap readiness` (non-mutating store/platform gate report; exits nonzero while a gate is pending).
 - **Release posture**: Unlisted visibility + `edge`-only channel (`snap install lushtext --edge`). Promotion to stable/public is a store action, not a rebuild.
 
 ## Benchmarks
 
 - Framework: Criterion.rs (`criterion = "0.8"` with `html_reports`)
 - Benchmark targets: `crates/lushtext-model/benches/benchmarks.rs`, `crates/lushtext-services/benches/benchmarks.rs`, and `crates/lushtext-ui/benches/benchmarks.rs` (36 Criterion groups across the three crates); all benchmarked code is GTK-free
-- Every command passes `--features test-utils`: `cargo bench -p lushtext-model -p lushtext-services -p lushtext-ui --features test-utils` (the Makefile `bench*` targets, `scripts/bench-report.sh`, `scripts/run-performance-smoke.sh`, and CI's bench compile already do)
+- Every command passes `--features test-utils`: `cargo bench -p lushtext-model -p lushtext-services -p lushtext-ui --features test-utils` (the `invowkfile.cue` `bench*` targets, `scripts/bench-report.sh`, `scripts/run-performance-smoke.sh`, and CI's bench compile already do)
 - `[profile.bench]`: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1` (no strip — criterion needs symbols)
 - `FileIndex::from(Vec<OwnedIndexedFile>)` and the streaming `FileIndex::from_paths` (both `test-utils`) build synthetic indexes; a 2^20-file fixture streams through `from_paths`, never a `Vec` of owned paths
-- The 2^20-file groups (`file_index_scale`, `file_index_scale_rebuild`, `palette_pipeline_hardening_1048576`) run only with `LUSHTEXT_BENCH_SCALE=1`, which `make bench` sets: their setup runs before Criterion's filter, so ungated they would build the index and write a million files in every filtered run
+- The 2^20-file groups (`file_index_scale`, `file_index_scale_rebuild`, `palette_pipeline_hardening_1048576`) run only with `LUSHTEXT_BENCH_SCALE=1`, which `invowk cmd bench` sets: their setup runs before Criterion's filter, so ungated they would build the index and write a million files in every filtered run
 - `scripts/bench-report.sh` clears stale Criterion `new/` results, fails closed if `cargo bench` fails, and writes `docs/benchmarks/<timestamp>.md` (requires `jq`; `--scope release` is the bounded release-safe report, `--scope diagnostic` the deeper one, splittable with repeated `--filter`)
-- Makefile targets: `bench`, `bench-report` (release-safe), `bench-report-full` (diagnostic), `bench-baseline` (saves "main"), `bench-compare` (lenient: benchmark IDs added after the baseline are measured without aborting)
+- `invowkfile.cue` targets: `bench`, `bench-report` (release-safe), `bench-report-full` (diagnostic), `bench-baseline` (saves "main"), `bench-compare` (lenient: benchmark IDs added after the baseline are measured without aborting)
 
 ## CI
 
@@ -1160,18 +1160,18 @@ the widget suite on its platform first.
 - `.github/workflows/ci.yml` — `Scope` (`scripts/precommit-scope.py verify-scope-range`
   setting `docs_only` and `tooling_only`, plus `gtk-lush-changed-range`, `axioms-changed-range`, and
   `stock-fixtures-changed-range`, and comparing `GTK_LUSH_MSRV` against
-  `rust-toolchain.toml`), `Lint (Docs-only)` (`LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 make check-policy-docs`
+  `rust-toolchain.toml`), `Lint (Docs-only)` (`LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 invowk cmd check policy-docs`
   with cached pinned `ruff`/`ty`), `Lint (Tooling-only)` on `ubuntu-latest`
   with Rust `1.98.0` (`rustfmt`), cached pinned `ruff`/`ty`, and
-  `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 make pre-commit-tooling`,
-  `Lint` (`make check-fmt` including widget tests, all-targets/all-features
+  `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 invowk cmd verify pre-commit-tooling`,
+  `Lint` (`invowk cmd check fmt` including widget tests, all-targets/all-features
   Clippy, filesystem-boundary audit, workflow-timeout policy, Python hygiene with
   cached pinned `ruff` + `ty` and `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1`,
-  Blueprint drift and contract, `make check-gtk-axioms`,
-  `make check-session-hygiene`, `make check-cargo-public-api-install`, the
+  Blueprint drift and contract, `invowk cmd check gtk-axioms`,
+  `invowk cmd check session-hygiene`, `invowk cmd check cargo-public-api-install`, the
   rustdoc gate, and the default-feature
   `cargo check -p lushtext --bins --locked`), `Non-widget Tests`
-  (`make check-visual-proof-policy`, conditional `gtk-lush-doctests` and
+  (`invowk cmd check visual-proof-policy`, conditional `gtk-lush-doctests` and
   `gtk-lush-examples` gated on `gtk_lush_changed`, and
   `gtk-lush-stock-fixtures` gated on `stock_fixtures_changed`;
   `nextest --workspace` already covers `gtk-lush-adoption-lab`), `GTK Lush MSRV`
@@ -1194,8 +1194,8 @@ the widget suite on its platform first.
   for membership; its docstring documents the parallel local run, logs,
   summary and retries. A test is owned by the shard naming it explicitly, else
   by the shard listing its module; there is no catch-all, so a **new widget
-  module file must be added to a shard** or `make check-widget-shards` (in
-  `make check-policy`) fails, as it does for a module or name in two shards, a
+  module file must be added to a shard** or `invowk cmd check widget-shards` (in
+  `invowk cmd check policy`) fails, as it does for a module or name in two shards, a
   stale entry, or a redundant explicit name. Each shard job cross-checks the
   static discovery against the binary's `--list` and the harness's
   `running N tests`, so the shards provably sum to the full suite. Each shard
@@ -1228,7 +1228,7 @@ the widget suite on its platform first.
   whole shard there at least five times first. A test run alone in the lane
   sees two-digit process ids in its temporary paths (seven on a busy host), so
   a test whose verdict follows path length shows up there first. Its
-  `--self-test` runs in `make check-agent-helpers`; it exits 77 without
+  `--self-test` runs in `invowk cmd check agent-helpers`; it exits 77 without
   Docker.
 - **Retries make flakes loud, not acceptable.** The harness retries a **test**
   once in a fresh process and reports `ok (FLAKY: passed on attempt N)` plus a
@@ -1236,12 +1236,12 @@ the widget suite on its platform first.
   session and prints `FLAKY-SHARD:`. Both are blockers per
   `preexisting-blockers.md`. Under `with-memory-cap.sh` a run that OOM-killed
   anything fails with `OOM-KILL:`, never green, and so does an envelope.
-  Agents start `make test`, `make test-widget` and `make test-widget-headless`
-  as `scripts/heavy.sh --envelope 16G -- make <target>`: they admit one scope
+  Agents start `invowk cmd test`, `invowk cmd test widget` and `invowk cmd test widget-headless`
+  as `scripts/heavy.sh --envelope 16G -- invowk cmd <command>`: they admit one scope
   for the shared build and one per shard, which inside the envelope are
   admitted against its 16G alone (`heavy.sh --mem none` is refused by the
   recipe's preflight; `verification-runs.md`, "Shared-machine agent work");
-  `make test-widget-shard WIDGET_SHARD=<shard>` reproduces one CI shard. The runner defaults to `GSK_RENDERER=cairo`.
+  `invowk cmd test widget-shard --shard <shard>` reproduces one CI shard. The runner defaults to `GSK_RENDERER=cairo`.
 - `.github/workflows/kani.yml` — the Kani lane in measurement mode, one shard
   per matrix job; pull requests and pushes to `main` run only the
   `pull-request` shards (`widgets-geometry`, `core-geometry-policies`,
@@ -1252,7 +1252,7 @@ the widget suite on its platform first.
   D-Bus and no `/dev/fuse`: failed-load fixtures use the `smoke-read-faults`
   binary, missing-bus and FUSE reports are classified once in
   `scripts/smoke_warning_classifiers.py` (self-tested by
-  `make check-end-user-smoke-workflow`), and the screenshot pipeline needs
+  `invowk cmd check end-user-smoke-workflow`), and the screenshot pipeline needs
   `pipewire-gstreamer` and `gstreamer1-plugins-good`. Keep it outside required
   PR checks unless a lane is proven cheap and stable.
 - `.github/workflows/flatpak.yml` — Flatpak build in the
@@ -1278,7 +1278,7 @@ the widget suite on its platform first.
   the re-probe returns `ok`, and logging its wall time and `df -h` (budget 90 s,
   judged from CI logs, never enforced). Shell steps read `$RUNNER_TEMP` and
   `$GITHUB_WORKSPACE` from the environment, never the `${{ }}` contexts.
-  `make check-flatpak-ci-builds` (in `make check-policy` and CI's `Lint` job)
+  `invowk cmd check flatpak-ci-builds` (in `invowk cmd check policy` and CI's `Lint` job)
   fails when a workflow names `flatpak-builder@`, when a job in a
   `flatpak-github-actions` container lacks `uses: ./.github/actions/flatpak-build`
   after its checkout, or when the one exemption (`release.yml`
@@ -1292,7 +1292,7 @@ the widget suite on its platform first.
   dispatch builds the dispatched commit (`checkout-ref` is `$GITHUB_SHA`) in
   every job; a dispatch that is not a dry run is refused unless it came from
   `refs/heads/main`. A dry run (the default) validates an **untagged** version
-  (`make release DRY_RUN=1` refuses an existing tag, so use one such as
+  (`invowk cmd release --dry-run` refuses an existing tag, so use one such as
   `v0.8.4-dryrun.1`), generates the Flathub artifact from `HEAD`, and runs the
   `Release Flatpak Build` job through `.github/actions/flatpak-build`, so a dry
   run dispatched from a branch proves a release-workflow change before merge;
@@ -1310,7 +1310,7 @@ blocks: `CARGO_DENY_VERSION=0.19.8`, `CARGO_NEXTEST_VERSION=0.9.151`,
 (with `CARGO_PUBLIC_API_SHA256=80f55cea…7511`, the crate's checksum, and
 `CARGO_PUBLIC_API_OPENSSL_SYS_VERSION=0.9.118`, its one lockfile override; see
 the GTK Lush Family Foundation section), `GTK_LUSH_MSRV=1.98.0`, and `GTK_LUSH_PUBLIC_API_TOOLCHAIN=nightly-2026-06-01`;
-`KANI_VERSION` comes from the Makefile. Update the pin and rerun the affected
+`KANI_VERSION` comes from the `invowkfile.cue`. Update the pin and rerun the affected
 local validation command when intentionally refreshing a tool.
 
 **When bumping gtk-rs:** update the Fedora version in `ci.yml` and

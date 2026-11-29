@@ -46,7 +46,7 @@ pub(super) struct MaterializedWatchTargets {
     generation: WatchTargetGeneration,
     /// Gated identically to every writer and reader below: a field only the
     /// `test-utils` build ever touches is `dead_code` in a default-feature build,
-    /// and `make check` runs `--all-features`, so nothing else would report it.
+    /// and `invowk cmd check` runs `--all-features`, so nothing else would report it.
     #[cfg(feature = "test-utils")]
     touched_rows: usize,
 }

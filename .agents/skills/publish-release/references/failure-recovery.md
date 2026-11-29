@@ -95,8 +95,8 @@ If generated repository verification fails:
 - verify `cominotti.flatpakrepo`, `lushtext.flatpakref`, and the release manifest all use the signed Cominotti remote metadata;
 - if `flatpak-builder` cannot install runtime dependencies because the dependency remote is missing, make the generator configure the user-level runtime remote before rerunning CI;
 - verify public install instructions do not use `--no-gpg-verify`;
-- rerun `make verify-cominotti-flatpak-repo`.
-- rerun `make verify-cominotti-pages-limits` before deploying to Cloudflare Pages.
+- rerun `invowk cmd cominotti-flatpak verify`.
+- rerun `invowk cmd cominotti-flatpak limits` before deploying to Cloudflare Pages.
 
 If Cloudflare Pages limit verification fails:
 

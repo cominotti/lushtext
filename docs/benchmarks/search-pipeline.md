@@ -63,8 +63,8 @@ The benchmark emits a `palette-pipeline-evidence` line. Acceptance requires:
   rows.
 
 Wall-clock values are machine-dependent and are comparative evidence rather
-than a portable release threshold. `make performance-smoke` includes this group
-as a coarse regression tripwire; full review uses `make bench-report`.
+than a portable release threshold. `invowk cmd smoke performance` includes this group
+as a coarse regression tripwire; full review uses `invowk cmd bench report`.
 
 ## Local calibration evidence
 

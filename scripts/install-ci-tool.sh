@@ -206,7 +206,44 @@ EOF
     [[ ! -e "$dir/bin/dummytool" ]] || { echo "badsha wrote binary" >&2; failures=$((failures + 1)); }
     run_case "verified archive installs" 0 "installed dummytool" dummytool
     run_case "idempotent when already installed" 0 "already installed" dummytool
-    # Ensure pins TOML in repo parses cleanly for both ruff and ty on this arch.
+    # Exercise multi-word `invowk version <ver>` prefix matching offline.
+    rm -rf "$dir/pkg"
+    mkdir -p "$dir/pkg"
+    cat >"$dir/pkg/invowk" <<'EOF'
+#!/usr/bin/env bash
+echo "invowk version 0.19.0 (commit: mock, built: now)"
+EOF
+    chmod 755 "$dir/pkg/invowk"
+    tar -czf "$dir/invowk.tar.gz" -C "$dir/pkg" invowk
+    local invowk_sha
+    invowk_sha=$(sha256sum "$dir/invowk.tar.gz" | cut -d' ' -f1)
+    cat >>"$dir/pins.toml" <<EOF
+
+[tools.invowk]
+version = "0.19.0"
+binary = "invowk"
+version_flag = "--version"
+version_prefix = "invowk version 0.19.0"
+url_${arch} = "https://example.invalid/invowk.tar.gz"
+sha256_${arch} = "$invowk_sha"
+EOF
+    local ivk_rc=0
+    if env TMPDIR="$dir" LUSHTEXT_TOOLING_PINS="$dir/pins.toml" \
+        LUSHTEXT_TOOL_ARCHIVE_FILE="$dir/invowk.tar.gz" \
+        INSTALL_DIR="$dir/bin" "$0" invowk >"$dir/ivk_out" 2>&1; then
+        ivk_rc=0
+    else
+        ivk_rc=1
+    fi
+    if [[ "$ivk_rc" -ne 0 ]] || ! grep -q -- "installed invowk" "$dir/ivk_out"; then
+        echo "install-ci-tool self-test FAILED: invowk mock install" >&2
+        cat "$dir/ivk_out" >&2
+        failures=$((failures + 1))
+    else
+        echo "ok: invowk mock install"
+    fi
+    # Ensure pins TOML in repo parses cleanly for invowk, ruff, and ty on this arch.
+    read_pin_spec "$DEFAULT_PINS" invowk "$arch" >/dev/null || failures=$((failures + 1))
     read_pin_spec "$DEFAULT_PINS" ruff "$arch" >/dev/null || failures=$((failures + 1))
     read_pin_spec "$DEFAULT_PINS" ty "$arch" >/dev/null || failures=$((failures + 1))
 

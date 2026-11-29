@@ -85,7 +85,7 @@ Environment:
   MUTANTS_RE            Optional regex for focused mutant proof, matched against --list names.
   MUTANTS_EXCLUDE       Optional file glob excluded after focused matching.
   MUTANTS_EXCLUDE_RE    Optional regex for extra focused-run exclusions.
-  MUTANTS_MIRROR        Set to 1 (the Makefile's mutants-* targets do) to run smoke, diff
+  MUTANTS_MIRROR        Set to 1 (`invowk cmd mutants *` does) to run smoke, diff
                         and full in place in mirror slots of the build cache root.
   MUTANTS_LOCAL_JOBS    Mirror mode: how many slots to run side by side (default: 1).
   MUTANTS_POOL_SIZE     Mirror mode: slots in the host-wide pool (default: 3).

@@ -2,7 +2,7 @@
 
 //! Deterministic crash injection for the crash-recovery smoke.
 //!
-//! The real-process smoke (`make crash-recovery-smoke`) needs to kill LushText
+//! The real-process smoke (`invowk cmd smoke crash-recovery`) needs to kill LushText
 //! *inside* a protocol window — after a draft body is written but before its
 //! manifest commit, after a durable rename but before its directory sync, after
 //! a stale body is preserved but before it is retired — which a signal from

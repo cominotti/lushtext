@@ -38,8 +38,8 @@ hand from the release page into `build/formal-evaluation/tools/tlaps/`). Install
 ## Commands
 
 ```sh
-make formal-evaluation FORMAL_EVAL_TARGET=install
-make formal-evaluation FORMAL_EVAL_TARGET=t1     # or t2, t3, all
+invowk cmd kani formal-eval --target install
+invowk cmd kani formal-eval --target t1     # or t2, t3, all
 java -cp build/formal-evaluation/tools/tlc/tla2tools.jar tlc2.TLC -workers 1 -config WriteProtocol.cfg WriteProtocol.tla
 # K8 at 6 actions: about 252 s with -workers auto (24 cores); -workers 1 did not finish in 30 min.
 java -cp build/formal-evaluation/tools/tlc/tla2tools.jar tlc2.TLC -workers auto -config Journal_k8_6_body.cfg Journal.tla

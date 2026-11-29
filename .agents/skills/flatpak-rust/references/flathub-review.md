@@ -2,8 +2,8 @@
 
 Flathub publication is not planned (`.agents/rules/build.md`, "Flatpak Release Automation", and
 `openspec/specs/flathub-publication/spec.md`). The generators stay tested so
-they do not rot: `make flathub-manifest`, `make verify-flathub-manifest` and
-`make verify-flathub-domain`, covered by `scripts/test-flathub-manifest.sh`.
+they do not rot: `invowk cmd flathub manifest`, `invowk cmd flathub verify` and
+`invowk cmd flathub verify-domain`, covered by `scripts/test-flathub-manifest.sh`.
 
 When you change those scripts, keep them generating from an immutable release
 tag and full commit with offline-complete Cargo sources, run

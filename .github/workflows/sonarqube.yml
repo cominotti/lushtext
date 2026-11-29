@@ -78,13 +78,24 @@ jobs:
             libadwaita-devel \
             gtksourceview5-devel \
             blueprint-compiler \
+            curl \
             gcc \
             gettext \
             git \
             gnupg2 \
             gnupg2-dirmngr \
+            gzip \
             jq \
+            python3 \
+            tar \
             unzip
+
+      - name: Setup pinned tooling
+        if: env.SONAR_TOKEN != ''
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
 
       - name: Install Rust toolchain
         if: env.SONAR_TOKEN != ''
@@ -129,4 +140,4 @@ jobs:
           SONAR_PULL_REQUEST: ${{ github.event.pull_request.number }}
           SONAR_EXPECTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
           SONAR_WAIT_SECONDS: "300"
-        run: make sonar-local
+        run: invowk cmd sonar local

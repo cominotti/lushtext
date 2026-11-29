@@ -5,11 +5,11 @@
 Every widget test belongs to exactly one shard. CI runs one shard per matrix
 job so each job stays inside the repository's 30-minute job cap even though the
 whole suite, run serially in one headless session, takes longer than that on
-the shared runner. `make test-widget-shard WIDGET_SHARD=<name>` reproduces one
+the shared runner. `invowk cmd test widget-shard --shard <name>` reproduces one
 CI shard locally.
 
-`parallel` is the local full run behind `make test`, `make test-widget`, and
-`make test-widget-headless`: one shared build of the widget binary in a
+`parallel` is the local full run behind `invowk cmd test`, `invowk cmd test widget`, and
+`invowk cmd test widget-headless`: one shared build of the widget binary in a
 memory-capped scope, the same `--list` cross-check as `run`, then every shard
 at once, each through `scripts/with-memory-cap.sh <cap>
 scripts/run-widget-tests.sh --scope-label wN`, so each has its own memory scope,
@@ -19,12 +19,12 @@ shard's output prefixed `[<shard>]`, keeps each shard's whole output in
 summary. `--retries N` is passed to the runner, which reruns a failed shard in
 a new session; a shard that needed a rerun is printed as `FLAKY-SHARD:`.
 Because it admits those scopes itself, agents start it inside an envelope,
-`scripts/heavy.sh --envelope 16G -- make test` (or `test-widget`,
-`test-widget-headless`): the build and shard scopes are then admitted
-against the envelope's 16G alone, and the Makefile's preflight refuses
+`scripts/heavy.sh --envelope 16G -- invowk cmd test` (or `test widget`,
+`invowk cmd test widget-headless`): the build and shard scopes are then admitted
+against the envelope's 16G alone, and `scripts/test-tasks.sh`'s preflight refuses
 `heavy.sh --mem none`, under which they would wait for memory under LOCK.
 
-`check` (part of `make check-policy`, no build needed) discovers every widget
+`check` (part of `invowk cmd check policy`, no build needed) discovers every widget
 test from `crates/lushtext/tests/widget/*.rs` with the rule
 `crates/lushtext/build.rs` registers them by, and fails when a test matches no
 shard, when a module or test is claimed by more than one shard, or when a table
@@ -743,7 +743,7 @@ def parallel(static_tests: list[str], args: argparse.Namespace) -> int:
     if os.environ.get("LUSHTEXT_MEMORY_CAP_KIB"):
         print(
             "widget-shards: already inside a memory-capped scope, so every shard shares that one cap "
-            "instead of its own; run it as scripts/heavy.sh --envelope 16G -- make ... to give each "
+            "instead of its own; run it as scripts/heavy.sh --envelope 16G -- invowk cmd test ... to give each "
             "shard its own scope",
             file=sys.stderr,
         )
@@ -1016,8 +1016,7 @@ def main() -> int:
         "--measure", metavar="JSON", help="run, parallel: record per-shard measurements to this JSON file"
     )
     parser.add_argument("--retries", type=int, default=0, help="parallel: rerun a failed shard up to N times")
-    # The parallel knobs default from the Makefile's WIDGET_* variables, which
-    # make exports when they are set on its command line or in the environment.
+    # The parallel knobs default from WIDGET_* variables exported by invowk/env.
     env = os.environ.get
     parser.add_argument(
         "--jobs", type=int, default=int(env("WIDGET_PARALLEL_JOBS") or 0), help="parallel: at most N shards at once"

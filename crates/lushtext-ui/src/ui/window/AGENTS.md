@@ -36,7 +36,7 @@ This folder owns the top-level application shell adapter.
 - Keep automation-friendly target-state actions in `actions.rs` thin and routed
   through the same production workflows as visible toggles. After adding or
   changing any externally observable action, update `services::action_catalog`
-  plus `docs/automation-reference.md` and run `make check-automation-docs`.
+  plus `docs/automation-reference.md` and run `invowk cmd check automation-docs`.
 - When split-view geometry changes, preserve the total-window width contracts and the mirrored status-bar toggle behavior described in the root `AGENTS.md` and `.agents/rules/ui.md`.
 - Keep split-view allocation paths cheap and runtime-only. `size_allocate()` may clamp live sidebar fractions and update cached breakpoint thresholds when the actual allocated width changes, but it must not persist GSettings, rebuild/reparse `AdwBreakpoint` conditions, or rehost secondary surfaces on every animation frame.
 - Keep plain split-view width, fraction, breakpoint, and compact-surface

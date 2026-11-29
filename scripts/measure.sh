@@ -144,7 +144,7 @@ self_test() {
     # runs check-policy) must not leak its markers into the cases below.
     unset LUSHTEXT_AGENT_LOCK_HELD LUSHTEXT_MEMORY_CAP_KIB LUSHTEXT_ADMISSION_NOWAIT LUSHTEXT_MEASURE_TEST_FLIP_ONCE
     # Every measurement below runs on this process's own affinity as the
-    # reference, whatever was inherited (the Makefile hands heavy.sh an
+    # reference, whatever was inherited (`invowkfile.cue` hands heavy.sh an
     # unusable one): it is always within the allowed set, it keeps a hook's
     # or an agent's taskset pin, and it makes the cases pass on hosts without
     # the default CPUs (CI) and while a game narrows the cpuset.

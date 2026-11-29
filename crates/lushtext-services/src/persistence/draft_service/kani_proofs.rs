@@ -2,7 +2,7 @@
 
 //! Kani harnesses over the draft journal core (`journal_core`).
 //!
-//! Compiled only under `cfg(kani)` (`make kani`). The environment model the
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`). The environment model the
 //! harnesses run is `journal_model`, shared with the draft-service
 //! conformance driver; this module keeps the `#[kani::proof]` functions,
 //! their assertions, and [`KaniChoices`], which answers the model's inner

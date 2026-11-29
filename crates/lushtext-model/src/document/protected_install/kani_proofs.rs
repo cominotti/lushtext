@@ -58,7 +58,7 @@
 //! The property tests (`tests/properties/protected_install.rs`) still cover
 //! production budgets and multi-megabyte tails, which this domain does not.
 //!
-//! Compiled only under `cfg(kani)` (`make kani`, shards
+//! Compiled only under `cfg(kani)` (`invowk cmd kani`, shards
 //! `core-protected-install`, `core-protected-install-step` and
 //! `core-protected-install-step-visible`).
 

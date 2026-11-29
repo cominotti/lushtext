@@ -75,7 +75,7 @@ pressure. The coordinator is shared across every LushText window in the process.
 
 ## Reproducible Evidence
 
-`make performance-smoke` now includes `transient_file_load`. Its summary records:
+`invowk cmd smoke performance` now includes `transient_file_load`. Its summary records:
 
 - active payload weight, queued scalar count, and permit high-water weight from
   deterministic admission fixtures;

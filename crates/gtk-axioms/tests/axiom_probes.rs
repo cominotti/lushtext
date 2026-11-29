@@ -14,7 +14,7 @@
 //! This test binary lives in `crates/gtk-axioms/` (outside `crates/gtk-lush/`
 //! as a workspace verification crate, so it may depend on
 //! `gtk-lush-proof-harness` as a dev-dependency without violating family leaf
-//! rules). Run it with `make gtk-axioms`, never against a live desktop.
+//! rules). Run it with `invowk cmd gtk-axioms`, never against a live desktop.
 
 use std::process::ExitCode;
 

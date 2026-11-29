@@ -14,19 +14,19 @@ monorepo-shaped tree (depth, files per directory and name lengths from the
 design's D9 table, one symlinked directory and one symlinked file);
 `services::palette::workspace_index_fixture` builds the same shape for
 benches and tests through `services::filesystem::fixture`. The generator's
-`--self-test` runs in `make check-responsiveness-lane`.
+`--self-test` runs in `invowk cmd check responsiveness-lane`.
 
 ## Criterion groups
 
 | Group | Sizes | Where it runs |
 | --- | --- | --- |
-| `file_index_search` | up to 2^17 (query, empty query, no match, 32 open tabs) | `make bench`, `make performance-smoke` |
-| `file_index_rebuild` | existing cases plus the D9 tree at 2^17 | `make bench`, `make performance-smoke` |
-| `file_index_incremental` | up to 2^17 (add, remove file and directory, rename file and directory, base clone) | `make bench` |
-| `palette_categories` | the category view at its 131,072-row cap | `make bench` |
-| `file_index_scale` | 2^20: the queries, the clone, every mutation kind, the category ranking at the row cap | `make bench` only (`LUSHTEXT_BENCH_SCALE=1`) |
-| `file_index_scale_rebuild` | 2^20: the real traversal of the D9 tree on disk, asserting no truncation, `peak_build_bytes` ≤ 128 MiB and `retained_index_bytes` ≤ 64 MiB | `make bench` only |
-| `palette_pipeline_hardening_1048576` | 2^20: bounded queries and rapid latest-query replacement | `make bench` only |
+| `file_index_search` | up to 2^17 (query, empty query, no match, 32 open tabs) | `invowk cmd bench`, `invowk cmd smoke performance` |
+| `file_index_rebuild` | existing cases plus the D9 tree at 2^17 | `invowk cmd bench`, `invowk cmd smoke performance` |
+| `file_index_incremental` | up to 2^17 (add, remove file and directory, rename file and directory, base clone) | `invowk cmd bench` |
+| `palette_categories` | the category view at its 131,072-row cap | `invowk cmd bench` |
+| `file_index_scale` | 2^20: the queries, the clone, every mutation kind, the category ranking at the row cap | `invowk cmd bench` only (`LUSHTEXT_BENCH_SCALE=1`) |
+| `file_index_scale_rebuild` | 2^20: the real traversal of the D9 tree on disk, asserting no truncation, `peak_build_bytes` ≤ 128 MiB and `retained_index_bytes` ≤ 64 MiB | `invowk cmd bench` only |
+| `palette_pipeline_hardening_1048576` | 2^20: bounded queries and rapid latest-query replacement | `invowk cmd bench` only |
 
 The 2^20 `add_file` case frees one file (untimed) before each add, so it times
 an admitted add, not a refusal at the cap. A `--test` run of the three 2^20
@@ -37,8 +37,8 @@ and the two symlinks), 17.6 s wall in all.
 
 The three 2^20 groups build the index (and write a million files) in their
 group function, before Criterion applies its filter, so they run only when
-`LUSHTEXT_BENCH_SCALE=1`, which `make bench` sets. Every filtered run, such as
-each of `make performance-smoke`'s, skips them and says so on stderr.
+`LUSHTEXT_BENCH_SCALE=1`, which `invowk cmd bench` sets. Every filtered run, such as
+each of `invowk cmd smoke performance`'s, skips them and says so on stderr.
 
 ## Figures
 

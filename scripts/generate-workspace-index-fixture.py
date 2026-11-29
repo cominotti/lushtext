@@ -13,7 +13,7 @@ The algorithm is shared, step for step, with the Rust fixture
 `lushtext_services::palette::workspace_index_fixture`, so a Criterion
 bench, a unit test and the responsiveness lane index the same tree for the
 same `--files` and `--seed`. `--self-test` checks the determinism, the counts
-and the shape, and runs from `make check-responsiveness-lane`.
+and the shape, and runs from `invowk cmd check responsiveness-lane`.
 
     generate-workspace-index-fixture.py --files 131072 --out DIR [--seed N] [--no-symlinks]
     generate-workspace-index-fixture.py --self-test

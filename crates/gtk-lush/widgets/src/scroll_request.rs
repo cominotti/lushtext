@@ -49,7 +49,7 @@ pub const ADJUSTMENT_EPSILON: f64 = 0.5;
 /// adjustment values exactly — is guaranteed on the **whole-pixel domain**:
 /// `published_offset`, `child_value`, and `viewport_top` integer values in the
 /// `i32` range and `reconfigure_shift` a whole number that fits a `u16`. All of
-/// these are proved by Kani (`make kani`); exact landing is not claimed for
+/// these are proved by Kani (`invowk cmd kani`); exact landing is not claimed for
 /// general `f64`, where Kani finds rounding counterexamples.
 ///
 /// # Why a child's own geometry correction bounds its settle

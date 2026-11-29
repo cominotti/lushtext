@@ -41,7 +41,7 @@
 # marker's PID is an ancestor whose fd 7 is LOCK) is refused with exit 2,
 # naming `heavy.sh --envelope`; a proven exclusive LOCK (a measurement)
 # checks once and exits 75. `--preflight <cap>` applies that check and admits
-# nothing, so a Makefile recipe that admits its own scopes refuses
+# nothing, so an Invowk command that admits its own scopes refuses
 # `heavy.sh --mem none` before its first phase.
 #
 # `--envelope <size> <command>` is for a command that admits its own scopes
@@ -1278,7 +1278,7 @@ self_test_envelope_cases() {
 self_test() {
     local me=$0 status
     # Probe fresh scopes whatever this process inherited: run inside a capped
-    # scope (a capped `make` or `git commit` running the policy checks), every
+    # scope (a capped `invowk` or `git commit` running the policy checks), every
     # probe below would otherwise run in place and read the outer scope's
     # limits. The nested-call check sets the variable explicitly.
     unset LUSHTEXT_MEMORY_CAP_KIB LUSHTEXT_ADMISSION_NOWAIT
@@ -1663,8 +1663,8 @@ if [ "${1:-}" = "--ticket" ]; then
 fi
 
 # `--preflight <cap>`: the LOCK check of an admission of <cap> (D4 in
-# lock_policy) without admitting anything. A Makefile recipe that admits its
-# own scopes starts with it, so `heavy.sh --mem none -- make <lane>` fails at
+# lock_policy) without admitting anything. An Invowk command that admits its
+# own scopes starts with it, so `heavy.sh --mem none -- invowk cmd <lane>` fails at
 # once instead of after its first phase. Every exemption of the real
 # admission applies: `none`, a nested in-place call, 1G or less, no marker, an
 # envelope.

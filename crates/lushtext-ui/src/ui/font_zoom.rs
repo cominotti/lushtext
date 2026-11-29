@@ -18,7 +18,7 @@
 //! (D2): only they re-match, and their re-layout at the new size is all the
 //! step costs. Widgets register through [`follow_editor_font`] (the editor
 //! surface) or [`follow_editor_font_monospace`] (every `.monospace` widget,
-//! the only way application code may add `.monospace`; `make check-policy`
+//! the only way application code may add `.monospace`; `invowk cmd check policy`
 //! enforces it), which add the current class at once, so a widget created
 //! after a zoom step shows the current size. The registry holds them weakly
 //! and prunes the dead on every swap and when it doubles.

@@ -14,7 +14,7 @@ scripts/agent-topology.py testing-surfaces
 
 Treat its Cargo-metadata output as authoritative for package names, manifests, target source
 paths, target kinds, and required features. The paths below are current checked examples and
-navigation hints, not immutable topology. Keep repository-owned `make` targets as the stable
+navigation hints, not immutable topology. Keep repository-owned `invowk cmd` commands as the stable
 operator interface when they exist.
 
 Pick the lowest level in the Test Map that can prove the behavior. Reach for the
@@ -28,7 +28,7 @@ shape:
 
 - Use `gtk-lush-proof-harness` for reusable headless widget-test mechanics,
   test registration, and environment recommendations.
-- Use `cargo-gtk-proof` and `make visual-geometry-smoke` for same-session
+- Use `cargo-gtk-proof` and `invowk cmd smoke visual-geometry` for same-session
   visual proof, schema/policy validation, pixel anchors, and bounded proof
   artifacts.
 - If a test change needs new proof-harness or proof-tool API,
@@ -39,23 +39,23 @@ shape:
 
 | Level | What | Location | Display | Command |
 |-------|------|----------|---------|---------|
-| Unit | Domain invariants and small pure helpers | crate-local `#[cfg(test)]` modules | No | `make test-unit` |
-| Service | Filesystem and persistence logic in lib tests | crate-local `#[cfg(test)]` modules | No | `make test-unit` |
-| Property | Pure or tiny deterministic tempdir-backed invariants over bounded generated inputs | `crates/lushtext-{model,services,ui}/tests/properties*.rs`, `crates/gtk-lush/widgets/tests/properties.rs`, and `crates/gtk-lush/widgets/src/{slice_geometry,scroll_request}.rs` | No | `make test-prop` |
-| Fuzz replay | Committed fuzz corpus seeds through narrow non-GTK helpers | `crates/lushtext-ui/tests/fuzz_corpus_replay.rs` and `fuzz/corpus/**` | No | `make fuzz-corpus-replay` |
-| Fuzz | Hostile byte ingestion and bounded operation scripts through narrow non-GTK helpers | `fuzz/fuzz_targets/*.rs` and `fuzz/corpus/**` | No | `make fuzz-smoke` |
-| Integration | Cross-service workflows with real temp directories | `crates/lushtext/tests/integration.rs` and `crates/lushtext/tests/integration/*.rs` | No | `make test-int` |
-| Widget | Widget and real-window behavior, including workflow-level UI regressions | `crates/lushtext/tests/widget.rs` and `crates/lushtext/tests/widget/*.rs` | Private headless Mutter only | `make test-widget` |
-| Automation docs drift | Exported action, D-Bus, snapshot, readiness, automation-client, and helper-flag documentation contract | `docs/automation.md`, `docs/automation-reference.md`, `scripts/check-automation-docs.py` | No | `make check-automation-docs` |
-| Automation client self-test | Reusable D-Bus helper parser, typed action parameters, statuses, and artifact summaries | `scripts/lushtext-automation.py` | No | `make automation-client-self-test` |
-| GTK axioms | Isolated probes of the GTK, Libadwaita, Pango, GIO and GtkSourceView behaviours LushText designs rely on (every GTK axiom ledger entry), plus the unified interactive/`--check` sample (`sample --axiom <id>`) | `crates/gtk-axioms/` (`src/probes/`, `tests/axiom_probes.rs`, `examples/sample.rs`) | Private headless Mutter only | `make gtk-axioms` |
-| Visual smoke | Rendered desktop screenshots and compositor/session artifacts | `scripts/run-visual-smoke.sh` | Yes | `make visual-smoke` |
-| Visual geometry smoke | Same-process before/after screenshots with protected-region pixel comparisons, pixel anchors, and bounded geometry snapshots | `crates/cargo-gtk-proof` | Yes | `make visual-geometry-smoke` |
-| Portal/sandbox smoke | Confined Flatpak/Snap runtime diagnostics and skip-aware package checks | `scripts/run-portal-sandbox-smoke.sh` | Host-dependent | `make portal-sandbox-smoke` |
-| Accessibility smoke | AT-SPI-enabled focus and accessible metadata checks outside the accessibility-disabled widget harness | `scripts/run-accessibility-smoke.sh` | Yes | `make accessibility-smoke` |
-| Performance smoke | Lightweight user-visible latency and throughput sanity checks | `scripts/run-performance-smoke.sh` | No | `make performance-smoke` |
+| Unit | Domain invariants and small pure helpers | crate-local `#[cfg(test)]` modules | No | `invowk cmd test unit` |
+| Service | Filesystem and persistence logic in lib tests | crate-local `#[cfg(test)]` modules | No | `invowk cmd test unit` |
+| Property | Pure or tiny deterministic tempdir-backed invariants over bounded generated inputs | `crates/lushtext-{model,services,ui}/tests/properties*.rs`, `crates/gtk-lush/widgets/tests/properties.rs`, and `crates/gtk-lush/widgets/src/{slice_geometry,scroll_request}.rs` | No | `invowk cmd test prop` |
+| Fuzz replay | Committed fuzz corpus seeds through narrow non-GTK helpers | `crates/lushtext-ui/tests/fuzz_corpus_replay.rs` and `fuzz/corpus/**` | No | `invowk cmd fuzz corpus-replay` |
+| Fuzz | Hostile byte ingestion and bounded operation scripts through narrow non-GTK helpers | `fuzz/fuzz_targets/*.rs` and `fuzz/corpus/**` | No | `invowk cmd fuzz smoke` |
+| Integration | Cross-service workflows with real temp directories | `crates/lushtext/tests/integration.rs` and `crates/lushtext/tests/integration/*.rs` | No | `invowk cmd test int` |
+| Widget | Widget and real-window behavior, including workflow-level UI regressions | `crates/lushtext/tests/widget.rs` and `crates/lushtext/tests/widget/*.rs` | Private headless Mutter only | `invowk cmd test widget` |
+| Automation docs drift | Exported action, D-Bus, snapshot, readiness, automation-client, and helper-flag documentation contract | `docs/automation.md`, `docs/automation-reference.md`, `scripts/check-automation-docs.py` | No | `invowk cmd check automation-docs` |
+| Automation client self-test | Reusable D-Bus helper parser, typed action parameters, statuses, and artifact summaries | `scripts/lushtext-automation.py` | No | `invowk cmd check automation-client` |
+| GTK axioms | Isolated probes of the GTK, Libadwaita, Pango, GIO and GtkSourceView behaviours LushText designs rely on (every GTK axiom ledger entry), plus the unified interactive/`--check` sample (`sample --axiom <id>`) | `crates/gtk-axioms/` (`src/probes/`, `tests/axiom_probes.rs`, `examples/sample.rs`) | Private headless Mutter only | `invowk cmd gtk-axioms` |
+| Visual smoke | Rendered desktop screenshots and compositor/session artifacts | `scripts/run-visual-smoke.sh` | Yes | `invowk cmd smoke visual` |
+| Visual geometry smoke | Same-process before/after screenshots with protected-region pixel comparisons, pixel anchors, and bounded geometry snapshots | `crates/cargo-gtk-proof` | Yes | `invowk cmd smoke visual-geometry` |
+| Portal/sandbox smoke | Confined Flatpak/Snap runtime diagnostics and skip-aware package checks | `scripts/run-portal-sandbox-smoke.sh` | Host-dependent | `invowk cmd smoke portal-sandbox` |
+| Accessibility smoke | AT-SPI-enabled focus and accessible metadata checks outside the accessibility-disabled widget harness | `scripts/run-accessibility-smoke.sh` | Yes | `invowk cmd smoke accessibility` |
+| Performance smoke | Lightweight user-visible latency and throughput sanity checks | `scripts/run-performance-smoke.sh` | No | `invowk cmd smoke performance` |
 
-There is **no standalone `make test-e2e` target today**. Many user workflows
+There is **no standalone `invowk cmd test e2e` command today**. Many user workflows
 already belong in the widget harness, especially when they can be expressed by
 constructing a real `LushtextWindow` and waiting for observable state changes.
 Use `docs/end-user-coverage.md` for the current lane ownership map before
@@ -67,7 +67,7 @@ A belief about GTK that a design depends on is a ledger axiom
 ([gtk-axiom-ledger.md](../gtk4-libadwaita-internals/references/gtk-axiom-ledger.md));
 its probe lives in `gtk-lush-axioms` (add one with the crate README's "Adding an
 axiom"), and the LushText consumer tests stay in the widget binary. On any GTK or
-Libadwaita version change, run `make gtk-axioms` first and follow
+Libadwaita version change, run `invowk cmd gtk-axioms` first and follow
 `.agents/rules/testing.md`, "GTK Axiom Probes and Samples", `build.md`, "GTK
 Axioms and Toolkit Updates", and `docs/runbooks/gtk-toolkit-update.md`: a
 failing probe is an axiom change, never a probe to adjust first.
@@ -90,8 +90,8 @@ If a test is flaky because the assertion is built on the wrong GTK mental model,
 - `crates/lushtext/tests/widget.rs` is a custom single-threaded harness. GTK widgets stay on one stable thread, and each test runs in its own child process. Each test is retried once on failure in a fresh process: a transient passes on attempt 2 and is reported as `ok (FLAKY: passed on attempt N)` plus a loud stderr `FLAKY:` warning, while a real failure fails both attempts and stays `FAILED`. A `FLAKY` line is not a clean run — it is a bug to root-cause, never noise to mute.
 - Shared widget wait/flush helpers live once in `crates/lushtext/tests/widget/common.rs` (`wait_until`, `flush_events`, `flush_after_delay`, `present_window`); import them (`widget-wiring.md`, "Wait helpers are shared"). `wait_until` polls and then **drains every ready main-loop source**, which is what dispatches `spawn_blocking_then` completions (one source at `gtk_lush_tasks::completion_priority()`). **The idle-source trap:** never rewrite that drain into one blocking `MainContext::iteration(true)`; a higher-priority timeout source starves the completion source and every `spawn_blocking_then`-backed wait times out.
 - `build.rs` generates the widget registry from `crates/lushtext/tests/widget/*.rs`.
-- CI runs the widget suite in shards from `scripts/widget-shards.py` (`Widget Tests (<shard>)` jobs). A new test in an existing module needs no table edit; a **new widget module file must be added to a shard** in that table, or `make check-widget-shards` fails. Reproduce one CI shard locally with `make test-widget-shard WIDGET_SHARD=<shard>`. `make test-widget` runs every shard **in parallel**, each in its own capped headless session, and ends with a per-shard summary (`target/widget-parallel/<shard>.log` keeps each shard's full output); `WIDGET_PARALLEL=0` runs everything in one serial session, which is the one to use when bisecting an ordering or load question.
-- `make test` may use `cargo nextest` for non-widget tests, but widget tests run through `scripts/run-widget-tests.sh`; native/live-display widget runs are forbidden. Property tests, corpus replay and `make fuzz-smoke` stay out of default nextest and mutation runs, and fuzz smoke out of pull-request CI.
+- CI runs the widget suite in shards from `scripts/widget-shards.py` (`Widget Tests (<shard>)` jobs). A new test in an existing module needs no table edit; a **new widget module file must be added to a shard** in that table, or `invowk cmd check widget-shards` fails. Reproduce one CI shard locally with `invowk cmd test widget-shard --shard <shard>`. `invowk cmd test widget` runs every shard **in parallel**, each in its own capped headless session, and ends with a per-shard summary (`target/widget-parallel/<shard>.log` keeps each shard's full output); `WIDGET_PARALLEL=0` runs everything in one serial session, which is the one to use when bisecting an ordering or load question.
+- `invowk cmd test` may use `cargo nextest` for non-widget tests, but widget tests run through `scripts/run-widget-tests.sh`; native/live-display widget runs are forbidden. Property tests, corpus replay and `invowk cmd fuzz smoke` stay out of default nextest and mutation runs, and fuzz smoke out of pull-request CI.
 - The widget harness supports `--list --format terse`, which matters for CI and nextest-style discovery.
 - Each child attempt gets its own empty `TMPDIR`, and a `TEMP-LEAK:` is a defect to fix at its owner, never to allowlist: `.agents/rules/testing.md`, "Temporary Files".
 
@@ -136,13 +136,13 @@ widget-test paths; read them before writing a widget test: `widget-wiring.md`,
 "State-extreme coverage", "Window-Level Transient Surface Dismissal", "Wait
 helpers are shared" and "Budget the wait"; `ui.md`, "Transient Shell Surfaces";
 `testing.md`, "Proof Obligations of a Change" (visual proof). Automation-surface
-changes update the docs and run `make check-automation-docs` (plus
-`make automation-client-self-test` when `scripts/lushtext-automation.py`
+changes update the docs and run `invowk cmd check automation-docs` (plus
+`invowk cmd check automation-client` when `scripts/lushtext-automation.py`
 changed), as `documentation.md` requires.
 
 ## Headless GTK Runs
 
-Prefer `make test-widget-headless` or `scripts/run-widget-tests.sh --headless` over hand-copying the mutter command. The shared runner owns the CI path, and plain `cargo test --test widget` self-supervises into the same kind of private headless session before GTK initializes. Two retry layers exist and serve different failures: the harness retries each **test** once in a fresh process (nets a one-off per-test transient), and `--retries N` reruns the **whole suite** in a brand-new Mutter + dbus session (nets a degraded compositor session); in a parallel local run it reruns only the failed **shard**, which the summary reports as `FLAKY-SHARD:`, and an `OOM-KILL:` line means the shard's memory scope killed a process, which fails the run even if a retry passed. Neither is a license to ignore the failure — see Flake Discipline.
+Prefer `invowk cmd test widget-headless` or `scripts/run-widget-tests.sh --headless` over hand-copying the mutter command. The shared runner owns the CI path, and plain `cargo test --test widget` self-supervises into the same kind of private headless session before GTK initializes. Two retry layers exist and serve different failures: the harness retries each **test** once in a fresh process (nets a one-off per-test transient), and `--retries N` reruns the **whole suite** in a brand-new Mutter + dbus session (nets a degraded compositor session); in a parallel local run it reruns only the failed **shard**, which the summary reports as `FLAKY-SHARD:`, and an `OOM-KILL:` line means the shard's memory scope killed a process, which fails the run even if a retry passed. Neither is a license to ignore the failure — see Flake Discipline.
 
 The underlying headless invocation is:
 

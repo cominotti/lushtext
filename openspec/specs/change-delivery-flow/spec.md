@@ -9,23 +9,23 @@ How a programme change travels from spec to `main` on the shared workstation wit
 Under `MERGE-LOCK`, a gate SHALL be skipped only when `scripts/gate-trees.sh` finds a pass for the scope-appropriate gates on the post-merge `HEAD^{tree}`, recorded on a clean worktree. An `origin/main` merge that made a commit SHALL rerun the gates owed by the stricter of branch and merged-in scopes, smokes included when either side touches a smoke-relevant file. Before `gh pr merge`, the agent SHALL re-fetch and require `origin/main` to be an ancestor of `HEAD`.
 
 #### Scenario: A no-op merge reuses the recorded runs
-- **WHEN** `git merge origin/main` reports "Already up to date" and `gate-trees.log` has passing `make check` and `make test` lines (or `make pre-commit-tooling` for a `tooling-only` tree, or `make pre-commit-docs` for a `docs-only` tree) with `tree=` equal to `HEAD^{tree}`, written on a clean worktree
+- **WHEN** `git merge origin/main` reports "Already up to date" and `gate-trees.log` has passing `invowk cmd check` and `invowk cmd test` lines (or `invowk cmd verify pre-commit-tooling` for a `tooling-only` tree, or `invowk cmd verify pre-commit-docs` for a `docs-only` tree) with `tree=` equal to `HEAD^{tree}`, written on a clean worktree
 - **THEN** neither gate is rerun, and the stage names the reused lines
 
 #### Scenario: A merge that changes the tree reruns every gate
-- **WHEN** the merge brings in any commit that changes `HEAD^{tree}` so the union diff is `full` (or brings in a `Makefile`/Rust/UI/workflow/runner file onto a `tooling-only` branch)
-- **THEN** `make check` and the full `make test` run on the post-merge tree, and so do the owed smoke lane(s) (`accessibility-smoke` + `visual-smoke` when `is_relevant` matches, `visual-geometry-smoke` when `any_visual_sensitive`/`cargo-gtk-proof` matches) when either side touches a smoke-relevant file, each recorded through `gate-trees.sh record`
+- **WHEN** the merge brings in any commit that changes `HEAD^{tree}` so the union diff is `full` (or brings in `invowkfile.cue`/Rust/UI/workflow/runner files onto a `tooling-only` branch)
+- **THEN** `invowk cmd check` and the full `invowk cmd test` run on the post-merge tree, and so do the owed smoke lane(s) (`invowk cmd smoke accessibility` + `invowk cmd smoke visual` when `is_relevant` matches, `invowk cmd smoke visual-geometry` when `any_visual_sensitive`/`cargo-gtk-proof` matches) when either side touches a smoke-relevant file, each recorded through `gate-trees.sh record`
 
 #### Scenario: A fixed tree without a full record runs the gate
-- **WHEN** stage 4 committed a fix and reran only the affected tests, so no full `make test` line names the current tree
-- **THEN** the merge step runs `make test`
+- **WHEN** stage 4 committed a fix and reran only the affected tests, so no full `invowk cmd test` line names the current tree
+- **THEN** the merge step runs `invowk cmd test`
 
 #### Scenario: A dirty run records nothing
 - **WHEN** `gate-trees.sh record` runs a gate that passes while `git status --porcelain` is not empty before or after it
 - **THEN** no line is written to `gate-trees.log`, and `gate-trees.sh lookup` for that tree exits 1
 
 #### Scenario: A gate that passed and failed on one tree is not reused
-- **WHEN** `gate-trees.log` holds a pass and a fail of `make test` for the current `HEAD^{tree}`, both recorded on a clean worktree
+- **WHEN** `gate-trees.log` holds a pass and a fail of `invowk cmd test` for the current `HEAD^{tree}`, both recorded on a clean worktree
 - **THEN** `gate-trees.sh lookup` for that tree exits 1, naming the fail, and the merge step runs the gate
 
 #### Scenario: A gate that never ran is not a result
@@ -41,10 +41,10 @@ Under `MERGE-LOCK`, a gate SHALL be skipped only when `scripts/gate-trees.sh` fi
 - **THEN** the ancestor check fails and the agent repeats the merge step instead of merging
 
 ### Requirement: The apply tree's records are checked before the merge stage
-Before the merge stage starts, the script SHALL check `scripts/precommit-scope.py verify-scope-range origin/main HEAD`: `docs-only` owes `make pre-commit-docs` (or `make check`), `tooling-only` owes `make pre-commit-tooling` (or `make check`), and `full` owes `make check`, `make test`, and the owed smoke lane(s) (`accessibility-smoke` + `visual-smoke` for `is_relevant`, `visual-geometry-smoke` for `any_visual_sensitive`/`cargo-gtk-proof`).
+Before the merge stage starts, the script SHALL check `scripts/precommit-scope.py verify-scope-range origin/main HEAD`: `docs-only` owes `invowk cmd verify pre-commit-docs` (or `invowk cmd check`), `tooling-only` owes `invowk cmd verify pre-commit-tooling` (or `invowk cmd check`), and `full` owes `invowk cmd check`, `invowk cmd test`, and the owed smoke lane(s) (`invowk cmd smoke accessibility` + `invowk cmd smoke visual` for `is_relevant`, `invowk cmd smoke visual-geometry` for `any_visual_sensitive`/`cargo-gtk-proof`).
 
 #### Scenario: An apply tree without a make test record stops before the merge stage
-- **WHEN** a `full` apply stage's tree has a `make check` pass on record and no `make test` pass, and `origin/main` has not moved
+- **WHEN** a `full` apply stage's tree has an `invowk cmd check` pass on record and no `invowk cmd test` pass, and `origin/main` has not moved
 - **THEN** the script's apply verification stops the run before the merge stage starts, and no merge prompt tells the agent to rerun nothing without a lookup
 
 #### Scenario: A merge that brought smoke-relevant files in owes smoke records
@@ -57,17 +57,17 @@ Before the merge stage starts, the script SHALL check `scripts/precommit-scope.p
 
 #### Scenario: A visual-only branch commit owes only visual-geometry-smoke
 - **WHEN** a branch commit touches only `crates/lushtext-model/src/automation/mod.rs`
-- **THEN** `smokeCheck` prints `vg` and `apply-verify` verifies only `make visual-geometry-smoke` without requiring unrelated accessibility smokes
+- **THEN** `smokeCheck` prints `vg` and `apply-verify` verifies only `invowk cmd smoke visual-geometry` without requiring unrelated accessibility smokes
 
 #### Scenario: A tooling-only apply tree verifies with pre-commit-tooling
-- **WHEN** `origin/main...HEAD` touches only allowlisted `tooling-only` files and `gate-trees.log` holds a clean `make pre-commit-tooling` pass on `HEAD^{tree}`
-- **THEN** `apply-verify` passes without requiring a fabricated `make test` record
+- **WHEN** `origin/main...HEAD` touches only allowlisted `tooling-only` files and `gate-trees.log` holds a clean `invowk cmd verify pre-commit-tooling` pass on `HEAD^{tree}`
+- **THEN** `apply-verify` passes without requiring a fabricated `invowk cmd test` record
 
 ### Requirement: Gate records are append-only and checked after the merge
 `gate-trees.log` SHALL be append-only. A fail SHALL be set aside only by a void line the coordinator appends, naming that one fail line and the log that shows the gate never ran. After a merged verdict, the tree that reached `main` SHALL be checked against the scope-appropriate records for the stricter of branch and merged-in scopes.
 
 #### Scenario: The coordinator voids a fail that never ran
-- **WHEN** a `make test` fail line's log shows a wrapper's usage refusal, and the coordinator runs `gate-trees.sh void` naming that line's timestamp and gate, that log and a reason
+- **WHEN** an `invowk cmd test` fail line's log shows a wrapper's usage refusal, and the coordinator runs `gate-trees.sh void` naming that line's timestamp and gate, that log and a reason
 - **THEN** a `result=void` line is appended, the fail line stays in the log, and `lookup` ignores that fail line only, so a later fail of the same gate on that tree still refuses the reuse
 
 #### Scenario: A void that does not name exactly one fail line is refused
@@ -76,7 +76,7 @@ Before the merge stage starts, the script SHALL check `scripts/precommit-scope.p
 
 #### Scenario: The tree on main is checked against the records
 - **WHEN** the merge stage returns a merged verdict
-- **THEN** it also returns the merged tree, and a read-only agent checks that GitHub's merge commit is on `origin/main` with that tree and that `gate-trees.sh lookup --tree` finds passes for the gates owed by the stricter of `MC^1..MC^2` and (when `AH != MC^2`) `AH..MC^2` (`make pre-commit-docs`, `make pre-commit-tooling`, or `make check` + `make test` + owed smoke lane(s)); a missing helper, failed classifier, or missing record stops the run with a report that the change is already on `main`
+- **THEN** it also returns the merged tree, and a read-only agent checks that GitHub's merge commit is on `origin/main` with that tree and that `gate-trees.sh lookup --tree` finds passes for the gates owed by the stricter of `MC^1..MC^2` and (when `AH != MC^2`) `AH..MC^2` (`invowk cmd verify pre-commit-docs`, `invowk cmd verify pre-commit-tooling`, or `invowk cmd check` + `invowk cmd test` + owed smoke lane(s)); a missing helper, failed classifier, or missing record stops the run with a report that the change is already on `main`
 
 ### Requirement: Kani budget runs are dispatched when implementation ends
 A change that adds or changes a Kani shard SHALL dispatch its budget runs once its final stage-3 code is pushed, without watching them. Stage 4 SHALL read finished runs: a failure or a margin break blocks the merge, and an unfinished run does not. The figures SHALL be recorded before the archive. No agent SHALL wait for a run while holding `MERGE-LOCK`.
@@ -93,7 +93,7 @@ A change that adds or changes a Kani shard SHALL dispatch its budget runs once i
 #### Scenario: Figures land only in the archive commit
 - **WHEN** both runs finished green within margins before stage 4 takes `MERGE-LOCK`
 - **THEN** the branch tree is left unchanged, so the gate records stay valid
-- **AND** the archive commit records the figures, touching only the pending records' `measured_in` and figure fields, and its hook runs the full `make check`
+- **AND** the archive commit records the figures, touching only the pending records' `measured_in` and figure fields, and its hook runs the full `invowk cmd check`
 
 #### Scenario: A red run blocks the merge
 - **WHEN** a dispatched run finished with a failed harness or a figure over a margin
@@ -102,7 +102,7 @@ A change that adds or changes a Kani shard SHALL dispatch its budget runs once i
 #### Scenario: Unfinished runs defer only the archive
 - **WHEN** a run is still in progress when stage 4 is ready to merge
 - **THEN** the change merges on local evidence, releases `MERGE-LOCK` with an `ARCHIVE OWED` ledger line, and waits for the run outside every lock
-- **AND** the archive commit, under a new `MERGE-LOCK` hold, records the figures, and `make check-kani-shards` refuses it while the figure is still pending
+- **AND** the archive commit, under a new `MERGE-LOCK` hold, records the figures, and `invowk cmd check kani-shards` refuses it while the figure is still pending
 
 #### Scenario: Later edits to harness inputs re-dispatch
 - **WHEN** a stage-4 fix or the `origin/main` merge touches the harness inputs of a shard whose figure is pending
@@ -186,7 +186,7 @@ A change MAY use the fast lane only when `scripts/check-fast-lane.py` classes ev
 - **THEN** the apply agent still re-runs the check and reviews the spec artifacts
 
 #### Scenario: Gate implementations are not fast
-- **WHEN** a change edits `scripts/flatpak-source-tree.sh`, `scripts/agent-topology.py`, `.agents/skills/skill-policy.toml`, the `Makefile` or `crates/gtk-lush/proof-harness/`
+- **WHEN** a change edits `scripts/flatpak-source-tree.sh`, `scripts/agent-topology.py`, `.agents/skills/skill-policy.toml`, `invowkfile.cue`, or `crates/gtk-lush/proof-harness/`
 - **THEN** the checker reports it not eligible
 
 ### Requirement: Implementation slots shrink while ready rounds are queued
@@ -236,11 +236,11 @@ A timing verdict round SHALL first wait, holding no lock, for outside CPU use be
 - **THEN** `quiet-gate.py run` exits 77, the round is not kept, and no rule counts it as a pass for an absolute budget or any other verdict
 
 ### Requirement: Programme workflow scripts are versioned, sanitized and checked
-The programme's workflow script SHALL live in `.claude/workflows/`, take host details from `args`, and point to rule sections instead of copying them. `make check-workflow-scripts` SHALL syntax-check each script through a wrapper, check its phases, fail on personal data, push credentials or copied rule sentences, and run the stub-agent harness `<name>.test.mjs` beside each script, failing when it is missing or fails.
+The programme's workflow script SHALL live in `.claude/workflows/`, take host details from `args`, and point to rule sections instead of copying them. `invowk cmd check workflow-scripts` SHALL syntax-check each script through a wrapper, check its phases, fail on personal data, push credentials or copied rule sentences, and run the stub-agent harness `<name>.test.mjs` beside each script, failing when it is missing or fails.
 
 #### Scenario: A personal path is refused
 - **WHEN** a workflow script contains `/var/home/` or an SSH key name
-- **THEN** `make check-workflow-scripts` fails naming the line
+- **THEN** `invowk cmd check workflow-scripts` fails naming the line
 
 #### Scenario: A copied rule sentence is refused
 - **WHEN** a prompt repeats a 12-word sentence of `.agents/rules/parallel-agent-work.md`
@@ -260,7 +260,7 @@ The programme's workflow script SHALL live in `.claude/workflows/`, take host de
 
 #### Scenario: A script without a harness is refused
 - **WHEN** `.claude/workflows/<name>.js` has no `<name>.test.mjs` beside it
-- **THEN** `make check-workflow-scripts` fails naming the missing harness
+- **THEN** `invowk cmd check workflow-scripts` fails naming the missing harness
 
 ### Requirement: The programme workflow can start a change at its review stage
 The workflow script SHALL start a change at its prepare stage on an existing pull request and worktree (`mode: 'review-only'`) and stop before the merge stage unless the caller asks it to merge. Every mode SHALL run the prepare stage before `/simplify`.
@@ -350,7 +350,7 @@ After implementation, `/simplify` SHALL run on a clean absolute worktree path, f
 
 #### Scenario: The final review covers exactly the gated apply range
 - **WHEN** the apply stage returns its `HEAD` and gated tree
-- **THEN** a read-only agent confirms them in the shell, with the push, the clean worktree and a `make check` record of `gate-trees.sh` for that tree, the script passes the range from the lens `HEAD` to that `HEAD` and the tree to the final review, which checks `HEAD^{tree}` before "Merging" step 2 and re-checks every rejected correctness finding
+- **THEN** a read-only agent confirms them in the shell, with the push, the clean worktree and an `invowk cmd check` record of `gate-trees.sh` for that tree, the script passes the range from the lens `HEAD` to that `HEAD` and the tree to the final review, which checks `HEAD^{tree}` before "Merging" step 2 and re-checks every rejected correctness finding
 
 #### Scenario: A dead merge agent is not a finished run
 - **WHEN** the merge agent returns nothing, a verdict outside its fixed set, `merged` without a merge commit, a final tree and an archive commit, `merged-archive-owed` without a merge commit and a final tree, or `merged` while `no_merge` was set
@@ -442,7 +442,7 @@ A change to the change-delivery rules SHALL be reviewed at spec review and at st
 Authorized `/goal` and agent workflows MAY merge under `MERGE-LOCK` on local `gate-trees.sh` passes recorded under exact canonical `GATE_NAMES` on the final `HEAD^{tree}`, checking CI asynchronously afterwards unless `.github/workflows/**` changed. Standalone workflows without pending Kani CI figures SHALL sync specs and archive in a docs-only commit on the PR branch before that final `gate-trees.sh` pass, while `programme-change.js` keeps post-merge archiving.
 
 #### Scenario: In-PR archive merges on exact final-tree records without a second pull request
-- **WHEN** a standalone `/goal` change has no pending Kani CI figures, commits `openspec sync` and archive on the PR branch, and then records `make check`, `make test`, and required smoke passes on that post-archive `HEAD^{tree}`
+- **WHEN** a standalone `/goal` change has no pending Kani CI figures, commits `openspec sync` and archive on the PR branch, and then records `invowk cmd check`, `invowk cmd test`, and required smoke passes on that post-archive `HEAD^{tree}`
 - **THEN** the change merges under `MERGE-LOCK` without opening a separate archive pull request
 
 #### Scenario: Pending Kani figures still defer the archive
@@ -450,61 +450,61 @@ Authorized `/goal` and agent workflows MAY merge under `MERGE-LOCK` on local `ga
 - **THEN** the PR merges without the archive commit and the archive follows under a second `MERGE-LOCK` hold once Kani finishes
 
 ### Requirement: Pre-commit caches clean checks by tree hash while pre-push enforces smoke proofs
-`.githooks/pre-commit` SHALL reuse `scripts/precommit-scope.py stamp-valid` when the clean staged `git write-tree` matches the 1800 s working-tree stamp written by `stamp-write`, else run `make pre-commit-docs` on `docs-only` diffs, `make pre-commit-tooling` on `tooling-only` diffs, or `make pre-commit`. `.githooks/pre-push` SHALL run `make check-smoke-proof`.
+`.githooks/pre-commit` SHALL reuse `scripts/precommit-scope.py stamp-valid` when the clean staged `git write-tree` matches the 1800 s working-tree stamp written by `stamp-write`, else run `invowk cmd verify pre-commit-docs` on `docs-only` diffs, `invowk cmd verify pre-commit-tooling` on `tooling-only` diffs, or `invowk cmd verify pre-commit`. `.githooks/pre-push` SHALL run `SMOKE_PROOF_BASE_REF="$base_ref" invowk cmd check smoke-proof` (preserving explicit empty `SMOKE_PROOF_BASE_REF`). Both hooks SHALL fail closed when `invowk` or `invowkfile.cue` is absent.
 
 #### Scenario: Stamped clean tree skips redundant Clippy on commit
-- **WHEN** `make check` succeeded on the exact `git write-tree` within 1800 seconds, no unstaged or untracked files exist, and `MERGE_HEAD` is absent
+- **WHEN** `invowk cmd check` succeeded on the exact `git write-tree` within 1800 seconds, no unstaged or untracked files exist, and `MERGE_HEAD` is absent
 - **THEN** `.githooks/pre-commit` exits 0 using the stamp without re-running Clippy
 
 #### Scenario: Dirty worktree refuses both stamp write and stamp reuse
 - **WHEN** unstaged edits, untracked files, expired stamp, `MERGE_HEAD`, or `LUSHTEXT_SKIP_PRECOMMIT_STAMP=1` is present
-- **THEN** `stamp-write` deletes any stale stamp and `.githooks/pre-commit` runs `make pre-commit`
+- **THEN** `stamp-write` deletes any stale stamp and `.githooks/pre-commit` runs `invowk cmd verify pre-commit`
 
 #### Scenario: Pre-push blocks unverified UI branch commits
 - **WHEN** a branch modifies UI-relevant files relative to `origin/main` and lacks matching smoke summaries
-- **THEN** `.githooks/pre-push` fails and points to `make smoke-ui`
+- **THEN** `.githooks/pre-push` fails and points to `invowk cmd smoke ui`
 
 #### Scenario: Tooling-only commit runs zero-Cargo script policy checks
 - **WHEN** a non-merge commit modifies only allowlisted `tooling-only` files such as `scripts/proof-strength.py`
-- **THEN** `.githooks/pre-commit` runs `make pre-commit-tooling` without invoking Clippy
+- **THEN** `.githooks/pre-commit` runs `invowk cmd verify pre-commit-tooling` without invoking Clippy
 
 ### Requirement: Local CI-parity verification runs in one ordered gate
-Unless `VERIFY_FORCE_FULL=1`, `make verify-local` SHALL classify diffs via `precommit-scope.py verify-scope-worktree`: clean `docs-only` runs/records `make pre-commit-docs`; `tooling-only` runs/records `make pre-commit-tooling` plus `make check-smoke-proof`; `full` runs `verify-local-fast`, `cargo deny`, `make test`, `make test-prop`, `make fuzz-corpus-replay`, conditional GTK Lush/axiom checks, needed smoke lane(s), and `make check-smoke-proof`.
+Unless `--force-full` (or `VERIFY_FORCE_FULL=1`), `invowk cmd verify local` SHALL classify diffs via `precommit-scope.py verify-scope-worktree`: clean `docs-only` runs/records `invowk cmd verify pre-commit-docs`; `tooling-only` runs/records `invowk cmd verify pre-commit-tooling` plus `invowk cmd check smoke-proof`; `full` runs `invowk cmd verify fast`, `cargo deny`, `invowk cmd test`, `invowk cmd test prop`, `invowk cmd fuzz corpus-replay`, conditional GTK Lush/axiom checks, needed smoke lane(s), and `invowk cmd check smoke-proof`. Both `--query-required` invocations in `scripts/verify-local.sh` SHALL fail closed on any exit code other than 0 or 1.
 
 #### Scenario: Non-visual local verification runs zero Cargo smoke checks
-- **WHEN** `make verify-local` runs on a `full` branch with no visual-sensitive or accessibility-relevant diffs
-- **THEN** `VERIFY_RUN_SMOKES=auto` skips `smoke-ui` and `make check-smoke-proof` exits 0 in pure Python without spawning Cargo
+- **WHEN** `invowk cmd verify local` runs on a `full` branch with no visual-sensitive or accessibility-relevant diffs
+- **THEN** automatic smoke selection skips `smoke ui` and `invowk cmd check smoke-proof` exits 0 in pure Python without spawning Cargo
 
 #### Scenario: Local parity catches rustdoc broken links before push
 - **WHEN** a public module doc comment links a private item
-- **THEN** `make verify-local-fast` and `make verify-local` fail on `cargo doc --workspace --no-deps`
+- **THEN** `invowk cmd verify fast` and `invowk cmd verify local` fail on `cargo doc --workspace --no-deps`
 
 #### Scenario: Clean docs-only branch skips redundant Rust builds in verify-local
-- **WHEN** `make verify-local` runs (with or without `GATE_TREES_CHANGE`) on a clean worktree passing `precommit-scope.py docs-only-range`
-- **THEN** it runs `make pre-commit-docs` (recording `'make pre-commit-docs'` when `GATE_TREES_CHANGE` is set) without compiling Rust or launching widget/smoke suites
+- **WHEN** `invowk cmd verify local` runs (with or without `--change`) on a clean worktree passing `precommit-scope.py docs-only-range`
+- **THEN** it runs `invowk cmd verify pre-commit-docs` (recording `'invowk cmd verify pre-commit-docs'` when `--change` / `GATE_TREES_CHANGE` is set) without compiling Rust or launching widget/smoke suites
 
 #### Scenario: Tooling-only branch skips 1,823 widget tests and Cargo builds in verify-local
-- **WHEN** `make verify-local` runs on a branch touching only allowlisted `tooling-only` paths such as `scripts/proof-strength.py` or `scripts/check-python-hygiene.py`
-- **THEN** it runs `make pre-commit-tooling` (recording `'make pre-commit-tooling'` when `GATE_TREES_CHANGE` is set) and `make check-smoke-proof` without compiling Rust or running `make test` or `make smoke-ui`
+- **WHEN** `invowk cmd verify local` runs on a branch touching only allowlisted `tooling-only` paths such as `scripts/proof-strength.py` or `scripts/check-python-hygiene.py`
+- **THEN** it runs `invowk cmd verify pre-commit-tooling` (recording `'invowk cmd verify pre-commit-tooling'` when `--change` / `GATE_TREES_CHANGE` is set) and `invowk cmd check smoke-proof` without compiling Rust or running `invowk cmd test` or `invowk cmd smoke ui`
 
 #### Scenario: Visual-geometry-only smoke does not force accessibility and visual smokes
-- **WHEN** `make verify-local GATE_TREES_CHANGE=<C>` runs on a branch touching only `scripts/check-visual-proof-policy.py`
-- **THEN** `VERIFY_RUN_SMOKES=auto` runs and records `make visual-geometry-smoke` without forcing `make accessibility-smoke` or `make visual-smoke`
+- **WHEN** `invowk cmd verify local --change <C>` runs on a branch touching only `scripts/check-visual-proof-policy.py`
+- **THEN** automatic smoke selection runs and records `invowk cmd smoke visual-geometry` without forcing `invowk cmd smoke accessibility` or `invowk cmd smoke visual`
 
 ### Requirement: CI workflows short-circuit docs-only pull requests without dropping required checks
-Pull-request CI workflows SHALL classify `base...head` via `scripts/precommit-scope.py` (`verify-scope-range`, `gtk-lush-changed-range`, `axioms-changed-range`, `stock-fixtures-changed-range`), routing `docs-only` PRs to `Lint (Docs-only)` and `tooling-only` PRs to `Lint (Tooling-only)` while keeping `sonarqube.yml` active on `tooling-only` and keeping all 5 Ruleset `23911547` required checks reporting `Success`.
+Pull-request CI workflows SHALL classify `base...head` via `scripts/precommit-scope.py` (`verify-scope-range`, `gtk-lush-changed-range`, `axioms-changed-range`, `stock-fixtures-changed-range`), routing `docs-only` PRs to `Lint (Docs-only)` and `tooling-only` PRs to `Lint (Tooling-only)` using `./.github/actions/setup-tooling` (`invowk`) while keeping `sonarqube.yml` active on `tooling-only` and keeping all 5 Ruleset `23911547` required checks reporting `Success`.
 
 #### Scenario: Docs-only PR keeps required ruleset checks green
 - **WHEN** a pull request touches only `docs/`, `openspec/`, `.claude/`, `.agents/`, or root `*.md`
 - **THEN** `GTK Axioms`, `GTK Axioms (GNOME 50 floor)`, and the PR `Kani Proof Harnesses` jobs skip heavy containers via step conditions and exit 0, while non-required heavy jobs skip
 
 #### Scenario: Non-gtk-lush PR skips GTK Lush checks cleanly
-- **WHEN** a pull request modifies application or tooling files outside `crates/gtk-lush/`, `crates/gtk-lush-adoption-lab/`, `fixtures/gtk-lush-adoption/`, `.cargo/`, `workspace-hack/`, manifests, `Makefile`, `ci.yml`, and GTK axiom scripts
-- **THEN** `GTK Lush MSRV` (also skipped whenever `GTK_LUSH_MSRV == rust-toolchain.toml`) and the `gtk-lush-*` steps (`gtk-lush-doctests`, `gtk-lush-examples`, and `gtk-lush-stock-fixtures` via `stock_fixtures_changed`) in `Non-widget Tests` skip, `GTK Lush API Advisory` runs on `schedule`/`workflow_dispatch` rather than PRs, and `GTK Axioms` / `GTK Axioms (GNOME 50 floor)` run their skip-stub step and report `Success`
+- **WHEN** a pull request modifies application or tooling files outside `crates/gtk-lush/`, `crates/gtk-lush-adoption-lab/`, `fixtures/gtk-lush-adoption/`, `.cargo/`, `workspace-hack/`, manifests, `invowkfile.cue`, `scripts/tooling-pins.toml`, `ci.yml`, and GTK axiom scripts
+- **THEN** `GTK Lush MSRV` (also skipped whenever `GTK_LUSH_MSRV == rust-toolchain.toml`) and the `gtk-lush-*` steps (`gtk-lush doctests`, `gtk-lush examples`, and `gtk-lush stock-fixtures` via `stock_fixtures_changed`) in `Non-widget Tests` skip, `GTK Lush API Advisory` runs on `schedule`/`workflow_dispatch` rather than PRs, and `GTK Axioms` / `GTK Axioms (GNOME 50 floor)` run their skip-stub step and report `Success`
 
 #### Scenario: Tooling-only PR runs fast ubuntu Lint (Tooling-only) and preserves required checks
 - **WHEN** a pull request modifies only allowlisted `tooling-only` files such as `scripts/proof-strength.py` or `.githooks/pre-commit`
-- **THEN** `Lint (Tooling-only)` runs `make pre-commit-tooling` with Rust `1.98.0` and pinned `ruff`/`ty` on `ubuntu-latest`, `sonarqube.yml` still scans the PR, heavy Rust/widget/Flatpak/Snap jobs skip, and all 5 Ruleset `23911547` required checks report `Success`
+- **THEN** `Lint (Tooling-only)` runs `invowk cmd verify pre-commit-tooling` with `invowk`, Rust `1.98.0`, and pinned `ruff`/`ty` on `ubuntu-latest`, `sonarqube.yml` still scans the PR, heavy Rust/widget/Flatpak/Snap jobs skip, and all 5 Ruleset `23911547` required checks report `Success`
 
 ### Requirement: Zero-cost structural refactors may claim Timing: none after dual review
 A change touching a timed path solely for zero-cost structural refactoring (`#[repr(transparent)]` wrappers, typed errors, or module moves with unchanged runtime logic) SHALL be permitted to declare `Timing: none` only with explicit rationale confirmed by both independent spec review and final code review.
@@ -514,8 +514,8 @@ A change touching a timed path solely for zero-cost structural refactoring (`#[r
 - **THEN** `design.md` and `tasks.md` record `Timing: none` with that rationale instead of running `measure.sh`
 
 ### Requirement: Python policy and smoke scripts pass static hygiene checks
-`make check-python-hygiene` SHALL run in `make check-policy`, `make check-policy-scripts`, `make check-policy-docs`, and CI lint jobs, failing on Python syntax errors, bare `except:`, duplicate dict keys, `S1871`, `S5850`, `S5855`, `S5864`, `S8786`, and `S9154` unless annotated with `# python-hygiene-ok:`.
+`invowk cmd check python-hygiene` SHALL run in `invowk cmd check policy`, `invowk cmd check policy-scripts`, `invowk cmd check policy-docs`, and CI lint jobs, failing on Python syntax errors, bare `except:`, duplicate dict keys, `S1871`, `S5850`, `S5855`, `S5864`, `S8786`, and `S9154` unless annotated with `# python-hygiene-ok:`.
 
 #### Scenario: Redundant regex alternation fails locally
 - **WHEN** a Python script under `scripts/` contains `re.compile(r"foo|foo")` without an exemption comment
-- **THEN** `make check-python-hygiene` fails naming the file and line
+- **THEN** `invowk cmd check python-hygiene` fails naming the file and line

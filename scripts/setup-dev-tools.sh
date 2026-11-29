@@ -235,7 +235,7 @@ setup_ydotool_daemon() {
 
     if [[ ! -w /dev/uinput ]]; then
         log "Skipping ydotoold setup: $(id -un) cannot write to /dev/uinput."
-        log "Grant access on the host, then rerun make dev-tools."
+        log "Grant access on the host, then rerun invowk cmd dev tools."
         return 0
     fi
 
