@@ -15,8 +15,8 @@ paths:
   are dual-licensed with `// SPDX-License-Identifier: MIT OR Apache-2.0`.
 - LushText may consume in-tree GTK Lush internal-platform crates
   (`gtk-lush-signals`, `gtk-lush-settle`, `gtk-lush-tasks`,
-  `gtk-lush-viewport`, `gtk-lush-widgets`, `gtk-lush-proof-harness`, and
-  `gtk-lush-proof-spine`) through workspace path dependencies;
+  `gtk-lush-viewport`, `gtk-lush-widgets`, and
+  `gtk-lush-proof-harness`) through workspace path dependencies;
   `gtk-lush-axioms` (`crates/gtk-axioms/`, `publish = false`) is a workspace
   verification crate outside `crates/gtk-lush/` that owns its own
   `axiom_probes` runner. GTK Lush

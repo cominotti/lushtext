@@ -30,8 +30,7 @@ already owns the pattern:
 - adjustment observation, rest state, and lower-edge geometry ->
   `gtk-lush-viewport`
 - zero-min clipping and render-hold/capture overlays -> `gtk-lush-widgets`
-- widget harness and proof value objects -> `gtk-lush-proof-harness` and
-  `gtk-lush-proof-spine`
+- widget harness -> `gtk-lush-proof-harness`
 - an isolated probe or runnable sample of a GTK behaviour a design relies on
   (a GTK axiom ledger entry) -> `gtk-lush-axioms` (`crates/gtk-axioms/`, a
   workspace verification crate outside `crates/gtk-lush/` with its own

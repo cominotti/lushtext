@@ -61,13 +61,3 @@ tests_proof_evidence = "cargo test -p gtk-lush-proof-harness (including session/
 friction_status = "No blocking friction. Harness intentionally returns environment recommendations instead of mutating process env."
 api_decision = "Keep caller-owned environment and registry contract."
 follow_up = "None for this phase."
-
-[[crates]]
-package = "gtk-lush-proof-spine"
-lab_workflow = "Proof Spine page: readiness, blocker, snapshot, workflow-event, and artifact-envelope provider values."
-standalone_example = "crates/gtk-lush/proof-spine/examples/fake_provider.rs"
-stock_fixture_status = "Not selected for timed stock fixture; GTK-free values covered by lab workflow and standalone example."
-tests_proof_evidence = "cargo test -p gtk-lush-adoption-lab --bins; make gtk-lush-examples; make gtk-lush-doctests."
-friction_status = "No blocking friction. Provider traits stay app-owned and transport-free."
-api_decision = "Keep current value object and provider trait surface."
-follow_up = "None for this phase."

@@ -5,7 +5,6 @@ members = [
     "crates/gtk-axioms",
     "crates/gtk-lush-adoption-lab",
     "crates/gtk-lush/proof-harness",
-    "crates/gtk-lush/proof-spine",
     "crates/gtk-lush/settle",
     "crates/gtk-lush/signals",
     "crates/gtk-lush/tasks",
@@ -37,7 +36,6 @@ gtk-lush-tasks = { path = "crates/gtk-lush/tasks" }
 gtk-lush-viewport = { path = "crates/gtk-lush/viewport" }
 gtk-lush-widgets = { path = "crates/gtk-lush/widgets" }
 gtk-lush-proof-harness = { path = "crates/gtk-lush/proof-harness" }
-gtk-lush-proof-spine = { path = "crates/gtk-lush/proof-spine" }
 lushtext-build-support = { path = "crates/lushtext-build-support" }
 lushtext-model = { path = "crates/lushtext-model" }
 lushtext-services = { path = "crates/lushtext-services" }

@@ -16,7 +16,6 @@ test-utils = []
 property-tests = ["test-utils"]
 
 [dependencies]
-gtk-lush-proof-spine = { workspace = true }
 encoding_rs          = { workspace = true }
 memchr               = { workspace = true }
 serde                = { workspace = true }

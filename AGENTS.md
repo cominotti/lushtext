@@ -42,7 +42,7 @@ Cargo workspace:
 - `crates/lushtext-services` — GTK-free application services and I/O adapters (`filesystem/`, persistence, search, file index, drafts)
 - `crates/lushtext-ui` — GTK4/Libadwaita UI widgets and app shell (`ui/`, `app.rs`, `config.rs`)
 - `crates/lushtext` — thin binary entry point plus integration and widget tests
-- `crates/gtk-lush/` — GTK Lush family crates (`signals`, `settle`, `tasks`, `viewport`, `widgets` with `ClipBin`, `ViewportSliceBin` and `RenderHoldOverlay`, `proof-harness`, `proof-spine`): stable in-tree platform APIs consumed through workspace path dependencies; governance in `crates/gtk-lush/GOVERNANCE.md`
+- `crates/gtk-lush/` — GTK Lush family crates (`signals`, `settle`, `tasks`, `viewport`, `widgets` with `ClipBin`, `ViewportSliceBin` and `RenderHoldOverlay`, `proof-harness`): stable in-tree platform APIs consumed through workspace path dependencies; governance in `crates/gtk-lush/GOVERNANCE.md`
 - `crates/gtk-axioms/` — workspace verification crate (`gtk-lush-axioms`, `publish = false`) outside the GTK Lush family: holds the isolated probe, `tests/axiom_probes.rs` runner (`harness = false`), and unified `examples/sample.rs` (`--axiom <id>`, interactive/`--check`) per GTK axiom ledger entry; nextest excludes `binary(=axiom_probes)`
 - `crates/gtk-lush-adoption-lab` — second-consumer GTK application for adoption validation; it may depend on several GTK Lush crates but is not a family crate and must stay outside `crates/gtk-lush/`. `make gtk-lush-adoption-lab` runs `cargo test -p gtk-lush-adoption-lab --bins` (or nextest)
 - `crates/cargo-gtk-proof` — workspace visual proof tool outside the GTK Lush family: schema validation, corpus replay, PNG/policy proof logic, and the same-session live visual runner

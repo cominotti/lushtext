@@ -173,12 +173,6 @@ marking new ones `UNCLASSIFIED`; review the diff).
 |---|---|---|---|---|
 | `crates/gtk-lush/proof-harness/src/session/verdict.rs` | `DETAIL_LIMIT` | 256 | presentation cap | up from 240: bytes of one `SESSION-HYGIENE:` detail line |
 
-### `crates/gtk-lush/proof-spine/src/lib.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/gtk-lush/proof-spine/src/lib.rs` | `CURRENT_SCHEMA_VERSION` | 1 | out: identifier | format version, discriminant or sentinel (D1) |
-
 ### `crates/gtk-lush/tasks/src/lib.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

@@ -50,7 +50,6 @@ def _cached_proof_binary(repo_root: Path) -> Path | None:
         repo_root / "Cargo.toml",
         repo_root / "Cargo.lock",
         repo_root / "crates/cargo-gtk-proof/Cargo.toml",
-        repo_root / "crates/gtk-lush/proof-spine/Cargo.toml",
         repo_root / "crates/gtk-lush/proof-harness/Cargo.toml",
     ]
     schemas_dir = repo_root / "crates/cargo-gtk-proof/schemas"
@@ -58,7 +57,6 @@ def _cached_proof_binary(repo_root: Path) -> Path | None:
         inputs.extend(schemas_dir.glob("*.schema.json"))
     for src_dir in (
         repo_root / "crates/cargo-gtk-proof/src",
-        repo_root / "crates/gtk-lush/proof-spine/src",
         repo_root / "crates/gtk-lush/proof-harness/src",
     ):
         if src_dir.is_dir():

@@ -169,8 +169,8 @@ FORMAT_UPGRADE_TEST_VERSION ?= 999
 COMMAND_PALETTE_NOTES_MANUAL_HOME ?=
 COMMAND_PALETTE_NOTES_QUERY ?= palette
 
-GTK_LUSH_PACKAGES := -p gtk-lush-signals -p gtk-lush-settle -p gtk-lush-tasks -p gtk-lush-viewport -p gtk-lush-widgets -p gtk-lush-proof-harness -p gtk-lush-proof-spine
-GTK_LUSH_CRATES := crates/gtk-lush/signals crates/gtk-lush/settle crates/gtk-lush/tasks crates/gtk-lush/viewport crates/gtk-lush/widgets crates/gtk-lush/proof-harness crates/gtk-lush/proof-spine
+GTK_LUSH_PACKAGES := -p gtk-lush-signals -p gtk-lush-settle -p gtk-lush-tasks -p gtk-lush-viewport -p gtk-lush-widgets -p gtk-lush-proof-harness
+GTK_LUSH_CRATES := crates/gtk-lush/signals crates/gtk-lush/settle crates/gtk-lush/tasks crates/gtk-lush/viewport crates/gtk-lush/widgets crates/gtk-lush/proof-harness
 GTK_LUSH_ADOPTION_LAB_PACKAGE := -p gtk-lush-adoption-lab
 GTK_LUSH_STOCK_FIXTURES := fixtures/gtk-lush-adoption/stock-settle
 GTK_LUSH_MSRV ?= 1.98.0
@@ -1469,8 +1469,16 @@ verify-local:
 		1) run_a11y=1; run_vg=1 ;; \
 		0) ;; \
 		auto) \
-			if ./scripts/accessibility_source_fingerprint.py --query-required $$base_flag >/dev/null; then run_a11y=1; fi; \
-			if ./scripts/check-visual-proof-policy.py --query-required $$base_flag >/dev/null; then run_vg=1; fi ;; \
+			if python3 ./scripts/accessibility_source_fingerprint.py --query-required $$base_flag >/dev/null; then \
+				run_a11y=1; \
+			else \
+				rc=$$?; [ "$$rc" -eq 1 ] || exit "$$rc"; \
+			fi; \
+			if ./scripts/check-visual-proof-policy.py --query-required $$base_flag >/dev/null; then \
+				run_vg=1; \
+			else \
+				rc=$$?; [ "$$rc" -eq 1 ] || exit "$$rc"; \
+			fi ;; \
 		*) echo "invalid VERIFY_RUN_SMOKES='$(VERIFY_RUN_SMOKES)' (expected auto, 1, or 0)" >&2; exit 2 ;; \
 	esac; \
 	run_lane() { \

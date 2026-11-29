@@ -28,13 +28,10 @@ shape:
 
 - Use `gtk-lush-proof-harness` for reusable headless widget-test mechanics,
   test registration, and environment recommendations.
-- Use `gtk-lush-proof-spine` for readiness, blocker, snapshot,
-  workflow-event, and artifact-envelope value objects. Keep app state,
-  transport, and D-Bus ownership outside the crate.
 - Use `cargo-gtk-proof` and `make visual-geometry-smoke` for same-session
   visual proof, schema/policy validation, pixel anchors, and bounded proof
   artifacts.
-- If a test change needs new proof-harness, proof-spine, or proof-tool API,
+- If a test change needs new proof-harness or proof-tool API,
   also use `gtk-lush-stewardship` and update the adoption matrix, examples,
   doctests, policy checks, and public-API advisory surface as needed.
 
