@@ -38,7 +38,7 @@ run_one() {
             python3 ./scripts/check-domain-value-types.py
             ;;
         error-contracts)
-            echo "Checking typed error contracts..."
+            echo "Checking typed error contracts..." >&2
             python3 ./scripts/check-error-contracts.py --self-test
             python3 ./scripts/check-error-contracts.py
             ;;
