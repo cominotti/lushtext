@@ -2,9 +2,8 @@
 
 //! Live-runner entry point for `cargo gtk-proof run`.
 //!
-//! The runner keeps process orchestration, pixel comparison, warning scans, and
-//! root-summary aggregation in Rust while preserving the Python oracle as an
-//! explicit diagnostic mode.
+//! The runner owns process orchestration, pixel comparison, warning scans, and
+//! root-summary aggregation in Rust as the sole live visual proof engine.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsStr;
@@ -23,7 +22,7 @@ use crate::{
         optional_surface, pixel_anchor_box, png_rect, png_rect_from_value, row_offset, safe_name,
         scroll_anchor, selected_surface_rows as select_surface_rows, surface_box, visual_geometry,
     },
-    host, live, model, png, policy, process, read_json_value, warnings, write_envelope,
+    host, live, model, png, policy, read_json_value, warnings, write_envelope,
 };
 
 /// Theme and font metrics can place the 600px source cap a few pixels around
@@ -87,7 +86,6 @@ impl RunConfig {
         let mut composition_hold_binary = None;
         let mut case_filter = None;
         let mut base_ref = None;
-        let mut oracle_python = false;
         let mut internal_session = false;
         let mut mutter_child = false;
         let mut case_json = None;
@@ -120,14 +118,6 @@ impl RunConfig {
                     base_ref = Some(value_arg(args, index, "--base-ref")?.to_string());
                     index += 2;
                 }
-                "--oracle" => {
-                    let value = value_arg(args, index, "--oracle")?;
-                    if value != "python" {
-                        return Err(format!("unsupported run oracle: {value}"));
-                    }
-                    oracle_python = true;
-                    index += 2;
-                }
                 "--internal-session" => {
                     internal_session = true;
                     index += 1;
@@ -143,20 +133,19 @@ impl RunConfig {
                 other => return Err(format!("unknown run argument: {other}")),
             }
         }
-        let mode = match (oracle_python, internal_session, mutter_child, case_json) {
-            (true, false, false, None) => RunMode::PythonOracle,
-            (false, true, false, Some(case_json)) => RunMode::InternalSession { case_json },
-            (false, false, true, Some(case_json)) => RunMode::MutterChild { case_json },
-            (false, false, false, None) => RunMode::RustLive,
-            (false, true, false, None) => {
+        let mode = match (internal_session, mutter_child, case_json) {
+            (true, false, Some(case_json)) => RunMode::InternalSession { case_json },
+            (false, true, Some(case_json)) => RunMode::MutterChild { case_json },
+            (false, false, None) => RunMode::RustLive,
+            (true, false, None) => {
                 return Err("--internal-session requires --case-json".to_string());
             }
-            (false, false, true, None) => {
+            (false, true, None) => {
                 return Err("--mutter-child requires --case-json".to_string());
             }
             _ => {
                 return Err(
-                    "run modes --oracle, --internal-session, and --mutter-child are mutually exclusive"
+                    "run modes --internal-session and --mutter-child are mutually exclusive"
                         .to_string(),
                 );
             }
@@ -176,7 +165,6 @@ impl RunConfig {
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum RunMode {
     RustLive,
-    PythonOracle,
     InternalSession { case_json: PathBuf },
     MutterChild { case_json: PathBuf },
 }
@@ -188,7 +176,6 @@ struct RunOutcome {
 
 fn run_rust_live(config: &RunConfig) -> Result<RunOutcome, String> {
     match &config.mode {
-        RunMode::PythonOracle => return run_python_oracle(config),
         RunMode::InternalSession { case_json } => {
             return run_internal_session(case_json);
         }
@@ -212,7 +199,7 @@ fn run_rust_live(config: &RunConfig) -> Result<RunOutcome, String> {
         loaded.scenarios,
         config.case_filter.clone(),
     );
-    let probe = host::probe_host(&config.binary, false);
+    let probe = host::probe_host(&config.binary);
     let environment_report =
         host::write_environment_report(&config.artifact_dir, &probe, &runtime)?;
     let missing_capabilities = probe.missing_capabilities().to_vec();
@@ -405,8 +392,7 @@ fn write_live_root_summary(
         "parity": {
             "schema_version": model::SUPPORTED_SCHEMA_VERSION,
             "status": "not-run",
-            "mode": "rust-authoritative-default",
-            "python_oracle": "diagnostic-only"
+            "mode": "rust-authoritative-default"
         },
         "missing_capabilities": [],
         "cases": cases,
@@ -2200,132 +2186,6 @@ where
     }
 }
 
-fn run_python_oracle(config: &RunConfig) -> Result<RunOutcome, String> {
-    run_python_oracle_with(config, host::probe_host)
-}
-
-fn run_python_oracle_with(
-    config: &RunConfig,
-    probe_fn: impl FnOnce(&Path, bool) -> host::HostProbeReport,
-) -> Result<RunOutcome, String> {
-    artifacts::reset_artifact_dir(&config.artifact_dir)?;
-    let probe = probe_fn(&config.binary, true);
-    let missing_capabilities = probe.missing_capabilities().to_vec();
-    if !missing_capabilities.is_empty() {
-        let detail = format!(
-            "unsupported host tooling: {}",
-            missing_capabilities.join(", ")
-        );
-        return Ok(RunOutcome {
-            envelope: ArtifactEnvelope::failure("run", ProofStatus::UnsupportedHost, detail)
-                .with_data(json!({
-                    "artifact_dir": artifacts::safe_display_path(&config.artifact_dir),
-                    "missing_capabilities": missing_capabilities,
-                })),
-            exit_code: 3,
-        });
-    }
-    let log_path = python_oracle_log_path(&config.artifact_dir);
-    let args = python_oracle_args(config);
-    let arg_refs = args.iter().map(String::as_str).collect::<Vec<_>>();
-    let result = process::run_logged_command(
-        "/usr/bin/python3",
-        &arg_refs,
-        &[],
-        &log_path,
-        Duration::from_secs(30 * 60),
-    )?;
-    let summary_path = config.artifact_dir.join("summary.json");
-    let summary = summary_path
-        .is_file()
-        .then(|| read_json_value(&summary_path, "Python oracle summary"))
-        .transpose()?;
-    let summary_status = summary
-        .as_ref()
-        .and_then(|summary| summary.get("status"))
-        .and_then(serde_json::Value::as_str);
-    let detail = if result.timed_out {
-        "Python visual oracle timed out under Rust supervision".to_string()
-    } else if let Some(status) = summary_status {
-        format!("Python visual oracle completed with summary status {status}")
-    } else {
-        "Python visual oracle did not produce summary.json".to_string()
-    };
-    let proof_status = match (result.timed_out, summary_status) {
-        (false, Some("passed")) => ProofStatus::Passed,
-        (false, Some("skipped")) => ProofStatus::Skipped,
-        (true, _) | (false, Some("failed")) => ProofStatus::Failed,
-        (false, _) => ProofStatus::ArtifactError,
-    };
-    let envelope = if proof_status == ProofStatus::Passed {
-        ArtifactEnvelope::success("run", detail)
-    } else {
-        ArtifactEnvelope::failure("run", proof_status, detail)
-    }
-    .with_data(json!({
-        "artifact_dir": artifacts::safe_display_path(&config.artifact_dir),
-        "summary": artifacts::safe_display_path(&summary_path),
-        "supervision_log": artifacts::safe_display_path(&log_path),
-        "exit_code": result.exit_code,
-        "timed_out": result.timed_out,
-        "truncated_log_bytes": result.truncated_bytes,
-        "engine": {
-            "name": "python-visual-oracle",
-            "mode": "diagnostic-oracle",
-            "supervised_by": "cargo-gtk-proof",
-            "authoritative": false,
-        },
-    }));
-    Ok(RunOutcome {
-        envelope,
-        exit_code: if result.timed_out {
-            1
-        } else {
-            result.exit_code.unwrap_or(1)
-        },
-    })
-}
-
-fn python_oracle_args(config: &RunConfig) -> Vec<String> {
-    let mut args = vec![
-        repo_root()
-            .join("scripts/visual-geometry-smoke.py")
-            .to_string_lossy()
-            .into_owned(),
-        "--artifact-dir".to_string(),
-        config.artifact_dir.to_string_lossy().into_owned(),
-        "--scenario-dir".to_string(),
-        config.scenario_dir.to_string_lossy().into_owned(),
-        "--binary".to_string(),
-        config.binary.to_string_lossy().into_owned(),
-    ];
-    if let Some(filter) = &config.case_filter {
-        args.push("--case-filter".to_string());
-        args.push(filter.clone());
-    }
-    if let Some(base_ref) = &config.base_ref {
-        args.push("--base-ref".to_string());
-        args.push(base_ref.clone());
-    }
-    args
-}
-
-fn python_oracle_log_path(artifact_dir: &Path) -> PathBuf {
-    let file_name = artifact_dir
-        .file_name()
-        .and_then(OsStr::to_str)
-        .filter(|name| !name.is_empty())
-        .unwrap_or("visual-geometry");
-    artifact_dir
-        .parent()
-        .unwrap_or_else(|| Path::new("."))
-        .join(format!("{file_name}.python-oracle-supervision.log"))
-}
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
-}
-
 fn load_scenarios(
     scenario_dir: &Path,
     case_filter: Option<&str>,
@@ -2463,7 +2323,7 @@ fn materialize_cases(
     Ok(())
 }
 
-/// Return the exact GSettings values the Python live runner applies per case.
+/// Return the per-case GSettings values applied before launch.
 fn gsettings_plan(case: &model::ExpandedCaseOverview) -> Vec<GSettingsValue> {
     // A first-frame-shell case restores both rails, so its composition reveals
     // the content, the workspace sidebar and the document properties.
@@ -2686,25 +2546,11 @@ mod tests {
     }
 
     #[test]
-    fn run_parse_accepts_explicit_python_oracle_mode() {
-        let config = RunConfig::parse(&[
-            "--oracle".to_string(),
-            "python".to_string(),
-            "--case-filter".to_string(),
-            "mini".to_string(),
-        ])
-        .expect("parse run config");
+    fn run_parse_rejects_oracle_flag() {
+        let error = RunConfig::parse(&["--oracle".to_string(), "python".to_string()])
+            .expect_err("retired oracle flag should fail");
 
-        assert_eq!(config.mode, RunMode::PythonOracle);
-        assert_eq!(config.case_filter.as_deref(), Some("mini"));
-    }
-
-    #[test]
-    fn run_parse_rejects_unknown_oracle_mode() {
-        let error = RunConfig::parse(&["--oracle".to_string(), "shell".to_string()])
-            .expect_err("unknown oracle should fail");
-
-        assert!(error.contains("unsupported run oracle: shell"));
+        assert!(error.contains("unknown run argument: --oracle"));
     }
 
     #[test]
@@ -2730,35 +2576,6 @@ mod tests {
             .expect_err("compositor child without case json should fail");
 
         assert!(error.contains("--mutter-child requires --case-json"));
-    }
-
-    #[test]
-    fn python_oracle_run_requires_python_and_reports_unsupported_host() {
-        let tempdir = tempfile::tempdir().expect("tempdir");
-        let config = RunConfig {
-            artifact_dir: tempdir.path().join("oracle-artifacts"),
-            scenario_dir: Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../scripts/visual-geometry-scenarios"),
-            binary: PathBuf::from("/definitely/missing/lushtext"),
-            composition_hold_binary: None,
-            case_filter: None,
-            base_ref: None,
-            mode: RunMode::PythonOracle,
-        };
-
-        let outcome = run_python_oracle(&config).expect("python oracle probe");
-        assert_eq!(outcome.exit_code, 3);
-        assert_eq!(outcome.envelope.status, ProofStatus::UnsupportedHost);
-
-        let mut saw_require_python = false;
-        let oracle_outcome = run_python_oracle_with(&config, |binary, require_python_oracle| {
-            saw_require_python = require_python_oracle;
-            host::probe_host(binary, require_python_oracle)
-        })
-        .expect("python oracle probe with check");
-        assert!(saw_require_python, "oracle run must require python oracle");
-        assert_eq!(oracle_outcome.exit_code, 3);
-        assert_eq!(oracle_outcome.envelope.status, ProofStatus::UnsupportedHost);
     }
 
     #[test]

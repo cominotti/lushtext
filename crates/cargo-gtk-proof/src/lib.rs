@@ -3,8 +3,8 @@
 //! Workspace CLI implementation for GTK visual proof tooling.
 //!
 //! The tool owns schema, summary, corpus, policy, and Rust same-session live
-//! visual proof command surfaces. Python remains available only as an explicit
-//! Rust-supervised diagnostic/oracle path.
+//! visual proof command surfaces. Frozen compatibility corpus fixtures remain
+//! supported as deterministic regression test data without executing Python.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -116,11 +116,9 @@ RUN FLAGS:
     --composition-hold-binary P   Use P for composition-hold scenarios
     --base-ref REF                Record branch visual changes against REF
     --case-filter TEXT            Run only expanded cases whose id contains TEXT
-    --oracle python               Run the legacy Python visual runner as an explicit diagnostic oracle
 
 CORPUS FLAGS:
-    --parity             Compare Python-oracle and Rust fixture fields
-    --oracle python      Alias for --parity with the Python oracle label
+    --parity             Compare frozen compatibility fixture fields
 
 POLICY FLAGS:
     --artifact-dir DIR   Read visual proof artifacts from DIR
@@ -128,6 +126,10 @@ POLICY FLAGS:
     --repo-root DIR      Resolve git state and file digests from DIR
     --require-rust-engine
                          Require authoritative cargo-gtk-proof engine metadata
+    --self-test          Run policy classification and validation self-tests
+    --query-required     Exit 0 if local visual-sensitive changes require proof, 1 if not
+    --check-paths PATH...
+                         Exit 0 if any given path is visual-sensitive, 1 if none
 "
     )
 }
@@ -139,24 +141,15 @@ fn handle_schema(
 ) -> io::Result<i32> {
     match args.first().map(String::as_str) {
         None | Some("list") => {
+            let schemas: Vec<String> = model::DocumentKind::SCHEMA_KINDS
+                .iter()
+                .map(ToString::to_string)
+                .collect();
             write_envelope(
                 stdout,
                 &ArtifactEnvelope::success("schema", "supported schemas listed").with_data(
                     serde_json::json!({
-                    "schemas": [
-                        "visual-scenario",
-                        "expanded-case",
-                        "case-manifest",
-                        "root-summary",
-                        "case-summary",
-                        "comparison-report",
-                        "animation-report",
-                        "warning-scan",
-                        "parity-report",
-                        "environment-report",
-                        "proof-policy",
-                            "artifact-envelope"
-                        ],
+                        "schemas": schemas,
                         "artifact_writers": artifacts::artifact_kind_labels(),
                         "schema_version": model::SUPPORTED_SCHEMA_VERSION,
                     }),
@@ -418,16 +411,6 @@ impl CorpusConfig {
                     parity = true;
                     index += 1;
                 }
-                "--oracle" => {
-                    let Some(value) = args.get(index + 1) else {
-                        return Err("missing --oracle value".to_string());
-                    };
-                    if value != "python" {
-                        return Err(format!("unsupported corpus oracle: {value}"));
-                    }
-                    parity = true;
-                    index += 2;
-                }
                 value if value.starts_with('-') => {
                     return Err(format!("unknown corpus argument: {value}"));
                 }
@@ -531,8 +514,114 @@ fn read_bounded_text(path: &Path, label: &str) -> Result<String, String> {
         .map_err(|error| format!("cannot read {label} {}: {error}", path.display()))
 }
 
+fn write_policy_usage_error(stdout: &mut impl Write, detail: impl Into<String>) -> io::Result<i32> {
+    write_envelope(
+        stdout,
+        &ArtifactEnvelope::failure("policy", ProofStatus::UsageError, detail.into()),
+    )?;
+    Ok(2)
+}
+
 fn handle_policy(args: &[String], stdout: &mut impl Write) -> io::Result<i32> {
-    if args.iter().any(|arg| arg == "--self-test") {
+    let mut self_test = false;
+    let mut query_required = false;
+    let mut check_paths = false;
+    let mut artifact_dir = PathBuf::from("build/smoke/visual-geometry");
+    let mut base_ref: Option<&str> = None;
+    let mut repo_root: Option<PathBuf> = None;
+    let mut require_rust_engine = false;
+    let mut paths: Vec<String> = Vec::new();
+    let mut index = 0;
+    let mut after_double_dash = false;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        if after_double_dash {
+            paths.push(arg.to_string());
+            index += 1;
+            continue;
+        }
+        match arg {
+            "--" => {
+                after_double_dash = true;
+                index += 1;
+            }
+            "--self-test" => {
+                self_test = true;
+                index += 1;
+            }
+            "--query-required" => {
+                query_required = true;
+                index += 1;
+            }
+            "--check-paths" => {
+                check_paths = true;
+                index += 1;
+            }
+            "--artifact-dir" => {
+                let Some(value) = args.get(index + 1) else {
+                    return write_policy_usage_error(stdout, "missing --artifact-dir value");
+                };
+                artifact_dir = PathBuf::from(value);
+                index += 2;
+            }
+            value if value.starts_with("--artifact-dir=") => {
+                artifact_dir = PathBuf::from(&value["--artifact-dir=".len()..]);
+                index += 1;
+            }
+            "--base-ref" => {
+                let Some(value) = args.get(index + 1) else {
+                    return write_policy_usage_error(stdout, "missing --base-ref value");
+                };
+                base_ref = Some(value.as_str());
+                index += 2;
+            }
+            value if value.starts_with("--base-ref=") => {
+                base_ref = Some(&value["--base-ref=".len()..]);
+                index += 1;
+            }
+            "--repo-root" => {
+                let Some(value) = args.get(index + 1) else {
+                    return write_policy_usage_error(stdout, "missing --repo-root value");
+                };
+                repo_root = Some(PathBuf::from(value));
+                index += 2;
+            }
+            value if value.starts_with("--repo-root=") => {
+                repo_root = Some(PathBuf::from(&value["--repo-root=".len()..]));
+                index += 1;
+            }
+            "--require-rust-engine" => {
+                require_rust_engine = true;
+                index += 1;
+            }
+            other if check_paths && !other.starts_with('-') => {
+                paths.push(other.to_string());
+                index += 1;
+            }
+            other => {
+                return write_policy_usage_error(
+                    stdout,
+                    format!("unknown policy argument: {other}"),
+                );
+            }
+        }
+    }
+
+    let mode_count = u8::from(self_test) + u8::from(query_required) + u8::from(check_paths);
+    if mode_count > 1 {
+        return write_policy_usage_error(
+            stdout,
+            "policy modes --self-test, --query-required, and --check-paths are mutually exclusive",
+        );
+    }
+    if !check_paths && !paths.is_empty() {
+        return write_policy_usage_error(
+            stdout,
+            "unexpected positional path arguments without --check-paths",
+        );
+    }
+
+    if self_test {
         return match policy::run_self_tests() {
             Ok(()) => {
                 write_envelope(
@@ -550,74 +639,67 @@ fn handle_policy(args: &[String], stdout: &mut impl Write) -> io::Result<i32> {
             }
         };
     }
-    let mut artifact_dir = PathBuf::from("build/smoke/visual-geometry");
-    let mut base_ref = None;
-    let mut repo_root: Option<PathBuf> = None;
-    let mut require_rust_engine = false;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index].as_str() {
-            "--artifact-dir" => {
-                let Some(value) = args.get(index + 1) else {
-                    write_envelope(
-                        stdout,
-                        &ArtifactEnvelope::failure(
-                            "policy",
-                            ProofStatus::UsageError,
-                            "missing --artifact-dir value",
-                        ),
-                    )?;
-                    return Ok(2);
-                };
-                artifact_dir = PathBuf::from(value);
-                index += 2;
-            }
-            "--base-ref" => {
-                let Some(value) = args.get(index + 1) else {
-                    write_envelope(
-                        stdout,
-                        &ArtifactEnvelope::failure(
-                            "policy",
-                            ProofStatus::UsageError,
-                            "missing --base-ref value",
-                        ),
-                    )?;
-                    return Ok(2);
-                };
-                base_ref = Some(value.as_str());
-                index += 2;
-            }
-            "--repo-root" => {
-                let Some(value) = args.get(index + 1) else {
-                    write_envelope(
-                        stdout,
-                        &ArtifactEnvelope::failure(
-                            "policy",
-                            ProofStatus::UsageError,
-                            "missing --repo-root value",
-                        ),
-                    )?;
-                    return Ok(2);
-                };
-                repo_root = Some(PathBuf::from(value));
-                index += 2;
-            }
-            "--require-rust-engine" => {
-                require_rust_engine = true;
-                index += 1;
-            }
-            other => {
+
+    if check_paths {
+        if paths.is_empty() {
+            return write_policy_usage_error(stdout, "--check-paths requires at least one path");
+        }
+        let visual_paths: Vec<String> = paths
+            .iter()
+            .filter(|path| policy::is_visual_sensitive(path))
+            .cloned()
+            .collect();
+        let any_visual = !visual_paths.is_empty();
+        write_envelope(
+            stdout,
+            &ArtifactEnvelope::success(
+                "policy",
+                if any_visual {
+                    "visual-sensitive paths matched"
+                } else {
+                    "no visual-sensitive paths matched"
+                },
+            )
+            .with_data(serde_json::json!({
+                "any_visual_sensitive": any_visual,
+                "visual_sensitive_paths": visual_paths,
+                "checked_count": paths.len(),
+            })),
+        )?;
+        return Ok(i32::from(!any_visual));
+    }
+
+    if query_required {
+        return match policy::query_required(base_ref, repo_root.as_deref()) {
+            Ok(visual_changes) => {
+                let required = !visual_changes.is_empty();
                 write_envelope(
                     stdout,
-                    &ArtifactEnvelope::failure(
+                    &ArtifactEnvelope::success(
                         "policy",
-                        ProofStatus::UsageError,
-                        format!("unknown policy argument: {other}"),
-                    ),
+                        if required {
+                            "visual geometry proof required"
+                        } else {
+                            "no local visual-sensitive changes"
+                        },
+                    )
+                    .with_data(serde_json::json!({
+                        "required": required,
+                        "visual_sensitive_changes": visual_changes,
+                    })),
                 )?;
-                return Ok(2);
+                // Return 1 only when git succeeded cleanly and no visual-sensitive
+                // file changed; errors above return 2 so callers can fail closed.
+                Ok(i32::from(!required))
             }
-        }
+            Err(detail) => {
+                write_envelope(
+                    stdout,
+                    &ArtifactEnvelope::failure("policy", ProofStatus::PolicyFailure, detail),
+                )?;
+                Ok(2)
+            }
+        };
     }
 
     let outcome = policy::check_policy(
@@ -1167,13 +1249,20 @@ mod tests {
     }
 
     // Policy tests must not read the developer's or CI runner's live checkout
-    // state: a scratch repository with one baseline commit and one uncommitted
-    // visual-sensitive file gives `git status` a deterministic answer instead.
-    fn init_scratch_repo_with_visual_change(root: &Path, visual_path: &str) {
+    // state: a scratch repository with one baseline commit gives `git status`
+    // a deterministic answer instead.
+    fn init_scratch_repo(root: &Path) {
         let git = |args: &[&str]| {
-            let output = std::process::Command::new("git")
-                .args(args)
-                .current_dir(root)
+            let mut cmd = std::process::Command::new("git");
+            cmd.args(args).current_dir(root);
+            for (key, _) in std::env::vars() {
+                if key.starts_with("GIT_") {
+                    cmd.env_remove(&key);
+                }
+            }
+            let output = cmd
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
                 .output()
                 .expect("run git in scratch repo");
             assert!(
@@ -1194,14 +1283,161 @@ mod tests {
             "user.email=cargo-gtk-proof-test@example.invalid",
             "-c",
             "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
             "commit",
             "--quiet",
             "-m",
             "baseline",
         ]);
+    }
+
+    fn init_scratch_repo_with_visual_change(root: &Path, visual_path: &str) {
+        init_scratch_repo(root);
         let absolute = root.join(visual_path);
         fs::create_dir_all(absolute.parent().expect("visual path parent"))
             .expect("create visual path dirs");
         fs::write(&absolute, ".minimap-slider { margin-top: 5px; }\n").expect("visual file");
+    }
+
+    #[test]
+    fn policy_query_required_reports_required_and_not_required_states() {
+        let clean_repo = tempfile::tempdir().expect("clean scratch repo");
+        init_scratch_repo(clean_repo.path());
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let code = run_cli(
+            [
+                "policy",
+                "--query-required",
+                "--base-ref",
+                "HEAD",
+                "--repo-root",
+                clean_repo.path().to_str().expect("utf8 repo"),
+            ],
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("run query-required clean");
+        let output: Value = serde_json::from_slice(&stdout).expect("json output");
+        assert_eq!(code, 1, "clean tree should exit 1 (not-required): {output}");
+        assert_eq!(output["ok"], true);
+        assert_eq!(output["command"], "policy");
+        assert_eq!(output["data"]["required"], false);
+        assert_eq!(
+            output["data"]["visual_sensitive_changes"],
+            serde_json::json!([])
+        );
+        assert!(stderr.is_empty());
+
+        let dirty_repo = tempfile::tempdir().expect("dirty scratch repo");
+        init_scratch_repo_with_visual_change(dirty_repo.path(), "resources/style/style.css");
+        stdout.clear();
+        let code = run_cli(
+            [
+                "policy",
+                "--query-required",
+                "--base-ref",
+                "HEAD",
+                "--repo-root",
+                dirty_repo.path().to_str().expect("utf8 repo"),
+            ],
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("run query-required dirty");
+        let output: Value = serde_json::from_slice(&stdout).expect("json output");
+        assert_eq!(code, 0, "visual change should exit 0 (required): {output}");
+        assert_eq!(output["ok"], true);
+        assert_eq!(output["data"]["required"], true);
+        assert_eq!(
+            output["data"]["visual_sensitive_changes"],
+            serde_json::json!(["resources/style/style.css"])
+        );
+
+        stdout.clear();
+        let code = run_cli(
+            [
+                "policy",
+                "--query-required",
+                "--base-ref",
+                "refs/heads/does-not-exist",
+                "--repo-root",
+                dirty_repo.path().to_str().expect("utf8 repo"),
+            ],
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("run query-required bad base ref");
+        let output: Value = serde_json::from_slice(&stdout).expect("json output");
+        assert_eq!(code, 2, "error must never exit 1: {output}");
+        assert_eq!(output["ok"], false);
+    }
+
+    #[test]
+    fn policy_check_paths_classifies_visual_and_non_visual_paths() {
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let code = run_cli(
+            [
+                "policy",
+                "--check-paths",
+                "docs/automation.md",
+                "crates/lushtext/tests/widget/window.rs",
+            ],
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("run check-paths non-visual");
+        let output: Value = serde_json::from_slice(&stdout).expect("json output");
+        assert_eq!(code, 1, "non-visual paths should exit 1: {output}");
+        assert_eq!(output["ok"], true);
+        assert_eq!(output["command"], "policy");
+        assert_eq!(output["data"]["any_visual_sensitive"], false);
+        assert_eq!(
+            output["data"]["visual_sensitive_paths"],
+            serde_json::json!([])
+        );
+
+        stdout.clear();
+        let code = run_cli(
+            [
+                "policy",
+                "--check-paths",
+                "docs/automation.md",
+                "resources/style/style.css",
+            ],
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("run check-paths visual");
+        let output: Value = serde_json::from_slice(&stdout).expect("json output");
+        assert_eq!(code, 0, "visual paths should exit 0: {output}");
+        assert_eq!(output["ok"], true);
+        assert_eq!(output["data"]["any_visual_sensitive"], true);
+        assert_eq!(
+            output["data"]["visual_sensitive_paths"],
+            serde_json::json!(["resources/style/style.css"])
+        );
+
+        stdout.clear();
+        let code = run_cli(["policy", "--check-paths"], &mut stdout, &mut stderr)
+            .expect("run check-paths empty");
+        let output: Value = serde_json::from_slice(&stdout).expect("json output");
+        assert_eq!(code, 2);
+        assert_eq!(output["status"], "usage-error");
+
+        stdout.clear();
+        let code = run_cli(
+            ["policy", "--query-required", "--", "docs/automation.md"],
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("run query-required with unexpected trailing args");
+        let output: Value = serde_json::from_slice(&stdout).expect("json output");
+        assert_eq!(code, 2);
+        assert_eq!(output["status"], "usage-error");
     }
 }

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Bounded PNG primitives used by the compatibility corpus.
+//! Bounded PNG primitives used by live visual proof and corpus replay.
 //!
 //! This module intentionally avoids image-library policy decisions: the visual
 //! proof runner needs deterministic byte-level crop, mask, and anchor behavior
-//! that can be compared against the existing Python oracle.
+//! validated against the frozen compatibility corpus.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;

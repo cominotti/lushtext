@@ -23,7 +23,7 @@ a user-facing workflow unverified.
 | Fuzz smoke | `make fuzz-smoke` | Coverage-guided discovery for hostile byte and operation-script surfaces | No, scheduled or manual |
 | Widget tests | `make test-widget-headless` | Real GTK widget state, signal wiring, focus, action, and allocation contracts under Mutter, including rendered-row completeness of the virtualized workspace tree against the real window and outer scroller (`workspace_tree_virtualization`) | Yes |
 | Automation docs drift | `make check-automation-docs` | User/developer reference drift for exported actions, D-Bus members, snapshot JSON, readiness predicates/blockers, helper flags, and stable AT-SPI anchors | Yes, through `make check-policy` |
-| Visual proof policy | `make check-visual-proof-policy`, `make check-smoke-proof` | Python + Rust parity self-tests (`check-policy`) and branch-level `origin/main...HEAD` visual geometry proof enforcement (`pre-push`, `verify-local`), requiring a passed unfiltered summary covering UI Rust, Blueprint/UI templates, CSS, or visual tooling | `check-visual-proof-policy` via `check-policy`; `check-smoke-proof` via `pre-push` & `verify-local` |
+| Visual proof policy | `make check-visual-proof-policy`, `make check-smoke-proof` | Shim + Rust policy self-tests (`check-policy`) and branch-level `origin/main...HEAD` visual geometry proof enforcement (`pre-push`, `verify-local`), requiring a passed unfiltered Rust summary covering UI Rust, Blueprint/UI templates, CSS, or visual tooling | `check-visual-proof-policy` via `check-policy`; `check-smoke-proof` via `pre-push` & `verify-local` |
 | Automation client self-test | `make automation-client-self-test` | Reusable D-Bus client parser, typed action-parameter rendering, result envelope, exit statuses, and smoke artifact summary reader without a live app | Yes, through `make check-policy` |
 | Automation smoke | `make automation-smoke` | Real-process D-Bus introspection, action catalog, snapshots, reusable client commands, action-state sync, readiness waits, warning scans, and parameterized action activation under isolated Mutter | No, local, scheduled, or release validation |
 | Builder diagnostics smoke | `make builder-diagnostics-smoke` | Runtime GtkBuilder diagnostics with `GTK_DEBUG=builder,builder-objects`, standalone template validation, explicit template coverage, classifier output, and reusable debug GTK runtime metadata | No, local, scheduled, or release validation |
@@ -167,9 +167,7 @@ they are not default PR gates:
   Automation geometry can bound crops and aid diagnosis, but it cannot satisfy
   rendered-effect coverage on its own. It skips clearly when host compositor,
   PipeWire, D-Bus, GSettings, or screenshot capture tooling is unavailable;
-  skipped cases do not count as verified coverage. `make
-  visual-geometry-oracle-smoke` remains available for Rust-supervised Python
-  oracle diagnostics under `build/smoke/visual-geometry-python-oracle`.
+  skipped cases do not count as verified coverage.
 - The workspace sidebar's rendered rows are a visual-lane invariant,
   `workspace-tree-rendered-row-anchors`, proved by the `workspace-tree-reveal`
   scenario type (`scripts/visual-geometry-scenarios/workspace-tree-reveal.json`
@@ -190,8 +188,9 @@ they are not default PR gates:
   `crates/lushtext/tests/widget/workspace_tree_virtualization.rs`; the
   accessibility lane is unaffected, because the action adds no keyboard path or
   AT-SPI anchor.
-- `make check-visual-proof-policy` runs the Python + Rust visual proof policy
-  parity self-tests in `make check-policy`, while `make check-smoke-proof`
+- `make check-visual-proof-policy` runs the visual proof policy self-tests
+  (via the `scripts/check-visual-proof-policy.py` shim delegating to
+  `cargo-gtk-proof`) in `make check-policy`, while `make check-smoke-proof`
   (enforced by `.githooks/pre-push` and `make verify-local`) checks branch-level
   live smoke freshness across `origin/main...HEAD` unioned with working-tree
   status: if UI Rust (`crates/lushtext-ui/src/ui/`), Blueprint/UI templates,
@@ -205,11 +204,15 @@ they are not default PR gates:
   current across staging and commits, includes required invariant coverage,
   identifies authoritative Rust proof when requested, and does not count skipped
   visual geometry coverage as verification. `make check-smoke-proof` calls
-  `scripts/check-visual-proof-policy.py`, fast-skipping Cargo in pure Python on
-  non-visual diffs and delegating to `cargo gtk-proof policy` otherwise; the
-  script also serves as the `--self-test` compatibility shim and importable
-  metadata helper for Python callers (Python oracle summaries remain diagnostic
-  and non-authoritative).
+  `scripts/check-visual-proof-policy.py`, which always delegates `--query-required`
+  and `--artifact-dir` checks to `cargo gtk-proof policy`. For `--self-test`,
+  the script checks `LUSHTEXT_PRECOMMIT=1` first (skipping only the Rust
+  `--self-test` run in pre-commit when neither `crates/cargo-gtk-proof/src/policy.rs`
+  nor `scripts/check-visual-proof-policy.py` changed) and otherwise delegates
+  to `cargo gtk-proof policy --self-test`; it also serves as an importable
+  metadata helper for Python callers (`any_visual_sensitive`,
+  `is_visual_sensitive`). Frozen `fixtures/proof-corpus/` historical parity
+  fixtures remain diagnostic regression data, not authoritative live proof.
 - `make automation-smoke` launches the real debug binary in a private
   headless session (`plain` profile) under headless Mutter, introspects the app-owned automation
   object, reads catalog/snapshot state, checks stateful action state against

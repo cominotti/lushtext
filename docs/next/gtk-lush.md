@@ -80,7 +80,7 @@ and the code they fence:
 | Render-hold overlay (freeze last-good pixels across a layout storm) | `gtk-lush-widgets::RenderHoldOverlay` owns capture/cover/opacity mechanics; minimap owns timing | `ui.md` (minimap guardrails), `widget-wiring.md` |
 | Headless widget harness | `crates/lushtext/tests/widget.rs` + `scripts/run-widget-tests.sh` + `tests/widget/common.rs` wait helpers | `gtk-testing` skill |
 | Readiness/snapshot automation spine | `ui/automation.rs`, `model/automation.rs`, D-Bus Automation1 | `docs/automation.md`, `widget-wiring.md` |
-| Visual-geometry proof lane | `cargo gtk-proof run`, `scripts/visual-geometry-smoke.py` as Python oracle, `test-visual-geometry.py`, `visual_geometry_png.py`, scenario JSONs, `check-visual-proof-policy.py` | `build.md`, `ui.md`, `gtk-agentic-debugging` skill |
+| Visual-geometry proof lane | `cargo gtk-proof run`, scenario JSONs, `check-visual-proof-policy.py` shim | `build.md`, `ui.md`, `gtk-agentic-debugging` skill |
 
 The README of each extracted crate is the corresponding rule section, rewritten
 around the type that now enforces it. The documentation is already paid for.
@@ -446,9 +446,12 @@ pure PNG/detector corpus, proof-policy checks, same-session live visual proof,
 animation-stream evidence, and the default `make visual-geometry-smoke`
 wrapper. LushText's widget harness consumes `gtk-lush-proof-harness`, and
 Automation1 has proof-spine readiness/workflow projections plus a D-Bus
-introspection golden. The Python visual runner remains available only as a
-   Rust-supervised oracle/diagnostic path. Adoption validation is complete;
-   publishing, repository split, and upstreaming are dormant separate tracks.
+introspection golden. The legacy Python visual runner has since been retired
+(`retire-legacy-python-visual-oracle`); `cargo-gtk-proof` is the sole
+authoritative engine, and frozen `fixtures/proof-corpus/` fixtures stay covered
+by `cargo gtk-proof corpus` regression tests without executing Python. Adoption
+validation is complete; publishing, repository split, and upstreaming are
+dormant separate tracks.
 
 1. Extract the harness crate; LushText's `tests/widget.rs` becomes a consumer.
 2. Extract the spine traits; Automation1 implements them with zero D-Bus
@@ -456,7 +459,8 @@ introspection golden. The Python visual runner remains available only as a
 3. Port the visual-geometry runner to `cargo-gtk-proof` behind a
    compatibility suite: identical artifacts, summaries, and pass/fail
    decisions on a frozen corpus of recorded scenario runs before the Python
-   path is retired. Complete for Phase 4; Python is now diagnostic/oracle only.
+   path is retired. Complete for Phase 4; legacy Python runner retired in
+   `retire-legacy-python-visual-oracle`.
 4. Publish the scenario schema (versioned JSON schema document) as part of the
    crate docs. Complete for Phase 4 in `docs/gtk-proof-schemas.md` and the
    workspace schema descriptors.

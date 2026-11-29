@@ -7,9 +7,10 @@ LushText's extracted GTK proof toolchain. The current supported
 The machine-readable descriptors live in
 `crates/cargo-gtk-proof/schemas/*.schema.json`. They are intentionally compact:
 they name the schema ID, supported version, required fields, and optional fields
-enforced by the Rust validator. During proof parity work, Rust accepts a few
-legacy Python artifact shapes that were historically unversioned, but every new
-Rust-owned output should carry `schema_version: 1`.
+enforced by the Rust validator, verified 1-to-1 against `DocumentKind` in
+`model.rs` (excluding `GenericVersioned`). Historical frozen corpus fixtures may
+retain unversioned compatibility shapes, while every new Rust-owned output
+carries `schema_version: 1`.
 
 ## Schema IDs
 
@@ -36,8 +37,8 @@ matrix sizes and color schemes, non-empty protected regions, and an
 `invariant_id` whenever pixel anchors are declared.
 
 `expanded-case` requires `schema_version`, `case_id`, `manifest`, `size`,
-`color_scheme`, and `artifact_dir`. Rust-produced cases may include the
-per-case `gsettings` plan that mirrors the Python runner's setup values.
+`color_scheme`, and `artifact_dir`. Rust-produced cases include the per-case
+`gsettings` plan applied before launch.
 
 `case-manifest` requires `schema_version`, `scenario_id`, and `scenario_type`.
 It may include `source_manifest`, the expanded `case`, same-session metadata,
@@ -99,7 +100,6 @@ cargo gtk-proof schema validate scripts/visual-geometry-scenarios/minimap-sideba
 cargo gtk-proof summarize build/smoke/visual-geometry
 cargo gtk-proof corpus --parity
 cargo gtk-proof run
-cargo gtk-proof run --oracle python --case-filter minimap
 cargo gtk-proof policy --require-rust-engine
 ```
 
@@ -115,20 +115,13 @@ schema artifacts. Larger logs, screenshots, crops, or frame streams belong in
 bounded artifact files referenced by path, not inside summaries or stdout
 envelopes.
 
-`cargo gtk-proof run` is the default same-session live visual proof runner. It
-probes host capture dependencies, materializes scenario cases, launches each
-case under one private headless Mutter session, aggregates protected crop,
-pixel-anchor, animation-stream, warning-scan, and workflow evidence, and writes
-`summary.json` with `engine.authoritative=true`.
+`cargo gtk-proof run` is the sole authoritative same-session live visual proof
+runner. It probes host capture dependencies, materializes scenario cases,
+launches each case under one private headless Mutter session, aggregates
+protected crop, pixel-anchor, animation-stream, warning-scan, and workflow
+evidence, and writes `summary.json` with `engine.authoritative=true`.
 
-`cargo gtk-proof run --oracle python` is a compatibility and diagnostic path:
-Rust supervises the legacy Python runner with bounded logs and returns a
-proof-spine envelope, but the emitted engine metadata is
-`python-visual-oracle` with `authoritative=false`. That output is useful for
-parity investigation and artifact-summary compatibility checks; it does not
-count as default Rust live proof.
-
-Policy callers can add `--require-rust-engine` to reject Python-only or stale
+Policy callers can add `--require-rust-engine` to reject historical or stale
 summaries. That mode requires authoritative `cargo-gtk-proof` engine metadata,
 a supported `schema_version`, and scenario-source metadata in addition to the
 normal current-diff fingerprint and rendered/animation invariant checks.

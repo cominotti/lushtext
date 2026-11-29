@@ -28,7 +28,7 @@ EXPECTED_HELPER_FLAG_MARKER = (
     "run-accessibility-smoke --artifact-dir --binary --case --list-cases "
     "run-visual-smoke --artifact-dir --binary "
     "run-responsiveness-smoke --artifact-dir --binary --tier --case --axiom-observations --list-cases --self-test generate-long-line-fixtures --kind --size --seed --scope --out --ext --delimiter --charset --flavor --count --self-test "
-    "cargo-gtk-proof-run --artifact-dir --binary --scenario-dir --case-filter --oracle "
+    "cargo-gtk-proof-run --artifact-dir --binary --scenario-dir --case-filter "
     "capture-lushtext-mutter "
     "--file --output --search --expected-search-matches --enable-minimap "
     "--enable-atspi --app-action --window-action --window-string-action --window-bool-action --wait-predicate --wait-window-action --wait-atspi-text --allow-file-open-failure --step "
@@ -812,7 +812,6 @@ def run_checks(
         "scripts/run-crash-recovery-smoke.sh",
         "scripts/run-accessibility-smoke.sh",
         "cargo gtk-proof run",
-        "--oracle python",
         "scripts/run-portal-sandbox-smoke.sh",
         "scripts/lushtext-automation.py",
         "scripts/check-flatpak-permissions.py",

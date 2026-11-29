@@ -92,7 +92,8 @@ pre-commit hook, CI, and contributor docs:
   narrower command is documented as a non-blocking smoke shortcut;
 - the fast policy audits, `make check-policy` (filesystem boundary, Blueprint
   drift and template contract, workflow boundaries, static accessibility policy
-  (`--static-only`), visual-proof parity self-tests (`--self-test`;
+  (`--static-only`), visual-proof policy self-tests (`--self-test` via the
+  `scripts/check-visual-proof-policy.py` shim delegating to `cargo-gtk-proof`;
   `.githooks/pre-commit` alone passes `LUSHTEXT_PRECOMMIT=1` to skip the Cargo
   half when neither `crates/cargo-gtk-proof/src/policy.rs` nor
   `scripts/check-visual-proof-policy.py` changed in `origin/main...HEAD` or the

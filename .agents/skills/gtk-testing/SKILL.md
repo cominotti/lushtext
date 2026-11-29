@@ -53,7 +53,7 @@ shape:
 | Automation client self-test | Reusable D-Bus helper parser, typed action parameters, statuses, and artifact summaries | `scripts/lushtext-automation.py` | No | `make automation-client-self-test` |
 | GTK axioms | Isolated probes of the GTK, Libadwaita, Pango, GIO and GtkSourceView behaviours LushText designs rely on (every GTK axiom ledger entry), plus the unified interactive/`--check` sample (`sample --axiom <id>`) | `crates/gtk-axioms/` (`src/probes/`, `tests/axiom_probes.rs`, `examples/sample.rs`) | Private headless Mutter only | `make gtk-axioms` |
 | Visual smoke | Rendered desktop screenshots and compositor/session artifacts | `scripts/run-visual-smoke.sh` | Yes | `make visual-smoke` |
-| Visual geometry smoke | Same-process before/after screenshots with protected-region pixel comparisons, pixel anchors, and bounded geometry snapshots | `scripts/visual-geometry-smoke.py` | Yes | `make visual-geometry-smoke` |
+| Visual geometry smoke | Same-process before/after screenshots with protected-region pixel comparisons, pixel anchors, and bounded geometry snapshots | `crates/cargo-gtk-proof` | Yes | `make visual-geometry-smoke` |
 | Portal/sandbox smoke | Confined Flatpak/Snap runtime diagnostics and skip-aware package checks | `scripts/run-portal-sandbox-smoke.sh` | Host-dependent | `make portal-sandbox-smoke` |
 | Accessibility smoke | AT-SPI-enabled focus and accessible metadata checks outside the accessibility-disabled widget harness | `scripts/run-accessibility-smoke.sh` | Yes | `make accessibility-smoke` |
 | Performance smoke | Lightweight user-visible latency and throughput sanity checks | `scripts/run-performance-smoke.sh` | No | `make performance-smoke` |

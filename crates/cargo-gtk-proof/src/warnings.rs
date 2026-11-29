@@ -4,8 +4,8 @@
 //!
 //! Visual proof treats unexpected GTK, GDK, GSK, Adwaita, Libadwaita, AT-SPI,
 //! accessibility, warning, critical, and error lines as proof failures. The
-//! scanner mirrors the Python runner's allowlist while keeping each retained
-//! line bounded for uploadable artifacts.
+//! scanner enforces a strict allowlist while keeping each retained line bounded
+//! for uploadable artifacts.
 
 use std::fs;
 use std::path::{Path, PathBuf};

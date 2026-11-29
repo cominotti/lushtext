@@ -528,7 +528,7 @@ Assertion rules for widget and visual-geometry tests, which the
   run `scripts/lushtext-automation.py visual-geometry-capture ...` while the
   window is in the reproduced state, provide explicit overrides for unknown
   theme, word-wrap, fixture, direction, or viewport fields, and replay the
-  generated scenario with `scripts/visual-geometry-smoke.py --scenario-dir ...`.
+  generated scenario with `cargo run -q -p cargo-gtk-proof -- run --scenario-dir ...`.
   Do not substitute nearby 720p, 1080p, 1440p, or generic maximized-like passes
   for the captured threshold class.
 - For "the rows/rendering must not move" contracts inside a scroller, assert

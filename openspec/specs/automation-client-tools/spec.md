@@ -5,7 +5,9 @@ Define LushText's supported automation client so same-user developers and
 agents can inspect the Automation1 surface, wait for readiness, activate
 cataloged actions, and summarize smoke artifacts without hand-writing common
 raw D-Bus calls.
+
 ## Requirements
+
 ### Requirement: Supported Automation Client Exists
 The project SHALL provide a supported command-line automation client for
 same-user developers and agents to consume the documented Automation1 interface
@@ -346,7 +348,7 @@ The automation client SHALL help agents capture, replay, summarize, and policy-c
 - **AND** it does not mark the full native minimap rendered invariant as verified unless the required scenario actually ran and passed
 
 ### Requirement: Automation client captures live visual geometry repros
-The automation client SHALL provide a supported live visual-geometry capture command or helper for same-user developers and agents. The command MUST collect bounded live Automation1 state, write reviewable artifacts, and generate a visual-geometry scenario that can be replayed by the headless visual-geometry smoke runner.
+`scripts/lushtext-automation.py` SHALL provide a supported live visual-geometry capture command for same-user developers and agents. The command MUST collect bounded live Automation1 state, write reviewable artifacts, and generate a visual-geometry scenario manifest runnable directly via `cargo run -q -p cargo-gtk-proof -- run --scenario-dir ...` without exposing private user text or relying on portal screenshots as proof.
 
 #### Scenario: Live capture writes bounded artifacts
 - **WHEN** LushText is running and a developer invokes the live visual-geometry capture command
@@ -355,7 +357,7 @@ The automation client SHALL provide a supported live visual-geometry capture com
 
 #### Scenario: Generated scenario is runnable
 - **WHEN** the live capture command succeeds
-- **THEN** it prints or records the exact `scripts/visual-geometry-smoke.py --scenario-dir ...` command needed to replay the generated case
+- **THEN** it prints or records the exact `cargo run -q -p cargo-gtk-proof -- run --scenario-dir ...` command needed to replay the generated case
 - **AND** the generated scenario validates against the visual-geometry scenario loader before success is reported
 
 #### Scenario: Overrides handle unknown live fields
@@ -387,26 +389,16 @@ The automation client SHALL summarize visual geometry artifacts with enough per-
 - **AND** missing pixel verification is distinct from a passing rectangle-only invariant
 
 ### Requirement: Automation client accepts Rust visual proof envelopes
-The automation client SHALL accept visual-geometry artifact summaries produced
-by the Rust proof runner after parity is recorded. It MUST preserve its stable
-result envelope, status vocabulary, exit-code classes, bounded evidence paths,
-and privacy constraints while recognizing Rust engine metadata, schema
-versions, parity metadata, and Python-oracle diagnostic annotations.
+`scripts/lushtext-automation.py artifact-summary` SHALL summarize Rust-produced visual-geometry artifact summaries while preserving its stable result envelope, status vocabulary, exit-code classes, bounded evidence paths, optional frozen parity metadata, and privacy constraints without requiring live Python-oracle output.
 
 #### Scenario: Rust visual summary is reported through the client envelope
-- **WHEN** a developer runs `scripts/lushtext-automation.py artifact-summary`
-  against a Rust-produced visual-geometry artifact root
+- **WHEN** a developer runs `scripts/lushtext-automation.py artifact-summary` against a Rust-produced visual-geometry artifact root
 - **THEN** the command returns the documented automation-client result envelope
-- **AND** it reports scenario status, verified invariant IDs, engine metadata,
-  schema versions, warning-scan status, skip or failure reason, and bounded
-  evidence paths
+- **AND** it reports scenario status, verified invariant IDs, engine metadata, schema versions, warning-scan status, skip or failure reason, and bounded evidence paths
 
 #### Scenario: Python oracle summary remains diagnostic
-- **WHEN** the artifact root contains Python-oracle compatibility output after
-  the Rust migration point
-- **THEN** the client labels it as oracle or diagnostic evidence
-- **AND** it does not report Python-only output as satisfying default Rust
-  proof unless a documented parity mode is being summarized
+- **WHEN** the automation client summarizes frozen compatibility fixtures in tests
+- **THEN** any historical fixture metadata is kept distinguishable from authoritative live Rust proof without invoking legacy Python visual scripts
 
 ### Requirement: Automation client remains stable while generic proof moves out
 The LushText automation client SHALL keep its documented Automation1 client
@@ -440,62 +432,34 @@ aliases.
 - **AND** it does not claim visual proof passed
 
 ### Requirement: Client self-test covers proof boundary documentation
-The automation client self-test SHALL cover the artifact-summary shape that
-Rust proof tooling must preserve for delegation. The self-test MUST run
-without a live LushText D-Bus app and MUST validate representative success,
-failure, skipped, unsupported-host, malformed-artifact, Python-oracle, and
-Rust-produced envelopes.
+`make automation-client-self-test` SHALL cover the artifact-summary shape that Rust proof tooling must preserve, run without a live LushText D-Bus app, and validate the artifact-summary envelope (`ok`, `status`, `command`, `detail`, `data`) across representative Rust-produced success, failure, skipped, unsupported-host, and malformed-artifact envelopes without requiring live Python-oracle outputs.
 
 #### Scenario: Self-test validates visual summary shape
 - **WHEN** `make automation-client-self-test` runs
-- **THEN** it validates at least one representative visual summary fixture
-  through the automation client's artifact-summary path
-- **AND** it proves the client keeps the documented `ok`, `status`, `command`,
-  `detail`, and `data` envelope fields
+- **THEN** it validates at least one representative visual summary fixture through the automation client's artifact-summary path
+- **AND** it proves the client keeps the documented `ok`, `status`, `command`, `detail`, and `data` envelope fields
 
 #### Scenario: Future delegation must fail gracefully
-- **WHEN** delegation to the Rust proof tool fails because the tool is missing,
-  unsupported, or returns an unsupported schema
-- **THEN** the client reports stable unsupported-host-tooling or artifact-error
-  statuses
+- **WHEN** delegation to the Rust proof tool fails because the tool is missing, unsupported, or returns an unsupported schema
+- **THEN** the client reports stable unsupported-host-tooling or artifact-error statuses
 - **AND** it does not claim the summary passed
 
 #### Scenario: Rust and Python fixtures stay distinguishable
-- **WHEN** the self-test reads Rust-produced and Python-oracle visual fixtures
-- **THEN** it verifies that the summary exposes engine metadata and oracle
-  status
-- **AND** Python-only evidence is not treated as default Rust proof after the
-  migration point
+- **WHEN** the self-test inspects historical fixture metadata alongside Rust-produced summaries
+- **THEN** Rust engine metadata remains authoritative and historical fixtures never count as live Rust proof
 
 ### Requirement: Client documentation tracks proof-tool boundary
-Automation documentation SHALL describe which commands are still owned by the
-LushText automation client and which visual proof operations are owned by
-`cargo-gtk-proof`. The documentation drift check MUST fail when command names,
-flags, status names, result fields, exit-code classes, engine metadata, or
-delegation behavior changes without matching docs.
+Automation documentation SHALL delineate operations owned by `scripts/lushtext-automation.py` (Automation1 inspection, readiness, actions, artifact summaries) from visual proof operations owned exclusively by `cargo-gtk-proof` (schemas, corpus, live runner, visual policy). The documentation drift check MUST fail (`make check-automation-docs`) when command names, flags, status names, result fields, exit-code classes, engine metadata, or delegation behavior changes without matching docs.
 
 #### Scenario: Docs identify the right tool for visual proof
-- **WHEN** users read automation and proof documentation after parity is
-  recorded
-- **THEN** they can tell when to use `scripts/lushtext-automation.py` for
-  Automation1 inspection and artifact summaries
-- **AND** when to use `cargo gtk-proof` for schema validation, corpus replay,
-  Rust live scenario execution, and Rust proof-policy checks
-- **AND** Python is described only as an explicit oracle or diagnostic
-  compatibility path
+- **WHEN** users read automation and proof documentation
+- **THEN** they see `scripts/lushtext-automation.py` for Automation1 inspection/summaries and `cargo gtk-proof` for schemas, corpus, live execution, and proof policy without legacy Python runner references
 
 #### Scenario: Drift check catches boundary changes
-- **WHEN** a proof parity change renames a client command, wrapper flag,
-  output field, status name, engine metadata field, exit-code class, or
-  proof-tool delegation path
-- **THEN** `make check-automation-docs` fails until the docs and self-tests are
-  updated
+- **WHEN** a proof boundary change renames a client command, flag, output field, status name, or delegation path
+- **THEN** `make check-automation-docs` fails until docs and self-tests are updated
 
 #### Scenario: Documentation preserves privacy boundaries
-- **WHEN** docs describe Rust visual proof summaries and automation-client
-  delegation
-- **THEN** they state that artifact summaries expose bounded paths, counters,
-  statuses, and safe metadata
-- **AND** they state that document text, note bodies, draft bodies,
-  local-history contents, complete search result text, raw image data, and
-  private persistence identifiers remain excluded
+- **WHEN** docs describe Rust visual proof summaries and automation-client delegation
+- **THEN** they state that artifact summaries expose bounded paths, counters, statuses, and safe metadata
+- **AND** they state that document text, note bodies, draft bodies, local-history contents, complete search result text, raw image data, and private persistence identifiers remain excluded

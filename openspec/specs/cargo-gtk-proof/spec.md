@@ -7,68 +7,43 @@ default same-session live visual runner.
 ## Requirements
 
 ### Requirement: Cargo GTK proof tool exposes stable proof subcommands
-The workspace SHALL provide a Rust cargo subcommand named `cargo-gtk-proof`
-whose binary can be invoked through cargo as `cargo gtk-proof`. The tool MUST
-provide documented subcommands for validating schemas, summarizing artifacts,
-replaying the compatibility corpus, enforcing proof policy, and executing live
-visual scenarios. `cargo gtk-proof run` SHALL be the authoritative live visual
-runner for LushText visual-geometry proof on supported hosts.
+The workspace SHALL provide a Rust cargo subcommand named `cargo-gtk-proof` whose binary can be invoked through cargo as `cargo gtk-proof`. The tool MUST provide documented subcommands for validating schemas, summarizing artifacts, replaying the compatibility corpus, enforcing proof policy, and executing live visual scenarios (`run`, `schema`, `summarize`, `corpus`, and `policy`). `cargo gtk-proof run` SHALL be the sole authoritative live visual proof runner for LushText visual-geometry proof on supported hosts without `--oracle python` or legacy `rust-staged` live labels.
 
 #### Scenario: Help lists proof subcommands
 - **WHEN** a developer runs `cargo gtk-proof --help`
-- **THEN** the help output lists the run, schema, summarize, corpus, and policy
-  subcommands or their documented equivalents
-- **AND** it identifies default artifact paths, scenario paths, schema/tool
-  metadata, live-runner host requirements, parity/oracle flags, and the current
-  support boundary for diagnostic Python compatibility
+- **THEN** the help output lists `run`, `schema`, `summarize`, `corpus`, and `policy` with default artifact and scenario paths, `RUN FLAGS`, `CORPUS FLAGS`, `POLICY FLAGS`, and tool metadata without Python-oracle flags
 
 #### Scenario: Live runner reports real coverage only after execution
-- **WHEN** a developer runs `cargo gtk-proof run` on a supported host with a
-  valid scenario set
-- **THEN** the command executes the live visual scenarios through the Rust
-  runner
-- **AND** it reports verified invariant IDs only for cases whose screenshots,
-  readiness waits, comparisons, animation evidence, and warning scans passed
+- **WHEN** a developer runs `cargo gtk-proof run` on a supported host with a valid scenario set
+- **THEN** the command executes the live visual scenarios through the Rust runner
+- **AND** it reports verified invariant IDs only for cases whose screenshots, readiness waits, comparisons, animation evidence, and warning scans passed
 
 #### Scenario: Unsupported live runner does not claim coverage
-- **WHEN** a developer runs `cargo gtk-proof run` on an unsupported host or
-  with missing host tooling
+- **WHEN** a developer runs `cargo gtk-proof run` on an unsupported host or with missing host tooling
 - **THEN** the command exits with a stable unsupported-host or skipped status
 - **AND** it writes bounded diagnostic artifacts
 - **AND** it does not count any visual invariant as verified
 
 ### Requirement: Proof tool wording reflects post-parity Rust authority
-`cargo-gtk-proof` docs and specs SHALL describe Rust live visual proof as the
-default authoritative proof path after Phase 4 parity. They MUST NOT describe
-the Rust live runner as a future implementation slice, a staged non-coverage
-surface, or secondary to Python. Python MAY be described only as an explicit
-diagnostic, oracle, or compatibility path. Historical fixture identifiers or
-serialized compatibility metadata MAY retain old names only when documented as
-historical compatibility data.
+`cargo-gtk-proof` docs, help text, artifacts, and specs SHALL describe Rust live visual proof as the sole authoritative live visual proof engine without live Python-oracle or staged-runner claims. They MUST NOT describe the Rust live runner as a future implementation slice, a staged non-coverage surface, or secondary to Python. Frozen corpus fixtures MAY retain historical fixture identifiers or serialized compatibility metadata only when documented as deterministic historical regression test data.
 
 #### Scenario: Stale staged wording is removed
-- **WHEN** maintainers search current proof-tool docs, source module docs, and
-  canonical OpenSpec wording for staged-runner or future-live-runner language
-- **THEN** no user-facing or canonical text claims Rust live visual proof is
-  still staged, future, or non-authoritative
-- **AND** any retained historical `rust-staged` metadata is documented as
-  compatibility fixture data rather than current tool status
+- **WHEN** maintainers search proof-tool docs, artifacts, and specs for staged-runner or live Python-oracle wording
+- **THEN** no user-facing or canonical text claims a live Python oracle or staged Rust runner exists
+- **AND** frozen corpus fixtures remain documented solely as deterministic regression test inputs
 
 #### Scenario: Python path is explicitly diagnostic
-- **WHEN** a developer reads `cargo-gtk-proof` help, README, source docs, or
-  proof-tool specs
-- **THEN** Python is described as an explicit oracle, diagnostic, or
-  compatibility path
-- **AND** the docs do not imply that Python is the default execution oracle for
-  current visual proof
+- **WHEN** a developer inspects `cargo-gtk-proof` CLI flags, `Makefile` targets, or frozen corpus metadata after retiring the live Python runner
+- **THEN** no `--oracle python` mode, `visual-geometry-smoke.py`, `visual_geometry_png.py`, or `visual-geometry-oracle-smoke` target exists
+- **AND** historical Python-oracle compatibility data exists solely as frozen diagnostic fixtures in `fixtures/proof-corpus/`
 
 ### Requirement: Rust live runner owns bounded process orchestration
-`cargo-gtk-proof` SHALL implement the live visual runner with isolated runtime/portal teardown waits, optional Python oracle probing (`required: false` unless `--oracle python`), explicit `wait.ok` readiness checks, `Drop` cleanup on capture/child guards, verified PNG CRC/IHDR headers, single-pass crop comparisons, and clean `git status -z` diff detection.
+`cargo-gtk-proof` SHALL implement the live visual runner with isolated runtime/portal teardown waits, no Python oracle probing or execution, explicit `wait.ok` readiness checks, `Drop` cleanup on capture/child guards, verified PNG CRC/IHDR headers, single-pass crop comparisons, and clean `git status -z` diff detection.
 
 #### Scenario: Live run uses isolated desktop state
 - **WHEN** `cargo gtk-proof run` executes visual-geometry scenarios on a supported host
 - **THEN** it creates isolated runtime, data, cache, config, D-Bus, and screenshot/session state for the run, cleans runtime dirs after portal unmount, and releases capture/child processes via `Drop` on early error
-- **AND** it does not require `/usr/bin/python3` unless `--oracle python` is requested
+- **AND** it does not probe or require `/usr/bin/python3` for live execution
 
 #### Scenario: Unsupported host writes non-proof evidence
 - **WHEN** the host lacks required compositor, D-Bus, PipeWire, GStreamer, screenshot, image-decoding, or LushText binary support
@@ -80,27 +55,6 @@ historical compatibility data.
 - **WHEN** a scenario declares paired before/after captures
 - **THEN** the runner checks `wait.ok` on readiness waits and captures all compared screenshots from the same app process, compositor session, theme, renderer, scale factor, font configuration, fixture, and window size
 - **AND** malformed or corrupt PNG chunks fail CRC/IHDR checks rather than silently producing bad pixels
-
-### Requirement: Rust live runner preserves explicit Python oracle parity
-`cargo-gtk-proof` SHALL retain an explicit parity/oracle mode that compares
-Rust live-runner output with historical Python oracle fixtures or diagnostics.
-Parity MUST cover status, exit class, required summary fields, invariant IDs,
-warning-scan result, and bounded artifact path shape.
-
-#### Scenario: Parity mismatch is diagnostic
-- **WHEN** a Python-oracle parity replay produces a different status, exit
-  class, invariant set, warning-scan decision, required field, or bounded
-  artifact path than Rust
-- **THEN** the parity report identifies the scenario, case, field, and artifact
-  roots needed for diagnosis
-
-#### Scenario: Parity success records compatibility evidence
-- **WHEN** all required parity scenarios agree
-- **THEN** the Rust summary records the parity corpus identity, Python-oracle
-  status, Rust engine metadata, schema versions, compared case count, failed
-  mismatch count, and migration timestamp or equivalent run identity
-- **AND** documentation can cite that evidence when comparing current Rust
-  output with historical Python oracle behavior
 
 ### Requirement: Rust live runner protects artifact privacy and resource budgets
 `cargo-gtk-proof` SHALL keep live-runner artifacts bounded and privacy-preserving, rejecting forbidden private field names case-insensitively (`noteBody`, `documentText`, `DRAFT_BODY`), capping sizes, guarding artifact-root resets, and avoiding permanently empty log files or overly broad warning allowlists.
@@ -141,38 +95,22 @@ malformed required fields with stable diagnostics.
 - **AND** it preserves the offending file path without claiming proof coverage
 
 ### Requirement: Tool preserves visual-geometry compatibility boundaries
-`cargo-gtk-proof` SHALL implement the Rust compatibility surface required for
-live visual proof: versioned schemas, bounded result envelopes, pure PNG
-crop/diff/anchor primitives, frozen corpus replay, proof-policy evaluation,
-same-session runner orchestration, Automation1 readiness/action integration,
-warning scans, and animation-frame stream proof. The Python visual runner
-SHALL remain available only as an explicit oracle or diagnostic compatibility
-path after Rust corpus, live-runner, animation, and wrapper parity are
-recorded.
+`cargo-gtk-proof` SHALL implement the Rust visual proof surface: versioned schemas, bounded result envelopes, pure PNG crop/diff/anchor primitives, frozen corpus regression replay, proof-policy evaluation, same-session runner orchestration, Automation1 readiness/action integration, warning scans, and animation-frame stream proof without maintaining a parallel Python live runner.
 
 #### Scenario: Pure PNG corpus is replayed
-- **WHEN** the compatibility corpus contains exact comparison, masked
-  comparison, pixel-anchor, minimap-detector, and drift regression cases
-- **THEN** the Rust tool produces the expected pass/fail decision for those
-  bounded fixtures
-- **AND** the corpus command reports compared and failed counts in a stable
-  result envelope
+- **WHEN** the compatibility corpus contains exact comparison, masked comparison, pixel-anchor, minimap-detector, and drift regression cases
+- **THEN** the Rust tool produces the expected pass/fail decision for those bounded fixtures
+- **AND** the corpus command reports compared and failed counts in a stable result envelope
 
 #### Scenario: Rendered pixel oracle is preserved in Rust
-- **WHEN** the Rust live runner evaluates native toolkit-rendered,
-  CSS-rendered, or compositor-rendered effects
-- **THEN** screenshot-derived pixel anchors remain the pass/fail oracle for
-  rendered effects
+- **WHEN** the Rust live runner evaluates native toolkit-rendered, CSS-rendered, or compositor-rendered effects
+- **THEN** screenshot-derived pixel anchors remain the pass/fail oracle for rendered effects
 - **AND** app-owned geometry alone cannot satisfy the invariant
-- **AND** the report identifies any app-vs-rendered disagreement with bounded
-  crop and detector artifacts
+- **AND** the report identifies any app-vs-rendered disagreement with bounded crop and detector artifacts
 
 #### Scenario: Python compatibility path is explicit
-- **WHEN** a maintainer runs Python oracle or diagnostic compatibility mode
-  after wrappers default to Rust
-- **THEN** artifacts clearly identify the Python engine and oracle purpose
-- **AND** the Python result is not mistaken for the default authoritative Rust
-  proof unless parity mode is explicitly requested
+- **WHEN** maintainers verify historical compatibility fixtures via `cargo gtk-proof corpus`
+- **THEN** Rust replays all frozen corpus cases deterministically without invoking Python scripts
 
 ### Requirement: Tool preserves animation proof policy semantics
 `cargo-gtk-proof` SHALL preserve the policy semantics that make animation
@@ -205,92 +143,52 @@ anchors, and rendered pixel drift hidden by app geometry.
 - **AND** no raw image data is embedded in terminal output
 
 ### Requirement: Compatibility corpus preserves Python oracle parity
-The Rust tool SHALL include a bounded compatibility corpus that preserves
-historical Python oracle and policy-checker parity as explicit diagnostics.
-The corpus MUST cover checked-in status fixtures, pure PNG
-comparison/detector fixtures, and representative live-result fixtures for
-passing, failing, skipped, unsupported-host, missing-manifest, malformed
-artifact, missing-anchor, rendered-anchor drift, warning-scan failure, stale
-frame/sample pairing, final-settle-only, and successful animation cases.
+`cargo-gtk-proof` SHALL retain its frozen compatibility corpus (`DocumentKind::ParityReport`, `parity-report.schema.json`) as deterministic Rust-only regression tests. The corpus MUST cover checked-in status fixtures, pure PNG comparison/detector fixtures, and representative live-result fixtures for passing, failing, skipped, unsupported-host, missing-manifest, malformed-artifact, missing-anchor, rendered-anchor drift, warning-scan failure, stale frame/sample pairing, final-settle-only, and passing animation cases.
 
 #### Scenario: Corpus parity reports drift
-- **WHEN** any compatibility corpus case produces a different Rust pass/fail
-  decision, required status, required summary field, required invariant ID,
-  required exit class, or required bounded artifact path than the Python oracle
-- **THEN** the Rust mismatch is reported with the corpus case identity and
-  artifact path
+- **WHEN** any frozen compatibility corpus fixture fails its expected Rust decision, status, or artifact contract
+- **THEN** `cargo gtk-proof corpus` reports the failing fixture case identity and diagnostic path
 
 #### Scenario: Corpus records replay metadata
 - **WHEN** a corpus replay completes
-- **THEN** the result envelope records the corpus root, Rust tool metadata,
-  schema version, compared count, failed count, oracle engine when used, and
-  check details
+- **THEN** the result envelope records the corpus root, Rust tool metadata, schema version, compared count, failed count, and check details
 - **AND** this metadata is available to proof-policy checks and CI logs
 
 #### Scenario: Negative corpus cases stay deterministic
-- **WHEN** corpus replay evaluates malformed, warning-scan, rendered-drift,
-  stale-frame, missing-anchor, and final-settle-only fixtures
+- **WHEN** corpus replay evaluates malformed, warning-scan, rendered-drift, stale-frame, missing-anchor, and final-settle-only fixtures
 - **THEN** each fixture produces the documented failure status
 - **AND** the replay remains independent of live compositor availability
 
 ### Requirement: Proof policy is Rust-authoritative
-`cargo-gtk-proof` SHALL implement visual proof-policy detection and negative
-self-tests as the default local proof-policy implementation. The Rust policy
-MUST preserve visual-sensitive file detection, required invariant mapping,
-fingerprint matching,
-artifact-summary validation, negative self-tests, status vocabulary, and
-unsupported-host semantics. `scripts/check-visual-proof-policy.py` MAY remain
-as a compatibility wrapper, but it MUST delegate to or agree with the Rust
-policy before reporting success.
+`crates/cargo-gtk-proof/src/policy.rs` SHALL be the single source of truth for visual-sensitive detection, `--query-required`, `--check-paths`, invariant mapping, fingerprint matching, artifact validation, and negative self-tests. The Rust policy MUST preserve visual-sensitive file detection, required invariant mapping, fingerprint matching, artifact-summary validation, negative self-tests, status vocabulary, and unsupported-host semantics. `scripts/check-visual-proof-policy.py` SHALL be a thin delegating shim (retaining `LUSHTEXT_PRECOMMIT=1` support), and MUST NOT mask Rust policy failures.
 
 #### Scenario: Negative self-tests still fail
 - **WHEN** the Rust proof-policy self-tests run
-- **THEN** cases for final-settle-only evidence, missing stream mode, no mapped
-  intermediate PNG, stale frame/sample pairing, missing required anchors,
-  rendered pixel drift hidden by app geometry, stale fingerprints, missing
-  summaries, and unsupported-host overclaiming all fail with stable statuses
+- **THEN** cases for final-settle-only evidence, missing stream mode, no mapped intermediate PNG, stale frame/sample pairing, missing required anchors, rendered pixel drift hidden by app geometry, stale fingerprints, missing summaries, and unsupported-host overclaiming all fail with stable statuses
 
 #### Scenario: Sensitive change requires current proof
 - **WHEN** a local diff touches visual-sensitive paths
-- **THEN** the Rust policy requires a current passing visual-geometry summary
-  whose fingerprint matches the diff and whose verified invariant IDs cover the
-  required rendered and animation invariants
+- **THEN** the Rust policy requires a current passing visual-geometry summary whose fingerprint matches the diff and whose verified invariant IDs cover the required rendered and animation invariants
 - **AND** skipped or unsupported-host summaries do not satisfy the policy
 
 #### Scenario: Compatibility wrapper cannot mask Rust policy failure
-- **WHEN** the compatibility script delegates to Rust policy and Rust rejects
-  the provided evidence
-- **THEN** the script exits nonzero with the documented policy status
-- **AND** it preserves the Rust evidence path and bounded failure detail
+- **WHEN** `scripts/check-visual-proof-policy.py` delegates to `cargo-gtk-proof policy` and Rust rejects the provided evidence or fails to launch
+- **THEN** the wrapper exits nonzero fail-closed with the documented policy status preserving the Rust evidence path and bounded failure detail
 
 ### Requirement: Existing LushText visual commands remain stable
-Existing LushText script and Makefile entry points SHALL remain functional
-while the Rust proof toolchain becomes authoritative. Wrappers MUST preserve
-documented flags, default artifact locations, result envelopes, and exit-code
-classes. After parity is recorded, the default local and scheduled
-visual-geometry paths SHALL call `cargo gtk-proof run`, while Python remains
-available only through documented oracle or diagnostic compatibility aliases.
+LushText visual proof wrappers (`make visual-geometry-smoke`, `make smoke-ui`, `make check-visual-proof-policy`, `make check-smoke-proof`) SHALL remain functional and delegate exclusively to `cargo-gtk-proof` without legacy `visual-geometry-oracle-smoke` Python aliases. Wrappers MUST preserve documented flags, default artifact locations, result envelopes, and exit-code classes.
 
 #### Scenario: Visual geometry smoke target uses Rust by default
-- **WHEN** `make visual-geometry-smoke` runs after parity is recorded
-- **THEN** it invokes the Rust live runner or a documented wrapper around it
-- **AND** it writes the same bounded artifact directory shape expected by
-  existing maintainers, agents, and workflow upload steps
-- **AND** it clearly identifies the Rust engine in summary metadata
+- **WHEN** `make visual-geometry-smoke` runs
+- **THEN** it invokes `cargo gtk-proof run`, writes the documented bounded artifact directory shape, and records the Rust engine metadata
 
 #### Scenario: Compatibility alias preserves Python diagnostics
-- **WHEN** a maintainer intentionally runs the Python oracle or diagnostic path
-- **THEN** the command remains discoverable through documented flags or
-  compatibility aliases
-- **AND** its artifacts identify the Python engine and do not replace required
-  Rust proof for default policy unless parity mode is explicitly requested
+- **WHEN** maintainers search `Makefile` and `scripts/check-end-user-smoke-workflow.py` after retiring the legacy `visual-geometry-oracle-smoke` compatibility alias
+- **THEN** `visual-geometry-oracle-smoke` is absent, `make visual-geometry-smoke` is the single supported live visual-geometry smoke entrypoint, and historical Python diagnostic comparisons remain confined to `cargo gtk-proof corpus --parity`
 
 #### Scenario: Proof policy target has Rust parity evidence
-- **WHEN** `cargo gtk-proof policy --self-test` and the local policy wrapper
-  run
-- **THEN** they execute the Rust policy negative cases successfully
-- **AND** the default wrapper path is Rust-backed once local policy parity is
-  recorded
+- **WHEN** `cargo gtk-proof policy --self-test` and `make check-visual-proof-policy` run
+- **THEN** `check-visual-proof-policy.py` delegates directly to `cargo-gtk-proof policy` with zero duplicate Python predicate code
 
 ### Requirement: Tool supports the workspace-tree-reveal scenario type
 

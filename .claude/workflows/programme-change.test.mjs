@@ -739,9 +739,9 @@ const CASES = {
     const p = ok.prompts['postmerge:demo']
     check(has(p, `'${MC}^{commit}'`) && has(p, `'${T2}^{tree}'`) && has(p, '--tree') && has(p, "'make test'") && has(p, '--change demo'), p)
     // One unified smoke predicate everywhere (smokeCheck, apply-verify, merge, post-merge):
-    // both canonical classifiers (is_relevant and is_visual_sensitive/cargo-gtk-proof),
+    // both canonical classifiers (is_relevant and any_visual_sensitive/cargo-gtk-proof),
     // never an inline copy like RELEVANT_PREFIXES.
-    check(has(p, 'a.is_relevant(p)') && has(p, 'v.is_visual_sensitive(p)') && !has(p, 'RELEVANT_PREFIXES'), p)
+    check(has(p, 'a.is_relevant(p)') && has(p, 'v.any_visual_sensitive(') && !has(p, 'RELEVANT_PREFIXES'), p)
     // An abbreviated hash from gh is resolved in the shell, not refused.
     const short = await run({ ...BASE, mode: 'new' }, { merge: () => ({ ...DEFAULTS.merge(), merge_commit: MC.slice(0, 12), final_tree: T2.slice(0, 12) }) })
     check(!short.result.stopped && has(short.prompts['postmerge:demo'], `'${MC.slice(0, 12)}^{commit}'`), JSON.stringify(short.result.stopped))
@@ -823,7 +823,7 @@ const CASES = {
     const r = await run({ ...BASE, mode: 'new' })
     for (const label of ['verify:demo', 'apply:demo']) {
       const p = r.prompts[label]
-      check(has(p, 'a.is_relevant(p)') && has(p, 'v.is_visual_sensitive(p)') && has(p, 'origin/main...HEAD'), `${label}: ${p}`)
+      check(has(p, 'a.is_relevant(p)') && has(p, 'v.any_visual_sensitive(') && has(p, 'origin/main...HEAD'), `${label}: ${p}`)
       check(!has(p, '"hook"'), `${label}: must not rely on removed pre-commit hook shortcut: ${p}`)
     }
     // The apply stage runs the check even when it made no commit.

@@ -58,8 +58,8 @@ which `make check-automation-docs` keeps in sync with the scripts.
   - Starts PipeWire and WirePlumber in the same session, captures Mutter's existing virtual monitor with `org.gnome.Mutter.ScreenCast.Session.RecordMonitor("Meta-0")`, and saves one PNG through `gst-launch-1.0 pipewiresrc`.
   - Discovers its repository through Git and resolves bundled AT-SPI helpers relative to its own script directory. For renamed or relocated builds, pass `--repo-root`, `--binary`, `--app-id`, `--app-object-path`, `--automation-interface`, `--gsettings-schema`, and `--gsettings-schema-dir`, or use the matching `LUSHTEXT_DEBUG_*` environment variables. Never patch product identities into the helper for a one-off fixture.
   - Drives scenarios through exported actions, Automation1 readiness predicates, AT-SPI text waits and ordered `--step KIND:VALUE` sequences; see the flag table. AT-SPI text waits keep one fixed deadline (`ATSPI_TEXT_WAIT_SECONDS`) and bound each probe only by the time left, never by a shorter per-probe cap (reasons and measurements: the script's header comment). `automation-waits.txt` records `probe_ms=` per probe, and the probe's stdout records `walk_ms=` and `call_failures=`: swallowed AT-SPI call failures, which mean the dumped tree may be incomplete.
-- `scripts/visual-geometry-smoke.py` (repository root)
-  - Runs same-session visual invariant scenarios under isolated headless Mutter.
+- `cargo gtk-proof run` (`crates/cargo-gtk-proof`)
+  - Runs same-session visual invariant scenarios under isolated headless Mutter (`make visual-geometry-smoke`).
   - Captures before/after screenshots and bounded Automation1
     `visual_geometry` snapshots from one process, waits for
     `visual-geometry-settled` plus scenario-specific final geometry predicates,
@@ -72,7 +72,7 @@ which `make check-automation-docs` keeps in sync with the scripts.
 - `scripts/lushtext-automation.py visual-geometry-capture` (repository root)
   - Captures the current live Automation1 visual-geometry state into bounded
     artifacts, writes a generated replay scenario, and records the exact
-    `scripts/visual-geometry-smoke.py --scenario-dir ...` command. Treat any
+    `cargo run -q -p cargo-gtk-proof -- run --scenario-dir ...` command. Treat any
     portal screenshot as context-only; proof comes from the generated headless
     replay and screenshot-derived pixel anchors.
 - `scripts/capture-lushtext-xvfb.sh`

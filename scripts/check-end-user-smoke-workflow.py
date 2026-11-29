@@ -18,11 +18,6 @@ RUST_VISUAL_GEOMETRY_COMMAND = (
     '"$(SMOKE_ARTIFACT_DIR)/visual-geometry" --scenario-dir '
     'scripts/visual-geometry-scenarios --binary "$(CURDIR)/target/debug/lushtext"'
 )
-PYTHON_ORACLE_COMMAND = (
-    'cargo run -q -p cargo-gtk-proof -- run --oracle python --artifact-dir '
-    '"$(SMOKE_ARTIFACT_DIR)/visual-geometry-python-oracle" --scenario-dir '
-    'scripts/visual-geometry-scenarios --binary "$(CURDIR)/target/debug/lushtext"'
-)
 EDITOR_GLYPH_COMMAND = (
     './scripts/editor-glyph-live-smoke.py --artifact-dir '
     '"$(SMOKE_ARTIFACT_DIR)/editor-glyph-live" --binary "$(CURDIR)/target/debug/lushtext"'
@@ -135,8 +130,6 @@ def check_makefile(makefile: str) -> list[str]:
     required_terms = [
         "visual-geometry-smoke: build-debug",
         RUST_VISUAL_GEOMETRY_COMMAND,
-        "visual-geometry-oracle-smoke: build-debug",
-        PYTHON_ORACLE_COMMAND,
         "editor-glyph-live-smoke: build-debug",
         EDITOR_GLYPH_COMMAND,
     ]
@@ -145,12 +138,14 @@ def check_makefile(makefile: str) -> list[str]:
         for term in required_terms
         if term not in makefile
     )
+    if "visual-geometry-oracle-smoke" in makefile:
+        findings.append("Makefile must not retain retired visual-geometry-oracle-smoke target")
     default_target = makefile.split("visual-geometry-smoke: build-debug", 1)[-1].split(
-        "visual-geometry-oracle-smoke: build-debug",
+        "editor-glyph-live-smoke: build-debug",
         1,
     )[0]
-    if "scripts/visual-geometry-smoke.py" in default_target:
-        findings.append("visual-geometry-smoke default must not call the Python oracle script")
+    if "scripts/visual-geometry-smoke.py" in default_target or "--oracle python" in default_target:
+        findings.append("visual-geometry-smoke default must not call the retired Python oracle")
     end_user_target = makefile.split("end-user-smoke:", 1)[-1].split("\n", 1)[0]
     if "editor-glyph-live-smoke" not in end_user_target:
         findings.append("end-user-smoke must include editor-glyph-live-smoke")

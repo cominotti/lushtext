@@ -2764,11 +2764,12 @@ observed before it was fixed.** Renaming the pre-move `minimap.rs` to
 The Python half's self-tests were **unreachable** before this change: the module's
 first `if __name__ == "__main__"` block delegated unconditionally to the Rust tool
 and `sys.exit()`ed, so the `main()` and `run_self_tests()` below it never ran,
-while `scripts/visual-geometry-smoke.py` imported the same module's predicates to
-compute the recorded fingerprint. A parity assertion added there would have
-asserted nothing. The CLI entry point now runs the Python self-tests before
-delegating, and `make check-visual-proof-policy` invokes the script rather than
-the Rust binary directly.
+while the now-retired Python visual runner imported the same
+module's predicates to compute the recorded fingerprint. A parity assertion
+added there would have asserted nothing. The CLI entry point was fixed to run
+the Python self-tests before delegating, and `retire-legacy-python-visual-oracle`
+later retired the duplicate Python predicate copy altogether so
+`scripts/check-visual-proof-policy.py` is a thin shim over `cargo-gtk-proof`.
 
 ### WFR-PRINT
 
