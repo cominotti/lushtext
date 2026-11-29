@@ -6,9 +6,10 @@ from __future__ import annotations
 
 import argparse
 import ast
-import importlib.util
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -152,7 +153,6 @@ CLIENT_FLAGS = (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-VISUAL_GEOMETRY_PYTHON_VALIDATOR = REPO_ROOT / "scripts/visual-geometry-smoke.py"
 VISUAL_GEOMETRY_REPLAY_PREFIX = ["cargo", "run", "-q", "-p", "cargo-gtk-proof", "--", "run"]
 NATIVE_MINIMAP_HIGHLIGHT_INVARIANT = "native-minimap-highlight-anchors"
 NATIVE_MINIMAP_ANIMATION_INVARIANT = "native-minimap-animation-highlight-anchors"
@@ -692,7 +692,7 @@ def write_live_visual_geometry_capture(args: argparse.Namespace, snapshot: dict[
         "failure_reason": "required live visual geometry fields are missing" if missing else None,
         "live_snapshot": snapshot_path.name,
         "generated_scenario": f"generated-scenarios/{scenario_path.name}" if scenario_path else None,
-        "replay_command": " ".join(replay_command) if replay_command else None,
+        "replay_command": shlex.join(replay_command) if replay_command else None,
         "replay_command_argv": replay_command,
         "live_state": live_state,
         "missing_fields": missing,
@@ -905,19 +905,66 @@ def default_minimap_allowed_changing_regions() -> list[dict[str, str]]:
     ]
 
 
-def validate_generated_visual_geometry_scenario(scenario_dir: Path) -> str | None:
-    try:
-        spec = importlib.util.spec_from_file_location(
-            "visual_geometry_smoke",
-            VISUAL_GEOMETRY_PYTHON_VALIDATOR,
+def _cargo_gtk_proof_command() -> list[str]:
+    target_env = os.environ.get("CARGO_TARGET_DIR")
+    if target_env:
+        raw_target = Path(target_env)
+        target_dir = (raw_target if raw_target.is_absolute() else (REPO_ROOT / raw_target)).resolve()
+    else:
+        target_dir = (REPO_ROOT / "target").resolve()
+    binary = target_dir / "debug" / "cargo-gtk-proof"
+    if binary.is_file() and os.access(binary, os.X_OK):
+        bin_mtime = binary.stat().st_mtime_ns
+        input_dirs = (
+            REPO_ROOT / "crates/cargo-gtk-proof/src",
+            REPO_ROOT / "crates/gtk-lush/proof-spine/src",
+            REPO_ROOT / "crates/gtk-lush/proof-harness/src",
         )
-        if spec is None or spec.loader is None:
-            return f"could not load {VISUAL_GEOMETRY_PYTHON_VALIDATOR}"
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        module.load_manifests(scenario_dir)
-    except Exception as exc:  # pragma: no cover - surfaced through command status.
-        return bounded_text(exc)
+        input_files = [
+            REPO_ROOT / "Cargo.toml",
+            REPO_ROOT / "Cargo.lock",
+            REPO_ROOT / "crates/cargo-gtk-proof/Cargo.toml",
+            REPO_ROOT / "crates/gtk-lush/proof-spine/Cargo.toml",
+            REPO_ROOT / "crates/gtk-lush/proof-harness/Cargo.toml",
+        ]
+        schemas_dir = REPO_ROOT / "crates/cargo-gtk-proof/schemas"
+        if schemas_dir.is_dir():
+            input_files.extend(schemas_dir.glob("*.schema.json"))
+        for directory in input_dirs:
+            if directory.is_dir():
+                input_files.extend(directory.rglob("*.rs"))
+        newest = max((p.stat().st_mtime_ns for p in input_files if p.is_file()), default=0)
+        if bin_mtime > newest:
+            return [str(binary)]
+    return ["cargo", "run", "-q", "-p", "cargo-gtk-proof", "--"]
+
+
+def validate_generated_visual_geometry_scenario(scenario_dir: Path) -> str | None:
+    manifests = sorted(scenario_dir.glob("*.json"))
+    if not manifests:
+        return f"no visual-geometry scenario manifests found in {scenario_dir}"
+    base_cmd = _cargo_gtk_proof_command()
+    for manifest_path in manifests:
+        try:
+            proc = subprocess.run(
+                [*base_cmd, "schema", "validate", str(manifest_path)],
+                cwd=REPO_ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError as exc:
+            return bounded_text(exc)
+        if proc.returncode != 0:
+            detail = proc.stdout.strip() or proc.stderr.strip() or f"exit {proc.returncode}"
+            return bounded_text(detail)
+        try:
+            envelope = json.loads(proc.stdout)
+        except json.JSONDecodeError as exc:
+            return bounded_text(f"malformed schema validate output: {exc}")
+        doc_kind = (envelope.get("data") or {}).get("document_kind")
+        if doc_kind != "visual-scenario":
+            return bounded_text(f"expected visual-scenario document, got {doc_kind!r}")
     return None
 
 
@@ -1612,7 +1659,7 @@ def command_self_test(_args: argparse.Namespace) -> ClientResult:
                         "status": "passed",
                         "engine": {
                             "name": "cargo-gtk-proof",
-                            "mode": "rust-staged-runner",
+                            "mode": "rust-live-runner",
                             "tool_version": "0.0.0",
                         },
                         "scenario_source": {
@@ -1721,7 +1768,7 @@ def command_self_test(_args: argparse.Namespace) -> ClientResult:
                             "status": "passed",
                             "engine": {
                                 "name": "cargo-gtk-proof",
-                                "mode": "rust-staged-runner",
+                                "mode": "rust-live-runner",
                             },
                             "animation_verified_invariant_ids": [
                                 "native-minimap-animation-highlight-anchors"
@@ -1839,7 +1886,7 @@ def command_self_test(_args: argparse.Namespace) -> ClientResult:
                     {
                         "schema_version": 1,
                         "status": "failed",
-                        "engine": {"name": "cargo-gtk-proof", "mode": "rust-staged-runner"},
+                        "engine": {"name": "cargo-gtk-proof", "mode": "rust-live-runner"},
                         "case_count": 1,
                         "passed": 0,
                         "failed": 1,
@@ -1952,7 +1999,7 @@ def command_self_test(_args: argparse.Namespace) -> ClientResult:
                     {
                         "schema_version": 1,
                         "status": "unsupported-host",
-                        "engine": {"name": "cargo-gtk-proof", "mode": "rust-staged-runner"},
+                        "engine": {"name": "cargo-gtk-proof", "mode": "rust-live-runner"},
                         "skip_reason": "unsupported host tooling: mutter",
                         "missing_capabilities": ["missing required command: mutter"],
                         "case_count": 0,
@@ -1984,27 +2031,6 @@ def command_self_test(_args: argparse.Namespace) -> ClientResult:
             ]
             assert unsupported_summary.data["environment_report"]["status"] == "unsupported-host"
 
-            oracle_root = root / "python-oracle-root"
-            oracle_root.mkdir()
-            (oracle_root / "summary.json").write_text(
-                json.dumps(
-                    {
-                        "schema_version": 1,
-                        "status": "passed",
-                        "engine": {"name": "visual-geometry-smoke.py", "mode": "oracle"},
-                        "case_count": 0,
-                        "passed": 0,
-                        "failed": 0,
-                        "skipped": 0,
-                        "cases": [],
-                    }
-                ),
-                encoding="utf-8",
-            )
-            oracle_summary = summarize_artifacts(oracle_root)
-            assert oracle_summary.ok
-            assert oracle_summary.data["engine"]["mode"] == "oracle"
-
             parity_root = root / "parity-root"
             parity_root.mkdir()
             (parity_root / "summary.json").write_text(
@@ -2016,8 +2042,8 @@ def command_self_test(_args: argparse.Namespace) -> ClientResult:
                         "parity": {
                             "status": "passed",
                             "python_oracle": {
-                                "name": "visual-geometry-smoke.py",
-                                "mode": "oracle",
+                                "name": "python-visual-oracle",
+                                "mode": "fixture-replay",
                             },
                             "compared": 2,
                             "failed": 0,
@@ -2039,7 +2065,7 @@ def command_self_test(_args: argparse.Namespace) -> ClientResult:
                         "compared": 2,
                         "failed": 0,
                         "rust_engine": {"name": "cargo-gtk-proof"},
-                        "python_oracle": {"name": "visual-geometry-smoke.py"},
+                        "python_oracle": {"name": "python-visual-oracle"},
                     }
                 ),
                 encoding="utf-8",
@@ -2068,6 +2094,7 @@ def command_self_test(_args: argparse.Namespace) -> ClientResult:
             assert manifest["status"] == "passed"
             assert manifest["context_screenshot"]["proof_role"] == "context-only"
             assert "--scenario-dir" in manifest["replay_command"]
+            assert manifest["replay_command"].startswith("cargo run -q -p cargo-gtk-proof -- run ")
             generated = json.loads(
                 (root / "capture/generated-scenarios/live-self-test.json").read_text(encoding="utf-8")
             )

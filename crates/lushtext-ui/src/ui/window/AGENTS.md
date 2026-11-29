@@ -47,12 +47,11 @@ This folder owns the top-level application shell adapter.
   vfunc — a subclass override GTK calls, which cannot move — and its
   `constructed()` wiring, and `actions.rs` keeps the two toggle action bodies
   that persist user intent; **both remain literal path keys in three
-  visual-proof predicates in each of two implementations**
-  (`scripts/check-visual-proof-policy.py` and
-  `crates/cargo-gtk-proof/src/policy.rs`), and the role home is a narrow prefix
-  **added** to all three. Moving geometry code without adding its key disarms
-  the named pixel invariants and the sidebar animation matrix while every gate
-  still exits 0.
+  visual-proof predicates in `crates/cargo-gtk-proof/src/policy.rs`**
+  (invoked via `scripts/check-visual-proof-policy.py`), and the role home is a
+  narrow prefix **added** to all three. Moving geometry code without adding its
+  key disarms the named pixel invariants and the sidebar animation matrix while
+  every gate still exits 0.
 - Keep tab pin, reorder, and bulk close in the `tab_strip/` role home
   (`WFR-TAB-STRIP`). The teardown for a closed tab exists **once**, in
   `handle_tab_detached` (`tab_strip/close_execution.rs`), which also cancels the

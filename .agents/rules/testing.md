@@ -234,9 +234,10 @@ a helper a test must remember to call first
   matches the current relevant-file contents when any smoke-relevant path
   changed on the branch or worktree. Meanwhile `make check-policy` runs
   `make check-accessibility-policy` (which invokes `--static-only`) and
-  `make check-visual-proof-policy` (`--self-test` parity checks unconditionally;
+  `make check-visual-proof-policy` (`--self-test` via the thin delegating shim
+  `scripts/check-visual-proof-policy.py` -> `cargo-gtk-proof` unconditionally;
   `.githooks/pre-commit` alone passes `LUSHTEXT_PRECOMMIT=1` so `--self-test`
-  skips `cargo run -p cargo-gtk-proof` only when neither
+  skips `cargo-gtk-proof` only when neither
   `crates/cargo-gtk-proof/src/policy.rs` nor `scripts/check-visual-proof-policy.py`
   changed in `origin/main...HEAD` or the working tree).
 - **Files under the UI prefixes need the three smokes (Decision 7 note).**
@@ -253,8 +254,9 @@ a helper a test must remember to call first
   `make test-widget-headless`); residual risk is bounded because widget tests do
   not compile into the shipped `lushtext` binary (`cargo check -p lushtext
   --bins --locked`) and test behavior is verified by `make test-widget-headless`.
-  On non-visual branches, `make check-smoke-proof` exits early in pure Python
-  without invoking Cargo. Any edit under `crates/lushtext-ui/src/ui/`,
+  On non-visual branches, `check-accessibility-policy.py` exits early in pure
+  Python and `check-visual-proof-policy.py` delegates cleanly through the cached
+  `cargo-gtk-proof` binary when built. Any edit under `crates/lushtext-ui/src/ui/`,
   `resources/ui/`, or `resources/style/` requires `make smoke-ui` (or
   `make verify-local`, which auto-selects it via `VERIFY_RUN_SMOKES=auto`).
 - Filesystem-sensitive changes pass `make check-agent-docs`;
@@ -267,8 +269,8 @@ a helper a test must remember to call first
   path, an explicit scope entry, a `line:column` anchor) rather than by a
   convention: `.cargo/mutants.toml` (`examine_globs`, `exclude_globs`, path- or
   symbol-anchored `exclude_re`), the native-minimap and geometry predicates
-  implemented **twice** in `scripts/check-visual-proof-policy.py` and
-  `crates/cargo-gtk-proof/src/policy.rs`, `scripts/check-accessibility-policy.py`,
+  in `crates/cargo-gtk-proof/src/policy.rs` (delegated to by the
+  `scripts/check-visual-proof-policy.py` shim), `scripts/check-accessibility-policy.py`,
   `scripts/accessibility_source_fingerprint.py`,
   `scripts/check-filesystem-boundary.sh`, `scripts/run-performance-smoke.sh`
   (keyed on test names and evidence labels), and

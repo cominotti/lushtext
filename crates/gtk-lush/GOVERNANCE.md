@@ -308,7 +308,7 @@ proposal with refreshed evidence.
 
 Scope: close the Rust/Python proof parity gap for the separate
 `cargo-gtk-proof` workspace tool, migrate the default visual-geometry wrapper
-to Rust, keep Python as an explicit oracle/diagnostic path, and defer Phase 5
+to Rust, keep frozen compatibility corpus replay for diagnostics, and defer Phase 5
 publication work.
 
 - [x] No ownership of GTK control flow. The proof tool launches isolated
@@ -333,10 +333,9 @@ Exceptions: none.
 Publication posture: this completes the Phase 4 proof toolchain parity work
 inside the repository only. It does not approve publication, a second
 consumer, crates.io release, repository split, Flathub-style external
-distribution for GTK Lush crates, or a broad upstreaming track. Python remains
-available as `cargo gtk-proof run --oracle python` and
-`make visual-geometry-oracle-smoke` for diagnostics, but it is no longer the
-default proof authority.
+distribution for GTK Lush crates, or a broad upstreaming track. The legacy
+Python visual runner has since been retired (`retire-legacy-python-visual-oracle`);
+frozen `fixtures/proof-corpus/` fixtures stay covered via `cargo gtk-proof corpus`.
 
 ### 2026-06-11 — Phase 3 Runtime Geometry Audit (`extract-gtk-lush-runtime-geometry`)
 

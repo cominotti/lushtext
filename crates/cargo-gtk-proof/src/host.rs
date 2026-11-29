@@ -237,19 +237,13 @@ const LIVE_RUNNER_COMMANDS: [&str; 2] = ["gsettings", "gst-launch-1.0"];
 ///
 /// The session's own commands come from the session helper
 /// (`required_commands`, the list `check-tools` reports), so this probe
-/// never names them. `/usr/bin/python3` is probed as optional unless
-/// `require_python_oracle` is set (`--oracle python`).
-pub(crate) fn probe_host(binary: &Path, require_python_oracle: bool) -> HostProbeReport {
+/// never names them.
+pub(crate) fn probe_host(binary: &Path) -> HostProbeReport {
     let mut capabilities = Vec::new();
     let session_commands = session::required_commands(&live_session_options(Path::new(".")), true);
     for command in session_commands.into_iter().chain(LIVE_RUNNER_COMMANDS) {
         capabilities.push(probe_command(command));
     }
-    capabilities.push(probe_file(
-        "/usr/bin/python3",
-        "python-oracle",
-        require_python_oracle,
-    ));
     capabilities.push(probe_binary(binary));
     capabilities.push(CapabilityReport {
         name: "rust-png-decoder".to_string(),
@@ -344,23 +338,6 @@ fn probe_command(command: &str) -> CapabilityReport {
             available: false,
             path: None,
             detail: format!("missing required command: {command}"),
-        },
-    }
-}
-
-fn probe_file(path: impl AsRef<Path>, name: &str, required: bool) -> CapabilityReport {
-    let path = path.as_ref();
-    let available = path.is_file();
-    CapabilityReport {
-        name: name.to_string(),
-        kind: "file".to_string(),
-        required,
-        available,
-        path: Some(path.to_string_lossy().into_owned()),
-        detail: if available {
-            format!("found {}", path.display())
-        } else {
-            format!("missing {}", path.display())
         },
     }
 }
@@ -516,7 +493,7 @@ mod tests {
         let binary = tempdir.path().join("lushtext");
         fs::write(&binary, b"not executable").expect("binary fixture");
 
-        let probe = probe_host(&binary, false);
+        let probe = probe_host(&binary);
 
         assert!(
             probe
@@ -524,19 +501,12 @@ mod tests {
                 .iter()
                 .any(|detail| detail.contains("not executable"))
         );
-        let python_oracle = probe
-            .capabilities
-            .iter()
-            .find(|cap| cap.name == "python-oracle")
-            .expect("python-oracle entry");
-        assert!(!python_oracle.required);
-        let oracle_probe = probe_host(&binary, true);
-        let python_oracle_required = oracle_probe
-            .capabilities
-            .iter()
-            .find(|cap| cap.name == "python-oracle")
-            .expect("python-oracle entry");
-        assert!(python_oracle_required.required);
+        assert!(
+            probe
+                .capabilities
+                .iter()
+                .all(|cap| cap.name != "python-oracle")
+        );
     }
 
     #[test]
@@ -751,7 +721,7 @@ mod tests {
 
     #[test]
     fn host_probe_takes_the_session_commands_from_the_helper() {
-        let probe = probe_host(Path::new("/definitely/missing/lushtext"), false);
+        let probe = probe_host(Path::new("/definitely/missing/lushtext"));
         let names = probe
             .capabilities
             .iter()
@@ -767,7 +737,7 @@ mod tests {
     fn environment_report_is_schema_valid() {
         let tempdir = tempfile::tempdir().expect("tempdir");
         let layout = RuntimeLayout::prepare(tempdir.path()).expect("runtime layout");
-        let probe = probe_host(Path::new("/definitely/missing/lushtext"), false);
+        let probe = probe_host(Path::new("/definitely/missing/lushtext"));
 
         let path =
             write_environment_report(tempdir.path(), &probe, &layout).expect("environment report");

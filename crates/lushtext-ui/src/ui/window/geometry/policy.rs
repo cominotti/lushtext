@@ -22,17 +22,16 @@
 //! `constructed()` wiring) and `ui/window/actions.rs` (the two toggle action
 //! bodies), and both remain literal path keys in the native-minimap highlight,
 //! native-minimap animation, and workspace-sidebar animation-matrix visual-proof
-//! predicates in **both** `scripts/check-visual-proof-policy.py` and
-//! `crates/cargo-gtk-proof/src/policy.rs`.
+//! predicates in `crates/cargo-gtk-proof/src/policy.rs` (invoked via
+//! `scripts/check-visual-proof-policy.py`).
 //!
 //! Moving the geometry code here without adding a key **did** disarm two named
 //! pixel invariants and the sidebar animation matrix while every gate exited 0 —
 //! that disarm was observed deliberately before it was fixed, because a
 //! path-keyed gate that matches nothing does not fail. The role home is now a
-//! narrow prefix key in both implementations, each with a parity self-test
-//! proved by a deliberate red. A `ui/window/` prefix was rejected: it would
-//! sweep in seven subdirectories, four of them role homes no predicate has ever
-//! protected.
+//! narrow prefix key in `policy.rs`, with Rust self-tests proved by a
+//! deliberate red. A `ui/window/` prefix was rejected: it would sweep in seven
+//! subdirectories, four of them role homes no predicate has ever protected.
 
 #![forbid(clippy::float_arithmetic, clippy::disallowed_methods)]
 

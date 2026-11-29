@@ -34,9 +34,6 @@ const VISUAL_SENSITIVE_EXACT: &[&str] = &[
     "crates/lushtext-model/src/automation/mod.rs",
     "scripts/check-visual-proof-policy.py",
     "scripts/lushtext-automation.py",
-    "scripts/test-visual-geometry.py",
-    "scripts/visual-geometry-smoke.py",
-    "scripts/visual_geometry_png.py",
 ];
 /// File suffixes that change visual layout even when they appear outside known prefixes.
 const VISUAL_SENSITIVE_SUFFIXES: &[&str] = &[".blp", ".css", ".ui"];
@@ -46,8 +43,8 @@ const VISUAL_SENSITIVE_SUFFIXES: &[&str] = &[".blp", ".css", ".ui"];
 /// A gate keyed on a literal file name stops protecting anything the moment that
 /// file is renamed, and keeps reporting success while it does. The prefix keeps
 /// both minimap invariants required after a later split inside the directory.
-/// `scripts/check-visual-proof-policy.py` implements the same predicate and must
-/// stay keyed identically; both sides carry a self-test asserting it.
+/// `scripts/check-visual-proof-policy.py` delegates to this module so policy
+/// evaluation stays single-sourced here.
 const NATIVE_MINIMAP_ROLE_HOME_PREFIX: &str = "crates/lushtext-ui/src/ui/editor_page/minimap/";
 /// `WFR-SHELL-GEOMETRY`'s role home, added by slot 7b's §E3 re-key.
 ///
@@ -76,7 +73,7 @@ const WORKSPACE_TREE_REVEAL_SCENARIO_PREFIX: &str =
 ///
 /// The whole of `ui/sidebar/` is deliberately **not** a key: dialog and
 /// persistence edits cannot move a rendered row and must not demand a live
-/// session. `scripts/check-visual-proof-policy.py` mirrors this set exactly.
+/// session. `scripts/check-visual-proof-policy.py` delegates here.
 const WORKSPACE_TREE_ROW_ANCHOR_EXACT: &[&str] = &[
     "crates/gtk-lush/widgets/src/scroll_request.rs",
     "crates/gtk-lush/widgets/src/slice_geometry.rs",
@@ -102,13 +99,12 @@ const CLIP_BIN_PREFIX: &str = "crates/gtk-lush/widgets/src/clip_bin/";
 const FIRST_FRAME_SHELL_SCENARIO_PREFIX: &str =
     "scripts/visual-geometry-scenarios/first-frame-shell";
 /// The window template and single-child parenting contract for `ClipBin`.
-/// `scripts/check-visual-proof-policy.py` mirrors this set exactly.
 const FIRST_FRAME_SHELL_EXACT: &[&str] = &[
     "crates/gtk-lush/widgets/src/single_child.rs",
     "resources/ui/window.blp",
     "resources/ui/window.ui",
 ];
-/// Invariant id shared with the Python visual runner and generated summaries.
+/// Invariant id recorded in Rust live-runner and policy summaries.
 const NATIVE_MINIMAP_HIGHLIGHT_INVARIANT: &str = "native-minimap-highlight-anchors";
 /// Animation invariant id shared with existing smoke evidence.
 const NATIVE_MINIMAP_ANIMATION_INVARIANT: &str = "native-minimap-animation-highlight-anchors";
@@ -413,6 +409,18 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
     Ok(())
 }
 
+/// Return the visual-sensitive changed files for the current branch/worktree.
+pub(crate) fn query_required(
+    base_ref: Option<&str>,
+    repo_root: Option<&Path>,
+) -> Result<Vec<String>, String> {
+    let root = repo_root.map_or_else(default_repo_root, Path::to_path_buf);
+    Ok(changed_files(base_ref, &root)?
+        .into_iter()
+        .filter(|path| is_visual_sensitive(path))
+        .collect())
+}
+
 /// Evaluate whether the current proof artifacts satisfy the visual-proof policy.
 ///
 /// Visual-sensitive diffs require a current Rust-engine proof unless the caller
@@ -424,16 +432,12 @@ pub(crate) fn check_policy(
     repo_root: Option<&Path>,
 ) -> PolicyOutcome {
     let root = repo_root.map_or_else(default_repo_root, Path::to_path_buf);
-    let changed = match changed_files(base_ref, &root) {
+    let visual_changes = match query_required(base_ref, Some(&root)) {
         Ok(changed) => changed,
         Err(detail) => {
             return PolicyOutcome { ok: false, detail };
         }
     };
-    let visual_changes: Vec<String> = changed
-        .into_iter()
-        .filter(|path| is_visual_sensitive(path))
-        .collect();
     if visual_changes.is_empty() {
         return PolicyOutcome {
             ok: true,
@@ -943,7 +947,7 @@ fn string_array(value: Option<&Value>) -> Option<Vec<String>> {
     })
 }
 
-fn is_visual_sensitive(path: &str) -> bool {
+pub(crate) fn is_visual_sensitive(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
     VISUAL_SENSITIVE_EXACT.contains(&normalized.as_str())
         || VISUAL_SENSITIVE_PREFIXES
@@ -969,9 +973,6 @@ fn required_invariants_for_changes(paths: &[String]) -> Vec<String> {
             || path == "resources/style/style.css"
             || path == "scripts/check-visual-proof-policy.py"
             || path == "scripts/lushtext-automation.py"
-            || path == "scripts/test-visual-geometry.py"
-            || path == "scripts/visual-geometry-smoke.py"
-            || path == "scripts/visual_geometry_png.py"
             || path.starts_with("crates/cargo-gtk-proof/src/")
             || path.starts_with("scripts/visual-geometry-scenarios/minimap-sidebar-"))
             && !required
@@ -1028,9 +1029,6 @@ fn required_animation_invariants_for_changes(paths: &[String]) -> Vec<String> {
             || path == "crates/lushtext-model/src/automation/mod.rs"
             || path == "scripts/check-visual-proof-policy.py"
             || path == "scripts/lushtext-automation.py"
-            || path == "scripts/test-visual-geometry.py"
-            || path == "scripts/visual-geometry-smoke.py"
-            || path == "scripts/visual_geometry_png.py"
             || path.starts_with("crates/cargo-gtk-proof/src/")
             || path.starts_with("scripts/visual-geometry-scenarios/minimap-sidebar-"))
             && !required
@@ -1053,8 +1051,6 @@ fn workspace_sidebar_animation_matrix_required(paths: &[String]) -> bool {
                 || path == "crates/lushtext-ui/src/ui/window/imp.rs"
                 || path.starts_with(SHELL_GEOMETRY_ROLE_HOME_PREFIX)
                 || path == "scripts/check-visual-proof-policy.py"
-                || path == "scripts/test-visual-geometry.py"
-                || path == "scripts/visual-geometry-smoke.py"
                 || path
                     == "scripts/visual-geometry-scenarios/minimap-sidebar-workspace-animation.json"
                 || path.starts_with("crates/cargo-gtk-proof/src/")
@@ -1223,8 +1219,19 @@ fn parse_git_status_z(stdout: &[u8]) -> Vec<String> {
     files
 }
 
+fn canonical_or_raw(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 fn run_git_raw(args: &[&str], root: &Path) -> Result<Vec<u8>, String> {
+    let canonical_root = canonical_or_raw(root);
     let mut cmd = Command::new("git");
+    cmd.arg("-c")
+        .arg(format!("safe.directory={}", root.display()));
+    if canonical_root != root {
+        cmd.arg("-c")
+            .arg(format!("safe.directory={}", canonical_root.display()));
+    }
     cmd.args(args).current_dir(root);
     for var in [
         "GIT_DIR",
@@ -1236,7 +1243,7 @@ fn run_git_raw(args: &[&str], root: &Path) -> Result<Vec<u8>, String> {
     ] {
         cmd.env_remove(var);
     }
-    if root != default_repo_root() {
+    if canonical_root != canonical_or_raw(&default_repo_root()) {
         cmd.env_remove("GIT_INDEX_FILE");
     }
     let output = cmd
@@ -1260,22 +1267,21 @@ fn run_git_checked(args: &[&str], root: &Path) -> Result<Vec<String>, String> {
 }
 
 fn default_repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
+    canonical_or_raw(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.."))
 }
 
 #[cfg(test)]
 mod tests {
 
-    /// Parity assertion for the §E3 re-key (slot 7b).
+    /// Regression assertion for the §E3 re-key (slot 7b).
     ///
     /// `WFR-SHELL-GEOMETRY`'s role home is `ui/window/geometry/`. Before the
     /// re-key, moving the geometry code there disarmed both named pixel
     /// invariants and the sidebar animation matrix **while this gate still
     /// exited 0** — a path-keyed gate that matches nothing does not fail.
     ///
-    /// One assertion on one side is the half that passes while the other side
-    /// is wrong, so the same key is asserted in
-    /// `scripts/check-visual-proof-policy.py`'s `--self-test`.
+    /// `crates/cargo-gtk-proof/src/policy.rs` is the sole predicate source of
+    /// truth (delegated to by `scripts/check-visual-proof-policy.py`).
     #[test]
     fn geometry_role_home_requires_the_native_minimap_invariants_and_the_sidebar_matrix() {
         let moved = vec![
@@ -1346,8 +1352,8 @@ mod tests {
     }
     use super::*;
 
-    /// Path-keyed-gate parity with `scripts/check-visual-proof-policy.py`,
-    /// whose `--self-test` asserts the same three cases.
+    /// Path-keyed gate coverage exercised directly by Rust unit and `--self-test`
+    /// checks.
     #[test]
     fn slice_bin_sensitive_paths_require_the_workspace_tree_row_invariant() {
         for path in [
@@ -1383,7 +1389,6 @@ mod tests {
 
     #[test]
     fn first_frame_shell_paths_require_the_first_frame_invariant() {
-        // Mirrored in `scripts/check-visual-proof-policy.py`'s self-test.
         for path in [
             "crates/lushtext-ui/src/ui/window/composition/execution.rs",
             "crates/lushtext-ui/src/ui/window/composition/policy.rs",
@@ -1452,12 +1457,8 @@ mod tests {
         run_self_tests().expect("policy self-tests");
     }
 
-    /// Path-keyed-gate parity with `scripts/check-visual-proof-policy.py`.
-    ///
-    /// That script implements the same predicate and nothing links the two, so
-    /// each side asserts the minimap role home separately. A one-sided re-key
-    /// would otherwise leave the two implementations disagreeing about which
-    /// files demand the native-minimap invariants while both kept exiting 0.
+    /// Assert `scripts/check-visual-proof-policy.py` delegates to this module
+    /// without breaking the minimap role-home invariants.
     #[test]
     fn minimap_role_home_still_requires_both_native_minimap_invariants() {
         for path in [

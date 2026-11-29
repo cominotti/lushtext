@@ -32,6 +32,13 @@ pub(crate) struct LoggedCommandResult {
     /// Whether the command exceeded its timeout and was killed.
     pub(crate) timed_out: bool,
     /// Bytes intentionally omitted after `MAX_LOG_BYTES`.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "asserted by process unit tests on LoggedCommandResult"
+        )
+    )]
     pub(crate) truncated_bytes: usize,
 }
 

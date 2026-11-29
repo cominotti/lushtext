@@ -1045,23 +1045,109 @@ assert_preview_document_alert_capture_artifacts() {
     local summary_path="$ARTIFACT_DIR/assertions/${name}-preview-document-alert.txt"
 
     [[ -s "$snapshot_path" ]] || smoke_fail "visual smoke '${name}' did not write automation-snapshot.json"
-    /usr/bin/python3 - "$REPO_ROOT/scripts" "$snapshot_path" "$output" >"$summary_path" <<'PY' \
+    /usr/bin/python3 - "$snapshot_path" "$output" >"$summary_path" <<'PY' \
         || smoke_fail "visual smoke '${name}' preview document alert assertions failed. Artifacts: $ARTIFACT_DIR"
 import collections
 import json
+import struct
 import sys
+import zlib
+from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, sys.argv[1])
-from visual_geometry_png import read_png  # noqa: E402
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
-snapshot = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+
+@dataclass(frozen=True)
+class PngImage:
+    width: int
+    height: int
+    bpp: int
+    rows: list[bytes]
+
+
+def _paeth(left: int, above: int, upper_left: int) -> int:
+    estimate = left + above - upper_left
+    dl = abs(estimate - left)
+    da = abs(estimate - above)
+    du = abs(estimate - upper_left)
+    if dl <= da and dl <= du:
+        return left
+    return above if da <= du else upper_left
+
+
+def read_png(path: Path) -> PngImage:
+    data = path.read_bytes()
+    if not data.startswith(PNG_SIGNATURE):
+        raise ValueError("not a PNG file")
+    offset = len(PNG_SIGNATURE)
+    ihdr = None
+    idat_parts = []
+    while offset < len(data):
+        if offset + 8 > len(data):
+            raise ValueError("truncated PNG chunk header")
+        length = struct.unpack(">I", data[offset : offset + 4])[0]
+        chunk_type = data[offset + 4 : offset + 8]
+        offset += 8
+        chunk_data = data[offset : offset + length]
+        offset += length + 4
+        if len(chunk_data) != length:
+            raise ValueError("truncated PNG chunk data")
+        if chunk_type == b"IHDR":
+            width, height, bit_depth, color_type, _c, _f, _i = struct.unpack(">IIBBBBB", chunk_data)
+            ihdr = (width, height, bit_depth, color_type)
+        elif chunk_type == b"IDAT":
+            idat_parts.append(chunk_data)
+        elif chunk_type == b"IEND":
+            break
+    if ihdr is None or not idat_parts:
+        raise ValueError("missing IHDR or IDAT")
+    width, height, bit_depth, color_type = ihdr
+    if bit_depth != 8:
+        raise ValueError(f"unsupported PNG bit depth {bit_depth}")
+    bpp = {0: 1, 2: 3, 4: 2, 6: 4}.get(color_type)
+    if bpp is None:
+        raise ValueError(f"unsupported PNG color type {color_type}")
+    raw = zlib.decompress(b"".join(idat_parts))
+    stride = width * bpp
+    rows = []
+    pos = 0
+    previous = bytes(stride)
+    for _ in range(height):
+        if pos + stride + 1 > len(raw):
+            raise ValueError("decompressed image data is truncated")
+        filter_type = raw[pos]
+        encoded = raw[pos + 1 : pos + 1 + stride]
+        pos += 1 + stride
+        decoded = bytearray(stride)
+        for index, value in enumerate(encoded):
+            left = decoded[index - bpp] if index >= bpp else 0
+            above = previous[index]
+            upper_left = previous[index - bpp] if index >= bpp else 0
+            if filter_type == 0:
+                decoded[index] = value
+            elif filter_type == 1:
+                decoded[index] = (value + left) & 0xFF
+            elif filter_type == 2:
+                decoded[index] = (value + above) & 0xFF
+            elif filter_type == 3:
+                decoded[index] = (value + ((left + above) // 2)) & 0xFF
+            elif filter_type == 4:
+                decoded[index] = (value + _paeth(left, above, upper_left)) & 0xFF
+            else:
+                raise ValueError(f"unsupported PNG filter {filter_type}")
+        previous = bytes(decoded)
+        rows.append(previous)
+    return PngImage(width=width, height=height, bpp=bpp, rows=rows)
+
+
+snapshot = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
 surfaces = snapshot["window"]["surfaces"]
 assert surfaces["preview_mode"] is True, surfaces
 assert surfaces["preview_pane_visible"] is False, surfaces
 assert surfaces["preview_document_alert_visible"] is True, surfaces
 
-image = read_png(Path(sys.argv[3]))
+image = read_png(Path(sys.argv[2]))
 bpp = image.bpp
 
 def pixel(row, x):

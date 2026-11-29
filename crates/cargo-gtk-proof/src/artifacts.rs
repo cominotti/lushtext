@@ -100,15 +100,11 @@ pub(crate) struct EngineMetadata {
 }
 
 impl EngineMetadata {
-    /// Historical compatibility metadata for staged Rust-runner corpus fixtures.
-    ///
-    /// Current live proof uses [`rust_live`](Self::rust_live). The old
-    /// `rust-staged-runner` string remains serializable only so frozen Phase 4
-    /// corpus data can still be replayed and compared.
-    pub(crate) const fn rust_staged() -> Self {
+    /// Metadata for skipped or unsupported-host Rust visual proof summaries.
+    pub(crate) const fn rust_live_non_proof() -> Self {
         Self {
             name: "cargo-gtk-proof",
-            mode: "rust-staged-runner",
+            mode: "rust-live-runner",
             tool_version: TOOL_VERSION,
             authoritative: false,
         }
@@ -248,7 +244,7 @@ pub(crate) fn write_non_proof_summary_with_cases(
         failed: 0,
         skipped: scenario_source.expanded_case_count(),
         cases,
-        engine: EngineMetadata::rust_staged(),
+        engine: EngineMetadata::rust_live_non_proof(),
         scenario_source,
         artifact_root: safe_display_path(artifact_dir),
         missing_capabilities,

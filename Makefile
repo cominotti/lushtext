@@ -36,7 +36,6 @@
 #   make command-palette-notes-smoke - Focused Notes command-palette smoke with all note kinds
 #   make visual-smoke - Real-session screenshot smoke under headless Mutter
 #   make visual-geometry-smoke - Rust same-session visual invariant proof
-#   make visual-geometry-oracle-smoke - Python oracle visual invariant diagnostics
 #   make editor-glyph-live-smoke - Live typing smoke for active-line editor glyph clipping
 #   make crash-recovery-smoke - Real-process crash/restart recovery smoke with artifacts
 #   make portal-sandbox-smoke - Confined runtime smoke for available Flatpak/Snap paths
@@ -102,7 +101,7 @@
 #   make clean       - Clean build artifacts
 #   make help        - Show available targets
 
-.PHONY: fmt build build-debug build-fast run run-format-upgrade-manual-test run-format-upgrade-newer-manual-test run-format-upgrade-older-manual-test run-command-palette-notes-manual-test refresh-dock-icon clear-lushtext-xdg test test-unit test-pkg test-fast test-int test-prop test-prop-deep fuzz-list fuzz-corpus-replay fuzz-smoke fuzz-operation-smoke kani proof-strength proof-strength-list check-kani-shards check-settings-writes check-font-zoom-registration check-signal-connections check-thresholds formal-evaluation check-widget-shards check-temp-scope test-widget test-widget-headless test-widget-shard test-search-retirement-release test-workspace-row-states build-cache-prune build-cache-status check-build-cache-helpers check-rustc-frontend-threads check-precommit-scope check-policy-docs pre-commit-docs automation-smoke builder-diagnostics-smoke command-palette-notes-smoke visual-smoke smoke-read-faults-build visual-geometry-smoke visual-geometry-oracle-smoke editor-glyph-live-smoke crash-recovery-smoke portal-sandbox-smoke accessibility-smoke smoke-ui check-smoke-proof verify-local verify-local-fast performance-smoke end-user-smoke responsiveness-build responsiveness-smoke check-responsiveness-lane check-agent-helpers check-workflow-scripts mutants-smoke mutants-diff mutants-full mutants-list composition-hold-build \
+.PHONY: fmt build build-debug build-fast run run-format-upgrade-manual-test run-format-upgrade-newer-manual-test run-format-upgrade-older-manual-test run-command-palette-notes-manual-test refresh-dock-icon clear-lushtext-xdg test test-unit test-pkg test-fast test-int test-prop test-prop-deep fuzz-list fuzz-corpus-replay fuzz-smoke fuzz-operation-smoke kani proof-strength proof-strength-list check-kani-shards check-settings-writes check-font-zoom-registration check-signal-connections check-thresholds formal-evaluation check-widget-shards check-temp-scope test-widget test-widget-headless test-widget-shard test-search-retirement-release test-workspace-row-states build-cache-prune build-cache-status check-build-cache-helpers check-rustc-frontend-threads check-precommit-scope check-policy-docs pre-commit-docs automation-smoke builder-diagnostics-smoke command-palette-notes-smoke visual-smoke smoke-read-faults-build visual-geometry-smoke editor-glyph-live-smoke crash-recovery-smoke portal-sandbox-smoke accessibility-smoke smoke-ui check-smoke-proof verify-local verify-local-fast performance-smoke end-user-smoke responsiveness-build responsiveness-smoke check-responsiveness-lane check-agent-helpers check-workflow-scripts mutants-smoke mutants-diff mutants-full mutants-list composition-hold-build \
        check-fmt check-clippy clippy-pkg check-pkg check-filesystem-boundary check-blueprint check-ui-template-contract lint-blueprint check-flatpak-permissions check-end-user-smoke-workflow check-workflow-timeouts check-flatpak-ci-builds check-explicit-simd check-session-hygiene check-workflow-boundaries check-accessibility-policy check-visual-proof-policy check-python-hygiene check-hakari check-gtk-lush-policy check-cargo-public-api-install check-terminology check-kill-point-gating check-gtk-lush-adoption gtk-lush-adoption-lab gtk-lush-stock-fixtures gtk-lush-adoption-matrix gtk-lush-doctests gtk-lush-examples gtk-lush-msrv gtk-lush-api-advisory gtk-lush-semver-advisory gtk-lush-public-api-advisory gtk-axioms gtk-axiom-sample gtk-axioms-runtimes check-gtk-axioms automation-client-self-test check-policy lint-advisory sonar-local check check-agent-skills check-agent-docs check-automation-docs pre-commit dev-tools install-git-hooks clean help \
        blueprint-generate \
        meson-build meson-test flatpak-deps flatpak flatpak-install cargo-sources update-deps-cooldown verify-flatpak-identity test-flatpak-identity-verifier test-flatpak-install-origin check-flatpak-source-tree test-dev-desktop-staging \
@@ -796,10 +795,6 @@ visual-geometry-smoke: build-debug composition-hold-build
 	fi; \
 	$(TEMP_SCOPE) vg -- cargo run -q -p cargo-gtk-proof -- run --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual-geometry" --scenario-dir scripts/visual-geometry-scenarios --binary "$(CURDIR)/target/debug/lushtext" --composition-hold-binary "$(CURDIR)/target/composition-hold/debug/lushtext" $$base_flag
 
-visual-geometry-oracle-smoke: build-debug
-	@echo "Running Python visual geometry oracle diagnostics..."
-	$(TEMP_SCOPE) vg-oracle -- cargo run -q -p cargo-gtk-proof -- run --oracle python --artifact-dir "$(SMOKE_ARTIFACT_DIR)/visual-geometry-python-oracle" --scenario-dir scripts/visual-geometry-scenarios --binary "$(CURDIR)/target/debug/lushtext"
-
 # Exact live-typing repro for active-line bracket clipping. This uses Xvfb and
 # key events so it catches the bug before Enter/focus changes can repair pixels.
 editor-glyph-live-smoke: build-debug
@@ -1103,13 +1098,12 @@ check-accessibility-policy:
 	@echo "Checking accessibility static policy..."
 	./scripts/check-accessibility-policy.py --self-test --strict-current-tree --static-only
 
-# Guard Python/Rust visual proof policy predicate parity (self-tests only).
+# Guard Rust visual proof policy self-tests and the Python compatibility shim.
 # Live visual geometry proof freshness is enforced by `make check-smoke-proof`.
 check-visual-proof-policy:
-	@echo "Checking visual geometry proof policy parity..."
-	# --self-test runs the Python predicate self-tests and then the Rust ones.
-	# Both implement the same path-keyed predicate and each asserts it separately;
-	# skipping either half leaves the two able to disagree while both exit 0.
+	@echo "Checking visual geometry proof policy..."
+	# --self-test runs the shim's pre-commit checks and delegates the Rust
+	# path-keyed predicate and negative self-tests to `cargo-gtk-proof policy`.
 	./scripts/check-visual-proof-policy.py --self-test
 
 # Branch-level smoke proof gate enforced at pre-push and verify-local (closes S7(b)).
@@ -1738,7 +1732,6 @@ help:
 	@echo "  check-workflow-scripts Check the versioned .claude/workflows/*.js scripts (syntax, phases, no personal data, no copied rule text, cited sections exist)"
 	@echo "  visual-smoke Real-session screenshot smoke under headless Mutter"
 	@echo "  visual-geometry-smoke Rust same-session visual invariant proof"
-	@echo "  visual-geometry-oracle-smoke Python oracle visual invariant diagnostics"
 	@echo "  editor-glyph-live-smoke Live typing smoke for active-line editor glyph clipping"
 	@echo "  portal-sandbox-smoke Confined runtime smoke for available Flatpak/Snap paths"
 	@echo "  accessibility-smoke AT-SPI-enabled accessibility smoke"

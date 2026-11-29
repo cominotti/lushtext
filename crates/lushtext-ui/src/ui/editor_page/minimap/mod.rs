@@ -16,8 +16,8 @@
 //! rectangle this code computed was correct and the pixels were not. Two named
 //! visual-geometry invariants, `native-minimap-highlight-anchors` and
 //! `native-minimap-animation-highlight-anchors`, are required for any change to
-//! this directory, and `crates/cargo-gtk-proof` plus
-//! `scripts/check-visual-proof-policy.py` each key that requirement on this
+//! this directory, and `crates/cargo-gtk-proof/src/policy.rs` (invoked via
+//! `scripts/check-visual-proof-policy.py`) keys that requirement on this
 //! directory's path prefix.
 //!
 //! This directory is a **per-workflow role home**: `ui/editor_page/` hosts eight

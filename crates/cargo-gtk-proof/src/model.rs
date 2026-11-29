@@ -2,10 +2,10 @@
 
 //! Typed validation for the current proof schema descriptors.
 //!
-//! Rust-owned same-session visual proof is the default authority. Python
-//! artifacts remain supported only as explicit oracle or compatibility data, so
-//! validation keeps rejecting stale, malformed, or future-version artifacts
-//! before policy checks trust them.
+//! Rust-owned same-session visual proof is the sole live proof authority.
+//! Frozen compatibility corpus fixtures remain supported as deterministic
+//! regression test data, while validation rejects stale, malformed, or
+//! future-version artifacts before policy checks trust them.
 
 use std::fmt;
 
@@ -42,6 +42,24 @@ pub(crate) enum DocumentKind {
     ProofPolicy,
     ArtifactEnvelope,
     GenericVersioned,
+}
+
+impl DocumentKind {
+    /// All twelve schema-backed document kinds matching `schemas/*.schema.json`.
+    pub(crate) const SCHEMA_KINDS: [Self; 12] = [
+        Self::VisualScenario,
+        Self::ExpandedCase,
+        Self::CaseManifest,
+        Self::RootSummary,
+        Self::CaseSummary,
+        Self::ComparisonReport,
+        Self::AnimationReport,
+        Self::WarningScan,
+        Self::ParityReport,
+        Self::EnvironmentReport,
+        Self::ProofPolicy,
+        Self::ArtifactEnvelope,
+    ];
 }
 
 impl fmt::Display for DocumentKind {
@@ -1727,5 +1745,73 @@ mod tests {
 
         assert_eq!(error.status, ProofStatus::MalformedField);
         assert!(error.detail.contains("matrix.sizes"));
+    }
+
+    #[test]
+    fn schema_descriptors_match_document_kind_one_to_one() {
+        use std::collections::BTreeSet;
+        use std::path::Path;
+
+        let schemas_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas");
+        let mut descriptor_ids = BTreeSet::new();
+        for entry in std::fs::read_dir(&schemas_dir).expect("read schemas dir") {
+            let entry = entry.expect("schema entry");
+            let file_type = entry.file_type().expect("schema entry file type");
+            let path = entry.path();
+            let file_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .expect("utf8 schema file name");
+            assert!(
+                file_type.is_file(),
+                "unexpected non-file entry in schemas/: {file_name}"
+            );
+            assert!(
+                file_name.ends_with(".schema.json"),
+                "unexpected non-schema file in schemas/: {file_name}"
+            );
+            let text = std::fs::read_to_string(&path).expect("read schema json");
+            let json: Value = serde_json::from_str(&text).expect("parse schema json");
+            assert_eq!(
+                json.get("schema_version").and_then(Value::as_u64),
+                Some(SUPPORTED_SCHEMA_VERSION),
+                "{file_name} schema_version"
+            );
+            let schema_id = json
+                .get("schema_id")
+                .and_then(Value::as_str)
+                .expect("schema_id string");
+            assert_eq!(
+                format!("{schema_id}.schema.json"),
+                file_name,
+                "schema filename must match schema_id"
+            );
+            assert!(
+                json.get("required_fields")
+                    .and_then(Value::as_array)
+                    .is_some_and(|fields| !fields.is_empty()),
+                "{file_name} must declare required_fields"
+            );
+            assert!(
+                json.get("optional_fields").is_some_and(Value::is_array),
+                "{file_name} must declare optional_fields"
+            );
+            assert!(
+                descriptor_ids.insert(schema_id.to_string()),
+                "duplicate schema_id {schema_id}"
+            );
+        }
+
+        let model_ids: BTreeSet<String> = DocumentKind::SCHEMA_KINDS
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(DocumentKind::SCHEMA_KINDS.len(), 12);
+        assert_eq!(model_ids.len(), 12);
+        assert!(!model_ids.contains(&DocumentKind::GenericVersioned.to_string()));
+        assert_eq!(
+            descriptor_ids, model_ids,
+            "schemas/*.schema.json must stay 1-to-1 with DocumentKind (excluding GenericVersioned)"
+        );
     }
 }

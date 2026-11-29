@@ -211,9 +211,9 @@ scripts/lushtext-automation.py artifact-summary build/smoke/automation --json
 For Rust-backed visual proof roots, `artifact-summary` preserves the same
 result envelope while surfacing proof engine metadata, schema version,
 scenario source, parity report, environment report, and missing host
-capabilities. Python oracle or diagnostic artifacts remain labeled through the
-same `engine` and `parity` fields rather than being treated as default Rust
-proof.
+capabilities. The live Python visual runner is retired; only frozen
+`fixtures/proof-corpus/` historical parity fixtures carry legacy Python-oracle
+metadata as deterministic regression data rather than live Rust proof.
 
 The raw D-Bus calls remain useful for debugging the protocol directly. Inspect
 the read-only automation object with:
@@ -408,30 +408,18 @@ theme, word wrap, fixture kind, direction, or viewport position cannot be
 inferred, it exits with `missing-field` and asks for explicit overrides.
 Optional portal screenshots are context-only; invariant proof is the
 Automation1 snapshot plus the generated headless visual-geometry replay.
-`make check-visual-proof-policy` is the fast static parity gate (running both the
-Python and Rust visual-proof predicate self-tests in `make check-policy`), while
-`make check-smoke-proof` (enforced by `.githooks/pre-push` and
-`make verify-local`) checks branch-level live proof: when visual-sensitive
-files changed against `origin/main` or locally (`crates/lushtext/tests/widget/`
-excluded per Decision 7), it requires a passing unfiltered
-`build/smoke/visual-geometry/summary.json` whose recorded visual-sensitive
-diff fingerprint still matches the branch + worktree and whose
+`make check-visual-proof-policy` is the fast policy gate (delegating `--self-test`
+via the `scripts/check-visual-proof-policy.py` shim to `cargo-gtk-proof`, with
+`LUSHTEXT_PRECOMMIT=1` skipping the Cargo half during pre-commit when neither
+`policy.rs` nor the shim changed), while `make check-smoke-proof` (enforced by
+`.githooks/pre-push` and `make verify-local`) checks branch-level live proof:
+when visual-sensitive files changed against `origin/main` or locally
+(`crates/lushtext/tests/widget/` excluded per Decision 7), it requires a passing
+unfiltered `build/smoke/visual-geometry/summary.json` whose recorded
+visual-sensitive diff fingerprint still matches the branch + worktree and whose
 `pixel_verified_invariant_ids` cover any named pixel invariants required by the
-changed files. `make check-smoke-proof` runs `cargo gtk-proof policy --base-ref ...`;
-`scripts/check-visual-proof-policy.py` remains a compatibility shim for command
-callers and an importable metadata helper for the Python live runner.
-
-For parity investigation or a diagnostic cross-check, run the legacy visual
-runner through Rust supervision explicitly:
-
-```sh
-cargo gtk-proof run --oracle python --artifact-dir build/smoke/visual-geometry
-```
-
-That command records bounded Rust supervision metadata and the
-`python-visual-oracle` engine. It is diagnostic/oracle output, not default Rust
-proof, and skipped oracle summaries still do not satisfy visual-sensitive proof
-policy.
+changed files. `make check-smoke-proof` runs `scripts/check-visual-proof-policy.py`
+which delegates directly to `cargo gtk-proof policy --base-ref ...`.
 
 The crash-recovery lane also uses Automation1 after relaunch: it waits for
 `recovery-restore-complete`, writes `relaunch-automation-snapshot.json`, and
