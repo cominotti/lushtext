@@ -176,7 +176,7 @@ jobs:
       - name: Run Kani harnesses
         if: needs.scope.outputs.docs_only != 'true' && needs.scope.outputs.tooling_only != 'true'
         run: >-
-          KANI_VERSION="${KANI_VERSION}" invowk cmd kani
+          invowk cmd kani
           --shard "${{ matrix.shard }}"
           --measure "kani-measure-${{ matrix.shard }}.json"
 

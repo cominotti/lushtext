@@ -540,6 +540,10 @@ invowk cmd verify local      # Full local CI parity (docs-only fast path, auto-s
 invowk cmd dev install-hooks
 ```
 
+Fast local commands (`check fmt`, `check pkg`, `test pkg`, `test unit`, `test fast`,
+`build fast`, and `blueprint generate`) define scoped `watch` patterns so
+`invowk cmd -W <command>` re-runs on relevant edits, and `invowk completion <bash|zsh|fish> --alias <name> --prefix "cmd"` generates wrapper shell completions.
+
 `invowk cmd run` asks any already-running LushText instance to quit before launching
 the freshly built debug binary. If the existing app refuses to close, the
 launcher fails instead of activating stale code.

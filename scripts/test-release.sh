@@ -3,6 +3,14 @@
 
 set -euo pipefail
 
+# Scrub caller git hook/repo env vars and isolate fixture repos from host signing config.
+while IFS= read -r env_name; do
+    [ -n "$env_name" ] && unset "$env_name"
+done < <(git rev-parse --local-env-vars 2>/dev/null || true)
+
+export GIT_CONFIG_GLOBAL=/dev/null
+export GIT_CONFIG_NOSYSTEM=1
+
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/.." && pwd)"
 tmpdir="$(mktemp -d)"
@@ -296,6 +304,8 @@ write_stub_tools
 git -C "$fixture" init -b main >/dev/null
 git -C "$fixture" config user.email "test@example.com"
 git -C "$fixture" config user.name "Test User"
+git -C "$fixture" config commit.gpgsign false
+git -C "$fixture" config tag.gpgsign false
 git -C "$fixture" add .
 git -C "$fixture" commit -m "initial" >/dev/null
 git -C "$fixture" tag v1.0.0

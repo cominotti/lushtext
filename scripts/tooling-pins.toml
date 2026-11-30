@@ -3,14 +3,14 @@
 # before extraction (`scripts/install-ci-tool.sh`).
 
 [tools.invowk]
-version = "0.19.0"
+version = "0.20.0"
 binary = "invowk"
 version_flag = "--version"
-version_prefix = "invowk version 0.19.0"
-url_x86_64 = "https://github.com/invowk/invowk/releases/download/v0.19.0/invowk_0.19.0_linux_amd64.tar.gz"
-sha256_x86_64 = "69253a4e6c68142d5a0095be9dbbdfaad873bfd6f12da9bebfbbce05c8a8a4a8"
-url_aarch64 = "https://github.com/invowk/invowk/releases/download/v0.19.0/invowk_0.19.0_linux_arm64.tar.gz"
-sha256_aarch64 = "de9862e2680d52b72e927d2f925ae1ca8ba2d02350d0d49a1b2121d18fc971f9"
+version_prefix = "invowk version 0.20.0"
+url_x86_64 = "https://github.com/invowk/invowk/releases/download/v0.20.0/invowk_0.20.0_linux_amd64.tar.gz"
+sha256_x86_64 = "c75b89f150436989cbc49897e12e42373ca92aeb00d8225a26e721735cb32411"
+url_aarch64 = "https://github.com/invowk/invowk/releases/download/v0.20.0/invowk_0.20.0_linux_arm64.tar.gz"
+sha256_aarch64 = "1688dc6d3b1adde50769eb79ba65b328426bb1ddac391dc901b81e12f4a72373"
 
 [tools.ruff]
 version = "0.17.6"

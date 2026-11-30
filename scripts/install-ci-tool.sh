@@ -211,7 +211,7 @@ EOF
     mkdir -p "$dir/pkg"
     cat >"$dir/pkg/invowk" <<'EOF'
 #!/usr/bin/env bash
-echo "invowk version 0.19.0 (commit: mock, built: now)"
+echo "invowk version 0.20.0 (commit: mock, built: now)"
 EOF
     chmod 755 "$dir/pkg/invowk"
     tar -czf "$dir/invowk.tar.gz" -C "$dir/pkg" invowk
@@ -220,10 +220,10 @@ EOF
     cat >>"$dir/pins.toml" <<EOF
 
 [tools.invowk]
-version = "0.19.0"
+version = "0.20.0"
 binary = "invowk"
 version_flag = "--version"
-version_prefix = "invowk version 0.19.0"
+version_prefix = "invowk version 0.20.0"
 url_${arch} = "https://example.invalid/invowk.tar.gz"
 sha256_${arch} = "$invowk_sha"
 EOF

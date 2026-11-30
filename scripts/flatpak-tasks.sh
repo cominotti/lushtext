@@ -14,13 +14,21 @@ mode=${1-}
 [[ -n "$mode" ]] || { echo "usage: $0 meson-build | meson-test | flatpak-deps | flatpak-build | flatpak-install | flatpak-verify-identity | cargo-sources | flathub-manifest | flathub-verify | flathub-verify-domain | flathub-test | cominotti-repo | cominotti-verify | cominotti-limits | cominotti-smoke | cominotti-test | snap-build | snap-smoke | snap-verify-identity | snap-readiness [flags...]" >&2; exit 2; }
 shift
 
+if [[ "$mode" == "snap-verify-identity" ]]; then
+    if [[ "${1-}" == "--" ]]; then
+        shift
+    fi
+    echo "Verifying Snap identity and permissions..."
+    ./scripts/verify-snap-identity.sh "$@"
+    exit 0
+fi
+
 remote=${INVOWK_FLAG_REMOTE:-${FLATPAK_REMOTE:-flathub}}
 remote_url=${INVOWK_FLAG_REMOTE_URL:-${FLATPAK_REMOTE_URL:-https://dl.flathub.org/repo/flathub.flatpakrepo}}
 release_version=${INVOWK_FLAG_RELEASE_VERSION:-${VERSION:-}}
 commit=${INVOWK_FLAG_COMMIT:-}
 out_dir=${INVOWK_FLAG_OUT_DIR:-}
 token=${INVOWK_FLAG_TOKEN:-${FLATHUB_VERIFICATION_TOKEN:-}}
-snap_args=${INVOWK_FLAG_ARGS:-${ARGS:-}}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -30,7 +38,6 @@ while [[ $# -gt 0 ]]; do
         --commit) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; commit=${1-}; shift ;;
         --out-dir) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; out_dir=${1-}; shift ;;
         --token) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; token=${1-}; shift ;;
-        --args) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; snap_args=${1-}; shift ;;
         *) echo "unknown flag '$1' for flatpak-tasks.sh $mode" >&2; exit 2 ;;
     esac
 done
@@ -151,11 +158,6 @@ case "$mode" in
     snap-smoke)
         echo "Running Snap confined smoke test..."
         ./scripts/run-snap-smoke.sh
-        ;;
-    snap-verify-identity)
-        echo "Verifying Snap identity and permissions..."
-        # shellcheck disable=SC2086 # snap_args mirrors Make's $(ARGS) token expansion
-        ./scripts/verify-snap-identity.sh $snap_args
         ;;
     snap-readiness)
         echo "Checking Snap Store and platform readiness..."

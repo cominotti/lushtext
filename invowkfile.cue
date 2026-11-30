@@ -1,10 +1,23 @@
 import "list"
 
-invowk_version: ">=0.19.0"
+invowk_version: ">=0.20.0"
+default_shell:  "/bin/bash"
 
 _plat_linux: [{name: "linux"}]
 
-_env_allow: [
+_watch_rust: {
+	patterns: ["crates/**/*.rs", "crates/**/Cargo.toml", "Cargo.toml", "Cargo.lock"]
+	ignore: ["target/**", "build/**"]
+	debounce: "500ms"
+}
+
+_watch_blueprint: {
+	patterns: ["resources/ui/**/*.blp"]
+	ignore: ["target/**", "build/**"]
+	debounce: "500ms"
+}
+
+_env_allow_base: [
 	// System / shell / XDG / display / D-Bus / toolchain
 	"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "LANG",
 	"LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TMPDIR",
@@ -13,7 +26,6 @@ _env_allow: [
 	"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "NO_AT_BRIDGE",
 	"GTK_A11Y", "G_MESSAGES_DEBUG", "GSK_RENDERER", "GDK_BACKEND",
 	"LIBGL_ALWAYS_SOFTWARE", "XCURSOR_PATH",
-	"SSH_AUTH_SOCK", "GNUPGHOME", "GPG_TTY",
 	"CARGO", "CARGO_HOME", "RUSTUP_HOME", "RUSTC", "RUSTC_WRAPPER", "RUSTFLAGS",
 	"RUSTDOCFLAGS", "CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "CARGO_BUILD_BUILD_DIR",
 	"CARGO_BUILD_RUSTC_WRAPPER", "CARGO_INCREMENTAL", "CARGO_TERM_COLOR",
@@ -24,7 +36,7 @@ _env_allow: [
 	"GITHUB_ENV", "GITHUB_PATH", "GITHUB_EVENT_NAME", "GITHUB_RUN_ID",
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 	"GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
-	// LushText workflow / verification / heavy / packaging / smoke / Sonar vars (excluding SONAR_TOKEN and private keys)
+	// LushText workflow / verification / heavy / packaging / smoke / Sonar vars (excluding credentials & signing keys)
 	"LUSHTEXT_BUILD_CACHE", "LUSHTEXT_PRECOMMIT", "LUSHTEXT_REQUIRE_PYTHON_TOOLS",
 	"LUSHTEXT_ALLOW_NON_HEAVY", "LUSHTEXT_HEAVY_ENVELOPE", "LUSHTEXT_HEAVY_HELD",
 	"LUSHTEXT_HEAVY_SLICE", "LUSHTEXT_HEAVY_MEMORY_MAX",
@@ -71,16 +83,15 @@ _env_allow: [
 	"FLATPAK_REMOTE", "FLATPAK_REMOTE_URL", "FLATPAK_STATE_DIR",
 	"FLATPAK_BUILD_DIR", "FLATPAK_SOURCE_DIR",
 	"COMINOTTI_FLATPAK_COMMIT", "COMINOTTI_FLATPAK_PUBLIC_KEY",
-	"COMINOTTI_FLATPAK_GPG_KEY", "COMINOTTI_FLATPAK_GPG_HOMEDIR",
 	"COMINOTTI_FLATPAK_SKIP_BUILD", "COMINOTTI_FLATPAK_OUT_DIR",
 	"COMINOTTI_FLATPAK_VERIFY_INSTALL", "COMINOTTI_FLATPAK_PAGES_MAX_FILE_BYTES",
 	"COMINOTTI_FLATPAK_PAGES_MAX_FILES", "COMINOTTI_FLATPAK_PAGES_LARGEST_COUNT",
-	"FLATHUB_MANIFEST_OUT_DIR", "FLATHUB_MANIFEST_COMMIT", "FLATHUB_VERIFICATION_TOKEN",
+	"FLATHUB_MANIFEST_OUT_DIR", "FLATHUB_MANIFEST_COMMIT",
 	"INCLUDE_FLATPAK", "RESET_GSETTINGS", "ALLOW_RUNNING", "ASSUME_YES",
 	"FUZZ_TARGETS", "FUZZ_OPERATION_TARGET", "FUZZ_SMOKE_RUNS",
 	"FUZZ_SMOKE_SECONDS", "FUZZ_SMOKE_MAX_LEN",
 	"UPDATE_DEPS_COOLDOWN_TOOLCHAIN", "UPDATE_DEPS_COOLDOWN_AGE",
-	"VERSION", "TYPE", "DRY_RUN", "RELEASE_NOTES_FILE", "YES", "PRERELEASE", "PROMOTE", "ARGS",
+	"VERSION", "TYPE", "DRY_RUN", "RELEASE_NOTES_FILE", "YES", "PRERELEASE", "PROMOTE",
 	"SONAR_HOST_URL", "SONAR_PROJECT_KEY", "SONAR_BRANCH", "SONAR_PULL_REQUEST",
 	"SONAR_PAGE_SIZE", "SONAR_EXPECTED_REVISION", "SONAR_WAIT_SECONDS",
 	"SONAR_POLL_INTERVAL", "SONAR_USER_HOME",
@@ -89,14 +100,87 @@ _env_allow: [
 _rt_native: [{
 	name:              "native"
 	env_inherit_mode:  "allow"
-	env_inherit_allow: _env_allow
+	env_inherit_allow: _env_allow_base
+}]
+
+_rt_release: [{
+	name:              "native"
+	env_inherit_mode:  "allow"
+	env_inherit_allow: list.Concat([_env_allow_base, [
+		"SSH_AUTH_SOCK", "GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY",
+		"LUSHTEXT_RELEASE_DATE", "LUSHTEXT_RELEASE_SKIP_FLATPAK_BUILD",
+		"LUSHTEXT_RELEASE_FLATPAK_BUILD_DIR", "LUSHTEXT_RELEASE_FLATPAK_STATE_DIR",
+	]])
+}]
+
+_rt_cominotti_signing: [{
+	name:              "native"
+	env_inherit_mode:  "allow"
+	env_inherit_allow: list.Concat([_env_allow_base, ["GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY", "COMINOTTI_FLATPAK_GPG_HOMEDIR"]])
+}]
+
+_rt_flathub_domain: [{
+	name:              "native"
+	env_inherit_mode:  "allow"
+	env_inherit_allow: list.Concat([_env_allow_base, [
+		"FLATHUB_VERIFICATION_TOKEN", "LUSHTEXT_FLATHUB_DOMAIN", "LUSHTEXT_FLATHUB_APP_ID",
+	]])
 }]
 
 _rt_sonar: [{
 	name:              "native"
 	env_inherit_mode:  "allow"
-	env_inherit_allow: list.Concat([_env_allow, ["SONAR_TOKEN"]])
+	env_inherit_allow: list.Concat([_env_allow_base, ["SONAR_TOKEN"]])
 }]
+
+_policy_only_checks: [
+	{name: "invowkfile", description: "Validate invowkfile.cue schema, security audit, and driver shellcheck"},
+	{name: "accessibility-policy", description: "Check static accessibility helper and matrix guardrails"},
+	{name: "visual-proof-policy", description: "Run visual geometry proof policy self-tests (delegating to cargo-gtk-proof)"},
+	{name: "filesystem-boundary", description: "Check filesystem boundary policy and fixture gating"},
+	{name: "hexagonal-boundaries", description: "Check hexagonal crate boundaries and file-size ratchet"},
+	{name: "domain-value-types", description: "Check zero-cost domain value types and raw ID discipline"},
+	{name: "error-contracts", description: "Check typed domain/workflow thiserror contracts"},
+	{name: "idiomatic-state", description: "Check idiomatic Rust state machines and C-ism ceilings"},
+	{name: "arc-safety", description: "Check Two-Zone Arc safety and cold generic-Fn ceilings"},
+	{name: "rust-ast-policy", description: "Run deterministic syn AST policy linter and ratchet verification"},
+	{name: "temp-scope", description: "Check temporary-file scope and bounded widget log scan self-tests"},
+	{name: "rustc-frontend-threads", description: "Self-test heavy.sh parallel rustc front-end wrapper and resolver"},
+	{name: "build-cache-helpers", description: "Audit and self-test build-cache, mutation-slot, and precommit helpers"},
+	{name: "precommit-scope", description: "Check precommit scope allowlist and git hook scratch-repo suite"},
+	{name: "hakari", description: "Check cargo-hakari workspace unification"},
+	{name: "session-hygiene", description: "Check headless session spawns stay confined to proof-harness"},
+	{name: "cargo-public-api-install", description: "Self-test cargo-public-api installer offline"},
+	{name: "settings-writes", description: "Check GSettings writes route through ui/settings_writes.rs"},
+	{name: "font-zoom-registration", description: "Check monospace widgets register with ui/font_zoom.rs"},
+	{name: "signal-connections", description: "Check string-named signals go through ui/signal_connect.rs"},
+	{name: "thresholds", description: "Check integer threshold inventory and power-of-two discipline"},
+	{name: "responsiveness-lane", description: "Self-test responsiveness lane fixtures and derivation"},
+	{name: "kani-shards", description: "Check Kani shard and oracle tables plus proof-strength self-test"},
+	{name: "widget-shards", description: "Check widget shard table completeness and budgets"},
+	{name: "gtk-axioms", description: "Check GTK axiom ledger, catalogue, probes, and samples agree"},
+	{name: "blueprint", description: "Check Blueprint template drift and generated UI contract"},
+	{name: "ui-template-contract", description: "Check generated UI template contract without Blueprint compiler"},
+	{name: "automation-docs", description: "Check automation docs against exported catalog and schema"},
+	{name: "automation-client", description: "Run self-test for scripts/lushtext-automation.py"},
+	{name: "flatpak-permissions", description: "Check Flatpak manifest keeps intentional filesystem=host permission"},
+	{name: "end-user-smoke-workflow", description: "Check scheduled/manual end-user smoke workflow matrix alignment"},
+	{name: "workflow-timeouts", description: "Check all GitHub Actions jobs declare timeout-minutes <= 30"},
+	{name: "flatpak-ci-builds", description: "Check CI Flatpak builds go through .github/actions/flatpak-build"},
+	{name: "explicit-simd", description: "Check explicit-SIMD allowlist and build-flag rules"},
+	{name: "workflow-boundaries", description: "Check workflow readability purity, mutation reach, and matrix roles"},
+	{name: "gtk-lush-policy", description: "Check GTK Lush family scaffolding and dependency direction"},
+	{name: "terminology", description: "Check workspace folder-set terminology across source and docs"},
+	{name: "kill-point-gating", description: "Check crash-kill-points gates only services::kill_point::reach"},
+	{name: "workflow-scripts", description: "Check versioned .claude/workflows scripts and harnesses"},
+	{name: "agent-docs", description: "Validate agent-facing rules, skills, and AGENTS index"},
+	{name: "agent-skills", description: "Validate maintained agent skills and topology selectors"},
+	{name: "agent-helpers", description: "Self-test heavy.sh, measure.sh, wait-for.sh, impl-slots.sh, gate-trees.sh, quiet-gate.py, check-fast-lane.py"},
+	{name: "flatpak-identity-verifier", description: "Test the Flatpak desktop identity verifier"},
+	{name: "flatpak-source-tree", description: "Self-test Flatpak source tree staging script"},
+	{name: "flatpak-install-origin", description: "Test the Flatpak install-origin guard in an isolated installation"},
+	{name: "release-helper", description: "Test release versioning and metadata helper"},
+]
 
 cmds: [
 	// =========================================================================
@@ -129,6 +213,7 @@ cmds: [
 		flags: [
 			{name: "toolchain", type: "string", description: "Nightly Cranelift toolchain override"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh build-fast"}
 			runtimes:  _rt_native
@@ -139,6 +224,13 @@ cmds: [
 		name:        "run"
 		category:    "build"
 		description: "Debug build and force a fresh dev run with GNOME desktop staging"
+		depends_on: {
+			tools: [
+				{alternatives: ["cargo"]},
+				{alternatives: ["gtk-launch"]},
+			]
+			capabilities: [{alternatives: ["unprivileged"]}]
+		}
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh run"}
 			runtimes:  _rt_native
@@ -183,6 +275,7 @@ cmds: [
 		name:        "check fmt"
 		category:    "check"
 		description: "Check formatting across workspace and widget test modules"
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh check-fmt"}
 			runtimes:  _rt_native
@@ -219,18 +312,9 @@ cmds: [
 		flags: [
 			{name: "pkg", type: "string", description: "Workspace package name (default: lushtext-ui)"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh check-pkg"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check invowkfile"
-		category:    "check"
-		description: "Validate invowkfile.cue schema, security audit, and driver shellcheck"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only invowkfile"}
 			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]
@@ -292,452 +376,12 @@ cmds: [
 			platforms: _plat_linux
 		}]
 	},
-	{
-		name:        "check accessibility-policy"
+	for p in _policy_only_checks {
+		name:        "check \(p.name)"
 		category:    "check"
-		description: "Check static accessibility helper and matrix guardrails"
+		description: p.description
 		implementations: [{
-			script: {content: "./scripts/check-policy.sh only accessibility-policy"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check visual-proof-policy"
-		category:    "check"
-		description: "Run visual geometry proof policy self-tests (delegating to cargo-gtk-proof)"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only visual-proof-policy"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check filesystem-boundary"
-		category:    "check"
-		description: "Check filesystem boundary policy and fixture gating"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only filesystem-boundary"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check hexagonal-boundaries"
-		category:    "check"
-		description: "Check hexagonal crate boundaries and file-size ratchet"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only hexagonal-boundaries"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check domain-value-types"
-		category:    "check"
-		description: "Check zero-cost domain value types and raw ID discipline"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only domain-value-types"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check error-contracts"
-		category:    "check"
-		description: "Check typed domain/workflow thiserror contracts"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only error-contracts"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check idiomatic-state"
-		category:    "check"
-		description: "Check idiomatic Rust state machines and C-ism ceilings"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only idiomatic-state"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check arc-safety"
-		category:    "check"
-		description: "Check Two-Zone Arc safety and cold generic-Fn ceilings"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only arc-safety"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check rust-ast-policy"
-		category:    "check"
-		description: "Run deterministic syn AST policy linter and ratchet verification"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only rust-ast-policy"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check temp-scope"
-		category:    "check"
-		description: "Check temporary-file scope and bounded widget log scan self-tests"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only temp-scope"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check rustc-frontend-threads"
-		category:    "check"
-		description: "Self-test heavy.sh parallel rustc front-end wrapper and resolver"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only rustc-frontend-threads"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check build-cache-helpers"
-		category:    "check"
-		description: "Audit and self-test build-cache, mutation-slot, and precommit helpers"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only build-cache-helpers"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check precommit-scope"
-		category:    "check"
-		description: "Check precommit scope allowlist and git hook scratch-repo suite"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only precommit-scope"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check hakari"
-		category:    "check"
-		description: "Check cargo-hakari workspace unification"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only hakari"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check session-hygiene"
-		category:    "check"
-		description: "Check headless session spawns stay confined to proof-harness"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only session-hygiene"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check cargo-public-api-install"
-		category:    "check"
-		description: "Self-test cargo-public-api installer offline"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only cargo-public-api-install"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check settings-writes"
-		category:    "check"
-		description: "Check GSettings writes route through ui/settings_writes.rs"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only settings-writes"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check font-zoom-registration"
-		category:    "check"
-		description: "Check monospace widgets register with ui/font_zoom.rs"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only font-zoom-registration"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check signal-connections"
-		category:    "check"
-		description: "Check string-named signals go through ui/signal_connect.rs"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only signal-connections"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check thresholds"
-		category:    "check"
-		description: "Check integer threshold inventory and power-of-two discipline"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only thresholds"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check responsiveness-lane"
-		category:    "check"
-		description: "Self-test responsiveness lane fixtures and derivation"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only responsiveness-lane"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check kani-shards"
-		category:    "check"
-		description: "Check Kani shard and oracle tables plus proof-strength self-test"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only kani-shards"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check widget-shards"
-		category:    "check"
-		description: "Check widget shard table completeness and budgets"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only widget-shards"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check gtk-axioms"
-		category:    "check"
-		description: "Check GTK axiom ledger, catalogue, probes, and samples agree"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only gtk-axioms"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check blueprint"
-		category:    "check"
-		description: "Check Blueprint template drift and generated UI contract"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only blueprint"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check ui-template-contract"
-		category:    "check"
-		description: "Check generated UI template contract without Blueprint compiler"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only ui-template-contract"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check automation-docs"
-		category:    "check"
-		description: "Check automation docs against exported catalog and schema"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only automation-docs"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check automation-client"
-		category:    "check"
-		description: "Run self-test for scripts/lushtext-automation.py"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only automation-client"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check flatpak-permissions"
-		category:    "check"
-		description: "Check Flatpak manifest keeps intentional filesystem=host permission"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only flatpak-permissions"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check end-user-smoke-workflow"
-		category:    "check"
-		description: "Check scheduled/manual end-user smoke workflow matrix alignment"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only end-user-smoke-workflow"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check workflow-timeouts"
-		category:    "check"
-		description: "Check all GitHub Actions jobs declare timeout-minutes <= 30"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only workflow-timeouts"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check flatpak-ci-builds"
-		category:    "check"
-		description: "Check CI Flatpak builds go through .github/actions/flatpak-build"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only flatpak-ci-builds"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check explicit-simd"
-		category:    "check"
-		description: "Check explicit-SIMD allowlist and build-flag rules"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only explicit-simd"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check workflow-boundaries"
-		category:    "check"
-		description: "Check workflow readability purity, mutation reach, and matrix roles"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only workflow-boundaries"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check gtk-lush-policy"
-		category:    "check"
-		description: "Check GTK Lush family scaffolding and dependency direction"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only gtk-lush-policy"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check terminology"
-		category:    "check"
-		description: "Check workspace folder-set terminology across source and docs"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only terminology"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check kill-point-gating"
-		category:    "check"
-		description: "Check crash-kill-points gates only services::kill_point::reach"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only kill-point-gating"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check workflow-scripts"
-		category:    "check"
-		description: "Check versioned .claude/workflows scripts and harnesses"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only workflow-scripts"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check agent-docs"
-		category:    "check"
-		description: "Validate agent-facing rules, skills, and AGENTS index"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only agent-docs"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check agent-skills"
-		category:    "check"
-		description: "Validate maintained agent skills and topology selectors"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only agent-skills"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check agent-helpers"
-		category:    "check"
-		description: "Self-test heavy.sh, measure.sh, wait-for.sh, impl-slots.sh, gate-trees.sh, quiet-gate.py, check-fast-lane.py"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only agent-helpers"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check flatpak-identity-verifier"
-		category:    "check"
-		description: "Test the Flatpak desktop identity verifier"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only flatpak-identity-verifier"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check flatpak-source-tree"
-		category:    "check"
-		description: "Self-test Flatpak source tree staging script"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only flatpak-source-tree"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check flatpak-install-origin"
-		category:    "check"
-		description: "Test the Flatpak install-origin guard in an isolated installation"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only flatpak-install-origin"}
-			runtimes:  _rt_native
-			platforms: _plat_linux
-		}]
-	},
-	{
-		name:        "check release-helper"
-		category:    "check"
-		description: "Test release versioning and metadata helper"
-		implementations: [{
-			script: {content: "./scripts/check-policy.sh only release-helper"}
+			script: {content: "./scripts/check-policy.sh only \(p.name)"}
 			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]
@@ -831,6 +475,7 @@ cmds: [
 		flags: [
 			{name: "filter", type: "string", description: "Unit test filter"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/test-tasks.sh unit"}
 			runtimes:  _rt_native
@@ -858,6 +503,7 @@ cmds: [
 			{name: "pkg", type: "string", description: "Workspace package name (default: lushtext-ui)"},
 			{name: "filter", type: "string", description: "Unit test filter"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/test-tasks.sh pkg"}
 			runtimes:  _rt_native
@@ -873,6 +519,7 @@ cmds: [
 			{name: "filter", type: "string", description: "Unit test filter"},
 			{name: "toolchain", type: "string", description: "Nightly Cranelift toolchain override"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh test-fast"}
 			runtimes:  _rt_native
@@ -894,7 +541,7 @@ cmds: [
 		category:    "test"
 		description: "Run deeper opt-in property tests with configurable case count"
 		flags: [
-			{name: "cases", type: "string", description: "Generated cases per property (default: 512)"},
+			{name: "cases", type: "string", validation: "^[1-9][0-9]*$", description: "Generated cases per property (default: 512)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/test-tasks.sh prop-deep"}
@@ -993,7 +640,7 @@ cmds: [
 		category:    "smoke"
 		description: "Build release responsiveness-probes measurement binary"
 		flags: [
-			{name: "jobs", type: "string", description: "Parallel Cargo build jobs override (capped at 16 by default)"},
+			{name: "jobs", type: "string", validation: "^[1-9][0-9]*$", description: "Parallel Cargo build jobs override (capped at 16 by default)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/smoke-ui.sh responsiveness-build"}
@@ -1144,7 +791,7 @@ cmds: [
 		description: "Run lightweight Criterion performance smoke lane"
 		flags: [
 			{name: "artifact-dir", type: "string", description: "Smoke artifact directory (default: build/smoke)"},
-			{name: "group", type: "string", description: "Optional performance group (search-index or io-recovery)"},
+			{name: "group", type: "string", validation: "^(search-index|io-recovery)$", description: "Optional performance group (search-index or io-recovery)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/smoke-ui.sh performance"}
@@ -1158,7 +805,7 @@ cmds: [
 		description: "Run long-line responsiveness lane (quick or full tier)"
 		flags: [
 			{name: "artifact-dir", type: "string", description: "Smoke artifact directory (default: build/smoke)"},
-			{name: "tier", type: "string", description: "Responsiveness tier: quick or full (default: quick)"},
+			{name: "tier", type: "string", validation: "^(quick|full)$", description: "Responsiveness tier: quick or full (default: quick)"},
 			{name: "cases", type: "string", description: "Comma-separated responsiveness case subset"},
 		]
 		implementations: [{
@@ -1193,7 +840,7 @@ cmds: [
 			{name: "shard", type: "string", description: "Shard name or all (default: all)"},
 			{name: "target-dir", type: "string", description: "Kani cargo target dir (default: target/kani)"},
 			{name: "measure", type: "string", description: "Measurement JSON output path"},
-			{name: "build-jobs", type: "string", description: "Kani Cargo build jobs (default: 4)"},
+			{name: "build-jobs", type: "string", validation: "^[1-9][0-9]*$", description: "Kani Cargo build jobs (default: 4)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/mutants-bench-fuzz.sh kani"}
@@ -1207,9 +854,9 @@ cmds: [
 		description: "Measure proof strength (Kani vs cargo-mutants tests oracle)"
 		flags: [
 			{name: "module", type: "string", description: "Oracle module path or all (default: all)"},
-			{name: "tier", type: "string", description: "Tier: ci or all (default: ci)"},
+			{name: "tier", type: "string", validation: "^(ci|all)$", description: "Tier: ci or all (default: ci)"},
 			{name: "shard", type: "string", description: "Optional k/n shard slice"},
-			{name: "arm", type: "string", description: "Oracle arm: tests, kani, or both (default: both)"},
+			{name: "arm", type: "string", validation: "^(tests|kani|both)$", description: "Oracle arm: tests, kani, or both (default: both)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/mutants-bench-fuzz.sh proof-strength"}
@@ -1223,7 +870,7 @@ cmds: [
 		description: "List proof-strength mutant population without running verification"
 		flags: [
 			{name: "module", type: "string", description: "Oracle module path or all (default: all)"},
-			{name: "tier", type: "string", description: "Tier: ci or all (default: ci)"},
+			{name: "tier", type: "string", validation: "^(ci|all)$", description: "Tier: ci or all (default: ci)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/mutants-bench-fuzz.sh proof-strength-list"}
@@ -1325,6 +972,7 @@ cmds: [
 		name:        "gtk-lush semver-advisory"
 		category:    "gtk-lush"
 		description: "Run advisory GTK Lush semver checks"
+		depends_on: tools: [{alternatives: ["cargo-semver-checks"]}]
 		implementations: [{
 			script: {content: "./scripts/gtk-lush-tasks.sh semver-advisory"}
 			runtimes:  _rt_native
@@ -1339,6 +987,7 @@ cmds: [
 			{name: "toolchain", type: "string", description: "Nightly toolchain override"},
 			{name: "out-dir", type: "string", description: "Output snapshot directory"},
 		]
+		depends_on: tools: [{alternatives: ["cargo-public-api"]}]
 		implementations: [{
 			script: {content: "./scripts/gtk-lush-tasks.sh public-api-advisory"}
 			runtimes:  _rt_native
@@ -1352,6 +1001,10 @@ cmds: [
 		flags: [
 			{name: "toolchain", type: "string", description: "Nightly toolchain override"},
 			{name: "out-dir", type: "string", description: "Output snapshot directory"},
+		]
+		depends_on: tools: [
+			{alternatives: ["cargo-semver-checks"]},
+			{alternatives: ["cargo-public-api"]},
 		]
 		implementations: [{
 			script: {content: "./scripts/gtk-lush-tasks.sh api-advisory"}
@@ -1377,7 +1030,7 @@ cmds: [
 		category:    "gtk-axioms"
 		description: "Run one GTK axiom sample interactively or with --check"
 		flags: [
-			{name: "axiom", type: "string", description: "Axiom ID (e.g. A28)"},
+			{name: "axiom", type: "string", validation: "^[Aa]?0*[1-9][0-9]*$", description: "Axiom ID (e.g. A28)"},
 			{name: "check", type: "bool", default_value: "false", description: "Run headless --check verdict instead of interactive window"},
 		]
 		implementations: [{
@@ -1408,6 +1061,7 @@ cmds: [
 		name:        "blueprint generate"
 		category:    "blueprint"
 		description: "Regenerate GtkBuilder .ui files from Blueprint sources"
+		watch: _watch_blueprint
 		implementations: [{
 			script: {content: "echo 'Generating GtkBuilder templates from Blueprint sources...' && ./scripts/blueprint-templates.sh generate"}
 			runtimes:  _rt_native
@@ -1428,6 +1082,7 @@ cmds: [
 		name:        "meson build"
 		category:    "meson"
 		description: "Run Meson release build (installed layout)"
+		depends_on: tools: [{alternatives: ["meson"]}]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh meson-build"}
 			runtimes:  _rt_native
@@ -1438,6 +1093,11 @@ cmds: [
 		name:        "meson test"
 		category:    "meson"
 		description: "Build with Meson and run registered desktop/AppStream metadata tests"
+		depends_on: tools: [
+			{alternatives: ["meson"]},
+			{alternatives: ["desktop-file-validate"]},
+			{alternatives: ["appstreamcli"]},
+		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh meson-test"}
 			runtimes:  _rt_native
@@ -1628,6 +1288,10 @@ fi
 			{name: "remote", type: "string", description: "Flatpak remote name (default: flathub)"},
 			{name: "remote-url", type: "string", description: "Flatpak remote URL (default: https://dl.flathub.org/repo/flathub.flatpakrepo)"},
 		]
+		depends_on: tools: [
+			{alternatives: ["flatpak"]},
+			{alternatives: ["flatpak-builder"]},
+		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh flatpak-deps"}
 			runtimes:  _rt_native
@@ -1638,6 +1302,10 @@ fi
 		name:        "flatpak build"
 		category:    "packaging"
 		description: "Build Flatpak bundle using staged source tree and cache-root state dir"
+		depends_on: tools: [
+			{alternatives: ["flatpak"]},
+			{alternatives: ["flatpak-builder"]},
+		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh flatpak-build"}
 			runtimes:  _rt_native
@@ -1648,6 +1316,10 @@ fi
 		name:        "flatpak install"
 		category:    "packaging"
 		description: "Build and install Flatpak via shared persistent lushtext-origin"
+		depends_on: tools: [
+			{alternatives: ["flatpak"]},
+			{alternatives: ["flatpak-builder"]},
+		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh flatpak-install"}
 			runtimes:  _rt_native
@@ -1668,6 +1340,7 @@ fi
 		name:        "flatpak cargo-sources"
 		category:    "packaging"
 		description: "Regenerate build-aux/cargo-sources.json from Cargo.lock"
+		depends_on: tools: [{alternatives: ["flatpak-cargo-generator"]}]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cargo-sources"}
 			runtimes:  _rt_native
@@ -1678,6 +1351,7 @@ fi
 		name:        "flathub manifest"
 		category:    "packaging"
 		description: "Generate Flathub manifest from an immutable release tag"
+		depends_on: tools: [{alternatives: ["jq"]}]
 		flags: [
 			{name: "release-version", type: "string", description: "Release version tag (e.g. v0.2.0)"},
 			{name: "commit", type: "string", description: "Target git commit SHA"},
@@ -1693,6 +1367,7 @@ fi
 		name:        "flathub verify"
 		category:    "packaging"
 		description: "Verify generated Flathub manifest invariants"
+		depends_on: tools: [{alternatives: ["jq"]}]
 		flags: [
 			{name: "out-dir", type: "string", description: "Manifest output directory"},
 		]
@@ -1706,12 +1381,13 @@ fi
 		name:        "flathub verify-domain"
 		category:    "packaging"
 		description: "Verify cominotti.dev Flathub domain verification endpoint"
+		depends_on: tools: [{alternatives: ["curl"]}]
 		flags: [
 			{name: "token", type: "string", description: "Flathub verification token"},
 		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh flathub-verify-domain"}
-			runtimes:  _rt_native
+			runtimes:  _rt_flathub_domain
 			platforms: _plat_linux
 		}]
 	},
@@ -1736,7 +1412,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-repo"}
-			runtimes:  _rt_native
+			runtimes:  _rt_cominotti_signing
 			platforms: _plat_linux
 		}]
 	},
@@ -1744,6 +1420,7 @@ fi
 		name:        "cominotti-flatpak verify"
 		category:    "packaging"
 		description: "Verify generated Cominotti Flatpak repository metadata and refs"
+		depends_on: tools: [{alternatives: ["jq"]}]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-verify"}
 			runtimes:  _rt_native
@@ -1784,6 +1461,7 @@ fi
 		name:        "snap build"
 		category:    "packaging"
 		description: "Build Snap package with LXD backend"
+		depends_on: tools: [{alternatives: ["snapcraft"]}]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh snap-build"}
 			runtimes:  _rt_native
@@ -1804,11 +1482,9 @@ fi
 		name:        "snap verify-identity"
 		category:    "packaging"
 		description: "Verify Snap confinement, plugs, and common-id linkage"
-		flags: [
-			{name: "args", type: "string", description: "Snap file or extra arguments"},
-		]
+		passthrough: true
 		implementations: [{
-			script: {content: "./scripts/flatpak-tasks.sh snap-verify-identity"}
+			script: {content: "./scripts/flatpak-tasks.sh snap-verify-identity \"$@\""}
 			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]
@@ -1839,7 +1515,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh release"}
-			runtimes:  _rt_native
+			runtimes:  _rt_release
 			platforms: _plat_linux
 		}]
 	},
@@ -1849,7 +1525,7 @@ fi
 		description: "Compute next version and run release flow"
 		flags: [
 			{name: "type", type: "string", validation: "^(major|minor|patch)$", description: "SemVer bump component: major, minor, or patch"},
-			{name: "prerelease", type: "string", description: "Pre-release label: alpha, beta, or rc"},
+			{name: "prerelease", type: "string", validation: "^(alpha|beta|rc)$", description: "Pre-release label: alpha, beta, or rc"},
 			{name: "promote", type: "bool", default_value: "false", description: "Promote current prerelease to stable"},
 			{name: "release-notes-file", type: "string", description: "Markdown release notes file path"},
 			{name: "yes", type: "bool", default_value: "false", description: "Skip interactive confirmation"},
@@ -1857,7 +1533,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh release-bump"}
-			runtimes:  _rt_native
+			runtimes:  _rt_release
 			platforms: _plat_linux
 		}]
 	},
@@ -1865,6 +1541,10 @@ fi
 		name:        "sonar local"
 		category:    "advisory"
 		description: "Fetch uploaded SonarQube Cloud quality gate status and unresolved issues"
+		depends_on: tools: [
+			{alternatives: ["curl"]},
+			{alternatives: ["jq"]},
+		]
 		implementations: [{
 			script: {content: "./scripts/sonar-local.sh"}
 			runtimes:  _rt_sonar
@@ -1905,6 +1585,14 @@ fi
 		name:        "dev refresh-icon"
 		category:    "dev"
 		description: "Regenerate app icon PNGs, rebuild debug, and relaunch GNOME desktop app"
+		depends_on: {
+			tools: [
+				{alternatives: ["rsvg-convert"]},
+				{alternatives: ["cargo"]},
+				{alternatives: ["gtk-launch"]},
+			]
+			capabilities: [{alternatives: ["unprivileged"]}]
+		}
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh refresh-icon"}
 			runtimes:  _rt_native
@@ -1919,6 +1607,7 @@ fi
 			{name: "yes", type: "bool", default_value: "false", description: "Skip interactive confirmation"},
 			{name: "dry-run", type: "bool", default_value: "false", description: "Preview removals without deleting"},
 		]
+		depends_on: capabilities: [{alternatives: ["unprivileged"]}]
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh clear-xdg"}
 			runtimes:  _rt_native

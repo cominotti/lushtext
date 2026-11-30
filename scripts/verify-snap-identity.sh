@@ -27,6 +27,24 @@ SNAP_NAME="$(awk '/^name:/ { print $2; exit }' "$MANIFEST")"
 [ -n "$SNAP_NAME" ] || fail "could not read snap name from $MANIFEST"
 echo "Snap name (from manifest): $SNAP_NAME"
 
+usage() {
+  cat <<'EOF'
+usage: verify-snap-identity.sh [ARTIFACT.snap]
+
+Inspect confinement, declared plugs, and AppStream common-id linkage for a
+built .snap artifact (when given) or the currently installed Snap package.
+EOF
+}
+
+if [ "${1-}" = "-h" ] || [ "${1-}" = "--help" ]; then
+  usage
+  exit 0
+fi
+
+if [ "${1-}" = "--" ]; then
+  shift
+fi
+
 ARTIFACT="${1:-}"
 
 assert_snap_yaml() {
