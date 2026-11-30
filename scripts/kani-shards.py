@@ -49,6 +49,8 @@ TOOLING_PINS = REPO_ROOT / "scripts/tooling-pins.toml"
 # The crates that own checked code, and each crate's source root. A harness's
 # Kani name is its module path below the crate root plus its function name.
 PACKAGES = {
+    "gtk-lush-settle": REPO_ROOT / "crates/gtk-lush/settle/src",
+    "gtk-lush-viewport": REPO_ROOT / "crates/gtk-lush/viewport/src",
     "gtk-lush-widgets": REPO_ROOT / "crates/gtk-lush/widgets/src",
     "lushtext-model": REPO_ROOT / "crates/lushtext-model/src",
     "lushtext-services": REPO_ROOT / "crates/lushtext-services/src",
@@ -753,6 +755,40 @@ SHARDS: dict[str, Shard] = {
         ci_peak_gib=REPLACE_STREAM_CI_PEAK_GIB,
         measured_in=REPLACE_MEASURED_IN,
     ),
+    "core-held-input": Shard(
+        "lushtext-model",
+        ("document::held_input::kani_proofs::",),
+        gate="scheduled",
+        ci_minutes=0.6,
+        ci_peak_gib=0.7,
+        measured_in=(
+            "PENDING DISPATCH (owed by expand-kani-coverage-and-multi-window-admission): "
+            "local invowk cmd kani --measure (36.1 s / 0.60 min, 0.70 GiB peak, 5 harnesses)"
+        ),
+    ),
+    "core-single-flight": Shard(
+        "lushtext-services",
+        ("coordination::single_flight::core::kani_proofs::",),
+        gate="scheduled",
+        ci_minutes=0.4,
+        ci_peak_gib=0.7,
+        measured_in=(
+            "PENDING DISPATCH (owed by expand-kani-coverage-and-multi-window-admission): "
+            "local invowk cmd kani --measure (21.4 s / 0.36 min, 0.62 GiB peak, 2 harnesses)"
+        ),
+    ),
+    "gtk-lush-primitives": Shard(
+        "gtk-lush-settle",
+        ("kani_proofs::",),
+        gate="scheduled",
+        ci_minutes=0.3,
+        ci_peak_gib=0.3,
+        measured_in=(
+            "PENDING DISPATCH (owed by expand-kani-coverage-and-multi-window-admission): "
+            "local invowk cmd kani --measure (15.9 s / 0.27 min, 0.25 GiB peak, 6 harnesses)"
+        ),
+        extra_packages=(("gtk-lush-viewport", ("kani_proofs::",)),),
+    ),
 }
 
 
@@ -858,6 +894,10 @@ _WATCH = "document::paragraph_profile_watch::kani_proofs::"
 _FOLD = "document::protected_fold::kani_proofs::"
 _PV = "ui::editor_page::protected_view::policy::kani_proofs::"
 _PI = "document::protected_install::kani_proofs::"
+_HELD_INPUT = "document::held_input::kani_proofs::"
+_SINGLE_FLIGHT = "coordination::single_flight::core::kani_proofs::"
+_GTK_SETTLE = "kani_proofs::"
+_GTK_VIEWPORT = "kani_proofs::"
 _SHELL_POLICY_HARNESSES = (
     _h(_SHELL + "focus_mode_renders_no_secondary_surface", 0.11, "ci"),
     _h(_SHELL + "layout_never_renders_an_unrequested_surface", 0.2, "ci"),
@@ -1195,6 +1235,56 @@ ORACLES: dict[str, Oracle] = {
             _h(_REPLACE_UTF8 + "utf8_seams_do_not_depend_on_the_chunk_size", REPLACE_UTF8_SEAMS_SECONDS, "ci"),
         ),
     ),
+    "crates/lushtext-model/src/document/held_input.rs": Oracle(
+        _MODEL,
+        (
+            _h(_HELD_INPUT + "held_episode_and_dispositions_satisfy_contracts", 0.51, "ci"),
+            _h(_HELD_INPUT + "held_text_hold_respects_cap_atomically", 5.33, "ci"),
+            _h(_HELD_INPUT + "held_text_truncate_to_preserves_utf8_and_ignores_non_boundaries", 8.41, "ci"),
+            _h(_HELD_INPUT + "held_text_delete_surrounding_is_panic_free_and_preserves_utf8", 16.82, "ci"),
+        ),
+    ),
+    "crates/lushtext-services/src/coordination/single_flight/core.rs": Oracle(
+        _SERVICES,
+        (
+            _h(_SINGLE_FLIGHT + "single_flight_core_invariants_hold_over_six_steps", 9.05, "ci"),
+        ),
+    ),
+    "crates/gtk-lush/settle/src/lib.rs": Oracle(
+        "gtk-lush-settle",
+        (
+            _h(_GTK_SETTLE + "generation_gate_advances_and_invalidates_with_wrap_around", 0.11, "ci"),
+        ),
+        functions=(
+            "GenerationGate::advance",
+            "GenerationGate::invalidate",
+            "GenerationGate::is_current",
+            "TimerToken::value",
+        ),
+    ),
+    "crates/gtk-lush/viewport/src/lib.rs": Oracle(
+        "gtk-lush-viewport",
+        (
+            _h(_GTK_VIEWPORT + "rest_edge_state_axes_are_independent", 0.06, "ci"),
+            _h(_GTK_VIEWPORT + "page_size_filter_ignores_non_finite_without_poisoning", 2.37, "ci"),
+            _h(_GTK_VIEWPORT + "rests_at_lower_handles_arbitrary_and_finite_f64", 3.37, "ci"),
+            _h(_GTK_VIEWPORT + "rest_state_nested_pauses_and_value_recording", 8.53, "ci"),
+        ),
+        functions=(
+            "RestEdgeState::has",
+            "RestEdgeState::with",
+            "RestState::record_value",
+            "RestState::set_at_lower",
+            "RestState::at_lower",
+            "RestState::pause",
+            "RestState::is_paused",
+            "RestPause::finish",
+            "<impl Drop for RestPause>::drop",
+            "rests_at_lower",
+            "initial_observed_page_size",
+            "accept_page_size_change",
+        ),
+    ),
 }
 
 # Harnesses deliberately outside every oracle list, each with its reason.
@@ -1219,6 +1309,18 @@ NOT_ORACLE_HARNESSES: dict[str, str] = {
         "pins the retired pre-fix Open-button breakpoint, a model inside the harness "
         "file, not a property of the shipped policy"
     ),
+    _HELD_INPUT + "unguarded_hold_without_cap_check_exceeds_cap": (
+        "pins why HeldText::hold must enforce HELD_TEXT_CAP_BYTES; models an unguarded "
+        "push_str inside the harness file, not the shipped function"
+    ),
+    _SINGLE_FLIGHT + "finish_without_active_generation_match_drops_active": (
+        "pins why SingleFlightCore::finish must match active.generation; models an "
+        "unguarded stale finish inside the harness file, not the shipped function"
+    ),
+    _GTK_SETTLE + "generation_gate_saturating_advance_collides_at_u32_max": (
+        "pins why GenerationGate::advance must wrap rather than saturate at u32::MAX; "
+        "models saturating_add inside the harness file, not the shipped function"
+    ),
 }
 
 # Modules a harness file imports from that are not oracles, each with its reason.
@@ -1239,6 +1341,10 @@ NOT_ORACLE_MODULES: dict[str, str] = {
     "crates/lushtext-services/src/filesystem/write_protocol/disk_model.rs": (
         "the write harnesses' disk model, shared with the write-shell conformance "
         "driver; verification code, not a checked core"
+    ),
+    "crates/lushtext-services/src/search/content_search/replace/protocol/env_model.rs": (
+        "the replace-protocol harnesses' disk model, shared with the replace-shell "
+        "conformance driver; verification code, not a checked core"
     ),
 }
 

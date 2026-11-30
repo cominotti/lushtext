@@ -64,14 +64,15 @@
 
 use super::journal_core::{
     BodyFacts, BodyWriteDecision, CleanupBodyIdentity, CleanupEntryState, CleanupFacts,
-    CommitWriteMode, DeletionStep, DraftClaim, DraftOpenDecision, EntryState,
-    ExistingBodyReplacement, JournalLaneAdmission, JournalLaneHolder, OrphanBodyDecision,
-    RegistrationCommit, RegistrationFacts, RegistrationRequirement, RestoreDisposition,
-    RestoreEnding, StartupRestore, UntrustedCommitDisposition, WindowBodyFacts,
+    CleanupOwnerState, CommitWriteMode, DeletionStep, DraftClaimOwner, DraftOpenDecision,
+    EntryState, ExistingBodyReplacement, JournalLaneAdmission, JournalLaneHolder,
+    OrphanBodyDecision, RegistrationCommit, RegistrationFacts, RegistrationRequirement,
+    RestoreDisposition, RestoreEnding, StartupRestore, UntrustedCommitDisposition, WindowBodyFacts,
     body_write_decision, commit_authority, deletion_start, draft_open_decision,
     journal_lane_admission, may_write_after_registration, next_deletion_step, orphan_body_decision,
-    ownership, registration_required, startup_may_retire_stale, startup_restore,
-    unapplied_restore_disposition, untrusted_commit_disposition,
+    ownership, registration_required, resolve_cleanup_owner, resolve_draft_claim,
+    startup_may_retire_stale, startup_restore, unapplied_restore_disposition,
+    untrusted_commit_disposition,
 };
 use lushtext_model::persistence::draft::DraftManifestCompleteness;
 
@@ -941,12 +942,13 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
         if S::PROCESS_JOURNAL {
             // `documents.rs`: an open of a file another window has open
             // presents that window's tab instead.
-            let claim = if open_elsewhere {
-                DraftClaim::OtherWindow
+            let owner = if open_elsewhere {
+                DraftClaimOwner::OtherWindowWithEditor
             } else {
-                DraftClaim::Unclaimed
+                DraftClaimOwner::None
             };
-            if draft_open_decision(claim) == DraftOpenDecision::PresentOwner {
+            let resolution = resolve_draft_claim(owner);
+            if draft_open_decision(resolution.claim) == DraftOpenDecision::PresentOwner {
                 return;
             }
         }
@@ -1304,10 +1306,17 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
         if S::PROCESS_JOURNAL {
             let me = self.me().id;
             let process = &mut self.processes[0];
-            match process.cleanup_owner {
-                Some(owner) if owner != me => return,
-                Some(_) => {}
-                None => process.cleanup_owner = Some(me),
+            let state = match process.cleanup_owner {
+                Some(owner) if owner == me => CleanupOwnerState::ThisWindow,
+                Some(_) => CleanupOwnerState::OtherWindow,
+                None => CleanupOwnerState::None,
+            };
+            let decision = resolve_cleanup_owner(state);
+            if decision.assign_to_asking_window {
+                process.cleanup_owner = Some(me);
+            }
+            if !decision.owns_cleanup {
+                return;
             }
         }
         if !self.lane_admits(LaneUse::Cleanup) {

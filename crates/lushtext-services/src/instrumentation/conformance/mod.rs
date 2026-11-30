@@ -14,4 +14,6 @@
 //! properties live in `tests/properties/`.
 
 pub mod draft_service;
+pub mod local_history;
+pub mod replace_shell;
 pub mod write_shell;

@@ -30,6 +30,10 @@ mod replace_undo;
 mod search_replacement;
 #[path = "properties/shell_conformance_drafts.rs"]
 mod shell_conformance_drafts;
+#[path = "properties/shell_conformance_local_history.rs"]
+mod shell_conformance_local_history;
+#[path = "properties/shell_conformance_replace.rs"]
+mod shell_conformance_replace;
 #[path = "properties/shell_conformance_write.rs"]
 mod shell_conformance_write;
 #[path = "properties/sidecar_reconciliation.rs"]

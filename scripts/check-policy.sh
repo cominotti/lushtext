@@ -156,6 +156,11 @@ run_one() {
             ./scripts/kani-shards.py check --self-test
             ./scripts/proof-strength.py --self-test
             ;;
+        miri-lane)
+            echo "Checking the Miri UB driver..."
+            run_shellcheck scripts/run-miri.sh
+            ./scripts/run-miri.sh --self-test
+            ;;
         widget-shards)
             echo "Checking the widget shard table..."
             ./scripts/widget-shards.py check --self-test
@@ -276,7 +281,8 @@ run_one() {
                 scripts/check-smoke-proof.sh scripts/verify-local.sh \
                 scripts/test-tasks.sh scripts/gtk-lush-tasks.sh \
                 scripts/flatpak-tasks.sh scripts/mutants-bench-fuzz.sh \
-                scripts/dev-tasks.sh scripts/install-ci-tool.sh
+                scripts/dev-tasks.sh scripts/install-ci-tool.sh \
+                scripts/formal-evaluation.sh scripts/run-miri.sh
             ;;
         *)
             echo "unknown policy check: $name" >&2
@@ -302,7 +308,7 @@ case "$mode" in
             flatpak-install-origin flatpak-source-tree agent-helpers build-cache-helpers \
             precommit-scope python-hygiene hakari session-hygiene \
             cargo-public-api-install settings-writes font-zoom-registration \
-            signal-connections thresholds responsiveness-lane kani-shards \
+            signal-connections thresholds responsiveness-lane kani-shards miri-lane \
             widget-shards gtk-axioms blueprint automation-docs flatpak-permissions \
             end-user-smoke-workflow workflow-timeouts flatpak-ci-builds \
             explicit-simd workflow-boundaries accessibility-policy \
@@ -318,7 +324,7 @@ case "$mode" in
             flatpak-install-origin flatpak-source-tree agent-helpers build-cache-helpers \
             precommit-scope python-hygiene session-hygiene \
             cargo-public-api-install settings-writes font-zoom-registration \
-            signal-connections thresholds responsiveness-lane kani-shards \
+            signal-connections thresholds responsiveness-lane kani-shards miri-lane \
             widget-shards gtk-axioms ui-template-contract automation-docs \
             flatpak-permissions end-user-smoke-workflow workflow-timeouts \
             flatpak-ci-builds explicit-simd workflow-boundaries \

@@ -10,15 +10,17 @@
 
 use super::journal_core::{
     BodyFacts, BodyOwner, BodyWriteDecision, CleanupBodyIdentity, CleanupEntryState, CleanupFacts,
-    CommitWriteMode, DeletionStep, DraftClaim, DraftOpenDecision, EntryState,
-    ExistingBodyReplacement, JournalLaneAdmission, JournalLaneHolder, OrphanBodyDecision,
-    RegistrationCommit, RegistrationFacts, RegistrationRequirement, RestoreDisposition,
-    RestoreEnding, SetAsideNameStep, SetAsideSlot, StartupRestore, UntrustedCommitDisposition,
-    WindowBodyFacts, body_write_decision, commit_authority, deletion_start, draft_open_decision,
+    CleanupOwnerState, CleanupOwnershipDecision, CommitWriteMode, DeletionStep, DraftClaim,
+    DraftClaimOwner, DraftClaimResolution, DraftOpenDecision, EntryState, ExistingBodyReplacement,
+    JournalLaneAdmission, JournalLaneHolder, OrphanBodyDecision, RegistrationCommit,
+    RegistrationFacts, RegistrationRequirement, RestoreDisposition, RestoreEnding,
+    SetAsideNameStep, SetAsideSlot, StartupRestore, UntrustedCommitDisposition, WindowBodyFacts,
+    body_write_decision, commit_authority, deletion_start, draft_open_decision,
     journal_lane_admission, may_write_after_registration, must_preserve_before_replacing,
     next_deletion_step, orphan_body_decision, ownership, registration_required,
-    set_aside_name_step, startup_may_retire_stale, startup_restore, unapplied_restore_disposition,
-    untrusted_commit_disposition, window_may_journal_draft,
+    resolve_cleanup_owner, resolve_draft_claim, set_aside_name_step, startup_may_retire_stale,
+    startup_restore, unapplied_restore_disposition, untrusted_commit_disposition,
+    window_may_journal_draft,
 };
 use super::journal_model::{
     Action, CONTENTS, Choices, ContentId, Fault, Journal, LaneUse, Scope, SingleWindowScope,
@@ -689,4 +691,48 @@ fn journal_decisions_follow_their_documented_rules() {
         other
     );
     assert_eq!(window_may_journal_draft(claim), !other);
+
+    let claim_owner: DraftClaimOwner = kani::any();
+    assert_eq!(
+        resolve_draft_claim(claim_owner),
+        match claim_owner {
+            DraftClaimOwner::Unjoined | DraftClaimOwner::OtherWindowWithEditor => {
+                DraftClaimResolution {
+                    claim: DraftClaim::OtherWindow,
+                    assign_to_asking_window: false,
+                }
+            }
+            DraftClaimOwner::SameWindow => DraftClaimResolution {
+                claim: DraftClaim::ThisWindow,
+                assign_to_asking_window: false,
+            },
+            DraftClaimOwner::None | DraftClaimOwner::OtherWindowWithoutEditor => {
+                DraftClaimResolution {
+                    claim: DraftClaim::ThisWindow,
+                    assign_to_asking_window: true,
+                }
+            }
+        }
+    );
+
+    let cleanup_state: CleanupOwnerState = kani::any();
+    assert_eq!(
+        resolve_cleanup_owner(cleanup_state),
+        match cleanup_state {
+            CleanupOwnerState::Unjoined | CleanupOwnerState::OtherWindow => {
+                CleanupOwnershipDecision {
+                    owns_cleanup: false,
+                    assign_to_asking_window: false,
+                }
+            }
+            CleanupOwnerState::None => CleanupOwnershipDecision {
+                owns_cleanup: true,
+                assign_to_asking_window: true,
+            },
+            CleanupOwnerState::ThisWindow => CleanupOwnershipDecision {
+                owns_cleanup: true,
+                assign_to_asking_window: false,
+            },
+        }
+    );
 }

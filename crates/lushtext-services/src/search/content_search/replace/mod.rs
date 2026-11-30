@@ -752,6 +752,9 @@ impl UndoReplaceOutcome {
 
 mod admission;
 mod apply;
+#[cfg(any(kani, test, feature = "test-utils"))]
+pub(crate) mod protocol;
+#[cfg(not(any(kani, test, feature = "test-utils")))]
 mod protocol;
 mod replace_error;
 #[cfg(test)]

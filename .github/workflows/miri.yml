@@ -1,0 +1,94 @@
+name: Miri
+
+# Surgical undefined-behavior verification lane via `invowk cmd formal miri`:
+# checks the unsafe AVX2 file-health kernel (with its anti-false-green guard)
+# and pure GTK-free model/services unit scopes under Stacked and Tree Borrows.
+
+on:
+  pull_request:
+    paths:
+      - crates/lushtext-model/**
+      - crates/lushtext-services/**
+      - scripts/run-miri.sh
+      - scripts/tooling-pins.toml
+      - .github/workflows/miri.yml
+      - invowkfile.cue
+      - Cargo.toml
+      - Cargo.lock
+  push:
+    branches: [main]
+    paths:
+      - crates/lushtext-model/**
+      - crates/lushtext-services/**
+      - scripts/run-miri.sh
+      - scripts/tooling-pins.toml
+      - .github/workflows/miri.yml
+      - invowkfile.cue
+      - Cargo.toml
+      - Cargo.lock
+  schedule:
+    - cron: "17 6 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: miri-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  miri:
+    name: Miri UB Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container:
+      image: registry.fedoraproject.org/fedora:45
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install system dependencies
+        run: |
+          dnf --disablerepo=fedora-cisco-openh264 install -y \
+            glib2-devel \
+            pango-devel \
+            curl \
+            gcc \
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
+
+      - name: Read Miri toolchain pin
+        id: miri-pin
+        run: |
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path("scripts/tooling-pins.toml").read_text(encoding="utf-8"))["rust"]["miri_toolchain"]
+          print(f"toolchain={tc}")
+          PY
+
+      - name: Install pinned Miri toolchain and components
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.miri-pin.outputs.toolchain }}
+          components: miri, rust-src
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fedora-45-miri
+          cache-targets: false
+          cache-bin: false
+
+      - name: Run surgical Miri UB lane
+        run: invowk cmd formal miri

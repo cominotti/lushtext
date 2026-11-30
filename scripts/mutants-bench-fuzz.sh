@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Kani, proof-strength, formal-evaluation, cargo-mutants, Criterion benchmarks, and cargo-fuzz lanes.
+# Kani, proof-strength, cargo-mutants, Criterion benchmarks, and cargo-fuzz lanes.
 
 set -euo pipefail
 
@@ -30,7 +30,7 @@ check_kani_version() {
 }
 
 mode=${1-}
-[[ -n "$mode" ]] || { echo "usage: $0 kani | proof-strength | proof-strength-list | formal-eval | mutants-smoke | mutants-diff | mutants-full | mutants-list | bench | bench-report | bench-report-full | bench-baseline | bench-compare | fuzz-list | fuzz-corpus-replay | fuzz-smoke | fuzz-operation-smoke [flags...]" >&2; exit 2; }
+[[ -n "$mode" ]] || { echo "usage: $0 kani | proof-strength | proof-strength-list | mutants-smoke | mutants-diff | mutants-full | mutants-list | bench | bench-report | bench-report-full | bench-baseline | bench-compare | fuzz-list | fuzz-corpus-replay | fuzz-smoke | fuzz-operation-smoke [flags...]" >&2; exit 2; }
 shift
 
 kani_shard=${INVOWK_FLAG_SHARD:-${KANI_SHARD:-all}}
@@ -43,7 +43,6 @@ ps_mem=${PROOF_STRENGTH_MEMORY_MAX:-16G}
 ps_tier=${INVOWK_FLAG_TIER:-${PROOF_STRENGTH_TIER:-ci}}
 ps_shard=${INVOWK_FLAG_SHARD:-${PROOF_STRENGTH_SHARD:-}}
 ps_arm=${INVOWK_FLAG_ARM:-${PROOF_STRENGTH_ARM:-both}}
-eval_target=${INVOWK_FLAG_TARGET:-${FORMAL_EVAL_TARGET:-t1}}
 bench_out_dir=${INVOWK_FLAG_OUT_DIR:-${BENCH_REPORT_OUT_DIR:-docs/benchmarks}}
 base_ref=${INVOWK_FLAG_BASE_REF:-${SMOKE_PROOF_BASE_REF-origin/main}}
 
@@ -56,7 +55,6 @@ while [[ $# -gt 0 ]]; do
         --module) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; ps_module=${1-}; shift ;;
         --tier) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; ps_tier=${1-}; shift ;;
         --arm) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; ps_arm=${1-}; shift ;;
-        --target) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; eval_target=${1-}; shift ;;
         --out-dir) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; bench_out_dir=${1-}; shift ;;
         --base-ref) [[ $# -ge 2 ]] || { echo "missing value for $1" >&2; exit 2; }; shift; base_ref=${1-}; shift ;;
         *) echo "unknown flag '$1' for mutants-bench-fuzz.sh $mode" >&2; exit 2 ;;
@@ -111,9 +109,6 @@ case "$mode" in
         ;;
     proof-strength-list)
         ./scripts/proof-strength.py list --module "$ps_module" --tier "$ps_tier"
-        ;;
-    formal-eval)
-        ./scripts/formal-evaluation.sh "$eval_target"
         ;;
     mutants-smoke)
         echo "Running cargo-mutants smoke scope (slots=$mutants_jobs, build-jobs=$mutants_build_jobs, test-threads=$mutants_threads)..."

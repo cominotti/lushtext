@@ -62,6 +62,7 @@ _env_allow_base: [
 	"WIDGET_PARALLEL", "WIDGET_PARALLEL_JOBS", "WIDGET_BUILD_JOBS",
 	"WIDGET_SHARD", "WIDGET_MEASURE", "WIDGET_BUILD_MEMORY_MAX", "WIDGET_SHARD_MEMORY_MAX",
 	"KANI_SHARD", "KANI_TARGET_DIR", "KANI_MEASURE", "KANI_MEMORY_MAX", "KANI_BUILD_JOBS",
+	"MIRI_SCOPE", "MIRI_BORROWS", "MIRI_TARGET_DIR", "MIRI_TOOLCHAIN", "MIRI_MEMORY_MAX",
 	"GTK_LUSH_MSRV", "GTK_LUSH_PUBLIC_API_TOOLCHAIN", "GTK_LUSH_PUBLIC_API_OUT_DIR",
 	"GTK_LUSH_AXIOMS_INCLUDE_SLOW", "GTK_AXIOMS_ONLY", "GTK_AXIOMS_RUNTIMES", "AXIOM",
 	"CHECK", "PKG", "FILTER", "CRANELIFT_TOOLCHAIN", "PROPTEST_DEEP_CASES",
@@ -157,6 +158,7 @@ _policy_only_checks: [
 	{name: "thresholds", description: "Check integer threshold inventory and power-of-two discipline"},
 	{name: "responsiveness-lane", description: "Self-test responsiveness lane fixtures and derivation"},
 	{name: "kani-shards", description: "Check Kani shard and oracle tables plus proof-strength self-test"},
+	{name: "miri-lane", description: "Lint and self-test the surgical Miri UB driver offline"},
 	{name: "widget-shards", description: "Check widget shard table completeness and budgets"},
 	{name: "gtk-axioms", description: "Check GTK axiom ledger, catalogue, probes, and samples agree"},
 	{name: "blueprint", description: "Check Blueprint template drift and generated UI contract"},
@@ -886,7 +888,40 @@ cmds: [
 			{name: "target", type: "string", description: "Evaluation target name (default: t1)"},
 		]
 		implementations: [{
-			script: {content: "./scripts/mutants-bench-fuzz.sh formal-eval"}
+			script: {content: "./scripts/formal-evaluation.sh"}
+			runtimes:  _rt_native
+			platforms: _plat_linux
+		}]
+	},
+	{
+		name:        "formal eval"
+		category:    "formal"
+		description: "Run disposable Quint/TLA+/Verus evaluation models under formal/evaluation"
+		flags: [
+			{name: "target", type: "string", description: "Evaluation target name (default: t1)"},
+		]
+		implementations: [{
+			script: {content: "./scripts/formal-evaluation.sh"}
+			runtimes:  _rt_native
+			platforms: _plat_linux
+		}]
+	},
+	{
+		name:        "formal miri"
+		category:    "formal"
+		description: "Run surgical Miri undefined-behavior verification on SIMD and pure Rust scopes"
+		flags: [
+			{name: "scope", type: "string", validation: "^(all|simd|model|services)$", description: "Scope: all, simd, model, or services (default: all)"},
+			{name: "borrows", type: "string", validation: "^(stacked|tree|both)$", description: "Borrow model: stacked, tree, or both (default: both)"},
+			{name: "target-dir", type: "string", description: "Miri cargo target dir (default: target/miri)"},
+			{name: "toolchain", type: "string", description: "Nightly Miri toolchain override (default: [rust].miri_toolchain)"},
+		]
+		depends_on: tools: [
+			{alternatives: ["rustup"]},
+			{alternatives: ["cargo"]},
+		]
+		implementations: [{
+			script: {content: "./scripts/run-miri.sh"}
 			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]

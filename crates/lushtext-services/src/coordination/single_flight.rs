@@ -10,11 +10,15 @@
 //! keeps its palette-named aliases in `services::palette::runtime`; non-palette
 //! consumers depend on these neutral names directly.
 
+mod core;
+
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use core::SingleFlightSnapshot;
+use core::{CoreSubmission, SingleFlightCore};
 use lushtext_model::values::{FlightGeneration, GenerationCounter};
 
 /// Cooperative cancellation token scoped to one active generation.
@@ -79,53 +83,18 @@ pub enum FlightSubmission<R, G = FlightGeneration> {
     Superseded { active_generation: G },
 }
 
-#[derive(Debug)]
-struct ActiveFlight<G> {
-    generation: G,
-    cancellation: FlightCancellation,
-}
-
-#[derive(Debug)]
-struct PendingFlight<R, G> {
-    generation: G,
-    request: R,
-}
-
-#[derive(Debug)]
-enum FlightState<R, G> {
-    Idle,
-    Active(ActiveFlight<G>),
-    ActiveWithPending {
-        active: ActiveFlight<G>,
-        pending: PendingFlight<R, G>,
-    },
-}
-
-/// Scalar ownership snapshot used by tests and benchmark evidence.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SingleFlightSnapshot {
-    pub active: usize,
-    pub pending: usize,
-    pub active_high_water: usize,
-    pub pending_high_water: usize,
-    pub started: usize,
-    pub cancellation_requests: usize,
-}
-
 /// Retain at most one active request and one latest superseding request.
 #[derive(Debug)]
 pub struct SingleFlightCoordinator<R, G = FlightGeneration> {
-    current_generation: G,
-    state: FlightState<R, G>,
-    snapshot: SingleFlightSnapshot,
+    core: SingleFlightCore<R, G>,
+    active_cancellation: Option<FlightCancellation>,
 }
 
 impl<R, G: GenerationCounter> Default for SingleFlightCoordinator<R, G> {
     fn default() -> Self {
         Self {
-            current_generation: G::ZERO,
-            state: FlightState::Idle,
-            snapshot: SingleFlightSnapshot::default(),
+            core: SingleFlightCore::default(),
+            active_cancellation: None,
         }
     }
 }
@@ -133,24 +102,23 @@ impl<R, G: GenerationCounter> Default for SingleFlightCoordinator<R, G> {
 impl<R, G: GenerationCounter> SingleFlightCoordinator<R, G> {
     /// Submit a request, returning a typed admission/supersession decision.
     pub fn submit_outcome(&mut self, request: R) -> FlightSubmission<R, G> {
-        let generation = self.advance_generation();
-        let previous = std::mem::replace(&mut self.state, FlightState::Idle);
-        match previous {
-            FlightState::Idle => FlightSubmission::Started(self.start(generation, request)),
-            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. } => {
-                if active.cancellation.cancel() {
-                    self.snapshot.cancellation_requests =
-                        self.snapshot.cancellation_requests.saturating_add(1);
+        match self.core.submit_outcome(request) {
+            CoreSubmission::Started(start) => {
+                let cancellation = FlightCancellation::default();
+                self.active_cancellation = Some(cancellation.clone());
+                FlightSubmission::Started(SingleFlightStart {
+                    generation: start.generation,
+                    request: start.request,
+                    cancellation,
+                })
+            }
+            CoreSubmission::Superseded {
+                active_generation,
+                cancel_active,
+            } => {
+                if cancel_active && let Some(cancellation) = &self.active_cancellation {
+                    let _ = cancellation.cancel();
                 }
-                let active_generation = active.generation;
-                self.state = FlightState::ActiveWithPending {
-                    active,
-                    pending: PendingFlight {
-                        generation,
-                        request,
-                    },
-                };
-                self.snapshot.pending_high_water = self.snapshot.pending_high_water.max(1);
                 FlightSubmission::Superseded { active_generation }
             }
         }
@@ -166,105 +134,59 @@ impl<R, G: GenerationCounter> SingleFlightCoordinator<R, G> {
 
     /// Release one completed active generation and start only the latest request.
     pub fn finish(&mut self, generation: G) -> Option<SingleFlightStart<R, G>> {
-        let matches_active = matches!(
-            &self.state,
-            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. }
-                if active.generation == generation
-        );
-        if !matches_active {
+        if self.core.active_generation() != Some(generation) {
             return None;
         }
-        match std::mem::replace(&mut self.state, FlightState::Idle) {
-            FlightState::Idle | FlightState::Active(_) => None,
-            FlightState::ActiveWithPending { pending, .. } => {
-                Some(self.start(pending.generation, pending.request))
+        self.active_cancellation = None;
+        self.core.finish(generation).map(|start| {
+            let cancellation = FlightCancellation::default();
+            self.active_cancellation = Some(cancellation.clone());
+            SingleFlightStart {
+                generation: start.generation,
+                request: start.request,
+                cancellation,
             }
-        }
+        })
     }
 
     /// Invalidate visible work while retaining only the active token until completion.
     pub fn invalidate(&mut self) {
-        self.advance_generation();
-        self.state = match std::mem::replace(&mut self.state, FlightState::Idle) {
-            FlightState::Idle => FlightState::Idle,
-            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. } => {
-                if active.cancellation.cancel() {
-                    self.snapshot.cancellation_requests =
-                        self.snapshot.cancellation_requests.saturating_add(1);
-                }
-                FlightState::Active(active)
-            }
-        };
+        if self.core.invalidate()
+            && let Some(cancellation) = &self.active_cancellation
+        {
+            let _ = cancellation.cancel();
+        }
     }
 
     /// Drop only the latest pending request, leaving the active generation to
     /// drain on its own. Unlike [`invalidate`](Self::invalidate) this does not
     /// advance the generation or cancel the active token.
     pub fn clear_pending(&mut self) {
-        self.state = match std::mem::replace(&mut self.state, FlightState::Idle) {
-            FlightState::Idle => FlightState::Idle,
-            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. } => {
-                FlightState::Active(active)
-            }
-        };
+        self.core.clear_pending();
     }
 
     /// Return whether active or latest work still belongs to the coordinator.
     #[must_use]
     pub fn has_work(&self) -> bool {
-        !matches!(self.state, FlightState::Idle)
+        self.core.has_work()
     }
 
     /// Return the currently active generation, if one owns the worker.
     #[must_use]
     pub fn active_generation(&self) -> Option<G> {
-        match &self.state {
-            FlightState::Idle => None,
-            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. } => {
-                Some(active.generation)
-            }
-        }
+        self.core.active_generation()
     }
 
     /// Return whether a completion still belongs to the latest requested generation.
     #[must_use]
     pub fn is_current(&self, generation: G) -> bool {
-        self.current_generation == generation
+        self.core.is_current(generation)
     }
 
     /// Return scalar ownership and high-water evidence without exposing requests.
     #[must_use]
     pub fn snapshot(&self) -> SingleFlightSnapshot {
-        let (active, pending) = match &self.state {
-            FlightState::Idle => (0, 0),
-            FlightState::Active(_) => (1, 0),
-            FlightState::ActiveWithPending { .. } => (1, 1),
-        };
-        SingleFlightSnapshot {
-            active,
-            pending,
-            ..self.snapshot
-        }
-    }
-
-    fn advance_generation(&mut self) -> G {
-        self.current_generation = self.current_generation.next();
-        self.current_generation
-    }
-
-    fn start(&mut self, generation: G, request: R) -> SingleFlightStart<R, G> {
-        let cancellation = FlightCancellation::default();
-        self.state = FlightState::Active(ActiveFlight {
-            generation,
-            cancellation: cancellation.clone(),
-        });
-        self.snapshot.started = self.snapshot.started.saturating_add(1);
-        self.snapshot.active_high_water = self.snapshot.active_high_water.max(1);
-        SingleFlightStart {
-            generation,
-            request,
-            cancellation,
-        }
+        self.core.snapshot()
     }
 }
 

@@ -9,8 +9,8 @@
 # (formal/evaluation/) are disposable evaluation models, not maintained
 # properties; Kani stays the single maintained formal tool.
 #
-# Usage: scripts/formal-evaluation.sh {install|t1|t2|t3|all|report-data|versions}
-#        scripts/formal-evaluation.sh {verus-install|verus-versions|verus-v1|verus-v2|verus-v3|verus-drift|verus-classify|verus-all}
+# Usage: scripts/formal-evaluation.sh [--target] {install|t1|t2|t3|all|report-data|versions}
+#        scripts/formal-evaluation.sh [--target] {verus-install|verus-versions|verus-v1|verus-v2|verus-v3|verus-drift|verus-classify|verus-all}
 #        scripts/formal-evaluation.sh measure NAME pass|violation -- CMD...
 #        scripts/formal-evaluation.sh verus-measure NAME pass|violation -- CMD...
 #
@@ -643,6 +643,23 @@ cmd_verus_drift() {
     "$( ((ok == 0)) && echo pass || echo drift)" | tee -a "$RUNS/drift.tsv"
   return $ok
 }
+
+eval_target=
+if [[ ${1:-} == --target ]]; then
+  (($# >= 2)) || { echo "formal-evaluation: missing value for --target" >&2; exit 64; }
+  eval_target=$2
+  shift 2
+  (($# == 0)) || { echo "formal-evaluation: unexpected arguments after --target: $*" >&2; exit 64; }
+elif (($# == 0)); then
+  eval_target=${INVOWK_FLAG_TARGET:-${FORMAL_EVAL_TARGET:-}}
+  if [[ -z $eval_target && -n ${INVOWK_CMD_NAME:-} ]]; then
+    eval_target=t1
+  fi
+fi
+
+if [[ -n $eval_target ]]; then
+  set -- "$eval_target"
+fi
 
 case ${1:-} in
   install) cmd_install ;;

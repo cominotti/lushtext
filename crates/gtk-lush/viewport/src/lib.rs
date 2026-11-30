@@ -415,8 +415,16 @@ impl Drop for RestPause {
 }
 
 /// Return whether an adjustment value is effectively at its lower edge.
+///
+/// Kani proves (`kani_proofs::rests_at_lower_handles_arbitrary_and_finite_f64`)
+/// that this function never panics for arbitrary `f64` inputs, returns `false`
+/// whenever either `value` or `lower` is `NaN` or non-finite, and returns
+/// `(value - lower).abs() <= LOWER_EDGE_EPSILON` (`0.5`) on finite inputs.
 #[must_use]
 pub fn rests_at_lower(value: f64, lower: f64) -> bool {
+    if !value.is_finite() || !lower.is_finite() {
+        return false;
+    }
     (value - lower).abs() <= LOWER_EDGE_EPSILON
 }
 
@@ -508,3 +516,6 @@ mod tests {
         assert_eq!(observed.get(), 140.0);
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs;

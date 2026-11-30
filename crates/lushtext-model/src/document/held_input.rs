@@ -48,6 +48,10 @@ pub struct HeldText {
 impl HeldText {
     /// Append `typed` whole, or not at all when it would exceed
     /// [`HELD_TEXT_CAP_BYTES`].
+    ///
+    /// Kani proof domain (`kani_proofs::held_text_hold_respects_cap_atomically`):
+    /// small empty and 1–4 byte UTF-8 appends and the near-cap boundary
+    /// (`HELD_TEXT_CAP_BYTES - 1` bytes plus a 1–4 byte UTF-8 scalar).
     pub fn hold(&mut self, typed: &str) -> HoldOutcome {
         if self.text.len().saturating_add(typed.len()) > HELD_TEXT_CAP_BYTES {
             return HoldOutcome::Overflow;
@@ -85,6 +89,10 @@ impl HeldText {
     /// that was held before a later segment of it overflowed. `len` is a
     /// length this buffer had earlier, so it is a character boundary; any
     /// other length is ignored.
+    ///
+    /// Kani proof domain (`kani_proofs::held_text_truncate_to_preserves_utf8_and_ignores_non_boundaries`):
+    /// bounded multi-byte UTF-8 buffer (`"aé€𝄞"`, 10 bytes across 1–4 byte
+    /// scalars) with arbitrary `len` values (`0..=11` and `usize::MAX`).
     pub fn truncate_to(&mut self, len: usize) {
         if self.text.is_char_boundary(len) {
             self.text.truncate(len);
@@ -101,6 +109,10 @@ impl HeldText {
     /// sits just before the caret: `offset` characters from the caret
     /// (negative is before it), `n_chars` long. Applied only when the range
     /// falls inside the held text; returns whether it did.
+    ///
+    /// Kani proof domain (`kani_proofs::held_text_delete_surrounding_is_panic_free_and_preserves_utf8`):
+    /// arbitrary `(offset: i32, n_chars: i32)` including `i32::MIN` over bounded
+    /// empty and multi-byte UTF-8 buffers (`""`, `"aé€"`).
     ///
     /// lushtext-lint: allow(boundary_primitive_units) — mirrors GtkIMContext signed offset/length FFI contract.
     pub fn delete_surrounding(&mut self, offset: i32, n_chars: i32) -> bool {
@@ -185,6 +197,8 @@ impl HeldEpisode {
     }
 
     /// Fold one lock release into the episode.
+    ///
+    /// Kani checks all [`ContentDisposition`] transitions exhaustively.
     #[must_use]
     pub const fn after_release(self, release: ContentDisposition) -> Self {
         match release {
@@ -267,6 +281,8 @@ pub enum InsertDisposition {
 /// user action that deleted nothing, while the editor holds input; refused
 /// when the lock refuses it today, or when it is a user's edit the held
 /// window cannot keep; otherwise it passes.
+///
+/// Kani checks all 64 boolean combinations of [`InsertFacts`].
 #[must_use]
 pub const fn insert_disposition(facts: InsertFacts) -> InsertDisposition {
     if facts.own_edit || !facts.held {
@@ -306,6 +322,8 @@ pub struct RemovalFacts {
 /// Decide one deletion, undo or redo (design D3): refused while locked, as the
 /// lock refuses it, and refused while held when it is a user's edit, which the
 /// install would undo anyway. A user's refused edit is reported.
+///
+/// Kani checks all 16 boolean combinations of [`RemovalFacts`].
 #[must_use]
 pub const fn removal_disposition(facts: RemovalFacts) -> InsertDisposition {
     if facts.own_edit {
@@ -379,6 +397,8 @@ pub enum SettleVerdict {
 }
 
 /// Decide a settle dispatch (design D4, D5). No verdict discards the text.
+///
+/// Kani checks all 512 boolean combinations of [`SettleFacts`].
 #[must_use]
 pub const fn settle_verdict(facts: SettleFacts) -> SettleVerdict {
     if facts.locked || facts.loading || facts.preedit || facts.restore_pending {
@@ -431,6 +451,9 @@ pub enum BufferWorkflowOwnership {
 /// Decide what a close does with held text. `ownership`: the edit lock
 /// is held, a load is in flight, or a replacement or install still suspends
 /// the buffer's projections.
+///
+/// Kani checks all combinations of [`HeldTextPresence`] and
+/// [`BufferWorkflowOwnership`].
 #[must_use]
 pub const fn close_disposition(
     held: HeldTextPresence,
@@ -706,3 +729,6 @@ mod tests {
         assert_eq!(held.as_str(), "e");
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs;
