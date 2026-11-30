@@ -22,37 +22,40 @@ Kani: none (no proven module touched)
 - Factor `_env_allow` into `_env_allow_base` (excluding `SONAR_TOKEN`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR`, `FLATHUB_VERIFICATION_TOKEN`, and retired `ARGS`).
 - Provide five runtime templates via `list.Concat`:
   - `_rt_native`: `_env_allow_base` (general build, check, test, smoke, dev, meson, snap, flatpak local build, and non-signing `cominotti-flatpak verify|limits|smoke|test`).
-  - `_rt_release`: adds `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, and `COMINOTTI_FLATPAK_GPG_KEY` (read by `scripts/release.sh` dry-run plan output) for `release` and `release bump`.
+  - `_rt_release`: adds `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, and non-secret `LUSHTEXT_RELEASE_DATE`, `LUSHTEXT_RELEASE_SKIP_FLATPAK_BUILD`, `LUSHTEXT_RELEASE_FLATPAK_BUILD_DIR`, `LUSHTEXT_RELEASE_FLATPAK_STATE_DIR` (read by `scripts/release.sh`) for `release` and `release bump`.
   - `_rt_cominotti_signing`: adds `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR` for `cominotti-flatpak repo`.
-  - `_rt_flathub_domain`: adds `FLATHUB_VERIFICATION_TOKEN` for `flathub verify-domain`.
+  - `_rt_flathub_domain`: adds `FLATHUB_VERIFICATION_TOKEN`, `LUSHTEXT_FLATHUB_DOMAIN`, and `LUSHTEXT_FLATHUB_APP_ID` for `flathub verify-domain`.
   - `_rt_sonar`: adds `SONAR_TOKEN` for `sonar local`.
 - **Alternative rejected:** Keeping all credentials in a single global `_env_allow` list.
 
-### D4: `passthrough: true` for `snap verify-identity` and flag typing without shadowing legacy env vars
-- Convert `snap verify-identity` to `passthrough: true` (removing `--args` and `ARGS`), passing `"$@"` in `invowkfile.cue` and handling `snap-verify-identity` in `scripts/flatpak-tasks.sh` before the general flag loop so `./scripts/verify-snap-identity.sh "$@"` receives arbitrary args cleanly without `# shellcheck disable=SC2086`.
-- Convert integer flags (`test prop-deep --cases`, `smoke responsiveness-build --jobs`, `kani --build-jobs`) to `type: "int"` and add regex `validation` to closed-enum flags:
+### D4: `passthrough: true` for `snap verify-identity` and regex validation without shadowing defaults
+- Convert `snap verify-identity` to `passthrough: true` (removing `--args` and `ARGS`), passing `"$@"` in `invowkfile.cue`, stripping an optional leading `--` in `scripts/flatpak-tasks.sh` before calling `./scripts/verify-snap-identity.sh "$@"`, and adding `-h`/`--help` + `--` handling in `scripts/verify-snap-identity.sh` without `# shellcheck disable=SC2086`.
+- Add regex `validation` to positive-integer flags (`test prop-deep --cases`, `smoke responsiveness-build --jobs`, `kani --build-jobs` with `validation: "^[1-9][0-9]*$"` while keeping `type: "string"`, because Invowk `0.20` defaults omitted `type: "int"` flags to `"0"` and breaks `^[1-9][0-9]*$` / `CARGO_BUILD_JOBS` / `PROPTEST_DEEP_CASES` / `KANI_BUILD_JOBS` when omitted) and closed-enum flags:
   - `smoke performance --group`: `"^(search-index|io-recovery)$"`
   - `smoke responsiveness --tier`: `"^(quick|full)$"`
   - `kani proof-strength --tier`, `kani proof-strength-list --tier`: `"^(ci|all)$"`
   - `kani proof-strength --arm`: `"^(tests|kani|both)$"`
   - `release bump --prerelease`: `"^(alpha|beta|rc)$"`
   - `gtk-axioms sample --axiom`: `"^[Aa]?0*[1-9][0-9]*$"` (matches `crates/gtk-axioms/src/sample_args.rs` `parse_axiom_id`, rejecting invalid tokens like `A0` or non-numeric strings without breaking `A9`/`a09`/`9`).
-- **Preserved compatibility:** Do NOT add `default_value` or `required: true` to flags whose drivers fall back to legacy env vars (`PKG`, `VERSION`, `TYPE`, `AXIOM`, `RESPONSIVENESS_TIER`, etc.), because Invowk exports `INVOWK_FLAG_*` with `default_value` and would shadow the env-var fallback.
-- **Alternative rejected:** Forcing `required: true` / `default_value` everywhere, which would break existing env-var invocations.
+- **Preserved compatibility:** Do NOT add `default_value`, `required: true`, or `type: "int"` where omitted flags fall back to legacy env vars or script/dynamic `nproc` defaults, because Invowk `0.20` exports non-empty `INVOWK_FLAG_*` (`"0"` for `int`, `default_value` for strings) and would shadow the fallback.
+- **Alternative rejected:** Forcing `type: "int"` / `required: true` / `default_value` everywhere, which breaks omitted CI (`kani.yml`) and env-var invocations.
 
 ### D5: Scoped `watch` configs and safe declarative `depends_on`
-- Attach `_watch_rust` (`crates/**/*.rs`, `Cargo.toml`, `Cargo.lock`; ignoring `target/**`, `build/**`; `debounce: "500ms"`) to `check fmt`, `check pkg`, `test pkg`, `test unit`, `test fast`, `build fast`, and `_watch_blueprint` (`resources/ui/**/*.blp`) to `blueprint generate`.
+- Attach `_watch_rust` (`crates/**/*.rs`, `crates/**/Cargo.toml`, `Cargo.toml`, `Cargo.lock`; ignoring `target/**`, `build/**`; `debounce: "500ms"`) to `check fmt`, `check pkg`, `test pkg`, `test unit`, `test fast`, `build fast`, and `_watch_blueprint` (`resources/ui/**/*.blp`) to `blueprint generate`.
 - Add `depends_on.tools` only where external binaries are strictly mandatory with no fallback:
+  - `run`: `cargo`, `gtk-launch`
+  - `dev refresh-icon`: `rsvg-convert`, `cargo`, `gtk-launch`
   - `meson build`: `meson` (do NOT require `desktop-file-validate`/`appstreamcli` here since `data/meson.build` marks them `required: false`)
   - `meson test`: `meson`, `desktop-file-validate`, `appstreamcli`
   - `flatpak deps`, `flatpak build`, `flatpak install`: `flatpak`, `flatpak-builder`
   - `flatpak cargo-sources`: `flatpak-cargo-generator`
+  - `flathub manifest`, `flathub verify`, `cominotti-flatpak verify`: `jq`
+  - `flathub verify-domain`: `curl`
   - `snap build`: `snapcraft`
   - `sonar local`: `curl`, `jq`
   - `gtk-lush semver-advisory`: `cargo-semver-checks`
   - `gtk-lush public-api-advisory`: `cargo-public-api`
   - `gtk-lush api-advisory`: `cargo-semver-checks`, `cargo-public-api`
-  - `dev refresh-icon`: `rsvg-convert`, `cargo`
 - Add `depends_on.capabilities: [{alternatives: ["unprivileged"]}]` only on local desktop-only commands (`run`, `dev refresh-icon`, `dev clear-xdg`), never on CI/container-capable commands. Do not add `internet` capability checks so offline/sandboxed checks never false-fail.
 - **Alternative rejected:** Adding `virtual-sh`/`virtual-lua` or `*.invowkmod` conversion, which `invowk agent guide` warns is not a security sandbox and adds module lockfile overhead with no cross-repo sharing benefit.
 

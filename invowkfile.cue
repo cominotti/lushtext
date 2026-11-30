@@ -106,7 +106,11 @@ _rt_native: [{
 _rt_release: [{
 	name:              "native"
 	env_inherit_mode:  "allow"
-	env_inherit_allow: list.Concat([_env_allow_base, ["SSH_AUTH_SOCK", "GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY"]])
+	env_inherit_allow: list.Concat([_env_allow_base, [
+		"SSH_AUTH_SOCK", "GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY",
+		"LUSHTEXT_RELEASE_DATE", "LUSHTEXT_RELEASE_SKIP_FLATPAK_BUILD",
+		"LUSHTEXT_RELEASE_FLATPAK_BUILD_DIR", "LUSHTEXT_RELEASE_FLATPAK_STATE_DIR",
+	]])
 }]
 
 _rt_cominotti_signing: [{
@@ -118,7 +122,9 @@ _rt_cominotti_signing: [{
 _rt_flathub_domain: [{
 	name:              "native"
 	env_inherit_mode:  "allow"
-	env_inherit_allow: list.Concat([_env_allow_base, ["FLATHUB_VERIFICATION_TOKEN"]])
+	env_inherit_allow: list.Concat([_env_allow_base, [
+		"FLATHUB_VERIFICATION_TOKEN", "LUSHTEXT_FLATHUB_DOMAIN", "LUSHTEXT_FLATHUB_APP_ID",
+	]])
 }]
 
 _rt_sonar: [{
@@ -535,7 +541,7 @@ cmds: [
 		category:    "test"
 		description: "Run deeper opt-in property tests with configurable case count"
 		flags: [
-			{name: "cases", type: "int", validation: "^[1-9][0-9]*$", description: "Generated cases per property (default: 512)"},
+			{name: "cases", type: "string", validation: "^[1-9][0-9]*$", description: "Generated cases per property (default: 512)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/test-tasks.sh prop-deep"}
@@ -634,7 +640,7 @@ cmds: [
 		category:    "smoke"
 		description: "Build release responsiveness-probes measurement binary"
 		flags: [
-			{name: "jobs", type: "int", validation: "^[1-9][0-9]*$", description: "Parallel Cargo build jobs override (capped at 16 by default)"},
+			{name: "jobs", type: "string", validation: "^[1-9][0-9]*$", description: "Parallel Cargo build jobs override (capped at 16 by default)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/smoke-ui.sh responsiveness-build"}
@@ -834,7 +840,7 @@ cmds: [
 			{name: "shard", type: "string", description: "Shard name or all (default: all)"},
 			{name: "target-dir", type: "string", description: "Kani cargo target dir (default: target/kani)"},
 			{name: "measure", type: "string", description: "Measurement JSON output path"},
-			{name: "build-jobs", type: "int", validation: "^[1-9][0-9]*$", description: "Kani Cargo build jobs (default: 4)"},
+			{name: "build-jobs", type: "string", validation: "^[1-9][0-9]*$", description: "Kani Cargo build jobs (default: 4)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/mutants-bench-fuzz.sh kani"}
@@ -1345,6 +1351,7 @@ fi
 		name:        "flathub manifest"
 		category:    "packaging"
 		description: "Generate Flathub manifest from an immutable release tag"
+		depends_on: tools: [{alternatives: ["jq"]}]
 		flags: [
 			{name: "release-version", type: "string", description: "Release version tag (e.g. v0.2.0)"},
 			{name: "commit", type: "string", description: "Target git commit SHA"},
@@ -1360,6 +1367,7 @@ fi
 		name:        "flathub verify"
 		category:    "packaging"
 		description: "Verify generated Flathub manifest invariants"
+		depends_on: tools: [{alternatives: ["jq"]}]
 		flags: [
 			{name: "out-dir", type: "string", description: "Manifest output directory"},
 		]
@@ -1373,6 +1381,7 @@ fi
 		name:        "flathub verify-domain"
 		category:    "packaging"
 		description: "Verify cominotti.dev Flathub domain verification endpoint"
+		depends_on: tools: [{alternatives: ["curl"]}]
 		flags: [
 			{name: "token", type: "string", description: "Flathub verification token"},
 		]
@@ -1411,6 +1420,7 @@ fi
 		name:        "cominotti-flatpak verify"
 		category:    "packaging"
 		description: "Verify generated Cominotti Flatpak repository metadata and refs"
+		depends_on: tools: [{alternatives: ["jq"]}]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-verify"}
 			runtimes:  _rt_native

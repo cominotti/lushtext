@@ -15,6 +15,9 @@ mode=${1-}
 shift
 
 if [[ "$mode" == "snap-verify-identity" ]]; then
+    if [[ "${1-}" == "--" ]]; then
+        shift
+    fi
     echo "Verifying Snap identity and permissions..."
     ./scripts/verify-snap-identity.sh "$@"
     exit 0
