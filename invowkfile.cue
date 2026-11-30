@@ -218,7 +218,13 @@ cmds: [
 		name:        "run"
 		category:    "build"
 		description: "Debug build and force a fresh dev run with GNOME desktop staging"
-		depends_on: capabilities: [{alternatives: ["unprivileged"]}]
+		depends_on: {
+			tools: [
+				{alternatives: ["cargo"]},
+				{alternatives: ["gtk-launch"]},
+			]
+			capabilities: [{alternatives: ["unprivileged"]}]
+		}
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh run"}
 			runtimes:  _rt_native
@@ -1573,6 +1579,7 @@ fi
 			tools: [
 				{alternatives: ["rsvg-convert"]},
 				{alternatives: ["cargo"]},
+				{alternatives: ["gtk-launch"]},
 			]
 			capabilities: [{alternatives: ["unprivileged"]}]
 		}

@@ -166,7 +166,7 @@ def check_invowk(invowkfile: str, driver: str) -> list[str]:
 
 
 def run_self_test() -> int:
-    """Verify check_invowk catches drift and accepts flexible CUE whitespace."""
+    """Verify check_invowk and check_workflow catch drift and accept flexible formatting."""
     compact_invowkfile = "\n".join([
         'name: "smoke visual-geometry"',
         "./scripts/smoke-ui.sh visual-geometry",
@@ -186,18 +186,65 @@ def run_self_test() -> int:
         "        for sub in editor-glyph-live; do true; done",
         "        ;;",
     ])
-    compact_findings = check_invowk(compact_invowkfile, compact_driver)
-    if compact_findings:
-        print(f"self-test failed on single-space CUE formatting: {compact_findings}", file=sys.stderr)
-        return 1
+    valid_workflow_lines = [
+        "on:",
+        "  workflow_dispatch:",
+        "  schedule:",
+        "    matrix:",
+        "      include:",
+    ]
+    for lane, (command, artifact_path) in EXPECTED_LANES.items():
+        valid_workflow_lines.extend([
+            f"        - lane: {lane}",
+            f"          command: {command}",
+            f"          artifact_path: {artifact_path}",
+        ])
+    valid_workflow_lines.extend([
+        "    - name: Upload",
+        "      if: always()",
+        "      uses: actions/upload-artifact@v4",
+    ])
+    valid_workflow = "\n".join(valid_workflow_lines)
 
-    missing_findings = check_invowk(
-        compact_invowkfile.replace('name: "smoke visual-geometry"\n', ""),
-        compact_driver,
+    for label, findings in (
+        ("single-space CUE formatting", check_invowk(compact_invowkfile, compact_driver)),
+        ("valid scheduled smoke workflow", check_workflow(valid_workflow)),
+    ):
+        if findings:
+            print(f"self-test failed on {label}: {findings}", file=sys.stderr)
+            return 1
+
+    negative_cases = (
+        (
+            "missing smoke visual-geometry",
+            check_invowk(compact_invowkfile.replace('name: "smoke visual-geometry"\n', ""), compact_driver),
+            "smoke visual-geometry",
+        ),
+        (
+            "word-boundary prefix xname:",
+            check_invowk(compact_invowkfile.replace('name: "smoke visual-geometry"', 'xname: "smoke visual-geometry"'), compact_driver),
+            "smoke visual-geometry",
+        ),
+        (
+            "missing script_call",
+            check_invowk(compact_invowkfile.replace("./scripts/smoke-ui.sh visual-geometry\n", ""), compact_driver),
+            "./scripts/smoke-ui.sh visual-geometry",
+        ),
+        (
+            "retired visual-geometry-oracle",
+            check_invowk(f"{compact_invowkfile}\n# visual-geometry-oracle", compact_driver),
+            "retired visual-geometry-oracle",
+        ),
+        (
+            "drifted workflow lane",
+            check_workflow(valid_workflow.replace("- lane: visual-geometry", "- lane: drifted-lane")),
+            "missing lane: visual-geometry",
+        ),
     )
-    if not any("smoke visual-geometry" in finding for finding in missing_findings):
-        print(f"self-test failed to catch missing smoke visual-geometry: {missing_findings}", file=sys.stderr)
-        return 1
+    for label, findings, expected in negative_cases:
+        if not any(expected in finding for finding in findings):
+            print(f"self-test failed to catch {label}: {findings}", file=sys.stderr)
+            return 1
 
     print("check-end-user-smoke-workflow self-test: ok")
     return 0
