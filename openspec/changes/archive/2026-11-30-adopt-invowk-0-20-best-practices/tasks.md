@@ -23,6 +23,6 @@ Tests: script self-tests (`scripts/install-ci-tool.sh --self-test`, `scripts/tes
 ## 3. Joint Review, Archive, Final Gate, CI Watch, and Merge
 
 - [x] 3.1 Run 3-lens joint independent review over `origin/main...HEAD`, apply all confirmed fixes, and commit cleanly (`git commit -S`)
-- [ ] 3.2 Sync delta spec into `openspec/specs/invowk-task-runner/spec.md`, archive change, run `openspec validate --all --strict`, and commit archive (`git commit -S`)
+- [x] 3.2 Sync delta spec into `openspec/specs/invowk-task-runner/spec.md`, archive change, run `openspec validate --all --strict`, and commit archive (`git commit -S`)
 - [ ] 3.3 Run single final `invowk cmd verify local --change adopt-invowk-0-20-best-practices` via `scripts/heavy.sh` on exact post-archive `HEAD^{tree}`, verify `gate-trees.sh` records, and release impl slot
 - [ ] 3.4 Push branch, open PR, watch all live PR CI checks (`gh run watch`), merge under `$H/MERGE-LOCK`, clean up worktree/branch, and fast-forward local `main`
