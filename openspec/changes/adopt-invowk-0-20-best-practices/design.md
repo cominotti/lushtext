@@ -1,0 +1,65 @@
+## Context
+
+`invowk 0.20.0` adds `invowk agent guide` and `invowk agent schema` alongside strict static validation, `passthrough: true`, `depends_on`, scoped `watch`, and security audit rules (`invowk audit`). LushText's existing `invowkfile.cue` already uses `env_inherit_mode: "allow"` and clean driver scripts, so this change upgrades the repository to `0.20.0` and adopts the missing idiomatic features across two staged packages (Package A: pins, audit tightening, `default_shell`, least-privilege profiles, `passthrough`, flag types/validation, `watch`; Package B: `depends_on`, CUE comprehension for policy checks, scanner hardening, docs).
+
+Timing: none (no timed path touched)
+Kani: none (no proven module touched)
+
+## Decisions
+
+### D1: Pin `invowk 0.20.0` and tighten `invowk audit` to `--severity low`
+- Update `[tools.invowk]` in `scripts/tooling-pins.toml` to `0.20.0` using the official `invowk/invowk` `v0.20.0` release tarballs and SHA-256 checksums for `linux_amd64` and `linux_arm64`.
+- Raise `invowk_version: ">=0.20.0"` in `invowkfile.cue` and `scripts/test-git-hooks.sh` fixtures, and update `scripts/install-ci-tool.sh` mock self-test strings to `0.20.0`.
+- Tighten `scripts/check-policy.sh` (`invowkfile` check) from `--severity medium` to `--severity low` (matching `invowk audit`'s default threshold).
+- **Alternative rejected:** Keeping `0.19.0` locally mismatched with `0.20.0` risks schema/flag drift between local runs and CI.
+
+### D2: Fix `default_shell: "/bin/bash"` and clean dead CI env prefix
+- Declare `default_shell: "/bin/bash"` at the root of `invowkfile.cue` so multi-line POSIX/bash scripts (e.g., `cache prune` and `&&` pipelines) remain deterministic even when a developer's login shell is `fish` or `nushell`.
+- Remove `KANI_VERSION="${KANI_VERSION}"` from `.github/workflows/kani.yml` when invoking `invowk cmd kani`: `KANI_VERSION` is intentionally excluded from `_env_allow`, so Invowk discarded it silently while `scripts/mutants-bench-fuzz.sh` reads `kani_version` from `scripts/tooling-pins.toml`.
+- **Alternative rejected:** Adding `KANI_VERSION` to `_env_allow_base`, which would reintroduce dual-source version drift between workflow YAML and `scripts/tooling-pins.toml`.
+
+### D3: Least-privilege environment inheritance profiles
+- Factor `_env_allow` into `_env_allow_base` (excluding `SONAR_TOKEN`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR`, `FLATHUB_VERIFICATION_TOKEN`, and retired `ARGS`).
+- Provide four runtime templates via `list.Concat`:
+  - `_rt_native`: `_env_allow_base` (general build, check, test, smoke, dev, meson, snap, flatpak local build).
+  - `_rt_release`: adds `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, and `COMINOTTI_FLATPAK_GPG_KEY` (read by `scripts/release.sh` dry-run plan output) for `release` and `release bump`.
+  - `_rt_packaging`: adds `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR`, `FLATHUB_VERIFICATION_TOKEN` for `flathub verify-domain` and `cominotti-flatpak repo|verify|limits|smoke|test`.
+  - `_rt_sonar`: adds `SONAR_TOKEN` for `sonar local`.
+- **Alternative rejected:** Keeping all credentials in a single global `_env_allow` list.
+
+### D4: `passthrough: true` for `snap verify-identity` and flag typing without shadowing legacy env vars
+- Convert `snap verify-identity` to `passthrough: true` (removing `--args` and `ARGS`), passing `"$@"` in `invowkfile.cue` and handling `snap-verify-identity` in `scripts/flatpak-tasks.sh` before the general flag loop so `./scripts/verify-snap-identity.sh "$@"` receives arbitrary args cleanly without `# shellcheck disable=SC2086`.
+- Convert integer flags (`test prop-deep --cases`, `smoke responsiveness-build --jobs`, `kani --build-jobs`) to `type: "int"` and add regex `validation` to closed-enum flags:
+  - `smoke performance --group`: `"^(search-index|io-recovery)$"`
+  - `smoke responsiveness --tier`: `"^(quick|full)$"`
+  - `kani proof-strength --tier`, `kani proof-strength-list --tier`: `"^(ci|all)$"`
+  - `kani proof-strength --arm`: `"^(tests|kani|both)$"`
+  - `release bump --prerelease`: `"^(alpha|beta|rc)$"`
+  - `gtk-axioms sample --axiom`: `"^[Aa]?0*[1-9][0-9]*$"` (matches `crates/gtk-axioms/src/sample_args.rs` `parse_axiom_id`, rejecting invalid tokens like `A0` or non-numeric strings without breaking `A9`/`a09`/`9`).
+- **Preserved compatibility:** Do NOT add `default_value` or `required: true` to flags whose drivers fall back to legacy env vars (`PKG`, `VERSION`, `TYPE`, `AXIOM`, `RESPONSIVENESS_TIER`, etc.), because Invowk exports `INVOWK_FLAG_*` with `default_value` and would shadow the env-var fallback.
+- **Alternative rejected:** Forcing `required: true` / `default_value` everywhere, which would break existing env-var invocations.
+
+### D5: Scoped `watch` configs and safe declarative `depends_on`
+- Attach `_watch_rust` (`crates/**/*.rs`, `Cargo.toml`, `Cargo.lock`; ignoring `target/**`, `build/**`; `debounce: "500ms"`) to `check fmt`, `check pkg`, `test pkg`, `test unit`, `test fast`, `build fast`, and `_watch_blueprint` (`resources/ui/**/*.blp`) to `blueprint generate`.
+- Add `depends_on.tools` only where external binaries are strictly mandatory with no fallback:
+  - `meson build`: `meson` (do NOT require `desktop-file-validate`/`appstreamcli` here since `data/meson.build` marks them `required: false`)
+  - `meson test`: `meson`, `desktop-file-validate`, `appstreamcli`
+  - `flatpak deps`, `flatpak build`, `flatpak install`: `flatpak`, `flatpak-builder`
+  - `flatpak cargo-sources`: `flatpak-cargo-generator`
+  - `snap build`: `snapcraft`
+  - `sonar local`: `curl`, `jq`
+  - `gtk-lush semver-advisory`: `cargo-semver-checks`
+  - `gtk-lush public-api-advisory`: `cargo-public-api`
+  - `gtk-lush api-advisory`: `cargo-semver-checks`, `cargo-public-api`
+  - `dev refresh-icon`: `rsvg-convert`, `cargo`
+- Add `depends_on.capabilities: [{alternatives: ["unprivileged"]}]` only on local desktop-only commands (`run`, `dev refresh-icon`, `dev clear-xdg`), never on CI/container-capable commands. Do not add `internet` capability checks so offline/sandboxed checks never false-fail.
+- **Alternative rejected:** Adding `virtual-sh`/`virtual-lua` or `*.invowkmod` conversion, which `invowk agent guide` warns is not a security sandbox and adds module lockfile overhead with no cross-repo sharing benefit.
+
+### D6: CUE list comprehension and scanner compatibility
+- Extract the 46 uniform `./scripts/check-policy.sh only <name>` commands into a `_policy_only_checks` list rendered inside `cmds: [...]` via a CUE `for` comprehension, eliminating ~450 lines of boilerplate while keeping exact 161-command parity.
+- Keep `cmds: [` literal at top level (required by `scripts/build-cache.sh`), keep aggregate `check policy`, `check policy-scripts`, `check policy-docs` literal (checked by `scripts/precommit-scope.py`), and keep `smoke visual-geometry`, `smoke editor-glyph-live`, `smoke end-user` literal while hardening `scripts/check-end-user-smoke-workflow.py` to match `name:\s*"..."` whitespace-insensitively.
+
+## Risks / Trade-offs
+
+- **CUE comprehension + static Python/bash scanners:** Mitigated by auditing all `invowkfile.cue` readers (`build-cache.sh`, `precommit-scope.py`, `check-session-hygiene.py`, `check-end-user-smoke-workflow.py`, `check-fast-lane.py`) and verifying exact 161-command parity + `invowk cmd check policy-scripts`.
+- **Over-tightening `_env_allow_base`:** Mitigated by auditing every reference in `scripts/` and `.github/workflows/` (notably preserving `COMINOTTI_FLATPAK_GPG_KEY` on `_rt_release` for `release --dry-run`) and verifying with individual + joint reviews.
