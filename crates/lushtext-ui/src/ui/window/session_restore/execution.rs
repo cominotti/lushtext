@@ -15,8 +15,11 @@ use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_model::values::RestoreGeneration;
 
 use super::admission::SessionRestoreRuntime;
-use super::policy::{SessionRestoreAdmission, SessionRestorePlanPermit};
+use super::policy::{
+    SessionRestoreAdmission, SessionRestoreAdmissionKind, SessionRestorePlanPermit,
+};
 use crate::ui::window::LushtextWindow;
+use crate::ui::window::documents::RestoredDocumentOpen;
 
 impl LushtextWindow {
     /// Mount one restored page for an admitted descriptor.
@@ -30,50 +33,55 @@ impl LushtextWindow {
         generation: RestoreGeneration,
         admission: SessionRestoreAdmission,
     ) -> Option<SessionRestorePlanPermit> {
-        let SessionRestoreAdmission {
-            ordinal,
-            tab,
-            permit,
-        } = admission;
-        let mut inline_release = None;
-        self.imp().session.applying_restore_selection.set(true);
-        let page = if let Some(path) = tab.path.as_deref() {
-            let permit = permit.expect("file-backed restore admission owns a planning permit");
-            let window_weak = self.downgrade();
-            // `load_file_async_with_planning_terminal` is the load workflow's own
-            // entry point for exactly this: it guarantees the terminal fires once
-            // on every path, including the ones that park or discard the request.
-            let opened = self.open_document_from_session_restore(path, move || {
-                if let Some(window) = window_weak.upgrade() {
-                    window.release_session_restore_plan_permit(permit);
-                }
-            });
-            match opened {
-                Some((page, true)) => Some(page),
-                Some((page, false)) => {
-                    inline_release = Some(permit);
-                    Some(page)
-                }
-                None => {
-                    inline_release = Some(permit);
-                    None
+        let SessionRestoreAdmission { ordinal, kind } = admission;
+        let _restore_guard = crate::ui::ReentrancyGuard::enter(
+            || {
+                self.imp()
+                    .session
+                    .update_flags(|f| f.applying_restore_selection = true);
+            },
+            || {
+                self.imp()
+                    .session
+                    .update_flags(|f| f.applying_restore_selection = false);
+            },
+        );
+        let (page, tab, is_untitled, inline_release) = match kind {
+            SessionRestoreAdmissionKind::FileBacked { path, tab, permit } => {
+                let window_weak = self.downgrade();
+                // `load_file_async_with_planning_terminal` is the load workflow's own
+                // entry point for exactly this: it guarantees the terminal fires once
+                // on every path, including the ones that park or discard the request.
+                let opened = self.open_document_from_session_restore(&path, move || {
+                    if let Some(window) = window_weak.upgrade() {
+                        window.release_session_restore_plan_permit(permit);
+                    }
+                });
+                match opened {
+                    RestoredDocumentOpen::StartedLoad(page) => (Some(page), tab, false, None),
+                    RestoredDocumentOpen::AlreadyOpen(page) => {
+                        (Some(page), tab, false, Some(permit))
+                    }
+                    RestoredDocumentOpen::NotOpened => (None, tab, false, Some(permit)),
                 }
             }
-        } else {
-            debug_assert!(permit.is_none());
-            self.new_tab();
-            self.imp().tab_view.selected_page()
+            SessionRestoreAdmissionKind::Untitled { tab } => {
+                self.new_tab();
+                (self.imp().tab_view.selected_page(), tab, true, None)
+            }
         };
-        self.imp().session.applying_restore_selection.set(false);
+        drop(_restore_guard);
 
         if let Some(page) = page {
             self.restore_tab_pinned_state(&page, tab.pinned);
             if let Some(editor) = page.child().downcast_ref::<LushtextEditorPage>() {
-                editor.set_restore_position(tab.cursor_line, tab.cursor_col, tab.scroll_line);
-                if tab.path.is_none()
-                    && let Some(draft_id) = tab.draft_id.as_deref()
-                {
-                    editor.set_draft_id(draft_id.to_string());
+                editor.set_restore_position(
+                    tab.cursor_line,
+                    tab.cursor_col,
+                    lushtext_model::values::LineIndex::from(tab.scroll_line),
+                );
+                if is_untitled && let Some(draft_id) = tab.draft_id.as_ref() {
+                    editor.set_draft_id(draft_id.clone());
                     self.check_draft_by_id(editor, draft_id);
                 }
             }
@@ -96,9 +104,21 @@ impl LushtextWindow {
 /// from advancing, so a restore-owned transient selection cannot be mistaken for
 /// the user choosing a tab.
 pub(super) fn apply_restore_selection(window: &LushtextWindow, page: &libadwaita::TabPage) {
-    window.imp().session.applying_restore_selection.set(true);
+    let _guard = crate::ui::ReentrancyGuard::enter(
+        || {
+            window
+                .imp()
+                .session
+                .update_flags(|f| f.applying_restore_selection = true);
+        },
+        || {
+            window
+                .imp()
+                .session
+                .update_flags(|f| f.applying_restore_selection = false);
+        },
+    );
     window.imp().tab_view.set_selected_page(page);
-    window.imp().session.applying_restore_selection.set(false);
 }
 
 /// Choose the final selected page as the generation reaches its terminal.
@@ -113,7 +133,7 @@ pub(super) fn settle_restore_selection(
     runtime: &mut SessionRestoreRuntime,
 ) {
     let selection_intent_is_current =
-        runtime.selection_generation == window.imp().session.selection_generation.get();
+        runtime.selection_generation == window.imp().session.flags().selection_generation;
     if !selection_intent_is_current {
         return;
     }

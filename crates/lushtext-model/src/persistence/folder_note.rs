@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use super::note::RichNoteBody;
 use super::sidecar_identity::stable_path_hash;
+use crate::values::SidecarId;
 
 /// Stable identity for one folder note.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -26,7 +27,7 @@ pub struct FolderNoteIdentity {
     #[serde(alias = "canonical_root")]
     pub canonical_folder: PathBuf,
     /// Deterministic hash of the canonical folder path used for the sidecar file.
-    pub sidecar_id: String,
+    pub sidecar_id: SidecarId,
 }
 
 impl FolderNoteIdentity {
@@ -34,7 +35,7 @@ impl FolderNoteIdentity {
     #[must_use]
     pub fn from_folders(display_folder: PathBuf, canonical_folder: PathBuf) -> Self {
         Self {
-            sidecar_id: stable_path_hash(&canonical_folder),
+            sidecar_id: SidecarId::new(stable_path_hash(&canonical_folder)),
             display_folder,
             canonical_folder,
         }
@@ -59,7 +60,7 @@ impl FolderNoteDocument {
                 .display_folder
                 .capacity()
                 .saturating_add(self.identity.canonical_folder.capacity())
-                .saturating_add(self.identity.sidecar_id.capacity()),
+                .saturating_add(self.identity.sidecar_id.as_str().len()),
         )
         .unwrap_or(u64::MAX)
         .saturating_add(self.note.retained_heap_byte_weight())
@@ -78,7 +79,7 @@ mod tests {
         );
 
         assert_eq!(
-            identity.sidecar_id,
+            identity.sidecar_id.as_str(),
             stable_path_hash(&PathBuf::from("/tmp/real"))
         );
     }

@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
-use lushtext_model::values::SharedStr;
+use lushtext_model::values::{Bytes, LineNumber, SharedStr};
 use lushtext_model::workspace::content_search::{
     ContentSearchOptions, ReplacePreviewSkipReason, ReplaceSkipReason, Replacement, SearchMatch,
     SearchMatchId,
@@ -169,8 +169,11 @@ fn dense_short_line_replace_all_reports_replacement_bounded_construction() {
             Replacement {
                 match_id: SearchMatchId::from_index(index),
                 path: path.clone(),
-                line_number: u64::try_from(line_index + 1)
-                    .expect("dense fixture line number should fit u64"),
+                line_number: LineNumber::try_new(
+                    u64::try_from(line_index + 1)
+                        .expect("dense fixture line number should fit u64"),
+                )
+                .expect("1-based line number"),
                 original_line: original_line.clone(),
                 replaced_line: "y".to_string(),
                 replacement: replacement_text.clone(),
@@ -197,17 +200,21 @@ fn dense_short_line_replace_all_reports_replacement_bounded_construction() {
     assert!(metrics.retained_edit_records < SOURCE_LINES);
     assert_eq!(
         metrics.output_bytes,
-        u64::try_from(SOURCE_LINES * 2).expect("output fixture bytes should fit u64")
+        Bytes::from_bytes(
+            u64::try_from(SOURCE_LINES * 2).expect("output fixture bytes should fit u64")
+        )
     );
     // The undo body holds the original bytes once; no layer keeps the output.
     assert_eq!(
         metrics.undo_bytes,
-        u64::try_from(SOURCE_LINES * 2).expect("undo fixture bytes should fit u64")
+        Bytes::from_bytes(
+            u64::try_from(SOURCE_LINES * 2).expect("undo fixture bytes should fit u64")
+        )
     );
     // The metric is the targeted-line buffer's capacity; a two-byte line takes
     // the smallest byte allocation (8), never anything sized by the file.
     assert!(
-        metrics.retained_line_bytes <= 16,
+        metrics.retained_line_bytes <= Bytes::from_bytes(16),
         "only one short targeted line is buffered: {}",
         metrics.retained_line_bytes
     );
@@ -220,11 +227,16 @@ fn dense_short_line_replace_all_reports_replacement_bounded_construction() {
 
 #[test]
 fn replace_preview_keeps_only_valid_rows_and_reports_content_free_reason_counts() {
-    let valid = SearchMatch::new(PathBuf::from("/tmp/valid.txt"), 1, "alpha", 0..5)
-        .with_id(SearchMatchId::from_index(0));
+    let valid = SearchMatch::new(
+        PathBuf::from("/tmp/valid.txt"),
+        LineNumber::ONE,
+        "alpha",
+        0..5,
+    )
+    .with_id(SearchMatchId::from_index(0));
     let invalid_range = SearchMatch::new(
         PathBuf::from("/tmp/invalid.txt"),
-        2,
+        LineNumber::try_new(2).expect("non-zero line number"),
         "private-source-sentinel",
         0..7,
     )
@@ -265,8 +277,7 @@ fn interrupted_startup_cleanup_never_reactivates_replace_undo() {
 
     let after_restart = search_backup::load_recovering(ctx.data_dir());
 
-    assert!(!after_restart.active);
-    assert!(after_restart.backup.is_empty());
+    assert!(after_restart.active_backup.is_none());
     assert!(!after_restart.diagnostics.is_empty());
     assert!(
         search_backup::load(ctx.data_dir())
@@ -291,8 +302,7 @@ fn undo_completion_cleanup_remains_empty_across_restart() {
     search_backup::delete(ctx.data_dir()).expect("undo completion cleanup");
 
     let after_restart = search_backup::load_recovering(ctx.data_dir());
-    assert!(!after_restart.active);
-    assert!(after_restart.backup.is_empty());
+    assert!(after_restart.active_backup.is_none());
     assert!(after_restart.diagnostics.is_empty());
 }
 
@@ -319,7 +329,7 @@ fn replacement_for(path: &std::path::Path, match_id: SearchMatchId) -> Replaceme
     Replacement {
         match_id,
         path: path.to_path_buf(),
-        line_number: 1,
+        line_number: LineNumber::ONE,
         original_line: SharedStr::from("needle"),
         replaced_line: "done".to_string(),
         replacement: SharedStr::from("done"),
@@ -335,7 +345,7 @@ fn expanding_replacement(
     Replacement {
         match_id,
         path: path.to_path_buf(),
-        line_number: 1,
+        line_number: LineNumber::ONE,
         original_line: SharedStr::from("x"),
         replaced_line: String::new(),
         replacement,

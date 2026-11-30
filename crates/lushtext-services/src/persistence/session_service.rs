@@ -79,6 +79,15 @@ pub fn save(data_dir: &Path, session: &SessionData) -> Result<(), SessionService
     Ok(())
 }
 
+/// Outcome of an ordered session save attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OrderedSaveOutcome {
+    /// Snapshot generation was current and was written to disk.
+    Saved,
+    /// Snapshot was ignored because a strictly newer generation already persisted.
+    Superseded,
+}
+
 /// Save the global session unless a newer snapshot has already been persisted.
 ///
 /// Window close uses this to outrank older debounced background saves that may
@@ -100,26 +109,27 @@ pub fn save_ordered(
     data_dir: &Path,
     session: &SessionData,
     generation: SessionGeneration,
-) -> Result<bool, SessionServiceError> {
+) -> Result<OrderedSaveOutcome, SessionServiceError> {
     let mut generations = lock_unpoisoned(ordered_session_saves());
     let accepted_generation = generations
         .get(data_dir)
         .copied()
         .unwrap_or(SessionGeneration::ZERO);
     if generation < accepted_generation {
-        return Ok(false);
+        return Ok(OrderedSaveOutcome::Superseded);
     }
 
     save(data_dir, session)?;
     generations.insert(data_dir.to_path_buf(), generation);
     drop(generations);
-    Ok(true)
+    Ok(OrderedSaveOutcome::Saved)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use lushtext_model::persistence::session::SessionTab;
+    use lushtext_model::values::{DraftId, LineIndex};
     use tempfile::TempDir;
 
     /// Create a file-backed session tab.
@@ -127,7 +137,7 @@ mod tests {
         SessionTab {
             path: Some(path.into()),
             draft_id: None,
-            cursor_line,
+            cursor_line: LineIndex::new(cursor_line),
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -138,8 +148,8 @@ mod tests {
     fn untitled(draft_id: &str) -> SessionTab {
         SessionTab {
             path: None,
-            draft_id: Some(draft_id.to_string()),
-            cursor_line: 0,
+            draft_id: Some(DraftId::new(draft_id)),
+            cursor_line: LineIndex::ZERO,
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,
@@ -182,7 +192,7 @@ mod tests {
             tabs: vec![SessionTab {
                 path: Some("/tmp/file.rs".into()),
                 draft_id: None,
-                cursor_line: 10,
+                cursor_line: LineIndex::new(10),
                 cursor_col: 5,
                 scroll_line: 8,
                 pinned: true,
@@ -194,7 +204,7 @@ mod tests {
         let loaded = load(dir.path()).expect("expected operation to succeed");
 
         assert_eq!(loaded.tabs.len(), 1);
-        assert_eq!(loaded.tabs[0].cursor_line, 10);
+        assert_eq!(loaded.tabs[0].cursor_line, LineIndex::new(10));
         assert_eq!(loaded.active_tab_index, Some(0));
         assert!(loaded.tabs[0].pinned);
     }
@@ -217,8 +227,8 @@ mod tests {
         assert_eq!(loaded.tabs.len(), 3);
         assert_eq!(loaded.tabs[0].path, Some("/tmp/file.rs".into()));
         assert_eq!(loaded.tabs[1].path, None);
-        assert_eq!(loaded.tabs[1].draft_id, Some("untitled-0".into()));
-        assert_eq!(loaded.tabs[2].draft_id, Some("untitled-1".into()));
+        assert_eq!(loaded.tabs[1].draft_id, Some(DraftId::new("untitled-0")));
+        assert_eq!(loaded.tabs[2].draft_id, Some(DraftId::new("untitled-1")));
         assert_eq!(loaded.active_tab_index, Some(1));
     }
 
@@ -256,14 +266,16 @@ mod tests {
             active_tab_index: Some(0),
         };
 
-        assert!(
+        assert_eq!(
             save_ordered(dir.path(), &newer, SessionGeneration::new(2))
                 .expect("expected operation to succeed"),
+            OrderedSaveOutcome::Saved,
             "newer save should be accepted"
         );
-        assert!(
-            !save_ordered(dir.path(), &older, SessionGeneration::new(1))
+        assert_eq!(
+            save_ordered(dir.path(), &older, SessionGeneration::new(1))
                 .expect("expected operation to succeed"),
+            OrderedSaveOutcome::Superseded,
             "older save should be ignored"
         );
 
@@ -283,13 +295,15 @@ mod tests {
             active_tab_index: Some(0),
         };
 
-        assert!(
+        assert_eq!(
             save_ordered(dir.path(), &first, SessionGeneration::new(7))
-                .expect("expected operation to succeed")
+                .expect("expected operation to succeed"),
+            OrderedSaveOutcome::Saved
         );
-        assert!(
+        assert_eq!(
             save_ordered(dir.path(), &replacement, SessionGeneration::new(7))
                 .expect("expected operation to succeed"),
+            OrderedSaveOutcome::Saved,
             "equal generations are accepted because only strictly older snapshots are stale"
         );
 
@@ -327,14 +341,16 @@ mod tests {
             active_tab_index: Some(0),
         };
 
-        assert!(
+        assert_eq!(
             save_ordered(dir.path(), &newer, SessionGeneration::new(2))
                 .expect("ordered save should complete despite the poisoned lock"),
+            OrderedSaveOutcome::Saved,
             "newer save should be accepted after poison recovery"
         );
-        assert!(
-            !save_ordered(dir.path(), &older, SessionGeneration::new(1))
+        assert_eq!(
+            save_ordered(dir.path(), &older, SessionGeneration::new(1))
                 .expect("ordered save should complete despite the poisoned lock"),
+            OrderedSaveOutcome::Superseded,
             "older save should still be ignored after poison recovery"
         );
 

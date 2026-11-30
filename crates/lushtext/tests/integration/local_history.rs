@@ -27,14 +27,14 @@ fn local_history_migration_failure_survives_restart_and_retry_preserves_snapshot
     .expect("capture old local history");
     let old_identity =
         local_history_service::resolve_document_identity(&old_file).expect("old identity");
-    let old_history_dir =
-        local_history_service::local_history_dir(ctx.data_dir()).join(old_identity.sidecar_id);
+    let old_history_dir = local_history_service::local_history_dir(ctx.data_dir())
+        .join(old_identity.sidecar_id.as_str());
 
     fixture::rename(&old_file, &new_file);
     let new_identity =
         local_history_service::resolve_document_identity(&new_file).expect("new identity");
-    let new_history_dir =
-        local_history_service::local_history_dir(ctx.data_dir()).join(new_identity.sidecar_id);
+    let new_history_dir = local_history_service::local_history_dir(ctx.data_dir())
+        .join(new_identity.sidecar_id.as_str());
     fixture::create_dir_all(new_history_dir.parent().expect("history parent"));
     fixture::write_text(&new_history_dir, "blocks first retry\n");
     migration_ledger::record_pending(
@@ -110,8 +110,8 @@ fn local_history_duplicate_lineages_merge_through_startup_retry() {
     .expect("capture new local history");
     let old_identity =
         local_history_service::resolve_document_identity(&old_file).expect("old identity");
-    let old_history_dir =
-        local_history_service::local_history_dir(ctx.data_dir()).join(old_identity.sidecar_id);
+    let old_history_dir = local_history_service::local_history_dir(ctx.data_dir())
+        .join(old_identity.sidecar_id.as_str());
     migration_ledger::record_pending(
         ctx.data_dir(),
         &old_file,
@@ -208,8 +208,8 @@ fn local_history_cleanup_failure_remains_diagnostic_and_retryable() {
     .expect("capture new local history");
     let old_identity =
         local_history_service::resolve_document_identity(&old_file).expect("old identity");
-    let old_history_dir =
-        local_history_service::local_history_dir(ctx.data_dir()).join(old_identity.sidecar_id);
+    let old_history_dir = local_history_service::local_history_dir(ctx.data_dir())
+        .join(old_identity.sidecar_id.as_str());
     migration_ledger::record_pending(
         ctx.data_dir(),
         &old_file,

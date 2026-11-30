@@ -159,9 +159,11 @@ owner. Remaining row-data uses should be scalar state, not hidden signal or
 binding ownership. Keep widget `imp.rs` files `<= 500` production lines with at
 most `2` `Box<dyn Fn...>` callback slots (consolidate multi-event observers into
 GObject signals via `ui::signal_connect` carrying typed event enums, or `Rc<dyn
-Fn>` cloned outside `RefCell::borrow()` before invocation), and model multi-flag
-widget lifecycle phases as algebraic `RefCell<Phase>` / `Cell<Phase>` enums
-(`invowk cmd check idiomatic-state`).
+Fn>` cloned outside `RefCell::borrow()` before invocation), guard re-entrant or
+batched transitions with RAII (`ui::ReentrancyGuard`, `TabProjectionBatchGuard`)
+instead of manual boolean resets, and model multi-flag widget lifecycle phases
+as algebraic `RefCell<Phase>` / `Cell<Phase>` enums (`invowk cmd check
+idiomatic-state` and `invowk cmd check rust-ast-policy` strict `0`).
 
 ## Action Catalog And Automation Docs
 

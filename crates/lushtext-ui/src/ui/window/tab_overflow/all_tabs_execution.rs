@@ -137,9 +137,13 @@ impl LushtextWindow {
         let previous = self
             .imp()
             .tab_overflow
-            .page_watches
+            .runtime
             .borrow_mut()
-            .insert(page.as_ptr() as usize, (page.downgrade(), [title, pinned]));
+            .page_watches
+            .insert(
+                crate::ui::widget_ptr_key(page),
+                (page.downgrade(), [title, pinned]),
+            );
         if let Some(previous) = previous {
             release_page_watch(previous);
         }
@@ -149,9 +153,10 @@ impl LushtextWindow {
         let watch = self
             .imp()
             .tab_overflow
-            .page_watches
+            .runtime
             .borrow_mut()
-            .remove(&(page.as_ptr() as usize));
+            .page_watches
+            .remove(&crate::ui::widget_ptr_key(page));
         if let Some(watch) = watch {
             release_page_watch(watch);
         }
@@ -210,12 +215,10 @@ impl LushtextWindow {
     fn prepare_all_tabs_popup(&self) {
         if !self.cancel_all_tabs_focus_restore() {
             let focus = gtk4::prelude::GtkWindowExt::focus(self);
-            self.imp()
-                .tab_overflow
-                .all_tabs_focus
-                .replace(AllTabsFocusPhase::Saved {
+            self.imp().tab_overflow.runtime.borrow_mut().all_tabs_focus =
+                AllTabsFocusPhase::Saved {
                     widget: focus.map(|widget| widget.downgrade()),
-                });
+                };
         }
         if let Some(controls) = self.imp().tab_overflow.controls() {
             controls.popover.prepare_to_show(self.all_tabs_snapshot());
@@ -230,20 +233,23 @@ impl LushtextWindow {
     /// reconcile's focus hand-off stands down (`focus_restore_pending`), and
     /// a reopen or disposal cancels it (`cancel_all_tabs_focus_restore`).
     fn restore_focus_after_all_tabs(&self) {
-        if self.imp().disposing.get() {
+        if self.imp().shell_flags().is_disposing() {
             return;
         }
         let state = &self.imp().tab_overflow;
-        let generation = state.focus_restore_generation.get().next();
-        state.focus_restore_generation.set(generation);
+        let generation = state.update_flags(|f| {
+            let next = f.focus_restore_generation.next();
+            f.focus_restore_generation = next;
+            next
+        });
         {
-            let mut focus_phase = state.all_tabs_focus.borrow_mut();
-            let widget = match std::mem::take(&mut *focus_phase) {
+            let mut runtime = state.runtime.borrow_mut();
+            let widget = match std::mem::take(&mut runtime.all_tabs_focus) {
                 AllTabsFocusPhase::Saved { widget }
                 | AllTabsFocusPhase::RestorePending { widget, .. } => widget,
                 AllTabsFocusPhase::Idle => None,
             };
-            *focus_phase = AllTabsFocusPhase::RestorePending { widget, generation };
+            runtime.all_tabs_focus = AllTabsFocusPhase::RestorePending { widget, generation };
         }
         let window_weak = self.downgrade();
         glib::idle_add_local_once(move || {
@@ -252,19 +258,19 @@ impl LushtextWindow {
             };
             let saved = {
                 let state = &window.imp().tab_overflow;
-                if state.focus_restore_generation.get() != generation
-                    || window.imp().disposing.get()
+                if state.flags().focus_restore_generation != generation
+                    || window.imp().shell_flags().is_disposing()
                 {
                     return;
                 }
-                let mut focus_phase = state.all_tabs_focus.borrow_mut();
-                match std::mem::take(&mut *focus_phase) {
+                let mut runtime = state.runtime.borrow_mut();
+                match std::mem::take(&mut runtime.all_tabs_focus) {
                     AllTabsFocusPhase::RestorePending {
                         widget,
                         generation: active_gen,
                     } if active_gen == generation => widget,
                     other => {
-                        *focus_phase = other;
+                        runtime.all_tabs_focus = other;
                         return;
                     }
                 }
@@ -307,10 +313,7 @@ impl LushtextWindow {
             self.restore_focus_after_all_tabs();
             return;
         };
-        self.imp()
-            .tab_overflow
-            .all_tabs_focus
-            .replace(AllTabsFocusPhase::Idle);
+        self.imp().tab_overflow.runtime.borrow_mut().all_tabs_focus = AllTabsFocusPhase::Idle;
         if tab_view.selected_page().as_ref() == Some(&page) {
             // No selection change would scroll the strip to it.
             self.reveal_selected_tab();
@@ -324,17 +327,15 @@ impl LushtextWindow {
     /// disposal). Returns whether one was pending.
     pub(super) fn cancel_all_tabs_focus_restore(&self) -> bool {
         let state = &self.imp().tab_overflow;
-        state
-            .focus_restore_generation
-            .set(state.focus_restore_generation.get().next());
-        let mut focus_phase = state.all_tabs_focus.borrow_mut();
-        match std::mem::take(&mut *focus_phase) {
+        state.update_flags(|f| f.focus_restore_generation = f.focus_restore_generation.next());
+        let mut runtime = state.runtime.borrow_mut();
+        match std::mem::take(&mut runtime.all_tabs_focus) {
             AllTabsFocusPhase::RestorePending { widget, .. } => {
-                *focus_phase = AllTabsFocusPhase::Saved { widget };
+                runtime.all_tabs_focus = AllTabsFocusPhase::Saved { widget };
                 true
             }
             other => {
-                *focus_phase = other;
+                runtime.all_tabs_focus = other;
                 false
             }
         }

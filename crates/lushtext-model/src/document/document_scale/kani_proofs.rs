@@ -134,7 +134,8 @@ fn scale_is_monotone_in_the_language_threshold() {
     assert!(strict.protected_view == lax.protected_view);
     assert!(
         strict.syntax_enabled
-            == (lax.syntax_enabled && profile.total_bytes <= low.syntax_size_threshold_with(cap))
+            == (lax.syntax_enabled
+                && profile.total_bytes.as_bytes() <= low.syntax_size_threshold_with(cap))
     );
     // Plain text keeps C1's threshold.
     assert!(
@@ -159,7 +160,7 @@ fn scale_protected_view_is_upward_closed() {
     assert!(!s.protected_view || l.protected_view);
     // Exactly the entry rule C2 consumes (design D0: the longest paragraph
     // alone; density never decides it).
-    assert!(s.protected_view == (small.longest_paragraph_chars > super::L_PROTECT_EDIT));
+    assert!(s.protected_view == (small.longest_paragraph_chars.as_chars() > super::L_PROTECT_EDIT));
     for reason in [
         ReductionReason::TotalSize,
         ReductionReason::LongParagraph,
@@ -225,7 +226,7 @@ fn scale_of_a_profile_join_is_the_join_of_scales() {
 #[kani::proof]
 fn scale_byte_tiers_match_the_tier_reference() {
     let bytes: u64 = kani::any();
-    let scale = DocumentScale::for_total_bytes(bytes);
+    let scale = DocumentScale::for_total_bytes(crate::values::Bytes::from_bytes(bytes));
     let reference = byte_tier_reference::classify(bytes);
     assert!(scale.open_allowed == byte_tier_reference::open_allowed(reference));
     assert!(scale.undo_enabled == byte_tier_reference::undo_enabled(reference));
@@ -236,7 +237,7 @@ fn scale_byte_tiers_match_the_tier_reference() {
     assert!(scale.local_history == byte_tier_reference::local_history(reference));
     // A full profile's byte tiers depend on total bytes alone.
     let profile = ProfileSummary {
-        total_bytes: bytes,
+        total_bytes: crate::values::Bytes::from_bytes(bytes),
         longest_paragraph_chars: kani::any(),
         worst_batch_chars: kani::any(),
     };
@@ -256,7 +257,7 @@ fn scale_byte_tiers_match_the_tier_reference() {
 fn scale_save_without_join_reenables_a_feature() {
     let session = DocumentScale::for_profile(any_profile());
     let saved: u64 = kani::any();
-    let after_save = DocumentScale::for_total_bytes(saved);
+    let after_save = DocumentScale::for_total_bytes(crate::values::Bytes::from_bytes(saved));
     assert!(never_reenables(session, after_save));
 }
 

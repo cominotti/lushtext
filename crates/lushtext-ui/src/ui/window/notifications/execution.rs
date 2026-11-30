@@ -111,7 +111,7 @@ pub(super) fn project_notification_surfaces(
         }
     }
 
-    let preview_only = imp.preview_mode.get();
+    let preview_only = imp.preview().is_preview_only();
     let tab_view = &imp.tab_view;
     let selected_page = tab_view.selected_page();
     let mut owners_with_alerts = HashSet::new();
@@ -298,7 +298,7 @@ pub(super) fn forward_preview_document_alert(window: &LushtextWindow, action: In
     let imp = window.imp();
     let selected = window.active_editor();
     let facts = DocumentAlertFacts {
-        preview_only: imp.preview_mode.get(),
+        preview_only: imp.preview().is_preview_only(),
         selected_owner: selected
             .as_ref()
             .map(LushtextEditorPage::notification_owner_id),
@@ -323,7 +323,7 @@ pub(super) fn forward_preview_document_alert(window: &LushtextWindow, action: In
             // focus, which leaves the window with no focus widget at all. That
             // is stranded too, but only here: a resolve the user did not start
             // from the copy must not move focus.
-            if imp.preview_mode.get()
+            if imp.preview().is_preview_only()
                 && imp
                     .notification_projection
                     .preview_ticket
@@ -358,8 +358,13 @@ pub(super) fn arm_expiry_sweep(window: &LushtextWindow) {
         }
         glib::ControlFlow::Continue
     });
-    window
+    let replaced = window
         .imp()
+        .shell_runtime
+        .borrow_mut()
         .notification_sweep_source_id
-        .replace(Some(source_id));
+        .replace(source_id);
+    if let Some(old_id) = replaced {
+        old_id.remove();
+    }
 }

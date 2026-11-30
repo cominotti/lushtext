@@ -13,8 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use crate::ui::editor_page::{MinimapAnalysisAccumulator, MinimapAnalysisPolicy};
-use lushtext_model::document::encoding::{DocumentEncoding, LineEnding};
-use lushtext_model::document::formatting_overrides::{FormattingOverrides, IndentWidthSetting};
+use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, FormattingOverrides, IndentStyleSetting, IndentWidthSetting,
+    TrailingWhitespacePolicy,
+};
 use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 use lushtext_model::workspace::content_search::{ContentSearchOptions, SearchMatch};
@@ -238,8 +241,12 @@ fn assert_text_scans_match_reference(text: &str) {
     reference::assert_scans_match(text, &pieces);
 
     let policy = MinimapAnalysisPolicy {
-        warning_line_chars: text.len() % 7,
-        wrapped_line_chars: text.len() % 11,
+        warning_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+            text.len() % 7,
+        ),
+        wrapped_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+            text.len() % 11,
+        ),
         marker_limit: 2,
     };
     let mut per_character = MinimapAnalysisAccumulator::new(policy, true);
@@ -320,16 +327,32 @@ impl<'a> ScriptReader<'a> {
 fn run_formatting_operation(reader: &mut ScriptReader<'_>, report: &mut OperationScriptReport) {
     let text = reader.take_text();
     let overrides = FormattingOverrides {
-        tab_width: Some(u32::from(reader.take_byte() % 12) + 1),
-        insert_spaces: Some(reader.take_byte() & 1 == 1),
+        tab_width: Some(lushtext_model::values::TabWidth::from_u32_clamped(
+            u32::from(reader.take_byte() % 12) + 1,
+        )),
+        insert_spaces: Some(if reader.take_byte() & 1 == 1 {
+            IndentStyleSetting::Spaces
+        } else {
+            IndentStyleSetting::Tabs
+        }),
         indent_width: Some(match reader.take_byte() % 13 {
             0 => IndentWidthSetting::InheritTabWidth,
-            value => IndentWidthSetting::Spaces(value),
+            value => IndentWidthSetting::Spaces(
+                lushtext_model::values::TabWidth::from_u32_clamped(u32::from(value)),
+            ),
         }),
         line_ending: Some(line_ending_from_byte(reader.take_byte())),
         save_encoding: Some(encoding_from_byte(reader.take_byte())),
-        trim_trailing_whitespace: Some(reader.take_byte() & 1 == 1),
-        insert_final_newline: Some(reader.take_byte() & 1 == 1),
+        trim_trailing_whitespace: Some(if reader.take_byte() & 1 == 1 {
+            TrailingWhitespacePolicy::Trim
+        } else {
+            TrailingWhitespacePolicy::Preserve
+        }),
+        insert_final_newline: Some(if reader.take_byte() & 1 == 1 {
+            FinalNewlinePolicy::Ensure
+        } else {
+            FinalNewlinePolicy::Strip
+        }),
     };
 
     let once = apply_save_formatting_overrides(&text, overrides);
@@ -379,7 +402,8 @@ fn run_replacement_operation(reader: &mut ScriptReader<'_>, report: &mut Operati
     let replacement = reader.take_text();
     let matches = [SearchMatch::new(
         reader.take_path(),
-        u64::from(reader.take_byte()) + 1,
+        lushtext_model::values::LineNumber::try_new(u64::from(reader.take_byte()) + 1)
+            .expect("non-zero line number"),
         &line,
         range,
     )];
@@ -405,11 +429,11 @@ fn run_session_operation(reader: &mut ScriptReader<'_>, report: &mut OperationSc
                 None
             },
             draft_id: if reader.take_byte() & 1 == 1 {
-                Some(format!("draft-{:03}", reader.take_byte()))
+                Some(format!("draft-{:03}", reader.take_byte()).into())
             } else {
                 None
             },
-            cursor_line: u32::from(reader.take_byte()),
+            cursor_line: u32::from(reader.take_byte()).into(),
             cursor_col: u32::from(reader.take_byte()),
             scroll_line: u32::from(reader.take_byte()),
             pinned: reader.take_byte() & 1 == 1,
@@ -454,20 +478,21 @@ fn run_draft_operation(reader: &mut ScriptReader<'_>, report: &mut OperationScri
     let draft_count = reader.take_usize(OPERATION_SCRIPT_MAX_FILES);
     let mut drafts = Vec::with_capacity(draft_count);
     for _ in 0..draft_count {
-        drafts.push(DraftEntry {
-            draft_id: format!("draft-{:03}", reader.take_byte()),
-            original_path: if reader.take_byte() & 1 == 1 {
-                Some(reader.take_path())
+        let draft_id = format!("draft-{:03}", reader.take_byte());
+        let saved_at_secs = lushtext_model::values::UnixSecs::new(u64::from(reader.take_byte()));
+        let entry = if reader.take_byte() & 1 == 1 {
+            let backing = if reader.take_byte() & 1 == 1 {
+                lushtext_model::persistence::draft::BackingMtime::Known(
+                    lushtext_model::values::UnixSecs::new(u64::from(reader.take_byte())),
+                )
             } else {
-                None
-            },
-            original_mtime_secs: if reader.take_byte() & 1 == 1 {
-                Some(u64::from(reader.take_byte()))
-            } else {
-                None
-            },
-            saved_at_secs: u64::from(reader.take_byte()),
-        });
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave
+            };
+            DraftEntry::file_backed(draft_id, reader.take_path(), backing, saved_at_secs)
+        } else {
+            DraftEntry::untitled(draft_id, saved_at_secs)
+        };
+        drafts.push(entry);
     }
     let manifest = DraftManifest {
         drafts,
@@ -517,11 +542,6 @@ fn encoding_from_byte(byte: u8) -> DocumentEncoding {
 }
 
 /// Decode a generated byte into one line-ending policy.
-fn line_ending_from_byte(byte: u8) -> LineEnding {
-    match byte % 4 {
-        0 => LineEnding::Lf,
-        1 => LineEnding::Crlf,
-        2 => LineEnding::Cr,
-        _ => LineEnding::Mixed,
-    }
+fn line_ending_from_byte(byte: u8) -> SaveLineEnding {
+    SaveLineEnding::ALL[usize::from(byte) % SaveLineEnding::ALL.len()]
 }

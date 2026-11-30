@@ -7,8 +7,9 @@
 //! The manifest maps draft IDs to original file paths and metadata.
 
 use crate::document::paragraph_boundary::DocumentProfile;
-use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use crate::values::{DraftId, UnixSecs};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::path::{Path, PathBuf};
 
 /// Whether a manifest inventory was proven complete during the current workflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,89 +22,213 @@ pub enum DraftManifestCompleteness {
     Failed,
 }
 
-/// Whether the current manifest state may replace persisted recovery metadata.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DraftManifestReplacementEligibility {
-    /// The complete inventory was durably accepted or no manifest write was needed.
-    Eligible,
-    /// Replacement would forget ambiguous evidence or was not durably confirmed.
-    Ineligible,
-}
-
 /// Plain recovery authority carried from startup through every manifest writer.
 ///
-/// Completeness and replacement eligibility are separate because a complete
-/// in-memory inventory is still not authoritative after a failed durable write.
+/// Only [`Self::Trusted`] allows destructive orphan cleanup and later manifest
+/// replacement; [`Self::Untrusted`] makes cleanup eligibility unrepresentable
+/// while preserving why completeness or durability was not established.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DraftManifestAuthority {
-    /// Completeness established by the latest accepted reconciliation.
-    pub completeness: DraftManifestCompleteness,
-    /// Whether destructive cleanup and later manifest replacement are allowed.
-    pub replacement: DraftManifestReplacementEligibility,
+pub enum DraftManifestAuthority {
+    /// Complete inventory that was durably accepted or needed no manifest write.
+    Trusted,
+    /// Manifest replacement and orphan cleanup are disallowed.
+    Untrusted(DraftManifestCompleteness),
 }
 
 impl DraftManifestAuthority {
     /// Authority for a complete, durably accepted manifest inventory.
-    pub const TRUSTED: Self = Self {
-        completeness: DraftManifestCompleteness::Complete,
-        replacement: DraftManifestReplacementEligibility::Eligible,
-    };
+    pub const TRUSTED: Self = Self::Trusted;
 
     /// Build an untrusted authority value while preserving why completeness failed.
     #[must_use]
     pub const fn untrusted(completeness: DraftManifestCompleteness) -> Self {
-        Self {
-            completeness,
-            replacement: DraftManifestReplacementEligibility::Ineligible,
-        }
+        Self::Untrusted(completeness)
     }
 
     /// Return whether manifest replacement and orphan cleanup are safe.
     #[must_use]
     pub const fn is_trusted(self) -> bool {
-        matches!(
-            self,
-            Self {
-                completeness: DraftManifestCompleteness::Complete,
-                replacement: DraftManifestReplacementEligibility::Eligible,
-            }
-        )
+        matches!(self, Self::Trusted)
     }
 }
 
 impl Default for DraftManifestAuthority {
     fn default() -> Self {
-        Self::untrusted(DraftManifestCompleteness::Failed)
+        Self::Untrusted(DraftManifestCompleteness::Failed)
     }
 }
 
-/// Backing-file mtime recorded for an entry rebuilt from an unregistered
-/// crash-leftover body.
-///
-/// Reconciliation knows such a body's file (a session tab's path hashes to its
-/// id) but not the mtime its edits were based on. No real file carries this
-/// mtime, so freshness validation can never pass: the body is preserved as an
-/// alternative version of the file instead of being applied over it. `None`
-/// keeps its older meaning, "not known when the draft was written" (for
-/// example, the file was unavailable), which still restores.
-pub const UNPROVEN_BACKING_MTIME_SECS: u64 = u64::MAX;
+/// Backing-file mtime state captured for a file-backed draft entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BackingMtime {
+    /// Captured `mtime` (seconds since Unix epoch) when the draft was saved.
+    Known(UnixSecs),
+    /// Backing file metadata was unavailable at save time (still eligible for restore).
+    UnknownAtSave,
+    /// Rebuilt from an unregistered crash-leftover body whose backing mtime is
+    /// unprovable; restore preserves it as stale instead of overwriting disk.
+    UnprovenLeftover,
+}
+
+/// Document origin metadata recorded inside a [`DraftEntry`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum DraftOrigin {
+    /// Untitled buffer with no original path on disk.
+    Untitled,
+    /// File-backed buffer together with its backing-file modification state.
+    FileBacked {
+        /// Original file path on disk.
+        original_path: PathBuf,
+        /// Recorded modification state for stale detection.
+        backing_mtime: BackingMtime,
+    },
+}
 
 /// One draft entry in the manifest. Maps a draft file on disk to the
 /// original source file and tracks metadata for conflict detection.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftEntry {
     /// Stable identifier for this draft, used as the filename stem.
     /// For path-backed files: hex-encoded hash of the absolute path.
     /// For untitled tabs: a generated unique ID.
-    pub draft_id: String,
-    /// Original file path. `None` for untitled tabs.
-    pub original_path: Option<PathBuf>,
-    /// mtime of the original file (seconds since epoch) when the draft was
-    /// last written. Used for conflict detection: if the file's mtime has
-    /// changed since the draft was saved, both the file and draft diverged.
-    pub original_mtime_secs: Option<u64>,
+    pub draft_id: DraftId,
+    /// Whether the draft belongs to an untitled tab or a file-backed document.
+    pub origin: DraftOrigin,
     /// When this draft was last written to disk (seconds since epoch).
-    pub saved_at_secs: u64,
+    pub saved_at_secs: UnixSecs,
+}
+
+impl DraftEntry {
+    /// Construct an untitled draft manifest entry.
+    #[must_use]
+    pub fn untitled(draft_id: impl Into<DraftId>, saved_at_secs: UnixSecs) -> Self {
+        Self {
+            draft_id: draft_id.into(),
+            origin: DraftOrigin::Untitled,
+            saved_at_secs,
+        }
+    }
+
+    /// Construct a file-backed draft manifest entry.
+    #[must_use]
+    pub fn file_backed(
+        draft_id: impl Into<DraftId>,
+        original_path: impl Into<PathBuf>,
+        backing_mtime: BackingMtime,
+        saved_at_secs: UnixSecs,
+    ) -> Self {
+        Self {
+            draft_id: draft_id.into(),
+            origin: DraftOrigin::FileBacked {
+                original_path: original_path.into(),
+                backing_mtime,
+            },
+            saved_at_secs,
+        }
+    }
+
+    /// Original backing file path, or `None` for untitled entries.
+    #[must_use]
+    pub fn original_path(&self) -> Option<&Path> {
+        match &self.origin {
+            DraftOrigin::Untitled => None,
+            DraftOrigin::FileBacked { original_path, .. } => Some(original_path.as_path()),
+        }
+    }
+
+    /// Backing mtime state when this entry is file-backed.
+    #[must_use]
+    pub const fn backing_mtime(&self) -> Option<BackingMtime> {
+        match &self.origin {
+            DraftOrigin::Untitled => None,
+            DraftOrigin::FileBacked { backing_mtime, .. } => Some(*backing_mtime),
+        }
+    }
+
+    /// Return whether this entry belongs to a backing file on disk.
+    #[must_use]
+    pub const fn is_file_backed(&self) -> bool {
+        matches!(self.origin, DraftOrigin::FileBacked { .. })
+    }
+
+    /// Return whether this entry was reconstructed with an unprovable mtime.
+    #[must_use]
+    pub const fn is_unproven_leftover(&self) -> bool {
+        matches!(
+            self.origin,
+            DraftOrigin::FileBacked {
+                backing_mtime: BackingMtime::UnprovenLeftover,
+                ..
+            }
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct RawDraftEntry {
+    draft_id: DraftId,
+    original_path: Option<PathBuf>,
+    original_mtime_secs: Option<u64>,
+    saved_at_secs: UnixSecs,
+}
+
+impl Serialize for DraftEntry {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let (original_path, original_mtime_secs) = match &self.origin {
+            DraftOrigin::Untitled => (None, None),
+            DraftOrigin::FileBacked {
+                original_path,
+                backing_mtime,
+            } => (
+                Some(original_path.clone()),
+                match backing_mtime {
+                    BackingMtime::Known(secs) => Some(secs.get()),
+                    BackingMtime::UnknownAtSave => None,
+                    BackingMtime::UnprovenLeftover => Some(u64::MAX),
+                },
+            ),
+        };
+        RawDraftEntry {
+            draft_id: self.draft_id.clone(),
+            original_path,
+            original_mtime_secs,
+            saved_at_secs: self.saved_at_secs,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DraftEntry {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawDraftEntry::deserialize(deserializer)?;
+        let origin = match (raw.original_path, raw.original_mtime_secs) {
+            (None, None) => DraftOrigin::Untitled,
+            (None, Some(_)) => {
+                return Err(serde::de::Error::custom(
+                    "untitled draft entry cannot carry original_mtime_secs",
+                ));
+            }
+            (Some(original_path), mtime) => DraftOrigin::FileBacked {
+                original_path,
+                backing_mtime: match mtime {
+                    None => BackingMtime::UnknownAtSave,
+                    Some(u64::MAX) => BackingMtime::UnprovenLeftover,
+                    Some(secs) => BackingMtime::Known(UnixSecs::new(secs)),
+                },
+            },
+        };
+        Ok(Self {
+            draft_id: raw.draft_id,
+            origin,
+            saved_at_secs: raw.saved_at_secs,
+        })
+    }
 }
 
 /// The full draft manifest, stored as JSON alongside the draft files.
@@ -234,8 +359,8 @@ impl FileDraftRestoreResolution {
 /// cannot represent a body by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileDraftRestoreSkip {
-    /// The backing file's mtime changed, or could never be proven (see
-    /// [`UNPROVEN_BACKING_MTIME_SECS`]), so restoring could overwrite newer data.
+    /// The backing file's mtime changed, or could never be proven
+    /// ([`BackingMtime::UnprovenLeftover`]), so restoring could overwrite newer data.
     Stale,
     /// The draft is too large to read into a GTK buffer automatically.
     Oversized,
@@ -249,29 +374,26 @@ impl DraftManifest {
     /// Find a draft entry by original file path.
     #[must_use]
     pub fn find_by_path(&self, path: &std::path::Path) -> Option<&DraftEntry> {
-        self.drafts
-            .iter()
-            .find(|d| d.original_path.as_deref() == Some(path))
+        self.drafts.iter().find(|d| d.original_path() == Some(path))
     }
 
     /// Find a draft entry by draft ID.
     #[must_use]
-    pub fn find_by_id(&self, draft_id: &str) -> Option<&DraftEntry> {
-        self.drafts.iter().find(|d| d.draft_id == draft_id)
+    pub fn find_by_id(&self, draft_id: &DraftId) -> Option<&DraftEntry> {
+        self.drafts.iter().find(|d| &d.draft_id == draft_id)
     }
 
     /// Remove a draft entry by draft ID. Returns `true` if an entry was removed.
-    pub fn remove_by_id(&mut self, draft_id: &str) -> bool {
+    pub fn remove_by_id(&mut self, draft_id: &DraftId) -> bool {
         let before = self.drafts.len();
-        self.drafts.retain(|d| d.draft_id != draft_id);
+        self.drafts.retain(|d| &d.draft_id != draft_id);
         self.drafts.len() < before
     }
 
     /// Remove a draft entry by original path. Returns `true` if an entry was removed.
     pub fn remove_by_path(&mut self, path: &std::path::Path) -> bool {
         let before = self.drafts.len();
-        self.drafts
-            .retain(|d| d.original_path.as_deref() != Some(path));
+        self.drafts.retain(|d| d.original_path() != Some(path));
         self.drafts.len() < before
     }
 
@@ -305,11 +427,14 @@ mod tests {
     use super::*;
 
     fn entry(id: &str, path: Option<&str>) -> DraftEntry {
-        DraftEntry {
-            draft_id: id.to_string(),
-            original_path: path.map(PathBuf::from),
-            original_mtime_secs: Some(1000),
-            saved_at_secs: 2000,
+        match path {
+            Some(path) => DraftEntry::file_backed(
+                id,
+                path,
+                BackingMtime::Known(UnixSecs::new(1000)),
+                UnixSecs::new(2000),
+            ),
+            None => DraftEntry::untitled(id, UnixSecs::new(2000)),
         }
     }
 
@@ -344,7 +469,7 @@ mod tests {
             cleanup_continuation: None,
         };
         assert_eq!(
-            manifest.find_by_id("abc"),
+            manifest.find_by_id(&DraftId::from("abc")),
             Some(&entry("abc", Some("/a.rs")))
         );
     }
@@ -355,9 +480,9 @@ mod tests {
             drafts: vec![entry("abc", Some("/a.rs")), entry("def", Some("/b.rs"))],
             cleanup_continuation: None,
         };
-        assert!(manifest.remove_by_id("abc"));
+        assert!(manifest.remove_by_id(&DraftId::from("abc")));
         assert_eq!(manifest.drafts.len(), 1);
-        assert_eq!(manifest.drafts[0].draft_id, "def");
+        assert_eq!(manifest.drafts[0].draft_id.as_str(), "def");
     }
 
     #[test]
@@ -366,7 +491,7 @@ mod tests {
             drafts: vec![entry("abc", Some("/a.rs"))],
             cleanup_continuation: None,
         };
-        assert!(!manifest.remove_by_id("missing"));
+        assert!(!manifest.remove_by_id(&DraftId::from("missing")));
         assert_eq!(manifest.drafts.len(), 1);
     }
 
@@ -416,15 +541,15 @@ mod tests {
             drafts: vec![entry("abc", Some("/a.rs"))],
             cleanup_continuation: None,
         };
-        let updated = DraftEntry {
-            draft_id: "abc".to_string(),
-            original_path: Some(PathBuf::from("/a.rs")),
-            original_mtime_secs: Some(9999),
-            saved_at_secs: 9999,
-        };
+        let updated = DraftEntry::file_backed(
+            "abc",
+            "/a.rs",
+            BackingMtime::Known(UnixSecs::new(9999)),
+            UnixSecs::new(9999),
+        );
         manifest.upsert(updated);
         assert_eq!(manifest.drafts.len(), 1);
-        assert_eq!(manifest.drafts[0].saved_at_secs, 9999);
+        assert_eq!(manifest.drafts[0].saved_at_secs, UnixSecs::new(9999));
     }
 
     #[test]
@@ -488,19 +613,35 @@ mod tests {
     }
 
     #[test]
-    fn manifest_authority_requires_both_complete_inventory_and_replacement_eligibility() {
+    fn manifest_authority_requires_trusted_variant() {
         assert!(DraftManifestAuthority::TRUSTED.is_trusted());
         assert!(
             !DraftManifestAuthority::untrusted(DraftManifestCompleteness::Partial).is_trusted()
         );
         assert!(
-            !DraftManifestAuthority {
-                completeness: DraftManifestCompleteness::Complete,
-                replacement: DraftManifestReplacementEligibility::Ineligible,
-            }
-            .is_trusted()
+            !DraftManifestAuthority::Untrusted(DraftManifestCompleteness::Complete).is_trusted()
         );
         assert!(!DraftManifestAuthority::default().is_trusted());
+    }
+
+    #[test]
+    fn draft_entry_legacy_json_roundtrips_unproven_leftover_and_rejects_untitled_mtime() {
+        let legacy_json = format!(
+            r#"{{"draft_id":"abc","original_path":"/a.rs","original_mtime_secs":{},"saved_at_secs":42}}"#,
+            u64::MAX
+        );
+        let parsed: DraftEntry =
+            serde_json::from_str(&legacy_json).expect("legacy u64::MAX mtime should parse");
+        assert!(parsed.is_unproven_leftover());
+        assert_eq!(parsed.backing_mtime(), Some(BackingMtime::UnprovenLeftover));
+        let reserialized = serde_json::to_string(&parsed).expect("serialize DraftEntry");
+        assert_eq!(reserialized, legacy_json);
+
+        let untitled_with_mtime = r#"{"draft_id":"untitled-1","original_path":null,"original_mtime_secs":123,"saved_at_secs":42}"#;
+        assert!(
+            serde_json::from_str::<DraftEntry>(untitled_with_mtime).is_err(),
+            "untitled draft carrying an mtime must be rejected on deserialize"
+        );
     }
 
     #[test]

@@ -186,17 +186,21 @@ pub(crate) const fn installation_is_current(
 /// blocks the main loop, and so does deleting a big existing buffer. A dense
 /// payload ([`batch_exceeds_slice`]) is sliced at any size.
 pub(crate) fn requires_chunked_install(
-    incoming_bytes: usize,
-    existing_chars: i32,
+    incoming_bytes: lushtext_model::values::Bytes,
+    existing_chars: Option<lushtext_model::values::CharCount>,
     incoming_dense: bool,
 ) -> bool {
-    let existing_bytes = u64::try_from(existing_chars)
-        .unwrap_or(u64::MAX)
+    let Some(existing_chars) = existing_chars else {
+        return true;
+    };
+    let existing_bytes = existing_chars
+        .as_chars()
         .saturating_mul(MAX_UTF8_BYTES_PER_CHAR);
     // A dense document is paced by visible characters at any size, so each
     // slice's validation stays bounded (`bound-post-open-settle`, D6.1).
     incoming_dense
-        || incoming_bytes > SYNCHRONOUS_INSTALL_THRESHOLD_BYTES
+        || incoming_bytes.as_bytes()
+            > u64::try_from(SYNCHRONOUS_INSTALL_THRESHOLD_BYTES).unwrap_or(u64::MAX)
         || existing_bytes > u64::try_from(SYNCHRONOUS_INSTALL_THRESHOLD_BYTES).unwrap_or(u64::MAX)
 }
 
@@ -283,6 +287,8 @@ impl ClearLineBoundary {
 }
 
 /// How many characters one clear slice may delete.
+///
+/// lushtext-lint: allow(boundary_primitive_units) — GTK TextIter forward_chars i32 contract.
 pub(crate) fn clear_slice_char_count(remaining_chars: i32) -> i32 {
     remaining_chars.min(CLEAR_SLICE_CHARS)
 }
@@ -456,9 +462,9 @@ pub struct SettleFacts {
     pub post_open_work_pending: bool,
     /// When the last highlight-updated or adjustment-`upper` change was seen,
     /// monotonic µs, or `None`.
-    pub last_mark_us: Option<i64>,
+    pub last_mark_us: Option<lushtext_model::values::MonotonicMicros>,
     /// When the settle sentinel last dispatched, monotonic µs, or `None`.
-    pub last_sentinel_us: Option<i64>,
+    pub last_sentinel_us: Option<lushtext_model::values::MonotonicMicros>,
 }
 
 /// Which stage an opened document is in.
@@ -491,7 +497,10 @@ impl SettleStage {
 /// post-open work pending, `SETTLE_QUIET_US` since the last mark, and a
 /// sentinel dispatched after it.
 #[must_use]
-pub const fn settle_stage(facts: SettleFacts, now_us: i64) -> SettleStage {
+pub const fn settle_stage(
+    facts: SettleFacts,
+    now_us: lushtext_model::values::MonotonicMicros,
+) -> SettleStage {
     if !facts.open_complete || facts.post_open_work_pending {
         return SettleStage::Opening;
     }
@@ -500,10 +509,10 @@ pub const fn settle_stage(facts: SettleFacts, now_us: i64) -> SettleStage {
     }
     let quiet = match facts.last_mark_us {
         None => true,
-        Some(mark) => now_us.saturating_sub(mark) >= SETTLE_QUIET_US,
+        Some(mark) => now_us.get().saturating_sub(mark.get()) >= SETTLE_QUIET_US,
     };
     let sentinel_after_mark = match (facts.last_sentinel_us, facts.last_mark_us) {
-        (Some(sentinel), Some(mark)) => sentinel >= mark,
+        (Some(sentinel), Some(mark)) => sentinel.get() >= mark.get(),
         (Some(_), None) => true,
         (None, _) => false,
     };
@@ -519,19 +528,19 @@ pub const fn settle_stage(facts: SettleFacts, now_us: i64) -> SettleStage {
 /// deadline.
 #[must_use]
 pub const fn deferred_attach_may_run(
-    now_us: i64,
-    first_frame_us: Option<i64>,
-    last_input_us: Option<i64>,
+    now_us: lushtext_model::values::MonotonicMicros,
+    first_frame_us: Option<lushtext_model::values::MonotonicMicros>,
+    last_input_us: Option<lushtext_model::values::MonotonicMicros>,
 ) -> bool {
     let Some(first_frame) = first_frame_us else {
         return false;
     };
-    if now_us.saturating_sub(first_frame) >= ATTACH_DEADLINE_US {
+    if now_us.get().saturating_sub(first_frame.get()) >= ATTACH_DEADLINE_US {
         return true;
     }
     match last_input_us {
         None => true,
-        Some(input) => now_us.saturating_sub(input) >= INPUT_QUIET_US,
+        Some(input) => now_us.get().saturating_sub(input.get()) >= INPUT_QUIET_US,
     }
 }
 
@@ -831,14 +840,20 @@ mod tests {
             open_complete: true,
             language_attached: true,
             post_open_work_pending: false,
-            last_mark_us: Some(1_000),
-            last_sentinel_us: Some(2_000),
+            last_mark_us: Some(lushtext_model::values::MonotonicMicros::new(1_000)),
+            last_sentinel_us: Some(lushtext_model::values::MonotonicMicros::new(2_000)),
         };
-        let quiet = 1_000 + SETTLE_QUIET_US;
+        let quiet = lushtext_model::values::MonotonicMicros::new(1_000 + SETTLE_QUIET_US);
         assert_eq!(settle_stage(settled, quiet), SettleStage::Settled);
-        assert_eq!(settle_stage(settled, quiet - 1), SettleStage::Quieting);
+        assert_eq!(
+            settle_stage(
+                settled,
+                lushtext_model::values::MonotonicMicros::new(1_000 + SETTLE_QUIET_US - 1)
+            ),
+            SettleStage::Quieting
+        );
         let early_sentinel = SettleFacts {
-            last_sentinel_us: Some(500),
+            last_sentinel_us: Some(lushtext_model::values::MonotonicMicros::new(500)),
             ..settled
         };
         assert_eq!(settle_stage(early_sentinel, quiet), SettleStage::Quieting);
@@ -861,29 +876,33 @@ mod tests {
             last_mark_us: None,
             ..settled
         };
-        assert_eq!(settle_stage(no_mark, 0), SettleStage::Settled);
+        assert_eq!(
+            settle_stage(no_mark, lushtext_model::values::MonotonicMicros::ZERO),
+            SettleStage::Settled
+        );
         assert_eq!(SettleStage::AttachPending.as_str(), "attach-pending");
     }
 
     #[test]
     fn a_deferred_attach_waits_for_its_frame_and_input_quiet_until_the_deadline() {
-        assert!(!deferred_attach_may_run(10_000_000, None, None));
-        assert!(deferred_attach_may_run(1_000, Some(0), None));
-        assert!(!deferred_attach_may_run(1_000, Some(0), Some(900)));
+        let m = lushtext_model::values::MonotonicMicros::new;
+        assert!(!deferred_attach_may_run(m(10_000_000), None, None));
+        assert!(deferred_attach_may_run(m(1_000), Some(m(0)), None));
+        assert!(!deferred_attach_may_run(m(1_000), Some(m(0)), Some(m(900))));
         assert!(deferred_attach_may_run(
-            900 + INPUT_QUIET_US,
-            Some(0),
-            Some(900)
+            m(900 + INPUT_QUIET_US),
+            Some(m(0)),
+            Some(m(900))
         ));
         assert!(deferred_attach_may_run(
-            ATTACH_DEADLINE_US,
-            Some(0),
-            Some(ATTACH_DEADLINE_US)
+            m(ATTACH_DEADLINE_US),
+            Some(m(0)),
+            Some(m(ATTACH_DEADLINE_US))
         ));
         assert!(!deferred_attach_may_run(
-            ATTACH_DEADLINE_US - 1,
-            Some(0),
-            Some(ATTACH_DEADLINE_US - 1)
+            m(ATTACH_DEADLINE_US - 1),
+            Some(m(0)),
+            Some(m(ATTACH_DEADLINE_US - 1))
         ));
     }
 
@@ -927,24 +946,37 @@ mod tests {
 
     #[test]
     fn chunked_install_triggers_on_either_side_of_the_swap() {
-        assert!(!requires_chunked_install(1, 1, false));
+        use lushtext_model::values::{Bytes, CharCount};
+        assert!(!requires_chunked_install(
+            Bytes::from_bytes(1),
+            Some(CharCount::new(1)),
+            false
+        ));
         assert!(requires_chunked_install(
-            SYNCHRONOUS_INSTALL_THRESHOLD_BYTES + 1,
-            0,
+            Bytes::from_usize_saturating(SYNCHRONOUS_INSTALL_THRESHOLD_BYTES + 1),
+            Some(CharCount::ZERO),
             false
         ));
         assert!(!requires_chunked_install(
-            SYNCHRONOUS_INSTALL_THRESHOLD_BYTES,
-            0,
+            Bytes::from_usize_saturating(SYNCHRONOUS_INSTALL_THRESHOLD_BYTES),
+            Some(CharCount::ZERO),
             false
         ));
 
         let threshold_chars =
-            i32::try_from(SYNCHRONOUS_INSTALL_THRESHOLD_BYTES / 4).expect("threshold fits i32");
-        assert!(!requires_chunked_install(0, threshold_chars, false));
-        assert!(requires_chunked_install(0, threshold_chars + 1, false));
-        // A negative character count cannot be trusted into the multiply.
-        assert!(requires_chunked_install(0, -1, false));
+            u64::try_from(SYNCHRONOUS_INSTALL_THRESHOLD_BYTES / 4).expect("threshold fits u64");
+        assert!(!requires_chunked_install(
+            Bytes::ZERO,
+            Some(CharCount::new(threshold_chars)),
+            false
+        ));
+        assert!(requires_chunked_install(
+            Bytes::ZERO,
+            Some(CharCount::new(threshold_chars + 1)),
+            false
+        ));
+        // A negative / missing character count cannot be trusted into the multiply.
+        assert!(requires_chunked_install(Bytes::ZERO, None, false));
     }
 
     #[test]
@@ -964,10 +996,19 @@ mod tests {
 
     #[test]
     fn a_dense_payload_is_chunked_at_any_size() {
+        use lushtext_model::values::{Bytes, CharCount};
         // Review R13: density, not size, decides; a small dense document is
         // sliced, a small short-line one stays direct.
-        assert!(requires_chunked_install(1, 0, true));
-        assert!(!requires_chunked_install(1, 0, false));
+        assert!(requires_chunked_install(
+            Bytes::from_bytes(1),
+            Some(CharCount::ZERO),
+            true
+        ));
+        assert!(!requires_chunked_install(
+            Bytes::from_bytes(1),
+            Some(CharCount::ZERO),
+            false
+        ));
     }
 
     #[test]

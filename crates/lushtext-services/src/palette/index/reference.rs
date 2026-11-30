@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::filesystem::metadata as fs_metadata;
 use crate::workspace::file_tree;
-use lushtext_model::values::SharedPath;
+use lushtext_model::values::{Bytes, SharedPath};
 use lushtext_model::workspace::palette::{
     FileOrdinal, PaletteFileIdentity, PaletteFileIdentityFailure, ScoredResult, SearchResultItem,
 };
@@ -190,9 +190,10 @@ impl ReferenceBuildLedger {
     }
 
     fn publish(self, metrics: &mut FileIndexBuildMetrics, retained_index_bytes: u64) {
-        metrics.current_build_bytes = retained_index_bytes;
-        metrics.peak_build_bytes = self.peak_build_bytes.max(retained_index_bytes);
-        metrics.retained_index_bytes = retained_index_bytes;
+        metrics.current_build_bytes = Bytes::from_bytes(retained_index_bytes);
+        metrics.peak_build_bytes =
+            Bytes::from_bytes(self.peak_build_bytes.max(retained_index_bytes));
+        metrics.retained_index_bytes = Bytes::from_bytes(retained_index_bytes);
     }
 }
 
@@ -218,6 +219,10 @@ impl ReferenceFileIndex {
         visibility: &WorkspaceEntryVisibility,
     ) -> Self {
         let cancellation = PaletteSearchCancellation::default();
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         let ReferenceBuildOutcome::Complete { index, .. } = Self::rebuild_cancellable_with_hint(
             workspace_folders,
             10_000,
@@ -233,6 +238,10 @@ impl ReferenceFileIndex {
     #[must_use]
     pub fn rebuild_with_hint(workspace_folders: &[PathBuf], capacity_hint: usize) -> Self {
         let cancellation = PaletteSearchCancellation::default();
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         let ReferenceBuildOutcome::Complete { index, .. } = Self::rebuild_cancellable_with_hint(
             workspace_folders,
             capacity_hint,
@@ -280,11 +289,19 @@ impl ReferenceFileIndex {
             .unwrap_or(0);
         let file_capacity = capacity_hint.min(file_limit).min(maximum_file_capacity);
         let file_shell_charge = vector_shell_bytes::<OwnedIndexedFile>(file_capacity);
+        #[expect(
+            clippy::unreachable,
+            reason = "empty file-index vector capacity is bounded below installed cap"
+        )]
         if ledger.try_charge_installed(file_shell_charge).is_err() {
             unreachable!("an empty file-index vector must fit its installed budget");
         }
         let folder_capacity = workspace_folders.len();
         let folder_shell_charge = vector_shell_bytes::<SharedPath>(folder_capacity);
+        #[expect(
+            clippy::unreachable,
+            reason = "workspace-folder vector shell stays within installed budget"
+        )]
         if ledger.try_charge_installed(folder_shell_charge).is_err() {
             unreachable!("workspace-folder vector shells must fit the installed budget");
         }
@@ -375,7 +392,7 @@ impl ReferenceFileIndex {
             "incremental file-index charges must match the installed ownership graph"
         );
         ledger.publish(&mut metrics, retained_index_bytes);
-        debug_assert!(metrics.peak_build_bytes <= MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
+        debug_assert!(metrics.peak_build_bytes.as_bytes() <= MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
         debug_assert!(retained_index_bytes <= MAX_FILE_INDEX_RETAINED_BYTES);
         ReferenceBuildOutcome::Complete { index, metrics }
     }
@@ -988,13 +1005,13 @@ fn collect_pending_directories(
             &dir,
             remaining,
             0,
-            traversal.ledger.remaining_build_bytes(),
+            Bytes::from_bytes(traversal.ledger.remaining_build_bytes()),
             || traversal.cancellation.is_cancelled(),
             traversal.visibility,
         );
         if !traversal
             .ledger
-            .observe_scratch_peak(scan.peak_retained_bytes)
+            .observe_scratch_peak(scan.peak_retained_bytes.as_bytes())
         {
             traversal.metrics.truncation = Some(FileIndexTruncationReason::BuildByteLimit);
             return true;
@@ -1009,21 +1026,24 @@ fn collect_pending_directories(
             .metrics
             .peak_retained_directory_entries
             .max(pending.len().saturating_add(scan.peak_retained_entries));
-        if scan.cancelled {
+        if scan.is_cancelled() {
             return false;
         }
-        if scan.truncated {
+        if scan.is_truncated() {
             traversal
                 .metrics
                 .truncation
                 .get_or_insert(FileIndexTruncationReason::DirectoryRetentionLimit);
         }
-        if !traversal.ledger.try_charge_scratch(scan.retained_bytes) {
+        if !traversal
+            .ledger
+            .try_charge_scratch(scan.retained_bytes.as_bytes())
+        {
             traversal.metrics.truncation = Some(FileIndexTruncationReason::BuildByteLimit);
             return true;
         }
-        let scan_charge = scan.retained_bytes;
-        let scan_byte_truncated = scan.byte_truncated;
+        let scan_charge = scan.retained_bytes.as_bytes();
+        let scan_byte_truncated = scan.is_byte_truncated();
 
         // The entry loop signals a whole-traversal exit through `early_return`
         // rather than releasing scan scratch on each exit path: `scan_charge`

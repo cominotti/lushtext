@@ -433,7 +433,7 @@ impl LushtextWindow {
         if let Some(focused) = gtk4::prelude::GtkWindowExt::focus(self) {
             weak.set(Some(&focused));
         }
-        imp.search_saved_focus.replace(Some(weak));
+        imp.palette_runtime.borrow_mut().search_saved_focus = Some(weak);
 
         // Pre-fill: if active editor has selected text, use it.
         if let Some(editor) = self.active_editor()
@@ -471,7 +471,12 @@ impl LushtextWindow {
     fn restore_search_saved_focus(&self) {
         // The saved widget or the editor fallback may be staged content.
         self.ensure_composed(StagedSurface::Content);
-        let saved = self.imp().search_saved_focus.take();
+        let saved = self
+            .imp()
+            .palette_runtime
+            .borrow_mut()
+            .search_saved_focus
+            .take();
         let target = saved.as_ref().and_then(glib::WeakRef::upgrade).or_else(|| {
             self.active_editor()
                 .map(|e| e.source_view().clone().upcast::<gtk4::Widget>())
@@ -930,13 +935,21 @@ pub(super) fn open_file_at_line(window: &LushtextWindow, path: &std::path::Path,
     {
         if editor.is_evicted() {
             let line_0 = line.saturating_sub(1);
-            editor.set_restore_position(line_0, 0, line_0.saturating_sub(3));
+            editor.set_restore_position(
+                lushtext_model::values::LineIndex::from(line_0),
+                0,
+                lushtext_model::values::LineIndex::from(line_0.saturating_sub(3)),
+            );
             window.reload_if_evicted();
         } else if editor.buffer().char_count() > 0 {
             scroll_editor_to_line(editor, line);
         } else {
             let line_0 = line.saturating_sub(1);
-            editor.set_restore_position(line_0, 0, line_0.saturating_sub(3));
+            editor.set_restore_position(
+                lushtext_model::values::LineIndex::from(line_0),
+                0,
+                lushtext_model::values::LineIndex::from(line_0.saturating_sub(3)),
+            );
         }
         // Explicitly move focus to the editor (AC#4: "focus moves to the editor").
         // Without this, GTK4's focus traversal may leave focus on the search panel
@@ -967,7 +980,7 @@ fn reload_affected_tabs(window: &LushtextWindow, affected_paths: &HashSet<std::p
                     delay_replace_reload_facts_for_test();
                     fs_metadata::file_facts(&path_for_facts)
                         .ok()
-                        .and_then(|facts| facts.modified_at_secs)
+                        .and_then(|facts| facts.modified_at().map(|ts| ts.secs))
                 },
                 move |path, modified_at_secs| {
                     let Some(editor) = editor_weak.upgrade() else {

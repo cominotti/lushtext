@@ -182,7 +182,9 @@ pub fn symlink(target: &Path, link: &Path) {
 /// Panics when the path cannot be inspected.
 #[must_use]
 pub fn is_symlink(path: &Path) -> bool {
-    metadata::is_symlink(path).expect("inspect fixture symlink")
+    metadata::symlink_status(path)
+        .expect("inspect fixture symlink")
+        .is_symlink()
 }
 
 /// Set a fixture path's modification time, without following a final symlink.

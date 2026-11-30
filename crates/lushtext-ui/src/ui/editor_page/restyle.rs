@@ -61,21 +61,31 @@ use lushtext_model::values::RestyleGeneration;
 /// Kind: cap; a power of two, rounded down.
 const PACED_REATTACH_MAX_LINES: u32 = 1 << 14;
 
+#[derive(Clone, Copy, Default)]
+struct RestyleMetrics {
+    cursor: Option<RestyleCursor>,
+    visible: ParagraphSpan,
+    generation: RestyleGeneration,
+    restyles: u64,
+    reveals: u64,
+    largest_reveal_chars: u64,
+}
+
 /// One editor's paced-restyle state.
 #[derive(Default)]
 pub struct RestyleState {
     tag: RefCell<Option<gtk4::TextTag>>,
-    cursor: Cell<Option<RestyleCursor>>,
-    /// The visible paragraphs when the restyle started: revealed already.
-    visible: Cell<ParagraphSpan>,
-    generation: Cell<RestyleGeneration>,
+    metrics: Cell<RestyleMetrics>,
     source: RefCell<Option<glib::SourceId>>,
     map_handler: gtk_lush_signals::SignalSlot,
-    /// Evidence: restyles started, reveal dispatches, and the most visible
-    /// characters one reveal dispatch made visible.
-    restyles: Cell<u64>,
-    reveals: Cell<u64>,
-    largest_reveal_chars: Cell<u64>,
+}
+
+impl RestyleState {
+    fn update(&self, f: impl FnOnce(&mut RestyleMetrics)) {
+        let mut metrics = self.metrics.get();
+        f(&mut metrics);
+        self.metrics.set(metrics);
+    }
 }
 
 /// Observable paced-restyle state, projected into the load evidence.
@@ -167,7 +177,7 @@ impl LushtextEditorPage {
             return false;
         }
         let state = &self.imp().restyle;
-        state.generation.set(state.generation.get().next());
+        state.update(|m| m.generation = m.generation.next());
         if let Some(source) = state.source.take() {
             source.remove();
         }
@@ -189,9 +199,11 @@ impl LushtextEditorPage {
         {
             buffer.apply_tag(&tag, &after, &buffer.end_iter());
         }
-        state.visible.set(visible);
-        state.cursor.set(Some(RestyleCursor::new(visible, count)));
-        state.restyles.set(state.restyles.get().saturating_add(1));
+        state.update(|m| {
+            m.visible = visible;
+            m.cursor = Some(RestyleCursor::new(visible, count));
+            m.restyles = m.restyles.saturating_add(1);
+        });
         true
     }
 
@@ -199,7 +211,7 @@ impl LushtextEditorPage {
     /// dispatches once the editor is mapped.
     pub(crate) fn start_paced_reveal(&self) {
         let state = &self.imp().restyle;
-        if state.cursor.get().is_none() {
+        if state.metrics.get().cursor.is_none() {
             return;
         }
         let view = self.imp().source_view.get();
@@ -220,19 +232,19 @@ impl LushtextEditorPage {
 
     /// Observable paced-restyle state.
     pub(crate) fn restyle_evidence(&self) -> RestyleEvidence {
-        let state = &self.imp().restyle;
+        let m = self.imp().restyle.metrics.get();
         RestyleEvidence {
-            pending: state.cursor.get().is_some(),
-            restyles: state.restyles.get(),
-            reveals: state.reveals.get(),
-            largest_reveal_chars: state.largest_reveal_chars.get(),
+            pending: m.cursor.is_some(),
+            restyles: m.restyles,
+            reveals: m.reveals,
+            largest_reveal_chars: m.largest_reveal_chars,
         }
     }
 
     /// Retire the reveal source and handler (from `dispose`).
     pub(crate) fn dispose_restyle(&self) {
         let state = &self.imp().restyle;
-        state.generation.set(state.generation.get().next());
+        state.update(|m| m.generation = m.generation.next());
         if let Some(source) = state.source.take() {
             source.remove();
         }
@@ -273,14 +285,16 @@ impl LushtextEditorPage {
     /// invisible text, A33) and a selection (copy, cut, drag).
     pub(crate) fn reveal_everything_now(&self) {
         let state = &self.imp().restyle;
-        if state.cursor.get().is_none() {
+        if state.metrics.get().cursor.is_none() {
             return;
         }
-        state.generation.set(state.generation.get().next());
+        state.update(|m| {
+            m.generation = m.generation.next();
+            m.cursor = None;
+        });
         if let Some(source) = state.source.take() {
             source.remove();
         }
-        state.cursor.set(None);
         self.remove_restyle_tag_everywhere();
     }
 
@@ -333,10 +347,11 @@ impl LushtextEditorPage {
     fn arm_reveal(&self) {
         let state = &self.imp().restyle;
         state.map_handler.clear();
-        if state.source.borrow().is_some() || state.cursor.get().is_none() {
+        let metrics = state.metrics.get();
+        if state.source.borrow().is_some() || metrics.cursor.is_none() {
             return;
         }
-        self.queue_reveal(state.generation.get());
+        self.queue_reveal(metrics.generation);
     }
 
     /// Queue the next reveal dispatch at `G_PRIORITY_LOW`; it waits for the
@@ -351,7 +366,7 @@ impl LushtextEditorPage {
                 };
                 let state = &editor.imp().restyle;
                 state.source.borrow_mut().take();
-                if state.generation.get() == generation && editor.reveal_one_range() {
+                if state.metrics.get().generation == generation && editor.reveal_one_range() {
                     editor.queue_reveal(generation);
                 }
             },
@@ -367,11 +382,12 @@ impl LushtextEditorPage {
     /// dispatch is needed.
     fn reveal_one_range(&self) -> bool {
         let state = &self.imp().restyle;
-        let Some(mut cursor) = state.cursor.get() else {
+        let m = state.metrics.get();
+        let Some(mut cursor) = m.cursor else {
             return false;
         };
         let buffer = self.buffer();
-        let visible = state.visible.get();
+        let visible = m.visible;
         let chars = |line: u32| {
             buffer
                 .iter_at_line(i32::try_from(line).unwrap_or(i32::MAX))
@@ -379,7 +395,7 @@ impl LushtextEditorPage {
         };
         loop {
             let Some((next, range)) = next_restyle_range(cursor, V_SLICE, chars) else {
-                state.cursor.set(None);
+                state.update(|m| m.cursor = None);
                 self.remove_restyle_tag_everywhere();
                 return false;
             };
@@ -408,10 +424,10 @@ impl LushtextEditorPage {
                     .unwrap_or(0)
                     .saturating_sub(u64::from(range.len()));
                 buffer.remove_tag(&self.restyle_tag(), &start, &end);
-                state.reveals.set(state.reveals.get().saturating_add(1));
-                state
-                    .largest_reveal_chars
-                    .set(state.largest_reveal_chars.get().max(revealed));
+                state.update(|m| {
+                    m.reveals = m.reveals.saturating_add(1);
+                    m.largest_reveal_chars = m.largest_reveal_chars.max(revealed);
+                });
             }
             let done = cursor.is_done();
             if done {
@@ -419,7 +435,7 @@ impl LushtextEditorPage {
                 // past the ranges walked (module docs).
                 self.remove_restyle_tag_everywhere();
             }
-            state.cursor.set((!done).then_some(cursor));
+            state.update(|m| m.cursor = (!done).then_some(cursor));
             return !done;
         }
     }

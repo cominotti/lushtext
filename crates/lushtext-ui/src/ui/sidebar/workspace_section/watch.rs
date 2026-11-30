@@ -75,45 +75,56 @@ pub(super) enum WatchTestMode {
     Disabled,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct WatchRuntimeMeta {
+    pub(super) lifetime_generation: WatchLifetimeGeneration,
+    pub(super) install_phase: WatchInstallPhase,
+    #[cfg(feature = "test-utils")]
+    pub(super) test_start_delay: Duration,
+    #[cfg(feature = "test-utils")]
+    pub(super) test_drop_delay: Duration,
+    #[cfg(feature = "test-utils")]
+    pub(super) test_worker_starts: usize,
+    #[cfg(feature = "test-utils")]
+    pub(super) test_last_poll_notices: usize,
+    #[cfg(feature = "test-utils")]
+    pub(super) test_mode: WatchTestMode,
+}
+
+#[derive(Default)]
+pub struct WatchLifecycleState {
+    pub watcher: Option<WorkspaceWatcher>,
+    pub poll_source_id: Option<glib::SourceId>,
+    pub(super) last_reported_error: WatchErrorState,
+}
+
 /// Live filesystem-watch wiring for one workspace section.
 #[derive(Default)]
 pub struct WatchRuntimeState {
-    /// Backend watcher for the current materialized folder scopes, if active.
-    pub watcher: RefCell<Option<WorkspaceWatcher>>,
     /// Incremental mirror of flattened rows and their effective target set.
     pub(super) targets: RefCell<MaterializedWatchTargets>,
     /// Coalesces rapid model signals before a worker owns watcher replacement.
     pub restart_debounce: Debounce,
-    /// Invalidates every completion created before this section is disposed.
-    pub(super) lifetime_generation: Cell<WatchLifetimeGeneration>,
-    /// Current watcher installation/availability phase.
-    pub(super) install_phase: Cell<WatchInstallPhase>,
-    /// GTK main-loop source that takes one mailbox notice without blocking.
-    pub poll_source_id: RefCell<Option<glib::SourceId>>,
-    /// Last watcher error shown to the user so repeated backend failures do not
-    /// spam the status bar every poll tick.
-    pub(super) last_reported_error: RefCell<WatchErrorState>,
-    #[cfg(feature = "test-utils")]
-    /// Section-local worker delay before backend creation in responsiveness tests.
-    pub(super) test_start_delay: Cell<Duration>,
-    #[cfg(feature = "test-utils")]
-    /// Section-local worker delay before old-handle teardown in responsiveness tests.
-    pub(super) test_drop_delay: Cell<Duration>,
-    #[cfg(feature = "test-utils")]
-    /// Worker starts observed by this section for latest-only handoff tests.
-    pub(super) test_worker_starts: Cell<usize>,
-    #[cfg(feature = "test-utils")]
-    /// Notices consumed by the most recent GTK poll callback (always zero or one).
-    pub(super) test_last_poll_notices: Cell<usize>,
-    #[cfg(feature = "test-utils")]
-    /// Permanently suppresses watcher restarts for deterministic manual-refresh tests.
-    pub(super) test_mode: Cell<WatchTestMode>,
+    /// Scalar watch lifecycle phase, generation, and test timings.
+    pub(super) meta: Cell<WatchRuntimeMeta>,
+    /// Backend handle, poll source, and deduplicated user error.
+    pub lifecycle: RefCell<WatchLifecycleState>,
 }
 
 impl WatchRuntimeState {
+    pub(super) fn update_meta<R>(&self, f: impl FnOnce(&mut WatchRuntimeMeta) -> R) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
+
     /// Whether a watcher error has been surfaced to the user.
     pub(super) fn has_reported_error(&self) -> bool {
-        !matches!(*self.last_reported_error.borrow(), WatchErrorState::Clear)
+        !matches!(
+            self.lifecycle.borrow().last_reported_error,
+            WatchErrorState::Clear
+        )
     }
 
     /// Every watch fact the evidence surface reports, read in one pass.
@@ -145,12 +156,13 @@ impl WatchRuntimeState {
                 mirror.generation(),
             )
         };
-        let phase = self.install_phase.get();
+        let phase = self.meta.get().install_phase;
         let is_current = phase == WatchInstallPhase::Installed(current);
         let unavailability_is_current = phase == WatchInstallPhase::Unavailable(current);
         let mailbox = self
-            .watcher
+            .lifecycle
             .borrow()
+            .watcher
             .as_ref()
             .map(WorkspaceWatcher::mailbox_snapshot);
         (
@@ -185,7 +197,7 @@ impl WatchRuntimeState {
     pub(crate) fn worker_starts_for_evidence(&self) -> usize {
         #[cfg(feature = "test-utils")]
         {
-            self.test_worker_starts.get()
+            self.meta.get().test_worker_starts
         }
         #[cfg(not(feature = "test-utils"))]
         {
@@ -209,7 +221,7 @@ impl WatchRuntimeState {
     pub(crate) fn last_poll_notices_for_evidence(&self) -> usize {
         #[cfg(feature = "test-utils")]
         {
-            self.test_last_poll_notices.get()
+            self.meta.get().test_last_poll_notices
         }
         #[cfg(not(feature = "test-utils"))]
         {
@@ -219,7 +231,10 @@ impl WatchRuntimeState {
 
     /// Whether the watch-install worker is in flight, for the evidence surface.
     pub(crate) fn watch_worker_inflight_for_evidence(&self) -> bool {
-        matches!(self.install_phase.get(), WatchInstallPhase::Installing(_))
+        matches!(
+            self.meta.get().install_phase,
+            WatchInstallPhase::Installing(_)
+        )
     }
 }
 
@@ -247,18 +262,18 @@ impl LushtextWorkspaceSection {
         }
 
         #[cfg(feature = "test-utils")]
-        if self.imp().watch_runtime.test_mode.get() == WatchTestMode::Disabled {
+        if self.imp().watch_runtime.meta.get().test_mode == WatchTestMode::Disabled {
             return false;
         }
 
         let watch = &self.imp().watch_runtime;
-        let phase = watch.install_phase.get();
+        let phase = watch.meta.get().install_phase;
         if matches!(phase, WatchInstallPhase::Installing(_)) {
             return true;
         }
         let targets = watch.targets.borrow();
         let target_install_pending = if targets.is_empty() {
-            watch.watcher.borrow().is_some()
+            watch.lifecycle.borrow().watcher.is_some()
         } else {
             let generation = targets.generation();
             !matches!(
@@ -271,14 +286,19 @@ impl LushtextWorkspaceSection {
         if target_install_pending {
             return true;
         }
-        watch.watcher.borrow().as_ref().is_some_and(|watcher| {
-            let snapshot = watcher.mailbox_snapshot();
-            snapshot.retained_paths > 0
-                || snapshot.full_refresh
-                || snapshot.has_error
-                || snapshot.disconnected
-                || snapshot.busy
-        })
+        watch
+            .lifecycle
+            .borrow()
+            .watcher
+            .as_ref()
+            .is_some_and(|watcher| {
+                let snapshot = watcher.mailbox_snapshot();
+                snapshot.retained_paths > 0
+                    || snapshot.full_refresh
+                    || snapshot.has_error
+                    || snapshot.disconnected
+                    || snapshot.busy
+            })
     }
 
     /// Switch to configured-folder fallback while a flattened model is replaced.
@@ -414,15 +434,16 @@ impl LushtextWorkspaceSection {
 
     fn queue_workspace_watch_restart(&self) {
         #[cfg(feature = "test-utils")]
-        if self.imp().watch_runtime.test_mode.get() == WatchTestMode::Disabled {
+        if self.imp().watch_runtime.meta.get().test_mode == WatchTestMode::Disabled {
             return;
         }
 
         if self.imp().watch_runtime.targets.borrow().is_empty() {
             self.imp()
                 .watch_runtime
-                .last_reported_error
-                .replace(WatchErrorState::Clear);
+                .lifecycle
+                .borrow_mut()
+                .last_reported_error = WatchErrorState::Clear;
             self.sync_file_tree_error_state();
         }
         self.imp().watch_runtime.restart_debounce.schedule(
@@ -439,7 +460,7 @@ impl LushtextWorkspaceSection {
     fn start_current_workspace_watch_retiring(&self, retiring: Option<WorkspaceWatcher>) {
         let runtime = &self.imp().watch_runtime;
         if matches!(
-            runtime.install_phase.get(),
+            runtime.meta.get().install_phase,
             WatchInstallPhase::Installing(_)
         ) {
             if let Some(watcher) = retiring {
@@ -448,29 +469,39 @@ impl LushtextWorkspaceSection {
             return;
         }
 
-        let snapshot = self.imp().watch_runtime.targets.borrow().snapshot();
-        let lifetime = self.imp().watch_runtime.lifetime_generation.get();
-        if let Some(source_id) = self.imp().watch_runtime.poll_source_id.borrow_mut().take() {
+        let snapshot = runtime.targets.borrow().snapshot();
+        let lifetime = runtime.meta.get().lifetime_generation;
+        let (poll_source, current_watcher) = {
+            let mut lifecycle = runtime.lifecycle.borrow_mut();
+            (
+                lifecycle.poll_source_id.take(),
+                if retiring.is_some() {
+                    None
+                } else {
+                    lifecycle.watcher.take()
+                },
+            )
+        };
+        if let Some(source_id) = poll_source {
             source_id.remove();
         }
-        let old_watcher = retiring.or_else(|| self.imp().watch_runtime.watcher.borrow_mut().take());
+        let old_watcher = retiring.or(current_watcher);
         let generation = snapshot.generation;
         let targets = snapshot.targets;
         let ticket = WorkspaceWatchTicket::new(generation, lifetime);
-        self.imp()
-            .watch_runtime
-            .install_phase
-            .set(WatchInstallPhase::Installing(ticket));
+        runtime.update_meta(|m| {
+            m.install_phase = WatchInstallPhase::Installing(ticket);
+            #[cfg(feature = "test-utils")]
+            {
+                m.test_worker_starts += 1;
+            }
+        });
         let section_weak = self.downgrade();
         #[cfg(feature = "test-utils")]
-        let start_delay = self.imp().watch_runtime.test_start_delay.get();
-        #[cfg(feature = "test-utils")]
-        let drop_delay = self.imp().watch_runtime.test_drop_delay.get();
-        #[cfg(feature = "test-utils")]
-        self.imp()
-            .watch_runtime
-            .test_worker_starts
-            .set(self.imp().watch_runtime.test_worker_starts.get() + 1);
+        let (start_delay, drop_delay) = {
+            let meta = runtime.meta.get();
+            (meta.test_start_delay, meta.test_drop_delay)
+        };
 
         gtk_lush_tasks::spawn_blocking_then(
             (section_weak, ticket),
@@ -494,32 +525,25 @@ impl LushtextWorkspaceSection {
                 // One seam value validated as a unit, so the two stale cases stay
                 // distinguishable: a stale lifetime retires, a stale target
                 // generation re-enters the install.
+                let runtime = &section.imp().watch_runtime;
                 let facts = WorkspaceWatchFacts::new(
-                    section.imp().watch_runtime.targets.borrow().generation(),
-                    section.imp().watch_runtime.lifetime_generation.get(),
+                    runtime.targets.borrow().generation(),
+                    runtime.meta.get().lifetime_generation,
                 );
-                let is_active_worker = section.imp().watch_runtime.install_phase.get()
-                    == WatchInstallPhase::Installing(ticket);
+                let is_active_worker =
+                    runtime.meta.get().install_phase == WatchInstallPhase::Installing(ticket);
                 match ticket.disposition(&facts) {
                     WorkspaceWatchDisposition::Retire => {
                         if is_active_worker {
-                            section
-                                .imp()
-                                .watch_runtime
-                                .install_phase
-                                .set(WatchInstallPhase::Idle);
+                            runtime.update_meta(|m| m.install_phase = WatchInstallPhase::Idle);
                         }
                         retire_worker_result(result);
                         return;
                     }
                     WorkspaceWatchDisposition::Restart => {
                         if is_active_worker {
-                            section
-                                .imp()
-                                .watch_runtime
-                                .install_phase
-                                .set(WatchInstallPhase::Idle);
-                            let _ = section.imp().watch_runtime.restart_debounce.invalidate();
+                            runtime.update_meta(|m| m.install_phase = WatchInstallPhase::Idle);
+                            let _ = runtime.restart_debounce.invalidate();
                             section.start_current_workspace_watch_retiring(stale_watcher(result));
                         } else {
                             retire_worker_result(result);
@@ -537,39 +561,23 @@ impl LushtextWorkspaceSection {
 
                 match result {
                     WatchWorkerResult::Retired => {
-                        section
-                            .imp()
-                            .watch_runtime
-                            .install_phase
-                            .set(WatchInstallPhase::Idle);
-                        section
-                            .imp()
-                            .watch_runtime
-                            .last_reported_error
-                            .replace(WatchErrorState::Clear);
+                        runtime.update_meta(|m| m.install_phase = WatchInstallPhase::Idle);
+                        runtime.lifecycle.borrow_mut().last_reported_error = WatchErrorState::Clear;
                         section.sync_file_tree_error_state();
                     }
                     WatchWorkerResult::Started(Ok(watcher)) => {
-                        section
-                            .imp()
-                            .watch_runtime
-                            .last_reported_error
-                            .replace(WatchErrorState::Clear);
+                        runtime.lifecycle.borrow_mut().last_reported_error = WatchErrorState::Clear;
                         section.sync_file_tree_error_state();
-                        *section.imp().watch_runtime.watcher.borrow_mut() = Some(watcher);
-                        section
-                            .imp()
-                            .watch_runtime
-                            .install_phase
-                            .set(WatchInstallPhase::Installed(generation));
+                        runtime.lifecycle.borrow_mut().watcher = Some(watcher);
+                        runtime.update_meta(|m| {
+                            m.install_phase = WatchInstallPhase::Installed(generation);
+                        });
                         section.install_watch_poll_source();
                     }
                     WatchWorkerResult::Started(Err(error)) => {
-                        section
-                            .imp()
-                            .watch_runtime
-                            .install_phase
-                            .set(WatchInstallPhase::Unavailable(generation));
+                        runtime.update_meta(|m| {
+                            m.install_phase = WatchInstallPhase::Unavailable(generation);
+                        });
                         section.report_watch_error(&start_error_message(&error));
                     }
                 }
@@ -581,25 +589,33 @@ impl LushtextWorkspaceSection {
     pub(in crate::ui::sidebar) fn stop_workspace_watch(&self) {
         let runtime = &self.imp().watch_runtime;
         let _ = runtime.restart_debounce.invalidate();
-        runtime
-            .lifetime_generation
-            .set(runtime.lifetime_generation.get().next());
-        if let Some(source_id) = runtime.poll_source_id.borrow_mut().take() {
+        runtime.update_meta(|m| {
+            m.lifetime_generation = m.lifetime_generation.next();
+            if !matches!(m.install_phase, WatchInstallPhase::Installing(_)) {
+                m.install_phase = WatchInstallPhase::Idle;
+            }
+        });
+        let (poll_source, watcher) = {
+            let mut lifecycle = runtime.lifecycle.borrow_mut();
+            (lifecycle.poll_source_id.take(), lifecycle.watcher.take())
+        };
+        if let Some(source_id) = poll_source {
             source_id.remove();
         }
-        if !matches!(
-            runtime.install_phase.get(),
-            WatchInstallPhase::Installing(_)
-        ) {
-            runtime.install_phase.set(WatchInstallPhase::Idle);
-        }
-        if let Some(watcher) = runtime.watcher.borrow_mut().take() {
+        if let Some(watcher) = watcher {
             retire_watcher(watcher);
         }
     }
 
     fn install_watch_poll_source(&self) {
-        if let Some(source_id) = self.imp().watch_runtime.poll_source_id.borrow_mut().take() {
+        let old_source = self
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow_mut()
+            .poll_source_id
+            .take();
+        if let Some(source_id) = old_source {
             source_id.remove();
         }
         let section_weak = self.downgrade();
@@ -609,19 +625,25 @@ impl LushtextWorkspaceSection {
             };
             section.poll_workspace_watch()
         });
-        *self.imp().watch_runtime.poll_source_id.borrow_mut() = Some(source_id);
+        self.imp()
+            .watch_runtime
+            .lifecycle
+            .borrow_mut()
+            .poll_source_id = Some(source_id);
     }
 
     fn poll_workspace_watch(&self) -> glib::ControlFlow {
         let notice = {
-            let watcher = self.imp().watch_runtime.watcher.borrow();
-            watcher.as_ref().and_then(WorkspaceWatcher::try_poll)
+            let lifecycle = self.imp().watch_runtime.lifecycle.borrow();
+            lifecycle
+                .watcher
+                .as_ref()
+                .and_then(WorkspaceWatcher::try_poll)
         };
         #[cfg(feature = "test-utils")]
-        self.imp()
-            .watch_runtime
-            .test_last_poll_notices
-            .set(usize::from(notice.is_some()));
+        self.imp().watch_runtime.update_meta(|m| {
+            m.test_last_poll_notices = usize::from(notice.is_some());
+        });
         let Some(notice) = notice else {
             return glib::ControlFlow::Continue;
         };
@@ -636,15 +658,21 @@ impl LushtextWorkspaceSection {
         }
         if notice.disconnected {
             self.report_watch_error("Workspace auto-refresh disconnected.");
-            let next_phase = match self.imp().watch_runtime.install_phase.get() {
-                WatchInstallPhase::Installed(generation) => {
-                    WatchInstallPhase::Unavailable(generation)
-                }
-                _ => WatchInstallPhase::Idle,
+            let runtime = &self.imp().watch_runtime;
+            runtime.update_meta(|m| {
+                m.install_phase = match m.install_phase {
+                    WatchInstallPhase::Installed(generation) => {
+                        WatchInstallPhase::Unavailable(generation)
+                    }
+                    _ => WatchInstallPhase::Idle,
+                };
+            });
+            let watcher = {
+                let mut lifecycle = runtime.lifecycle.borrow_mut();
+                lifecycle.poll_source_id.take();
+                lifecycle.watcher.take()
             };
-            self.imp().watch_runtime.install_phase.set(next_phase);
-            self.imp().watch_runtime.poll_source_id.borrow_mut().take();
-            if let Some(watcher) = self.imp().watch_runtime.watcher.borrow_mut().take() {
+            if let Some(watcher) = watcher {
                 retire_watcher(watcher);
             }
             return glib::ControlFlow::Break;
@@ -655,11 +683,14 @@ impl LushtextWorkspaceSection {
 
     fn report_watch_error(&self, message: &str) {
         {
-            let mut last_error = self.imp().watch_runtime.last_reported_error.borrow_mut();
-            if matches!(&*last_error, WatchErrorState::Reported(existing) if existing == message) {
+            let mut lifecycle = self.imp().watch_runtime.lifecycle.borrow_mut();
+            if matches!(
+                &lifecycle.last_reported_error,
+                WatchErrorState::Reported(existing) if existing == message
+            ) {
                 return;
             }
-            *last_error = WatchErrorState::Reported(message.to_string());
+            lifecycle.last_reported_error = WatchErrorState::Reported(message.to_string());
         }
         self.sync_file_tree_error_state();
         self.emit_message(message, NotificationSeverity::Warning);
@@ -677,14 +708,16 @@ impl LushtextWorkspaceSection {
     /// Configure section-local worker delays for lifecycle responsiveness tests.
     #[cfg(feature = "test-utils")]
     pub fn set_workspace_watcher_delays_for_test(&self, start: Duration, drop: Duration) {
-        self.imp().watch_runtime.test_start_delay.set(start);
-        self.imp().watch_runtime.test_drop_delay.set(drop);
+        self.imp().watch_runtime.update_meta(|m| {
+            m.test_start_delay = start;
+            m.test_drop_delay = drop;
+        });
     }
 
     /// Merge a path batch into the installed handle without touching the filesystem.
     #[cfg(feature = "test-utils")]
     pub fn merge_workspace_watch_paths_for_test(&self, paths: Vec<std::path::PathBuf>) {
-        if let Some(watcher) = self.imp().watch_runtime.watcher.borrow().as_ref() {
+        if let Some(watcher) = self.imp().watch_runtime.lifecycle.borrow().watcher.as_ref() {
             watcher.merge_paths_for_test(paths);
         }
     }
@@ -692,7 +725,7 @@ impl LushtextWorkspaceSection {
     /// Merge a backend diagnostic beside any pending change notice.
     #[cfg(feature = "test-utils")]
     pub fn merge_workspace_watch_error_for_test(&self, message: &str) {
-        if let Some(watcher) = self.imp().watch_runtime.watcher.borrow().as_ref() {
+        if let Some(watcher) = self.imp().watch_runtime.lifecycle.borrow().watcher.as_ref() {
             watcher.merge_error_for_test(message);
         }
     }
@@ -700,7 +733,7 @@ impl LushtextWorkspaceSection {
     /// Mark the installed watcher disconnected so lifecycle recovery can be asserted.
     #[cfg(feature = "test-utils")]
     pub fn disconnect_workspace_watch_for_test(&self) {
-        if let Some(watcher) = self.imp().watch_runtime.watcher.borrow().as_ref() {
+        if let Some(watcher) = self.imp().watch_runtime.lifecycle.borrow().watcher.as_ref() {
             watcher.mark_disconnected_for_test();
         }
     }
@@ -708,7 +741,14 @@ impl LushtextWorkspaceSection {
     /// Pause the timer so one poll callback can be asserted deterministically.
     #[cfg(feature = "test-utils")]
     pub fn pause_workspace_watch_polling_for_test(&self) {
-        if let Some(source_id) = self.imp().watch_runtime.poll_source_id.borrow_mut().take() {
+        let source = self
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow_mut()
+            .poll_source_id
+            .take();
+        if let Some(source_id) = source {
             source_id.remove();
         }
     }
@@ -718,7 +758,7 @@ impl LushtextWorkspaceSection {
     #[must_use]
     pub fn poll_workspace_watch_once_for_test(&self) -> usize {
         let _ = self.poll_workspace_watch();
-        self.imp().watch_runtime.test_last_poll_notices.get()
+        self.imp().watch_runtime.meta.get().test_last_poll_notices
     }
 
     /// Test helper for isolating manual refresh from automatic watcher events.
@@ -726,8 +766,7 @@ impl LushtextWorkspaceSection {
     pub fn stop_workspace_watch_for_test(&self) {
         self.imp()
             .watch_runtime
-            .test_mode
-            .set(WatchTestMode::Disabled);
+            .update_meta(|m| m.test_mode = WatchTestMode::Disabled);
         self.stop_workspace_watch();
     }
 }

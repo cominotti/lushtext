@@ -101,6 +101,8 @@ impl HeldText {
     /// sits just before the caret: `offset` characters from the caret
     /// (negative is before it), `n_chars` long. Applied only when the range
     /// falls inside the held text; returns whether it did.
+    ///
+    /// lushtext-lint: allow(boundary_primitive_units) — mirrors GtkIMContext signed offset/length FFI contract.
     pub fn delete_surrounding(&mut self, offset: i32, n_chars: i32) -> bool {
         let Ok(n_chars) = usize::try_from(n_chars) else {
             return false;
@@ -164,34 +166,31 @@ pub enum ReplayAnchor {
 /// Whether the episode's buffer is still a document held text may go into,
 /// and where in it the text goes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HeldEpisode {
-    broken: bool,
-    republished: bool,
+pub enum HeldEpisode {
+    /// Initial state: no whole document has been published since holding began.
+    #[default]
+    PreservedAtFirstHold,
+    /// A release published a whole document, placing the caret.
+    RepublishedAtCaret,
+    /// A release left the buffer partial or emptied with no whole document
+    /// published after it.
+    Broken,
 }
 
 impl HeldEpisode {
     /// A new episode: the document the user typed into was whole.
     #[must_use]
     pub const fn new() -> Self {
-        Self {
-            broken: false,
-            republished: false,
-        }
+        Self::PreservedAtFirstHold
     }
 
     /// Fold one lock release into the episode.
     #[must_use]
     pub const fn after_release(self, release: ContentDisposition) -> Self {
         match release {
-            ContentDisposition::WholeContent => Self {
-                broken: false,
-                republished: true,
-            },
+            ContentDisposition::WholeContent => Self::RepublishedAtCaret,
             ContentDisposition::Unchanged => self,
-            ContentDisposition::Unpublished => Self {
-                broken: true,
-                republished: self.republished,
-            },
+            ContentDisposition::Unpublished => Self::Broken,
         }
     }
 
@@ -199,10 +198,9 @@ impl HeldEpisode {
     /// document was published, otherwise the first hold's position.
     #[must_use]
     pub const fn anchor(self) -> ReplayAnchor {
-        if self.republished {
-            ReplayAnchor::Caret
-        } else {
-            ReplayAnchor::FirstHold
+        match self {
+            Self::RepublishedAtCaret => ReplayAnchor::Caret,
+            Self::PreservedAtFirstHold | Self::Broken => ReplayAnchor::FirstHold,
         }
     }
 
@@ -210,7 +208,7 @@ impl HeldEpisode {
     /// document published after it.
     #[must_use]
     pub const fn is_broken(self) -> bool {
-        self.broken
+        matches!(self, Self::Broken)
     }
 }
 
@@ -237,6 +235,23 @@ pub struct InsertFacts {
     pub tainted: bool,
 }
 
+/// Whether refusing an edit while held/locked should surface a warning to the user.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefuseNotice {
+    /// Non-user edit stopped silently while the edit lock is held.
+    Silent,
+    /// User-originated edit that could not be held: notify the user.
+    NotifyUser,
+}
+
+impl RefuseNotice {
+    /// Whether a status warning is due for this refusal.
+    #[must_use]
+    pub const fn should_notify(self) -> bool {
+        matches!(self, Self::NotifyUser)
+    }
+}
+
 /// What happens to one insertion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InsertDisposition {
@@ -244,12 +259,8 @@ pub enum InsertDisposition {
     Pass,
     /// The insertion is appended to the held text and stopped.
     Hold,
-    /// The insertion is stopped and not kept. `notify`: whether the user is
-    /// told (a user's own edit).
-    Refuse {
-        /// Whether a status warning is due.
-        notify: bool,
-    },
+    /// The insertion is stopped and not kept.
+    Refuse(RefuseNotice),
 }
 
 /// Decide one insertion (design D2): held when it is typed at the caret, in a
@@ -265,10 +276,10 @@ pub const fn insert_disposition(facts: InsertFacts) -> InsertDisposition {
         if facts.at_caret && !facts.tainted {
             InsertDisposition::Hold
         } else {
-            InsertDisposition::Refuse { notify: true }
+            InsertDisposition::Refuse(RefuseNotice::NotifyUser)
         }
     } else if facts.locked {
-        InsertDisposition::Refuse { notify: false }
+        InsertDisposition::Refuse(RefuseNotice::Silent)
     } else {
         InsertDisposition::Pass
     }
@@ -301,10 +312,10 @@ pub const fn removal_disposition(facts: RemovalFacts) -> InsertDisposition {
         return InsertDisposition::Pass;
     }
     if facts.held && facts.user_edit {
-        return InsertDisposition::Refuse { notify: true };
+        return InsertDisposition::Refuse(RefuseNotice::NotifyUser);
     }
     if facts.locked {
-        return InsertDisposition::Refuse { notify: false };
+        return InsertDisposition::Refuse(RefuseNotice::Silent);
     }
     InsertDisposition::Pass
 }
@@ -528,14 +539,14 @@ mod tests {
                                 } else if user_action {
                                     assert_eq!(
                                         got,
-                                        InsertDisposition::Refuse { notify: true },
+                                        InsertDisposition::Refuse(RefuseNotice::NotifyUser),
                                         "{facts:?}"
                                     );
                                 } else if locked {
                                     // What the lock refused before this change.
                                     assert_eq!(
                                         got,
-                                        InsertDisposition::Refuse { notify: false },
+                                        InsertDisposition::Refuse(RefuseNotice::Silent),
                                         "{facts:?}"
                                     );
                                 } else {
@@ -572,9 +583,9 @@ mod tests {
                         if own_edit {
                             assert_eq!(got, InsertDisposition::Pass);
                         } else if facts.held && user_edit {
-                            assert_eq!(got, InsertDisposition::Refuse { notify: true });
+                            assert_eq!(got, InsertDisposition::Refuse(RefuseNotice::NotifyUser));
                         } else if locked {
-                            assert_eq!(got, InsertDisposition::Refuse { notify: false });
+                            assert_eq!(got, InsertDisposition::Refuse(RefuseNotice::Silent));
                         } else {
                             assert_eq!(got, InsertDisposition::Pass);
                         }

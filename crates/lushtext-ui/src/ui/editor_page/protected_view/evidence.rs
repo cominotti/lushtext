@@ -74,7 +74,7 @@ impl LushtextEditorPage {
                 .map(|source| source.retained_bytes()),
             entry_undo_available: self.protected_entry_undo_available(),
             folded_paragraphs: self.protected_fold_summary().folded_paragraphs,
-            hidden_chars: self.protected_fold_summary().hidden_chars,
+            hidden_chars: self.protected_fold_summary().hidden_chars.as_chars(),
             find_matches: self.protected_find_counts().0,
             find_current: self.protected_find_counts().1,
             find_pending: self.protected_find_pending(),

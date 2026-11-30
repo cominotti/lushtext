@@ -10,12 +10,13 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use crate::filesystem::{metadata, read};
-use crate::palette::{
-    PaletteSearchCoordinator, PaletteSearchCoordinatorSnapshot, PaletteSearchStart,
+use crate::coordination::single_flight::{
+    SingleFlightCoordinator, SingleFlightSnapshot, SingleFlightStart,
 };
+use crate::filesystem::{metadata, read};
 
 use lushtext_model::document::document_scale::DocumentScale;
+use lushtext_model::values::{Bytes, LineIndex};
 
 /// Number of source lines shown before the bookmarked line when available.
 ///
@@ -132,7 +133,7 @@ pub struct BookmarkExcerptLineWindow {
     /// First source line represented by `lines`, using zero-based editor numbering.
     pub first_line: u32,
     /// Bookmarked source line, using zero-based editor numbering.
-    pub target_line: u32,
+    pub target_line: LineIndex,
     /// Index of the bookmarked line within `lines`.
     pub target_line_index: usize,
     /// Context clipping applied while building this window.
@@ -214,14 +215,13 @@ pub struct BookmarkExcerptPreviewRequest {
 }
 
 /// One request admitted as the sole active closed-file excerpt load.
-pub type BookmarkExcerptPreviewStart = PaletteSearchStart<BookmarkExcerptPreviewRequest>;
+pub type BookmarkExcerptPreviewStart = SingleFlightStart<BookmarkExcerptPreviewRequest>;
 
 /// Scalar one-active/one-latest ownership evidence.
-pub type BookmarkExcerptPreviewCoordinatorSnapshot = PaletteSearchCoordinatorSnapshot;
+pub type BookmarkExcerptPreviewCoordinatorSnapshot = SingleFlightSnapshot;
 
 /// Serialize excerpt loads while retaining only the latest superseding selection.
-pub type BookmarkExcerptPreviewCoordinator =
-    PaletteSearchCoordinator<BookmarkExcerptPreviewRequest>;
+pub type BookmarkExcerptPreviewCoordinator = SingleFlightCoordinator<BookmarkExcerptPreviewRequest>;
 
 /// Infer whether a path should render bookmark context as Markdown.
 #[must_use]
@@ -248,7 +248,7 @@ pub fn presentation_for_path(path: &Path) -> BookmarkExcerptPresentation {
 #[must_use]
 pub fn extract_from_text(
     text: &str,
-    target_line: u32,
+    target_line: LineIndex,
     presentation: BookmarkExcerptPresentation,
 ) -> BookmarkExcerptState {
     extract_from_text_with_external_budget(text, target_line, presentation, false)
@@ -259,11 +259,12 @@ pub fn extract_from_text(
 pub fn extract_from_context_lines(
     presentation: BookmarkExcerptPresentation,
     first_line: u32,
-    target_line: u32,
+    target_line: LineIndex,
     lines: Vec<String>,
     truncation: BookmarkContextTruncation,
 ) -> BookmarkExcerptState {
     let Some(target_line_index) = target_line
+        .get()
         .checked_sub(first_line)
         .and_then(|offset| usize::try_from(offset).ok())
         .filter(|offset| *offset < lines.len())
@@ -311,9 +312,13 @@ pub fn extract_from_context_lines(
 /// `spawn_blocking_then`. It never mutates app state; failures become explicit
 /// unavailable states so the UI can keep the selected row usable.
 #[must_use]
-pub fn load_from_path(path: &Path, target_line: u32) -> BookmarkExcerptState {
+pub fn load_from_path(path: &Path, target_line: LineIndex) -> BookmarkExcerptState {
     match load_from_path_cancellable(path, target_line, &BookmarkExcerptCancellation::default()) {
         BookmarkExcerptLoadOutcome::Completed(state) => state,
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         BookmarkExcerptLoadOutcome::Cancelled => {
             unreachable!("a default cancellation token is never cancelled")
         }
@@ -330,7 +335,7 @@ pub fn load_from_path(path: &Path, target_line: u32) -> BookmarkExcerptState {
 #[must_use]
 pub fn load_from_path_cancellable(
     path: &Path,
-    target_line: u32,
+    target_line: LineIndex,
     cancellation: &BookmarkExcerptCancellation,
 ) -> BookmarkExcerptLoadOutcome {
     let presentation = presentation_for_path(path);
@@ -350,10 +355,10 @@ pub fn load_from_path_cancellable(
     if !matches!(facts.kind, crate::filesystem::FileKind::File) {
         return refused(BookmarkExcerptUnavailableReason::MissingOrUnreadable);
     }
-    if !DocumentScale::for_total_bytes(facts.byte_size).open_allowed {
+    if !DocumentScale::for_total_bytes(Bytes::from_bytes(facts.byte_size)).open_allowed {
         return refused(BookmarkExcerptUnavailableReason::TooLargeToPreview);
     }
-    if usize::try_from(target_line).is_ok_and(|line| line >= BOOKMARK_EXCERPT_SCAN_LINE_LIMIT) {
+    if target_line.as_usize() >= BOOKMARK_EXCERPT_SCAN_LINE_LIMIT {
         return refused(BookmarkExcerptUnavailableReason::LineBeyondPreviewBudget);
     }
 
@@ -390,7 +395,7 @@ pub fn load_from_path_cancellable(
 
 fn extract_from_text_with_external_budget(
     text: &str,
-    target_line: u32,
+    target_line: LineIndex,
     presentation: BookmarkExcerptPresentation,
     truncated_by_external_budget: bool,
 ) -> BookmarkExcerptState {
@@ -404,16 +409,11 @@ fn extract_from_text_with_external_budget(
 
 fn extract_from_lines(
     lines: &[&str],
-    target_line: u32,
+    target_line: LineIndex,
     presentation: BookmarkExcerptPresentation,
     truncated_by_external_budget: bool,
 ) -> BookmarkExcerptState {
-    let Some(target_index) = usize::try_from(target_line).ok() else {
-        return unavailable(
-            presentation,
-            BookmarkExcerptUnavailableReason::LineOutOfRange,
-        );
-    };
+    let target_index = target_line.as_usize();
     if target_index >= lines.len() {
         return unavailable(
             presentation,
@@ -583,7 +583,7 @@ mod tests {
 
         let outcome = load_from_path_cancellable(
             Path::new("/nonexistent/never-touched.md"),
-            0,
+            LineIndex::ZERO,
             &cancellation,
         );
 
@@ -599,7 +599,11 @@ mod tests {
         let binary = dir.path().join("binary.rs");
         fixture::write_bytes(&binary, b"fn\0main");
 
-        for (path, line) in [(&ready, 1u32), (&missing, 0), (&binary, 0)] {
+        for (path, line) in [
+            (&ready, LineIndex::new(1)),
+            (&missing, LineIndex::ZERO),
+            (&binary, LineIndex::ZERO),
+        ] {
             let reference = load_from_path(path, line);
             let outcome =
                 load_from_path_cancellable(path, line, &BookmarkExcerptCancellation::default());
@@ -652,7 +656,7 @@ mod tests {
     fn extracts_window_at_file_start() {
         let excerpt = ready(extract_from_text(
             &numbered_text(6),
-            0,
+            LineIndex::ZERO,
             BookmarkExcerptPresentation::PlainText,
         ));
 
@@ -674,12 +678,12 @@ mod tests {
     fn extracts_window_from_middle_with_target_index() {
         let excerpt = ready(extract_from_text(
             &numbered_text(30),
-            12,
+            LineIndex::new(12),
             BookmarkExcerptPresentation::PlainText,
         ));
 
         assert_eq!(excerpt.window.first_line, 9);
-        assert_eq!(excerpt.window.target_line, 12);
+        assert_eq!(excerpt.window.target_line, LineIndex::new(12));
         assert_eq!(excerpt.window.target_line_index, 3);
         assert!(excerpt.window.truncation.before);
         assert!(excerpt.window.truncation.after);
@@ -691,7 +695,7 @@ mod tests {
     fn extracts_window_at_file_end() {
         let excerpt = ready(extract_from_text(
             &numbered_text(12),
-            11,
+            LineIndex::new(11),
             BookmarkExcerptPresentation::PlainText,
         ));
 
@@ -707,7 +711,7 @@ mod tests {
         let excerpt = ready(extract_from_context_lines(
             BookmarkExcerptPresentation::Markdown,
             4,
-            5,
+            LineIndex::new(5),
             vec!["before".to_string(), "target".to_string()],
             BookmarkContextTruncation {
                 before: true,
@@ -731,7 +735,7 @@ mod tests {
             unavailable_reason(extract_from_context_lines(
                 BookmarkExcerptPresentation::PlainText,
                 4,
-                6,
+                LineIndex::new(6),
                 vec!["line-4".to_string(), "line-5".to_string()],
                 BookmarkContextTruncation::default(),
             )),
@@ -744,7 +748,7 @@ mod tests {
         let long = "x".repeat(BOOKMARK_EXCERPT_LINE_CHAR_LIMIT + 10);
         let excerpt = ready(extract_from_text(
             &long,
-            0,
+            LineIndex::ZERO,
             BookmarkExcerptPresentation::PlainText,
         ));
 
@@ -773,7 +777,7 @@ mod tests {
         let file = tempfile::NamedTempFile::new().expect("temp file");
         fixture::write_text(file.path(), "one\ntwo\nthree\nfour\n");
 
-        let excerpt = ready(load_from_path(file.path(), 1));
+        let excerpt = ready(load_from_path(file.path(), LineIndex::new(1)));
 
         assert_eq!(excerpt.window.target_line_index, 1);
         assert_eq!(excerpt.lines[1].text, "two");
@@ -786,7 +790,7 @@ mod tests {
         let path = dir.path().join("missing.md");
 
         assert_eq!(
-            unavailable_reason(load_from_path(&path, 0)),
+            unavailable_reason(load_from_path(&path, LineIndex::ZERO)),
             BookmarkExcerptUnavailableReason::MissingOrUnreadable
         );
     }
@@ -797,7 +801,7 @@ mod tests {
         fixture::write_bytes(file.path(), [0xff, 0xfe, 0xfd]);
 
         assert_eq!(
-            unavailable_reason(load_from_path(file.path(), 0)),
+            unavailable_reason(load_from_path(file.path(), LineIndex::ZERO)),
             BookmarkExcerptUnavailableReason::BinaryOrUnsupported
         );
     }
@@ -808,7 +812,7 @@ mod tests {
         fixture::write_bytes(file.path(), b"abc\0def");
 
         assert_eq!(
-            unavailable_reason(load_from_path(file.path(), 0)),
+            unavailable_reason(load_from_path(file.path(), LineIndex::ZERO)),
             BookmarkExcerptUnavailableReason::BinaryOrUnsupported
         );
     }
@@ -822,7 +826,7 @@ mod tests {
         );
 
         assert_eq!(
-            unavailable_reason(load_from_path(file.path(), 0)),
+            unavailable_reason(load_from_path(file.path(), LineIndex::ZERO)),
             BookmarkExcerptUnavailableReason::TooLargeToPreview
         );
     }
@@ -833,7 +837,7 @@ mod tests {
         fixture::write_text(file.path(), "one\ntwo\n");
 
         assert_eq!(
-            unavailable_reason(load_from_path(file.path(), 10)),
+            unavailable_reason(load_from_path(file.path(), LineIndex::new(10))),
             BookmarkExcerptUnavailableReason::LineOutOfRange
         );
     }
@@ -847,7 +851,7 @@ mod tests {
         fixture::write_text(file.path(), &content);
 
         assert_eq!(
-            unavailable_reason(load_from_path(file.path(), 2)),
+            unavailable_reason(load_from_path(file.path(), LineIndex::new(2))),
             BookmarkExcerptUnavailableReason::LineBeyondPreviewBudget
         );
     }
@@ -864,7 +868,7 @@ mod tests {
         }
         assert!(content.len() <= BOOKMARK_EXCERPT_SCAN_BYTE_LIMIT);
         fixture::write_text(file.path(), &content);
-        let excerpt = load_from_path(file.path(), 20_000);
+        let excerpt = load_from_path(file.path(), LineIndex::new(20_000));
         assert!(
             !matches!(excerpt, BookmarkExcerptState::Unavailable(_)),
             "line 20,000 had an excerpt on main"
@@ -880,7 +884,9 @@ mod tests {
         assert_eq!(
             unavailable_reason(load_from_path(
                 file.path(),
-                u32::try_from(BOOKMARK_EXCERPT_SCAN_LINE_LIMIT).expect("line limit fits u32")
+                LineIndex::new(
+                    u32::try_from(BOOKMARK_EXCERPT_SCAN_LINE_LIMIT).expect("line limit fits u32")
+                )
             )),
             BookmarkExcerptUnavailableReason::LineBeyondPreviewBudget
         );

@@ -389,7 +389,14 @@ fn expand_workspace_folders(window: &LushtextWindow) {
 /// Read a directory row's frozen empty-or-not hint, across every section.
 fn row_is_empty(window: &LushtextWindow, target: &Path) -> Option<bool> {
     for section in window.imp().sidebar.imp().sections.borrow().iter() {
-        let Some(tree_model) = section.imp().tree_model.borrow().as_ref().cloned() else {
+        let Some(tree_model) = section
+            .imp()
+            .tree_state
+            .borrow()
+            .tree_model
+            .as_ref()
+            .cloned()
+        else {
             continue;
         };
         for index in 0..tree_model.n_items() {
@@ -400,7 +407,15 @@ fn row_is_empty(window: &LushtextWindow, target: &Path) -> Option<bool> {
                 .and_downcast::<FileTreeItem>()
                 && item.path().as_deref() == Some(target)
             {
-                return item.is_empty();
+                return match item.emptiness() {
+                    lushtext_services::workspace::file_tree::DirectoryEmptiness::Unchecked => None,
+                    lushtext_services::workspace::file_tree::DirectoryEmptiness::Empty => {
+                        Some(true)
+                    }
+                    lushtext_services::workspace::file_tree::DirectoryEmptiness::NonEmpty => {
+                        Some(false)
+                    }
+                };
             }
         }
     }

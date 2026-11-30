@@ -27,7 +27,7 @@
 
 use std::borrow::Cow;
 
-use lushtext_model::document::encoding::LineEnding;
+use lushtext_model::document::encoding::SaveLineEnding;
 
 #[cfg(any(test, feature = "test-utils", feature = "fuzzing"))]
 pub mod reference;
@@ -175,15 +175,14 @@ fn keep_trimmed_line(
 }
 
 /// Normalize every line break (`\r\n`, `\r`, or `\n`) to `line_ending`,
-/// borrowing the text when it is already in that form; `None` for
-/// [`LineEnding::Mixed`], which has no separator.
+/// borrowing the text when it is already in that form.
 ///
 /// Copies the runs between breaks with `push_str`; a `\r\n` is one break.
 #[must_use]
-pub fn normalize_line_endings(text: &str, line_ending: LineEnding) -> Option<Cow<'_, str>> {
-    let separator = line_ending.separator()?;
+pub fn normalize_line_endings(text: &str, line_ending: SaveLineEnding) -> Cow<'_, str> {
+    let separator = line_ending.separator();
     if line_endings_already_normalized(text, line_ending) {
-        return Some(Cow::Borrowed(text));
+        return Cow::Borrowed(text);
     }
     let bytes = text.as_bytes();
     let mut normalized = String::with_capacity(text.len() + text.len() / 16);
@@ -201,7 +200,7 @@ pub fn normalize_line_endings(text: &str, line_ending: LineEnding) -> Option<Cow
         run_start = at + 1;
     }
     normalized.push_str(&text[run_start..]);
-    Some(Cow::Owned(normalized))
+    Cow::Owned(normalized)
 }
 
 /// Whether `text` is already in `line_ending` form.
@@ -210,11 +209,11 @@ pub fn normalize_line_endings(text: &str, line_ending: LineEnding) -> Option<Cow
 /// walks the `\n`/`\r` positions: every `\r` must be followed by `\n`, and
 /// every `\n` must be the one just after a `\r`.
 #[must_use]
-pub fn line_endings_already_normalized(text: &str, line_ending: LineEnding) -> bool {
+pub fn line_endings_already_normalized(text: &str, line_ending: SaveLineEnding) -> bool {
     match line_ending {
-        LineEnding::Lf => !text.contains('\r'),
-        LineEnding::Cr => !text.contains('\n'),
-        LineEnding::Crlf => {
+        SaveLineEnding::Lf => !text.contains('\r'),
+        SaveLineEnding::Cr => !text.contains('\n'),
+        SaveLineEnding::Crlf => {
             let bytes = text.as_bytes();
             let mut crlf_lf_at = None;
             for at in memchr::memchr2_iter(b'\n', b'\r', bytes) {
@@ -229,7 +228,6 @@ pub fn line_endings_already_normalized(text: &str, line_ending: LineEnding) -> b
             }
             true
         }
-        LineEnding::Mixed => false,
     }
 }
 
@@ -363,18 +361,17 @@ mod tests {
     fn carriage_return_runs_normalize_like_the_reference() {
         let text = "a\r\r\nb\n\rc\r";
         assert_eq!(
-            normalize_line_endings(text, LineEnding::Lf).as_deref(),
-            Some("a\n\nb\n\nc\n")
+            normalize_line_endings(text, SaveLineEnding::Lf).as_ref(),
+            "a\n\nb\n\nc\n"
         );
         assert_eq!(
-            normalize_line_endings(text, LineEnding::Crlf).as_deref(),
-            Some("a\r\n\r\nb\r\n\r\nc\r\n")
+            normalize_line_endings(text, SaveLineEnding::Crlf).as_ref(),
+            "a\r\n\r\nb\r\n\r\nc\r\n"
         );
         assert_eq!(
-            normalize_line_endings(text, LineEnding::Cr).as_deref(),
-            Some("a\r\rb\r\rc\r")
+            normalize_line_endings(text, SaveLineEnding::Cr).as_ref(),
+            "a\r\rb\r\rc\r"
         );
-        assert_eq!(normalize_line_endings(text, LineEnding::Mixed), None);
     }
 
     #[test]
@@ -393,7 +390,7 @@ mod tests {
         assert!(std::ptr::eq(trimmed.as_ref(), text));
 
         let lf = "a\nb\n";
-        let normalized = normalize_line_endings(lf, LineEnding::Lf).expect("LF has a separator");
+        let normalized = normalize_line_endings(lf, SaveLineEnding::Lf);
         assert!(matches!(normalized, Cow::Borrowed(_)));
         assert!(std::ptr::eq(normalized.as_ref(), lf));
     }
@@ -402,12 +399,12 @@ mod tests {
     fn crlf_check_rejects_every_lone_break() {
         assert!(line_endings_already_normalized(
             "a\r\nb\r\n",
-            LineEnding::Crlf
+            SaveLineEnding::Crlf
         ));
-        assert!(line_endings_already_normalized("", LineEnding::Crlf));
+        assert!(line_endings_already_normalized("", SaveLineEnding::Crlf));
         for text in ["\n", "\r", "a\r\n\n", "a\r\r\n", "\n\r\n", "a\r"] {
             assert!(
-                !line_endings_already_normalized(text, LineEnding::Crlf),
+                !line_endings_already_normalized(text, SaveLineEnding::Crlf),
                 "{text:?}"
             );
         }

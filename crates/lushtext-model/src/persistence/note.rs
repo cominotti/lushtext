@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::sidecar_identity::now_epoch_secs;
+use crate::values::UnixSecs;
 
 /// Lightweight edit/render mode contract shared by note surfaces.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,9 +63,9 @@ pub struct RichNoteBody {
     /// User-authored UTF-8 note text stored outside user source files.
     pub text: String,
     /// Creation timestamp (seconds since epoch).
-    pub created_at_secs: u64,
+    pub created_at_secs: UnixSecs,
     /// Last mutation timestamp (seconds since epoch).
-    pub updated_at_secs: u64,
+    pub updated_at_secs: UnixSecs,
 }
 
 /// Merge decision between two persisted note bodies.
@@ -83,7 +83,7 @@ impl RichNoteBody {
     /// Create one persisted note body from user-authored text.
     #[must_use]
     pub fn new(text: &str) -> Self {
-        let now = now_epoch_secs();
+        let now = UnixSecs::now();
         Self {
             text: normalize_note_text(text),
             created_at_secs: now,
@@ -101,7 +101,7 @@ impl RichNoteBody {
         }
 
         self.text = normalized;
-        self.updated_at_secs = now_epoch_secs();
+        self.updated_at_secs = UnixSecs::now();
         true
     }
 
@@ -174,13 +174,13 @@ mod tests {
     fn update_text_reports_real_changes_and_refreshes_timestamp() {
         let mut note = RichNoteBody {
             text: "hello".to_string(),
-            created_at_secs: 1,
-            updated_at_secs: 1,
+            created_at_secs: UnixSecs::new(1),
+            updated_at_secs: UnixSecs::new(1),
         };
 
         assert!(note.update_text("  goodbye  "));
         assert_eq!(note.text, "goodbye");
-        assert_eq!(note.created_at_secs, 1);
+        assert_eq!(note.created_at_secs, UnixSecs::new(1));
         assert!(note.updated_at_secs >= note.created_at_secs);
     }
 
@@ -199,13 +199,13 @@ mod tests {
     fn rich_note_merge_decision_prefers_newer_body() {
         let older = RichNoteBody {
             text: "older".to_string(),
-            created_at_secs: 1,
-            updated_at_secs: 2,
+            created_at_secs: UnixSecs::new(1),
+            updated_at_secs: UnixSecs::new(2),
         };
         let newer = RichNoteBody {
             text: "newer".to_string(),
-            created_at_secs: 1,
-            updated_at_secs: 3,
+            created_at_secs: UnixSecs::new(1),
+            updated_at_secs: UnixSecs::new(3),
         };
 
         assert_eq!(
@@ -222,8 +222,8 @@ mod tests {
     fn rich_note_merge_decision_accepts_identical_timestamp_ties() {
         let left = RichNoteBody {
             text: "same".to_string(),
-            created_at_secs: 1,
-            updated_at_secs: 2,
+            created_at_secs: UnixSecs::new(1),
+            updated_at_secs: UnixSecs::new(2),
         };
         let right = left.clone();
 
@@ -237,13 +237,13 @@ mod tests {
     fn rich_note_merge_decision_reports_ambiguous_timestamp_ties() {
         let left = RichNoteBody {
             text: "left".to_string(),
-            created_at_secs: 1,
-            updated_at_secs: 2,
+            created_at_secs: UnixSecs::new(1),
+            updated_at_secs: UnixSecs::new(2),
         };
         let right = RichNoteBody {
             text: "right".to_string(),
-            created_at_secs: 1,
-            updated_at_secs: 2,
+            created_at_secs: UnixSecs::new(1),
+            updated_at_secs: UnixSecs::new(2),
         };
 
         assert_eq!(

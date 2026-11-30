@@ -16,6 +16,7 @@
 use std::collections::HashMap;
 
 use lushtext_model::persistence::draft::{PreloadedDraftRestore, PreloadedDraftSkip};
+use lushtext_model::values::DraftId;
 
 /// Release every eager preload body to a worker, keeping the compact markers.
 ///
@@ -23,7 +24,7 @@ use lushtext_model::persistence::draft::{PreloadedDraftRestore, PreloadedDraftSk
 /// would let that tab bypass the serialized lazy admission queue.
 pub(super) fn release_eager_preloads(
     preloaded: &mut crate::ui::plain_disposal::DisposalOwned<
-        HashMap<String, PreloadedDraftRestore>,
+        HashMap<DraftId, PreloadedDraftRestore>,
     >,
 ) {
     let guarded = std::mem::take(preloaded);
@@ -39,7 +40,7 @@ pub(super) fn release_eager_preloads(
 /// was never eligible for eager preload at all, and flattening it would lose that
 /// distinction and re-queue a body the workflow already declined.
 fn detach_eager_preload_bodies(
-    preloaded: &mut HashMap<String, PreloadedDraftRestore>,
+    preloaded: &mut HashMap<DraftId, PreloadedDraftRestore>,
 ) -> Vec<String> {
     let mut retiring = Vec::new();
     for restore in preloaded.values_mut() {
@@ -71,15 +72,15 @@ mod tests {
     fn eager_preload_release_preserves_lazy_markers_for_slow_file_loads() {
         let mut preloaded = HashMap::from([
             (
-                "eager".to_string(),
+                DraftId::from("eager"),
                 PreloadedDraftRestore::content("body".to_string()),
             ),
             (
-                "lazy".to_string(),
+                DraftId::from("lazy"),
                 PreloadedDraftRestore::Skip(PreloadedDraftSkip::LazyAggregateBudget),
             ),
             (
-                "oversized".to_string(),
+                DraftId::from("oversized"),
                 PreloadedDraftRestore::Skip(PreloadedDraftSkip::Oversized),
             ),
         ]);
@@ -90,15 +91,15 @@ mod tests {
             preloaded,
             HashMap::from([
                 (
-                    "eager".to_string(),
+                    DraftId::from("eager"),
                     PreloadedDraftRestore::Skip(PreloadedDraftSkip::LazyAggregateBudget)
                 ),
                 (
-                    "lazy".to_string(),
+                    DraftId::from("lazy"),
                     PreloadedDraftRestore::Skip(PreloadedDraftSkip::LazyAggregateBudget)
                 ),
                 (
-                    "oversized".to_string(),
+                    DraftId::from("oversized"),
                     PreloadedDraftRestore::Skip(PreloadedDraftSkip::Oversized)
                 ),
             ]),
@@ -116,11 +117,11 @@ mod tests {
     fn eager_preload_release_with_no_bodies_retires_nothing() {
         let original = HashMap::from([
             (
-                "a".to_string(),
+                DraftId::from("a"),
                 PreloadedDraftRestore::Skip(PreloadedDraftSkip::Oversized),
             ),
             (
-                "b".to_string(),
+                DraftId::from("b"),
                 PreloadedDraftRestore::Skip(PreloadedDraftSkip::LazyAggregateBudget),
             ),
         ]);
@@ -135,7 +136,7 @@ mod tests {
     /// An empty map is a no-op, not a panic.
     #[test]
     fn eager_preload_release_handles_an_empty_map() {
-        let mut preloaded: HashMap<String, PreloadedDraftRestore> = HashMap::new();
+        let mut preloaded: HashMap<DraftId, PreloadedDraftRestore> = HashMap::new();
         assert!(detach_eager_preload_bodies(&mut preloaded).is_empty());
         assert!(preloaded.is_empty());
     }

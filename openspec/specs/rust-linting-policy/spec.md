@@ -361,3 +361,14 @@ Before the pin moves, the workspace SHALL stay free of diagnostics that the newe
 #### Scenario: Optional pedantic churn on proved code is not taken
 - **WHEN** a newer Clippy suggests a pedantic, not-enabled rewrite inside a Kani-proved function
 - **THEN** the rewrite is declined unless the change also reruns that function's Kani shard
+
+### Requirement: Algebraic option-and-enum hygiene lints are blocking workspace-wide
+`[workspace.lints.clippy]` SHALL set `option_option = "deny"`, `large_enum_variant = "deny"`, `result_large_err = "deny"`, `ref_option = "deny"`, and `unreachable = "deny"`, with narrow reasoned `#[expect]` only on verified invariant sites and zero `option_option` advisories in `scripts/lint-advisory-policy.toml`.
+
+#### Scenario: Nested Option<Option<T>> fails workspace Clippy
+- **WHEN** any crate declares an `Option<Option<T>>` field or return type
+- **THEN** `invowk cmd check` fails on `clippy::option_option` instead of allowing it via `lint-advisory-policy.toml`
+
+#### Scenario: Oversized enum variants are caught automatically
+- **WHEN** a new algebraic enum adds a large unboxed payload variant violating `large_enum_variant` or `result_large_err`
+- **THEN** `invowk cmd check` fails until the oversized payload is boxed per the Two-Zone Rust Rule

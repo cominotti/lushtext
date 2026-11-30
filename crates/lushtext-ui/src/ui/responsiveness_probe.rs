@@ -56,6 +56,8 @@
 
 // Only the feature-gated installer names it from outside `watchdog`; the unit
 // tests live inside, so a `cfg(test)` re-export was an unused import there.
+use lushtext_model::values::{Micros, MonotonicMicros};
+
 #[cfg(feature = "responsiveness-probes")]
 pub(crate) use watchdog::LatenessWatchdog;
 
@@ -80,11 +82,19 @@ pub fn install(app: &impl gtk4::prelude::IsA<gtk4::Application>) {
 /// Without the `responsiveness-probes` feature this is an empty function.
 #[cfg(not(feature = "responsiveness-probes"))]
 #[inline]
-pub(crate) fn record_span(_name: &'static str, _start_us: i64, _end_us: i64) {}
+pub(crate) fn record_span(
+    _name: &'static str,
+    _start_us: MonotonicMicros,
+    _end_us: MonotonicMicros,
+) {
+}
 
 /// The span every `spawn_blocking_then` completion is recorded as in the
 /// measurement build (`gtk_lush_tasks::set_completion_observer`).
-#[cfg_attr(not(feature = "responsiveness-probes"), allow(dead_code))]
+#[cfg_attr(
+    not(feature = "responsiveness-probes"),
+    expect(dead_code, reason = "only used when responsiveness-probes is enabled")
+)]
 pub(crate) const TASK_COMPLETION_SPAN: &str = "task_completion";
 
 /// The span an admission drain or a payload-permit release scheduled at
@@ -124,9 +134,13 @@ pub(crate) const SKIPPED_FILES_GROWTH_STEP_SPAN: &str = "skipped_files_growth_st
 pub(crate) fn span<R>(name: &'static str, work: impl FnOnce() -> R) -> R {
     #[cfg(feature = "responsiveness-probes")]
     {
-        let started_us = glib::monotonic_time();
+        let started_us = MonotonicMicros::new(glib::monotonic_time());
         let result = work();
-        record_span(name, started_us, glib::monotonic_time());
+        record_span(
+            name,
+            started_us,
+            MonotonicMicros::new(glib::monotonic_time()),
+        );
         result
     }
     #[cfg(not(feature = "responsiveness-probes"))]
@@ -139,10 +153,10 @@ pub(crate) fn span<R>(name: &'static str, work: impl FnOnce() -> R) -> R {
 /// Record one startup or window-construction span in the probe's evidence
 /// stream (`bound-window-construction-dispatch`).
 #[cfg(feature = "responsiveness-probes")]
-pub(crate) fn record_span(name: &'static str, start_us: i64, end_us: i64) {
+pub(crate) fn record_span(name: &'static str, start_us: MonotonicMicros, end_us: MonotonicMicros) {
     measurement::record(
         lushtext_services::instrumentation::responsiveness_log::ProbeRecord::Span {
-            t_us: glib::monotonic_time(),
+            t_us: MonotonicMicros::new(glib::monotonic_time()),
             name,
             start_us,
             end_us,
@@ -178,7 +192,7 @@ impl PostOpenSpan {
 #[must_use = "a post-open span records when it is dropped"]
 pub(crate) struct PostOpenSpan {
     name: &'static str,
-    start_us: i64,
+    start_us: MonotonicMicros,
 }
 
 #[cfg(feature = "responsiveness-probes")]
@@ -191,7 +205,7 @@ impl PostOpenSpan {
         );
         Self {
             name,
-            start_us: glib::monotonic_time(),
+            start_us: MonotonicMicros::new(glib::monotonic_time()),
         }
     }
 }
@@ -199,7 +213,11 @@ impl PostOpenSpan {
 #[cfg(feature = "responsiveness-probes")]
 impl Drop for PostOpenSpan {
     fn drop(&mut self) {
-        record_span(self.name, self.start_us, glib::monotonic_time());
+        record_span(
+            self.name,
+            self.start_us,
+            MonotonicMicros::new(glib::monotonic_time()),
+        );
     }
 }
 
@@ -250,7 +268,7 @@ pub(crate) fn observe_first_frame(
 /// measurement build was not asked to record.
 #[cfg(not(feature = "responsiveness-probes"))]
 #[inline]
-pub(crate) fn largest_dispatch_so_far_us() -> Option<u64> {
+pub(crate) fn largest_dispatch_so_far_us() -> Option<Micros> {
     None
 }
 
@@ -258,7 +276,7 @@ pub(crate) fn largest_dispatch_so_far_us() -> Option<u64> {
 /// bounds the longest main-loop dispatch so far (module docs). `None` when the
 /// measurement build was not asked to record.
 #[cfg(feature = "responsiveness-probes")]
-pub(crate) fn largest_dispatch_so_far_us() -> Option<u64> {
+pub(crate) fn largest_dispatch_so_far_us() -> Option<Micros> {
     measurement::largest_lateness_so_far_us()
 }
 
@@ -267,7 +285,7 @@ pub(crate) fn largest_dispatch_so_far_us() -> Option<u64> {
 /// `None` when no watchdog runs.
 #[cfg(not(feature = "responsiveness-probes"))]
 #[inline]
-pub(crate) fn largest_dispatch_since_us(_since_us: i64) -> Option<u64> {
+pub(crate) fn largest_dispatch_since_us(_since_us: MonotonicMicros) -> Option<Micros> {
     None
 }
 
@@ -275,7 +293,7 @@ pub(crate) fn largest_dispatch_since_us(_since_us: i64) -> Option<u64> {
 /// microseconds), which bounds the longest dispatch that ended in that window.
 /// `None` when the measurement build was not asked to record.
 #[cfg(feature = "responsiveness-probes")]
-pub(crate) fn largest_dispatch_since_us(since_us: i64) -> Option<u64> {
+pub(crate) fn largest_dispatch_since_us(since_us: MonotonicMicros) -> Option<Micros> {
     measurement::largest_lateness_since_us(since_us)
 }
 
@@ -288,9 +306,10 @@ mod watchdog {
 
     use glib::ffi;
     use glib::translate::{FromGlibPtrFull, ToGlibPtr};
+    use lushtext_model::values::{Micros, MonotonicMicros};
 
     /// What the watchdog calls on each dispatch: `(now_us, ready_us)`.
-    type TickSink = Box<dyn FnMut(i64, i64)>;
+    type TickSink = Box<dyn FnMut(MonotonicMicros, MonotonicMicros)>;
 
     /// The source's private block: GLib allocates `struct_size` bytes with
     /// the `GSource` first, so the state pointer travels with the source.
@@ -331,7 +350,7 @@ mod watchdog {
             ffi::g_source_set_ready_time(source, now_us.saturating_add(state.tick_us));
             // A panic must not unwind into GLib's C frames.
             if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                (state.sink)(now_us, ready_us);
+                (state.sink)(MonotonicMicros::new(now_us), MonotonicMicros::new(ready_us));
             }))
             .is_err()
             {
@@ -365,10 +384,10 @@ mod watchdog {
         /// with `(now_us, ready_us)` on every dispatch.
         pub(crate) fn attach(
             context: &glib::MainContext,
-            tick_us: i64,
-            sink: impl FnMut(i64, i64) + 'static,
+            tick_us: Micros,
+            sink: impl FnMut(MonotonicMicros, MonotonicMicros) + 'static,
         ) -> Self {
-            let tick_us = tick_us.max(1);
+            let tick_us = i64::try_from(tick_us.as_us().max(1)).unwrap_or(i64::MAX);
             let state = Box::into_raw(Box::new(WatchdogState {
                 tick_us,
                 sink: Box::new(sink),
@@ -410,6 +429,7 @@ mod watchdog {
         use std::time::{Duration, Instant};
 
         use super::LatenessWatchdog;
+        use lushtext_model::values::Micros;
 
         /// The watchdog tick under test.
         const TICK_US: i64 = 2_000;
@@ -425,9 +445,13 @@ mod watchdog {
             let context = glib::MainContext::new();
             let latenesses = Rc::new(RefCell::new(Vec::<i64>::new()));
             let recorder = Rc::clone(&latenesses);
-            let watchdog = LatenessWatchdog::attach(&context, TICK_US, move |now, ready| {
-                recorder.borrow_mut().push(now - ready);
-            });
+            let watchdog = LatenessWatchdog::attach(
+                &context,
+                Micros::from_us(TICK_US.cast_unsigned()),
+                move |now, ready| {
+                    recorder.borrow_mut().push(now.get() - ready.get());
+                },
+            );
             // Let the watchdog tick a few times before the stall.
             let warm_up = Instant::now();
             while warm_up.elapsed() < Duration::from_millis(20) {
@@ -479,10 +503,14 @@ mod watchdog {
             let context = glib::MainContext::new();
             let ticks = Rc::new(RefCell::new(0u32));
             let counter = Rc::clone(&ticks);
-            let _watchdog = LatenessWatchdog::attach(&context, TICK_US, move |now, ready| {
-                assert!(now >= ready, "never dispatched before its ready time");
-                *counter.borrow_mut() += 1;
-            });
+            let _watchdog = LatenessWatchdog::attach(
+                &context,
+                Micros::from_us(TICK_US.cast_unsigned()),
+                move |now, ready| {
+                    assert!(now >= ready, "never dispatched before its ready time");
+                    *counter.borrow_mut() += 1;
+                },
+            );
             let started = Instant::now();
             while started.elapsed() < Duration::from_millis(50) {
                 context.iteration(true);
@@ -505,6 +533,7 @@ mod measurement {
 
     use super::LatenessWatchdog;
     use crate::ui::signal_connect;
+    use lushtext_model::values::{Micros, MonotonicMicros};
     use lushtext_services::instrumentation::responsiveness_log::{
         ADJUSTMENT_UPPER_MARK, ADJUSTMENT_VALUE_MARK, DEFAULT_FRAME_PHASE_FRAMES,
         DEFAULT_LATE_THRESHOLD_US, EDITOR_USER_INSERT_MARK, EVIDENCE_CHANNEL_CAPACITY,
@@ -533,27 +562,36 @@ mod measurement {
     /// Kind: cap; a power of two, rounded down.
     const RECENT_LATE_CAPACITY: usize = 1_024;
 
-    /// The process-wide probe, owned by the GTK thread.
+    #[derive(Clone, Copy)]
+    struct ProbeCounters {
+        largest_lateness_us: Micros,
+        next_window: u32,
+    }
+
+    impl Default for ProbeCounters {
+        fn default() -> Self {
+            Self {
+                largest_lateness_us: Micros::ZERO,
+                next_window: 1,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct ProbeHooks {
+        sentinel: Option<glib::SourceId>,
+        last_input: Option<gtk4::gdk::Event>,
+        hooked: Vec<glib::WeakRef<gtk4::Widget>>,
+        _watchdog: Option<LatenessWatchdog>,
+    }
+
     struct Probe {
         writer: EvidenceWriter,
         aggregator: RefCell<LatenessAggregator>,
-        /// The largest lateness since install (`largest_lateness_so_far_us`).
-        largest_lateness_us: Cell<u64>,
-        /// Recent late dispatches as (observed at, lateness), bounded
-        /// (`largest_lateness_since_us`).
-        recent_late: RefCell<VecDeque<(i64, u64)>>,
-        next_window: Cell<u32>,
-        /// How many of each window's first frames record their phase spans
-        /// (`FRAME_PHASES_ENV`, default 4).
+        counters: Cell<ProbeCounters>,
+        recent_late: RefCell<VecDeque<(MonotonicMicros, Micros)>>,
         frame_phase_frames: u32,
-        /// The armed `G_PRIORITY_LOW` settle sentinel, if any.
-        sentinel: RefCell<Option<glib::SourceId>>,
-        /// The last input event recorded: a window and the dialog it hosts
-        /// both stamp the same event, which is recorded once.
-        last_input: RefCell<Option<gtk4::gdk::Event>>,
-        /// Windows and dialogs already hooked (weakly held).
-        hooked: RefCell<Vec<glib::WeakRef<gtk4::Widget>>>,
-        _watchdog: RefCell<Option<LatenessWatchdog>>,
+        hooks: RefCell<ProbeHooks>,
     }
 
     thread_local! {
@@ -574,7 +612,7 @@ mod measurement {
     /// Record one mark; any mark but the sentinel's own arms the sentinel.
     pub(super) fn record_mark(name: &'static str) {
         record(ProbeRecord::Mark {
-            t_us: glib::monotonic_time(),
+            t_us: MonotonicMicros::new(glib::monotonic_time()),
             name,
         });
         if arms_settle_sentinel(name) {
@@ -592,13 +630,13 @@ mod measurement {
         let Some(probe) = probe() else {
             return;
         };
-        if probe.sentinel.borrow().is_some() {
+        if probe.hooks.borrow().sentinel.is_some() {
             return;
         }
         let weak = Rc::downgrade(&probe);
         let source = glib::idle_add_local_full(glib::Priority::LOW, move || {
             if let Some(probe) = weak.upgrade() {
-                probe.sentinel.borrow_mut().take();
+                probe.hooks.borrow_mut().sentinel.take();
             }
             // A base-font change is not settled until its zoom classes are
             // swapped in (`scope-font-zoom-restyle`, D4): the swap's
@@ -609,7 +647,7 @@ mod measurement {
             record_mark(SETTLE_SENTINEL_MARK);
             glib::ControlFlow::Break
         });
-        probe.sentinel.replace(Some(source));
+        probe.hooks.borrow_mut().sentinel = Some(source);
     }
 
     /// See `super::observe_editor`.
@@ -654,14 +692,14 @@ mod measurement {
             let Some(clock) = view.frame_clock() else {
                 return;
             };
-            let start = Rc::new(Cell::new(None::<i64>));
+            let start = Rc::new(Cell::new(None::<MonotonicMicros>));
             let handlers = Rc::new(RefCell::new(Vec::new()));
             let stamp = Rc::clone(&start);
             handlers
                 .borrow_mut()
                 .push(clock.connect_before_paint(move |_| {
                     if stamp.get().is_none() {
-                        stamp.set(Some(glib::monotonic_time()));
+                        stamp.set(Some(MonotonicMicros::new(glib::monotonic_time())));
                     }
                 }));
             let own = Rc::clone(&handlers);
@@ -674,7 +712,7 @@ mod measurement {
                     super::record_span(
                         "post_open_first_editor_frame",
                         start_us,
-                        glib::monotonic_time(),
+                        MonotonicMicros::new(glib::monotonic_time()),
                     );
                     for handler in own.borrow_mut().drain(..) {
                         clock.disconnect(handler);
@@ -697,14 +735,14 @@ mod measurement {
             let Some(clock) = widget.frame_clock() else {
                 return;
             };
-            let start = Rc::new(Cell::new(None::<i64>));
+            let start = Rc::new(Cell::new(None::<MonotonicMicros>));
             let handlers = Rc::new(RefCell::new(Vec::new()));
             let stamp = Rc::clone(&start);
             handlers
                 .borrow_mut()
                 .push(clock.connect_before_paint(move |_| {
                     if stamp.get().is_none() {
-                        stamp.set(Some(glib::monotonic_time()));
+                        stamp.set(Some(MonotonicMicros::new(glib::monotonic_time())));
                     }
                 }));
             let own = Rc::clone(&handlers);
@@ -714,7 +752,11 @@ mod measurement {
                     let Some(start_us) = start.get() else {
                         return;
                     };
-                    super::record_span(name, start_us, glib::monotonic_time());
+                    super::record_span(
+                        name,
+                        start_us,
+                        MonotonicMicros::new(glib::monotonic_time()),
+                    );
                     for handler in own.borrow_mut().drain(..) {
                         clock.disconnect(handler);
                     }
@@ -724,15 +766,15 @@ mod measurement {
 
     /// The largest watchdog lateness since install, `None` when the probe is
     /// not installed.
-    pub(super) fn largest_lateness_so_far_us() -> Option<u64> {
-        probe().map(|probe| probe.largest_lateness_us.get())
+    pub(super) fn largest_lateness_so_far_us() -> Option<Micros> {
+        probe().map(|probe| probe.counters.get().largest_lateness_us)
     }
 
     /// The largest watchdog lateness observed at or after `since_us`, `None`
     /// when the probe is not installed. Dispatches later than
     /// `RECENT_LATE_FLOOR_US` are kept with their time, the newest
     /// `RECENT_LATE_CAPACITY` of them.
-    pub(super) fn largest_lateness_since_us(since_us: i64) -> Option<u64> {
+    pub(super) fn largest_lateness_since_us(since_us: MonotonicMicros) -> Option<Micros> {
         probe().map(|probe| {
             probe
                 .recent_late
@@ -741,18 +783,13 @@ mod measurement {
                 .filter(|(observed_us, _)| *observed_us >= since_us)
                 .map(|(_, lateness)| *lateness)
                 .max()
-                .unwrap_or(0)
+                .unwrap_or(Micros::ZERO)
         })
     }
 
-    /// The lane's in-process restyle triggers (`bound-post-open-settle`,
-    /// review S4): `app.probe-set-word-wrap(b)` and `app.probe-set-font(s)`
-    /// write the setting through the coalescing writer, whose shared instance
-    /// every reader uses, so the restyle runs in the action's own dispatch,
-    /// the way a Preferences switch does. An external keyfile write instead
-    /// reached the app through GIO's file monitor, whose writability check
-    /// (about 5-8.5 ms, mount-table parsing) the lane then charged to the
-    /// restyle. Measurement build only, never in the action catalog.
+    /// Measurement build only (`app.probe-set-word-wrap(b)`, `app.probe-set-font(s)`,
+    /// `app.probe-save-as(s)`): writes settings via the shared coalescing writer so
+    /// restyles run directly in the action dispatch instead of GIO file monitor overhead.
     fn install_restyle_triggers(app: &gtk4::Application) {
         use gtk4::gio;
         use gtk4::prelude::*;
@@ -822,15 +859,13 @@ mod measurement {
         }
         let probe = Rc::new(Probe {
             writer,
-            aggregator: RefCell::new(LatenessAggregator::new(DEFAULT_LATE_THRESHOLD_US)),
-            largest_lateness_us: Cell::new(0),
+            aggregator: RefCell::new(LatenessAggregator::new(Micros::from_us(
+                DEFAULT_LATE_THRESHOLD_US,
+            ))),
+            counters: Cell::new(ProbeCounters::default()),
             recent_late: RefCell::new(VecDeque::with_capacity(RECENT_LATE_CAPACITY)),
-            next_window: Cell::new(1),
             frame_phase_frames: frame_phase_frames(std::env::var(FRAME_PHASES_ENV).ok().as_deref()),
-            sentinel: RefCell::new(None),
-            last_input: RefCell::new(None),
-            hooked: RefCell::new(Vec::new()),
-            _watchdog: RefCell::new(None),
+            hooks: RefCell::new(ProbeHooks::default()),
         });
         PROBE.with(|slot| slot.replace(Some(Rc::clone(&probe))));
         install_restyle_triggers(app);
@@ -838,28 +873,33 @@ mod measurement {
         // span (`spawn-completion-priority`), so the lane measures each
         // hand-off dispatch against B_settle and attributes a long one to it.
         gtk_lush_tasks::set_completion_observer(|start_us, end_us| {
-            super::record_span(super::TASK_COMPLETION_SPAN, start_us, end_us);
+            super::record_span(
+                super::TASK_COMPLETION_SPAN,
+                MonotonicMicros::new(start_us),
+                MonotonicMicros::new(end_us),
+            );
         });
+        let tick = Micros::from_us(u64::try_from(tick_us).unwrap_or(0));
         probe.writer.send(ProbeRecord::Start {
-            t_us: glib::monotonic_time(),
+            t_us: MonotonicMicros::new(glib::monotonic_time()),
             pid: std::process::id(),
-            tick_us: u64::try_from(tick_us).unwrap_or(0),
-            late_threshold_us: DEFAULT_LATE_THRESHOLD_US,
+            tick_us: tick,
+            late_threshold_us: Micros::from_us(DEFAULT_LATE_THRESHOLD_US),
             probe_im,
         });
         let weak = Rc::downgrade(&probe);
         let watchdog = LatenessWatchdog::attach(
             &glib::MainContext::default(),
-            tick_us,
+            tick,
             move |now_us, ready_us| {
                 let Some(probe) = weak.upgrade() else {
                     return;
                 };
-                let lateness = u64::try_from(now_us.saturating_sub(ready_us)).unwrap_or(0);
-                probe
-                    .largest_lateness_us
-                    .set(probe.largest_lateness_us.get().max(lateness));
-                if lateness >= RECENT_LATE_FLOOR_US {
+                let lateness = ready_us.saturating_elapsed(now_us);
+                let mut counters = probe.counters.get();
+                counters.largest_lateness_us = counters.largest_lateness_us.max(lateness);
+                probe.counters.set(counters);
+                if lateness >= Micros::from_us(RECENT_LATE_FLOOR_US) {
                     let mut recent = probe.recent_late.borrow_mut();
                     if recent.len() == RECENT_LATE_CAPACITY {
                         recent.pop_front();
@@ -872,7 +912,7 @@ mod measurement {
                 }
             },
         );
-        probe._watchdog.replace(Some(watchdog));
+        probe.hooks.borrow_mut()._watchdog = Some(watchdog);
         for window in app.windows() {
             hook_window(&window);
         }
@@ -881,8 +921,10 @@ mod measurement {
 
     fn next_window_id() -> u32 {
         probe().map_or(0, |probe| {
-            let id = probe.next_window.get();
-            probe.next_window.set(id.saturating_add(1));
+            let mut counters = probe.counters.get();
+            let id = counters.next_window;
+            counters.next_window = id.saturating_add(1);
+            probe.counters.set(counters);
             id
         })
     }
@@ -890,15 +932,16 @@ mod measurement {
     /// Whether `widget` is hooked for the first time now (and remember it).
     fn first_hook(widget: &gtk4::Widget) -> bool {
         let Some(probe) = probe() else { return false };
-        let mut hooked = probe.hooked.borrow_mut();
-        hooked.retain(|weak| weak.upgrade().is_some());
-        if hooked
+        let mut hooks = probe.hooks.borrow_mut();
+        hooks.hooked.retain(|weak| weak.upgrade().is_some());
+        if hooks
+            .hooked
             .iter()
             .any(|weak| weak.upgrade().as_ref() == Some(widget))
         {
             return false;
         }
-        hooked.push(widget.downgrade());
+        hooks.hooked.push(widget.downgrade());
         true
     }
 
@@ -917,17 +960,19 @@ mod measurement {
             _ => return,
         };
         let Some(probe) = probe() else { return };
-        // The same event object (held, so its address is not reused).
-        if probe
-            .last_input
-            .borrow()
-            .as_ref()
-            .is_some_and(|last| last.as_ptr() == event.as_ptr())
         {
-            return;
+            let mut hooks = probe.hooks.borrow_mut();
+            // The same event object (held, so its address is not reused).
+            if hooks
+                .last_input
+                .as_ref()
+                .is_some_and(|last| last.as_ptr() == event.as_ptr())
+            {
+                return;
+            }
+            hooks.last_input = Some(event.clone());
         }
-        probe.last_input.replace(Some(event.clone()));
-        let t_us = glib::monotonic_time();
+        let t_us = MonotonicMicros::new(glib::monotonic_time());
         let (target, position) = input_target(host, kind, event);
         probe.writer.send(ProbeRecord::Input {
             t_us,
@@ -1002,10 +1047,10 @@ mod measurement {
                 // `before-paint` for every frame it runs. From GTK 4.24 the
                 // frame time is aligned to the refresh grid (ledger A105) and
                 // no longer says when the frame started.
-                let began = Rc::new(Cell::new(None::<i64>));
+                let began = Rc::new(Cell::new(None::<MonotonicMicros>));
                 let began_for_paint = Rc::clone(&began);
                 clock.connect_before_paint(move |_| {
-                    began_for_paint.set(Some(glib::monotonic_time()));
+                    began_for_paint.set(Some(MonotonicMicros::new(glib::monotonic_time())));
                 });
                 clock.connect_after_paint(move |clock| {
                     record_frames(clock, id, &pending, began.take());
@@ -1099,15 +1144,15 @@ mod measurement {
     fn hook_frame_phases(clock: &gtk4::gdk::FrameClock) {
         let limit = probe().map_or(DEFAULT_FRAME_PHASE_FRAMES, |probe| probe.frame_phase_frames);
         let frames = Rc::new(Cell::new(0u32));
-        let last = Rc::new(Cell::new(None::<i64>));
-        let stamp = |frames: &Rc<Cell<u32>>, last: &Rc<Cell<Option<i64>>>| {
+        let last = Rc::new(Cell::new(None::<MonotonicMicros>));
+        let stamp = |frames: &Rc<Cell<u32>>, last: &Rc<Cell<Option<MonotonicMicros>>>| {
             let frames = Rc::clone(frames);
             let last = Rc::clone(last);
             move |name: Option<&'static str>| {
                 if frames.get() >= limit {
                     return;
                 }
-                let now = glib::monotonic_time();
+                let now = MonotonicMicros::new(glib::monotonic_time());
                 if let (Some(name), Some(start)) = (name, last.get()) {
                     super::record_span(name, start, now);
                 }
@@ -1150,24 +1195,32 @@ mod measurement {
         clock: &gtk4::gdk::FrameClock,
         window: u32,
         pending: &RefCell<FrameTimingsQueue>,
-        began_us: Option<i64>,
+        began_us: Option<MonotonicMicros>,
     ) {
-        let mut pending = pending.borrow_mut();
-        if let Some(current) = clock.current_timings() {
-            pending.painted_at(current.frame_counter(), current.frame_time(), began_us);
-        }
-        let records = pending.take_final(window, glib::monotonic_time(), |counter| {
-            match clock.timings(counter) {
-                None => FrameTimingsState::Missing,
-                Some(timings) if timings.is_complete() => FrameTimingsState::Complete {
-                    presentation_us: Some(timings.presentation_time()).filter(|time| *time > 0),
-                    refresh_interval_us: Some(timings.refresh_interval())
-                        .filter(|interval| *interval > 0),
-                },
-                Some(_) => FrameTimingsState::Incomplete,
+        let records = {
+            let mut pending = pending.borrow_mut();
+            if let Some(current) = clock.current_timings() {
+                pending.painted_at(
+                    current.frame_counter(),
+                    MonotonicMicros::new(current.frame_time()),
+                    began_us,
+                );
             }
-        });
-        drop(pending);
+            pending.take_final(
+                window,
+                MonotonicMicros::new(glib::monotonic_time()),
+                |counter| match clock.timings(counter) {
+                    None => FrameTimingsState::Missing,
+                    Some(timings) if timings.is_complete() => FrameTimingsState::Complete {
+                        presentation_us: Some(timings.presentation_time())
+                            .filter(|t| *t > 0)
+                            .map(MonotonicMicros::new),
+                        refresh_interval_us: Some(timings.refresh_interval()).filter(|i| *i > 0),
+                    },
+                    Some(_) => FrameTimingsState::Incomplete,
+                },
+            )
+        };
         for frame in records {
             record(frame);
         }
@@ -1179,10 +1232,10 @@ mod measurement {
         handled: bool,
     ) {
         record(ProbeRecord::Im {
-            t_us: glib::monotonic_time(),
+            t_us: MonotonicMicros::new(glib::monotonic_time()),
             trigger,
-            surrounding_bytes: surrounding.map(|(bytes, _)| bytes),
-            cursor_index: surrounding.map_or(-1, |(_, cursor)| cursor),
+            surrounding_bytes: surrounding.map(|s| s.0),
+            cursor_index: surrounding.map_or(-1, |s| s.1),
             handled,
         });
     }
@@ -1310,17 +1363,16 @@ mod measurement {
                     if key.modifier_state().intersects(blocking) {
                         return false;
                     }
-                    match key.keyval().to_unicode() {
-                        Some(character) if !character.is_control() => {
-                            crate::ui::signal_connect::emit_void(
-                                &*self.obj(),
-                                "commit",
-                                &[&character.to_string()],
-                            );
-                            true
-                        }
-                        _ => false,
-                    }
+                    let Some(character) = key.keyval().to_unicode().filter(|c| !c.is_control())
+                    else {
+                        return false;
+                    };
+                    crate::ui::signal_connect::emit_void(
+                        &*self.obj(),
+                        "commit",
+                        &[&character.to_string()],
+                    );
+                    true
                 }
             }
         }

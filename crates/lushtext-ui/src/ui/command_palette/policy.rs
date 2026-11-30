@@ -435,7 +435,7 @@ pub struct IndexUpdateQueueState {
     /// Allocated slots currently retained.
     pub capacity: usize,
     /// Exact bytes the queue currently owns.
-    pub retained_bytes: u64,
+    pub retained_bytes: lushtext_model::values::Bytes,
 }
 
 /// What the workflow does with one newly arrived index mutation.
@@ -450,7 +450,7 @@ pub enum IndexUpdateAdmission {
         /// Extra slots to reserve before pushing, or zero when capacity suffices.
         reserve_additional: usize,
         /// Exact bytes the queue owns after the push, including shell growth.
-        retained_bytes: u64,
+        retained_bytes: lushtext_model::values::Bytes,
     },
 }
 
@@ -462,7 +462,10 @@ pub enum IndexUpdateAdmission {
 /// filesystem rebuild rather than dropping the mutation, so no filesystem change
 /// can be silently lost.
 #[must_use]
-pub fn admit_index_update(state: IndexUpdateQueueState, update_bytes: u64) -> IndexUpdateAdmission {
+pub fn admit_index_update(
+    state: IndexUpdateQueueState,
+    update_bytes: lushtext_model::values::Bytes,
+) -> IndexUpdateAdmission {
     if state.rebuild_pending {
         return IndexUpdateAdmission::AlreadyRebuilding;
     }
@@ -474,8 +477,9 @@ pub fn admit_index_update(state: IndexUpdateQueueState, update_bytes: u64) -> In
     // the decision never needs to unwrap and never panics.
     let Some(next_bytes) = state
         .retained_bytes
+        .as_bytes()
         .checked_add(shell_growth)
-        .and_then(|bytes| bytes.checked_add(update_bytes))
+        .and_then(|bytes| bytes.checked_add(update_bytes.as_bytes()))
     else {
         return IndexUpdateAdmission::EscalateToRebuild;
     };
@@ -484,7 +488,7 @@ pub fn admit_index_update(state: IndexUpdateQueueState, update_bytes: u64) -> In
     }
     IndexUpdateAdmission::Retain {
         reserve_additional,
-        retained_bytes: next_bytes,
+        retained_bytes: lushtext_model::values::Bytes::from_bytes(next_bytes),
     }
 }
 
@@ -800,7 +804,7 @@ mod tests {
             rebuild_pending: false,
             len,
             capacity,
-            retained_bytes,
+            retained_bytes: lushtext_model::values::Bytes::from_bytes(retained_bytes),
         }
     }
 
@@ -825,20 +829,22 @@ mod tests {
 
     #[test]
     fn rebuild_pending_queue_ignores_further_updates() {
+        use lushtext_model::values::Bytes;
         let mut state = queue_state(0, 0, 0);
         state.rebuild_pending = true;
         assert_eq!(
-            admit_index_update(state, 64),
+            admit_index_update(state, Bytes::from_bytes(64)),
             IndexUpdateAdmission::AlreadyRebuilding
         );
     }
 
     #[test]
     fn empty_queue_reserves_twice_the_capacity_floor() {
+        use lushtext_model::values::Bytes;
         let IndexUpdateAdmission::Retain {
             reserve_additional,
             retained_bytes,
-        } = admit_index_update(queue_state(0, 0, 0), 64)
+        } = admit_index_update(queue_state(0, 0, 0), Bytes::from_bytes(64))
         else {
             panic!("an empty queue must retain");
         };
@@ -847,25 +853,27 @@ mod tests {
         assert_eq!(reserve_additional, expected_slots);
         let expected_shell =
             u64::try_from(expected_slots * size_of::<FileIndexUpdate>()).expect("fits u64");
-        assert_eq!(retained_bytes, expected_shell + 64);
+        assert_eq!(retained_bytes, Bytes::from_bytes(expected_shell + 64));
     }
 
     #[test]
     fn spare_capacity_charges_no_shell_growth() {
+        use lushtext_model::values::Bytes;
         assert_eq!(
-            admit_index_update(queue_state(1, 4, 500), 64),
+            admit_index_update(queue_state(1, 4, 500), Bytes::from_bytes(64)),
             IndexUpdateAdmission::Retain {
                 reserve_additional: 0,
-                retained_bytes: 564,
+                retained_bytes: Bytes::from_bytes(564),
             }
         );
     }
 
     #[test]
     fn full_capacity_doubles_and_charges_the_difference() {
+        use lushtext_model::values::Bytes;
         let IndexUpdateAdmission::Retain {
             reserve_additional, ..
-        } = admit_index_update(queue_state(8, 8, 500), 64)
+        } = admit_index_update(queue_state(8, 8, 500), Bytes::from_bytes(64))
         else {
             panic!("a full-but-small queue must retain");
         };
@@ -874,15 +882,19 @@ mod tests {
 
     #[test]
     fn count_cap_boundary_at_under_and_over() {
+        use lushtext_model::values::Bytes;
         let under = MAX_PENDING_INDEX_UPDATES - 1;
         assert!(matches!(
-            admit_index_update(queue_state(under, MAX_PENDING_INDEX_UPDATES, 0), 64),
+            admit_index_update(
+                queue_state(under, MAX_PENDING_INDEX_UPDATES, 0),
+                Bytes::from_bytes(64)
+            ),
             IndexUpdateAdmission::Retain { .. }
         ));
         assert_eq!(
             admit_index_update(
                 queue_state(MAX_PENDING_INDEX_UPDATES, MAX_PENDING_INDEX_UPDATES, 0),
-                64
+                Bytes::from_bytes(64)
             ),
             IndexUpdateAdmission::EscalateToRebuild
         );
@@ -893,7 +905,7 @@ mod tests {
                     MAX_PENDING_INDEX_UPDATES + 1,
                     0
                 ),
-                64
+                Bytes::from_bytes(64)
             ),
             IndexUpdateAdmission::EscalateToRebuild
         );
@@ -901,23 +913,24 @@ mod tests {
 
     #[test]
     fn byte_cap_boundary_at_under_and_over() {
+        use lushtext_model::values::Bytes;
         let capacity = 64;
         let at = admit_index_update(
             queue_state(1, capacity, MAX_PENDING_INDEX_UPDATE_BYTES - 64),
-            64,
+            Bytes::from_bytes(64),
         );
         assert_eq!(
             at,
             IndexUpdateAdmission::Retain {
                 reserve_additional: 0,
-                retained_bytes: MAX_PENDING_INDEX_UPDATE_BYTES,
+                retained_bytes: Bytes::from_bytes(MAX_PENDING_INDEX_UPDATE_BYTES),
             },
             "exactly at the ceiling is still admitted"
         );
         assert_eq!(
             admit_index_update(
                 queue_state(1, capacity, MAX_PENDING_INDEX_UPDATE_BYTES - 63),
-                64
+                Bytes::from_bytes(64)
             ),
             IndexUpdateAdmission::EscalateToRebuild,
             "one byte over the ceiling escalates"
@@ -925,7 +938,7 @@ mod tests {
         assert!(matches!(
             admit_index_update(
                 queue_state(1, capacity, MAX_PENDING_INDEX_UPDATE_BYTES - 65),
-                64
+                Bytes::from_bytes(64)
             ),
             IndexUpdateAdmission::Retain { .. }
         ));
@@ -933,8 +946,9 @@ mod tests {
 
     #[test]
     fn byte_overflow_escalates_instead_of_wrapping() {
+        use lushtext_model::values::Bytes;
         assert_eq!(
-            admit_index_update(queue_state(1, 64, u64::MAX), 64),
+            admit_index_update(queue_state(1, 64, u64::MAX), Bytes::from_bytes(64)),
             IndexUpdateAdmission::EscalateToRebuild
         );
     }
@@ -944,7 +958,7 @@ mod tests {
         // Spare capacity is exhausted, so the doubling charge is what tips it.
         let state = queue_state(4, 4, MAX_PENDING_INDEX_UPDATE_BYTES - 1);
         assert_eq!(
-            admit_index_update(state, 0),
+            admit_index_update(state, lushtext_model::values::Bytes::ZERO),
             IndexUpdateAdmission::EscalateToRebuild
         );
     }

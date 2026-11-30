@@ -21,9 +21,8 @@ impl FileIndex {
 
     /// Rename a file or directory in the index.
     pub fn rename_path(&mut self, old_path: &Path, new_path: &Path) {
-        let mut ledger = self.incremental_mutation_ledger();
-        self.rename_path_for_bounded_batch(old_path, new_path, &mut ledger);
-        self.finish_mutation_batch(&mut ledger);
+        let mut batch = self.begin_mutation_batch();
+        batch.rename_path(old_path, new_path);
     }
 
     pub fn rename_path_for_bounded_batch(

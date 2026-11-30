@@ -90,14 +90,12 @@ impl LushtextAllTabsPopover {
         &self,
         callback: impl Fn(Option<libadwaita::TabPage>) + 'static,
     ) {
-        self.imp()
-            .activate_callback
-            .replace(Some(std::rc::Rc::new(callback)));
+        self.imp().state.borrow_mut().activate_callback = Some(std::rc::Rc::new(callback));
     }
 
     /// Whether the last close followed a row activation.
     pub(crate) fn closed_by_activation(&self) -> bool {
-        self.imp().activated.get()
+        self.imp().flags.get().activated
     }
 
     /// The facts the evidence surface reads.

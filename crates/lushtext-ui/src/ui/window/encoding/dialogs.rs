@@ -25,7 +25,7 @@ use gtk4::prelude::*;
 use libadwaita::prelude::*;
 
 use crate::ui::accessibility;
-use lushtext_model::document::encoding::{DocumentEncoding, LineEnding};
+use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
 
 use super::super::LushtextWindow;
 use super::policy::{self, ChoiceRowState};
@@ -249,7 +249,7 @@ pub(super) fn present_line_ending_controls(window: &LushtextWindow) {
         .title("Future Save Style")
         .build();
     let save_line_ending = editor.save_line_ending();
-    for line_ending in LineEnding::SAVE_CHOICES {
+    for line_ending in SaveLineEnding::ALL {
         let state = policy::line_ending_choice_state(line_ending, save_line_ending, detected);
         append_choice_row(
             &options_group,

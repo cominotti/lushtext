@@ -42,7 +42,7 @@ pub(crate) struct SelectionReveal {
     /// Set by the callback when it returned `Break` (GTK removed it then).
     ended: std::rc::Rc<std::cell::Cell<bool>>,
     /// When the reveal started, in `glib::monotonic_time` microseconds.
-    started_at_us: i64,
+    started_at_us: lushtext_model::values::MonotonicMicros,
 }
 
 impl SelectionReveal {
@@ -50,7 +50,7 @@ impl SelectionReveal {
     /// (`policy::reveal_holds_readiness`): it runs on the frame clock, and a
     /// window that paints no frame would otherwise hold readiness
     /// indefinitely. The reveal itself goes on when frames resume.
-    pub(super) fn blocks_readiness(&self, now_us: i64) -> bool {
+    pub(super) fn blocks_readiness(&self, now_us: lushtext_model::values::MonotonicMicros) -> bool {
         reveal_holds_readiness(self.started_at_us, now_us)
     }
 }
@@ -139,28 +139,42 @@ fn find_page_tab(
 
 impl LushtextWindow {
     /// Whether the strip shows the whole selected tab (`policy::tab_in_view`
-    /// over the tab's bounds in the unpinned scroller). `None` while the
-    /// strip is hidden, with no selected page or a pinned one (the pinned
-    /// tabs do not scroll with the strip), and when the scroller or the tab
-    /// cannot be found or has no bounds yet. A read: it moves nothing.
-    pub(crate) fn selected_tab_in_view(&self) -> Option<bool> {
+    /// over the tab's bounds in the unpinned scroller). [`SelectedTabVisibility::NotApplicable`]
+    /// while the strip is hidden, with no selected page or a pinned one (the
+    /// pinned tabs do not scroll with the strip), and when the scroller or the
+    /// tab cannot be found or has no bounds yet. A read: it moves nothing.
+    pub(crate) fn selected_tab_in_view(&self) -> super::SelectedTabVisibility {
         let imp = self.imp();
-        let bar = imp.tab_bar.try_get()?;
+        let Some(bar) = imp.tab_bar.try_get() else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
         if !bar.is_mapped() {
-            return None;
+            return super::SelectedTabVisibility::NotApplicable;
         }
-        let page = imp.tab_view.selected_page()?;
+        let Some(page) = imp.tab_view.selected_page() else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
         if page.is_pinned() {
-            return None;
+            return super::SelectedTabVisibility::NotApplicable;
         }
-        let scroller = imp.tab_overflow.unpinned()?;
-        let tab = find_page_tab(&scroller, &page)?;
-        let bounds = tab.compute_bounds(&scroller)?;
-        Some(tab_in_view(
+        let Some(scroller) = imp.tab_overflow.unpinned() else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
+        let Some(tab) = find_page_tab(&scroller, &page) else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
+        let Some(bounds) = tab.compute_bounds(&scroller) else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
+        if tab_in_view(
             whole_px(f64::from(bounds.x())),
             whole_px(f64::from(bounds.width())),
             lushtext_model::values::Sp::new(scroller.width()),
-        ))
+        ) {
+            super::SelectedTabVisibility::InView
+        } else {
+            super::SelectedTabVisibility::OutOfView
+        }
     }
 }
 
@@ -425,8 +439,11 @@ impl LushtextWindow {
                     return glib::ControlFlow::Break;
                 };
                 frames.set(frames.get().saturating_add(1));
-                let outcome =
-                    window.selection_reveal_frame(&progress, frames.get(), clock.frame_time());
+                let outcome = window.selection_reveal_frame(
+                    &progress,
+                    frames.get(),
+                    lushtext_model::values::MonotonicMicros::new(clock.frame_time()),
+                );
                 if outcome == glib::ControlFlow::Break {
                     ended.set(true);
                     window
@@ -446,7 +463,9 @@ impl LushtextWindow {
                     bar: bar.downgrade(),
                     tick: Some(tick),
                     ended,
-                    started_at_us: glib::monotonic_time(),
+                    started_at_us: lushtext_model::values::MonotonicMicros::new(
+                        glib::monotonic_time(),
+                    ),
                 },
                 announcing: false,
             });
@@ -459,7 +478,7 @@ impl LushtextWindow {
         &self,
         progress: &std::cell::Cell<RevealProgress>,
         frames: u32,
-        frame_time_us: i64,
+        frame_time_us: lushtext_model::values::MonotonicMicros,
     ) -> glib::ControlFlow {
         let imp = self.imp();
         let Some(adjustment) = imp

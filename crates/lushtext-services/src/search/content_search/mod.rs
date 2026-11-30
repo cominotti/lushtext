@@ -32,7 +32,7 @@ pub use replace::{
     undo_after_metadata_hook_is_registered_for_test,
     undo_after_metadata_hook_registry_is_empty_for_test,
 };
-pub(crate) use replace::{ShrinkAction, shrink_step};
+pub(crate) use replace::{ShrinkAction, ShrinkBodyDisposition, shrink_step};
 #[cfg(feature = "property-tests")]
 pub use replace::{
     apply_replacements_to_text_for_property_test,

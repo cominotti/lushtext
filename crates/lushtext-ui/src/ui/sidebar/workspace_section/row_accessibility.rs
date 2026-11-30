@@ -115,8 +115,9 @@ pub(super) fn apply_file_tree_row_accessibility(target: FileTreeRowAccessibility
 
     let set_size = section
         .imp()
-        .tree_model
+        .tree_state
         .borrow()
+        .tree_model
         .as_ref()
         .map_or(0, ListModelExt::n_items);
     let row_accessibility = if set_size > 0
@@ -244,11 +245,11 @@ fn file_tree_row_description(
         ));
     }
 
-    if !section.imp().drilldown_stack.borrow().is_empty() {
+    if !section.imp().tree_state.borrow().drilldown_stack.is_empty() {
         parts.push("Focused folder view".to_string());
     }
 
-    if file_item.is_empty() == Some(true) {
+    if file_item.emptiness().is_empty() {
         parts.push("Empty folder".to_string());
     } else if file_item.is_dir() {
         parts.push(

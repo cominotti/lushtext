@@ -53,7 +53,7 @@ pub struct PrintDocumentFacts {
     /// Whether the document had unsaved changes before printing began.
     pub modified: bool,
     /// Draft identity active for this tab before printing began.
-    pub draft_id: Option<String>,
+    pub draft_id: Option<lushtext_model::values::DraftId>,
     /// Character count of the buffer the print compositor was built over,
     /// recorded where the print request builds it (`run_print_request`), so a
     /// compositor over the view's placeholder shows here; `None` on an

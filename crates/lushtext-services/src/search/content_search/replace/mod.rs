@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 #[cfg(any(test, feature = "test-utils"))]
 use std::sync::{Mutex, OnceLock};
 
-use lushtext_model::values::UndoBackupGeneration;
+use lushtext_model::values::{Bytes, UndoBackupGeneration};
 use lushtext_model::workspace::content_search::{
     BoundedDiagnosticSample, ReplaceResult, ReplaceSkipReport,
 };
@@ -561,19 +561,19 @@ pub struct ReplaceConstructionMetrics {
     pub accepted_replacements: usize,
     /// Largest number of retained edit records for any one file.
     pub retained_edit_records: usize,
-    /// Largest retained edit-vector allocation, in bytes, for any one file.
-    pub retained_edit_bytes: usize,
+    /// Largest retained edit-vector allocation for any one file.
+    pub retained_edit_bytes: Bytes,
     /// Total output bytes successfully constructed during this operation.
-    pub output_bytes: u64,
-    /// Largest targeted-line buffer, in bytes, for any one file: the only
+    pub output_bytes: Bytes,
+    /// Largest targeted-line buffer for any one file: the only
     /// source line the engine buffers (design D2).
-    pub retained_line_bytes: usize,
+    pub retained_line_bytes: Bytes,
     /// Largest aggregate undo body bytes retained at one time.
-    pub undo_bytes: u64,
+    pub undo_bytes: Bytes,
     /// Undo body bytes still retained by the journal at terminal publication.
-    pub undo_live_bytes: u64,
+    pub undo_live_bytes: Bytes,
     /// Descriptor weight retained by the undo owner at terminal publication.
-    pub undo_descriptor_bytes: u64,
+    pub undo_descriptor_bytes: Bytes,
 }
 
 impl ReplaceConstructionMetrics {
@@ -766,7 +766,7 @@ pub use apply::apply_replacements;
 pub(crate) use apply::apply_replacements_if_current;
 pub use apply::apply_request_if_current;
 pub use apply::{ReplaceRunRequest, apply_replacements_with};
-pub(crate) use protocol::{ShrinkAction, shrink_step};
+pub(crate) use protocol::{ShrinkAction, ShrinkBodyDisposition, shrink_step};
 pub use replace_error::ReplaceApplyError;
 pub use stream::REPLACE_STREAM_CHUNK_BYTES;
 #[cfg(feature = "property-tests")]

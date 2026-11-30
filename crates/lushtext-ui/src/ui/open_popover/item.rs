@@ -355,7 +355,10 @@ pub(super) fn build_recent_row_factory(
                 .position(position, set_size),
         );
 
-        let bounded_path = accessibility::bounded_announcement_text(&path_tooltip, 160);
+        let bounded_path = accessibility::bounded_announcement_text(
+            &path_tooltip,
+            lushtext_model::values::CharCount::new(160),
+        );
         accessibility::set_labelled_description(
             &remove,
             &format!("Remove {} from recent documents", item.title()),

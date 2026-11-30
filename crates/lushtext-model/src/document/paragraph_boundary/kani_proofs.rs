@@ -535,7 +535,7 @@ fn profile_matches_the_specification() {
     starts[paragraphs] = open_start;
     paragraphs += 1;
 
-    assert!(whole.total_bytes == bytes.len() as u64);
+    assert!(whole.total_bytes.as_bytes() == bytes.len() as u64);
     assert!(whole.paragraph_count == paragraphs as u64);
     let mut longest = 0;
     let mut counts = [0_u64; PROFILE_THRESHOLD_COUNT];
@@ -573,11 +573,11 @@ fn profile_matches_the_specification() {
         }
         p += 1;
     }
-    assert!(whole.longest_paragraph_chars == longest);
+    assert!(whole.longest_paragraph_chars.as_chars() == longest);
     assert!(same_u64s(&whole.long_paragraph_counts, &counts));
     assert!(whole.long_paragraph_offsets.len() == long_seen.min(config.offset_cap));
     assert!(whole.offsets_truncated == (long_seen > config.offset_cap));
-    assert!(whole.worst_batch_chars == worst);
+    assert!(whole.worst_batch_chars.as_chars() == worst);
     kani::cover!(whole.offsets_truncated, "offset truncation");
     kani::cover!(paragraphs < window, "fewer paragraphs than r_batch");
 }
@@ -610,15 +610,15 @@ fn profile_slices_without_carry_disagree() {
     let mut worst = 0;
     let mut counts = [0_u64; PROFILE_THRESHOLD_COUNT];
     for part in &parts {
-        longest = longest.max(part.longest_paragraph_chars);
-        worst = worst.max(part.worst_batch_chars);
+        longest = longest.max(part.longest_paragraph_chars.as_chars());
+        worst = worst.max(part.worst_batch_chars.as_chars());
         let mut t = 0;
         while t < PROFILE_THRESHOLD_COUNT {
             counts[t] += part.long_paragraph_counts[t];
             t += 1;
         }
     }
-    assert!(longest == whole.longest_paragraph_chars);
-    assert!(worst == whole.worst_batch_chars);
+    assert!(longest == whole.longest_paragraph_chars.as_chars());
+    assert!(worst == whole.worst_batch_chars.as_chars());
     assert!(same_u64s(&counts, &whole.long_paragraph_counts));
 }

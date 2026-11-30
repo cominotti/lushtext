@@ -36,13 +36,14 @@ static TRANSPARENCY_STYLE_SCHEME_GENERATIONS: LazyLock<Mutex<HashSet<String>>> =
 
 /// Apply the active user style scheme and document-surface opacity to one editor.
 pub(super) fn apply_color_scheme_to_editor(editor: &LushtextEditorPage) {
-    editor.imp().document_surface_opacity.set(
-        editor
-            .imp()
-            .settings
-            .double(keys::TAB_CONTENT_OPACITY)
-            .clamp(0.0, 1.0),
-    );
+    let opacity = editor
+        .imp()
+        .settings
+        .double(keys::TAB_CONTENT_OPACITY)
+        .clamp(0.0, 1.0);
+    let mut style = editor.imp().style.get();
+    style.document_surface_opacity = opacity;
+    editor.imp().style.set(style);
     let applied = apply_color_scheme(editor);
     *editor.imp().applied_style_scheme_id.borrow_mut() = applied;
     editor.queue_minimap_draw();

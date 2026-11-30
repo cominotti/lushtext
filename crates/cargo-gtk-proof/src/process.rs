@@ -24,13 +24,42 @@ use std::time::{Duration, Instant};
 /// Kind: cap; a power of two, rounded down.
 pub(crate) const MAX_LOG_BYTES: usize = 64 * 1024;
 
+/// Termination classification of a supervised child command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProcessExit {
+    /// Process exited normally with a numeric exit code.
+    Exited(i32),
+    /// Process was terminated by an external signal before timeout.
+    TerminatedBySignal,
+    /// Process exceeded its deadline and was killed.
+    TimedOut,
+}
+
+impl ProcessExit {
+    /// Return whether the child exited normally with status 0.
+    pub(crate) const fn is_success(self) -> bool {
+        matches!(self, Self::Exited(0))
+    }
+
+    /// Return whether the child timed out and was killed.
+    pub(crate) const fn is_timed_out(self) -> bool {
+        matches!(self, Self::TimedOut)
+    }
+
+    /// Numeric exit code when the process exited normally before timeout.
+    pub(crate) const fn exit_code(self) -> Option<i32> {
+        match self {
+            Self::Exited(code) => Some(code),
+            Self::TerminatedBySignal | Self::TimedOut => None,
+        }
+    }
+}
+
 /// Result of a command that was supervised through the bounded log path.
 #[derive(Debug)]
 pub(crate) struct LoggedCommandResult {
-    /// Exit status code when the process exited normally.
-    pub(crate) exit_code: Option<i32>,
-    /// Whether the command exceeded its timeout and was killed.
-    pub(crate) timed_out: bool,
+    /// How the child process terminated.
+    pub(crate) exit: ProcessExit,
     /// Bytes intentionally omitted after `MAX_LOG_BYTES`.
     #[cfg_attr(
         not(test),
@@ -42,15 +71,26 @@ pub(crate) struct LoggedCommandResult {
     pub(crate) truncated_bytes: usize,
 }
 
+#[derive(Debug)]
+struct ChildLogReaders {
+    stdout_reader: Option<thread::JoinHandle<Result<(), String>>>,
+    stderr_reader: Option<thread::JoinHandle<Result<(), String>>>,
+}
+
+impl ChildLogReaders {
+    fn join_all(self) -> Result<(), String> {
+        join_reader(self.stdout_reader)?;
+        join_reader(self.stderr_reader)
+    }
+}
+
 /// Long-running child process with stdout/stderr redirected to one log file.
 #[derive(Debug)]
 pub(crate) struct LoggedChild {
     child: Child,
     log_path: PathBuf,
     log: Arc<Mutex<BoundedLog<File>>>,
-    stdout_reader: Option<thread::JoinHandle<Result<(), String>>>,
-    stderr_reader: Option<thread::JoinHandle<Result<(), String>>>,
-    logging_finished: bool,
+    log_readers: Option<ChildLogReaders>,
 }
 
 impl LoggedChild {
@@ -73,7 +113,10 @@ impl LoggedChild {
     }
 
     /// Wait briefly for natural child exit without forcing cleanup.
-    pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<Option<i32>, String> {
+    pub(crate) fn wait_for_exit(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<ProcessExit>, String> {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(status) = self
@@ -82,7 +125,10 @@ impl LoggedChild {
                 .map_err(|error| format!("cannot poll child process: {error}"))?
             {
                 self.finish_logging()?;
-                return Ok(status.code());
+                let exit = status
+                    .code()
+                    .map_or(ProcessExit::TerminatedBySignal, ProcessExit::Exited);
+                return Ok(Some(exit));
             }
             if Instant::now() >= deadline {
                 return Ok(None);
@@ -140,16 +186,14 @@ impl LoggedChild {
     }
 
     fn finish_logging(&mut self) -> Result<(), String> {
-        if self.logging_finished {
+        let Some(readers) = self.log_readers.take() else {
             return Ok(());
-        }
-        join_reader(self.stdout_reader.take())?;
-        join_reader(self.stderr_reader.take())?;
+        };
+        readers.join_all()?;
         let mut log = lock_log(&self.log, &self.log_path)?;
         log.finish()
             .map_err(|error| format!("cannot finish log {}: {error}", self.log_path.display()))?;
         drop(log);
-        self.logging_finished = true;
         Ok(())
     }
 }
@@ -195,9 +239,10 @@ pub(crate) fn start_logged_child(
         child,
         log_path: log_path.to_path_buf(),
         log,
-        stdout_reader,
-        stderr_reader,
-        logging_finished: false,
+        log_readers: Some(ChildLogReaders {
+            stdout_reader,
+            stderr_reader,
+        }),
     })
 }
 
@@ -248,7 +293,7 @@ pub(crate) fn run_logged(
         .take()
         .map(|stderr| spawn_log_reader(stderr, &log));
 
-    let (exit_code, timed_out) = wait_or_kill(&mut child, timeout)?;
+    let exit = wait_or_kill(&mut child, timeout)?;
     join_reader(stdout_reader)?;
     join_reader(stderr_reader)?;
     let truncated_bytes = {
@@ -259,32 +304,30 @@ pub(crate) fn run_logged(
     };
 
     Ok(LoggedCommandResult {
-        exit_code,
-        timed_out,
+        exit,
         truncated_bytes,
     })
 }
 
-fn wait_or_kill(
-    child: &mut std::process::Child,
-    timeout: Duration,
-) -> Result<(Option<i32>, bool), String> {
+fn wait_or_kill(child: &mut std::process::Child, timeout: Duration) -> Result<ProcessExit, String> {
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child
             .try_wait()
             .map_err(|error| format!("cannot poll child process: {error}"))?
         {
-            return Ok((status.code(), false));
+            return Ok(status
+                .code()
+                .map_or(ProcessExit::TerminatedBySignal, ProcessExit::Exited));
         }
         if Instant::now() >= deadline {
             child
                 .kill()
                 .map_err(|error| format!("cannot kill timed-out child process: {error}"))?;
-            let status = child
+            let _status = child
                 .wait()
                 .map_err(|error| format!("cannot reap timed-out child process: {error}"))?;
-            return Ok((status.code(), true));
+            return Ok(ProcessExit::TimedOut);
         }
         thread::sleep(Duration::from_millis(5));
     }
@@ -394,8 +437,8 @@ mod tests {
         )
         .expect("logged command");
 
-        assert_eq!(result.exit_code, Some(42));
-        assert!(!result.timed_out);
+        assert_eq!(result.exit, ProcessExit::Exited(42));
+        assert!(!result.exit.is_timed_out());
         assert!(
             fs::read_to_string(&log_path)
                 .expect("log text")
@@ -420,7 +463,7 @@ mod tests {
             .expect("test log size fits usize");
         let log_text = fs::read_to_string(&log_path).expect("log text");
 
-        assert_eq!(result.exit_code, Some(0));
+        assert_eq!(result.exit, ProcessExit::Exited(0));
         assert!(result.truncated_bytes > 0);
         assert!(log_size < 70_000);
         assert!(log_text.contains("[truncated "));
@@ -440,8 +483,9 @@ mod tests {
         )
         .expect("logged command");
 
-        assert!(result.timed_out);
-        assert_ne!(result.exit_code, Some(0));
+        assert_eq!(result.exit, ProcessExit::TimedOut);
+        assert!(result.exit.is_timed_out());
+        assert!(!result.exit.is_success());
         assert!(
             fs::read_to_string(&log_path)
                 .expect("log text")
@@ -465,7 +509,7 @@ mod tests {
             .wait_for_exit(Duration::from_secs(1))
             .expect("wait for child");
 
-        assert_eq!(exit_code, Some(7));
+        assert_eq!(exit_code, Some(ProcessExit::Exited(7)));
         assert!(
             fs::read_to_string(&log_path)
                 .expect("log text")
@@ -517,9 +561,22 @@ mod tests {
             .expect("wait for child");
         let log_text = fs::read_to_string(&log_path).expect("log text");
 
-        assert_eq!(exit_code, Some(0));
+        assert_eq!(exit_code, Some(ProcessExit::Exited(0)));
         assert!(fs::metadata(&log_path).expect("log metadata").len() < 70_000);
         assert!(log_text.contains("[truncated "));
+    }
+
+    #[test]
+    fn logged_child_wait_for_exit_distinguishes_signal_from_timeout() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let log_path = tempdir.path().join("signal-child.log");
+
+        let mut child = start_logged_child("/bin/sh", &["-c", "kill -KILL $$"], &[], &log_path)
+            .expect("logged child");
+        let exit = child
+            .wait_for_exit(Duration::from_secs(1))
+            .expect("wait for signaled child");
+        assert_eq!(exit, Some(ProcessExit::TerminatedBySignal));
     }
 
     #[test]

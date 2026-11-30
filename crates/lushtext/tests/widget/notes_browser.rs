@@ -19,6 +19,7 @@ use libadwaita::prelude::{AdwApplicationWindowExt, AdwDialogExt};
 use lushtext_model::budgets::responsiveness_budget::{B_INTERACT_US, B_SETTLE_US};
 use lushtext_model::persistence::bookmark::BookmarkRecord;
 use lushtext_model::persistence::note::RichNoteBody;
+use lushtext_model::values::LineIndex;
 use lushtext_model::workspace::{WorkspaceConfig, WorkspaceId, WorkspaceScope, WorkspacesFile};
 use lushtext_services::{
     notes::bookmark_service, notes::document_note_service, notes::folder_note_service,
@@ -101,7 +102,9 @@ fn seed_closed_bookmarks(folder: &Path, files: usize, per_file: usize) {
         let path = folder.join(format!("c{file:03}.rs"));
         fixture::write_text(&path, "x\n");
         let bookmarks = (0..per_file)
-            .map(|line| BookmarkRecord::new(u32::try_from(line).expect("line"), None))
+            .map(|line| {
+                BookmarkRecord::new(LineIndex::new(u32::try_from(line).expect("line")), None)
+            })
             .collect::<Vec<_>>();
         bookmark_service::save_for_path(&json_store::data_dir(), &path, &bookmarks)
             .expect("save bookmarks");
@@ -125,7 +128,7 @@ fn open_editor_with_bookmarks(
     let bookmarks = (0..count)
         .map(|line| {
             BookmarkRecord::new(
-                u32::try_from(line).expect("line"),
+                LineIndex::new(u32::try_from(line).expect("line")),
                 (label_bytes > 0).then(|| format!("{line:08}{}", "x".repeat(label_bytes))),
             )
         })
@@ -522,8 +525,8 @@ fn test_a_text_cut_says_showing_x_of_y_and_announces_once() {
         &json_store::data_dir(),
         &path,
         &[
-            BookmarkRecord::new(0, Some("a".repeat(4_096))),
-            BookmarkRecord::new(1, Some("b".repeat(4_096))),
+            BookmarkRecord::new(LineIndex::ZERO, Some("a".repeat(4_096))),
+            BookmarkRecord::new(LineIndex::new(1), Some("b".repeat(4_096))),
         ],
     )
     .expect("save bookmarks");
@@ -658,7 +661,10 @@ fn test_a_bookmark_change_mid_capture_restarts_the_editor() {
         "caught the capture mid-way"
     );
     let mut bookmarks = editor.bookmark_records();
-    bookmarks.push(BookmarkRecord::new(20_000, Some("added".to_string())));
+    bookmarks.push(BookmarkRecord::new(
+        LineIndex::new(20_000),
+        Some("added".to_string()),
+    ));
     editor.load_bookmarks(&bookmarks);
     wait_until(Duration::from_secs(60), || {
         window.notes_evidence().browser.is_some_and(|b| {

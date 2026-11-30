@@ -12,6 +12,7 @@ use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::{GtkApplicationExt, TextBufferExt};
 use gtk4::{IconTheme, gdk};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
+use lushtext_model::values::LineIndex;
 use lushtext_services::{
     editor_io, instrumentation::test_isolation, persistence::json_store,
     persistence::session_service,
@@ -309,7 +310,12 @@ fn test_open_activation_deduplicates_canonical_paths_and_focuses_duplicate() {
         "the duplicate activation should focus the already-open canonical file",
     );
     assert!(
-        window.imp().open_paths.borrow().contains(&canonical_alpha),
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&canonical_alpha),
         "canonical duplicate close must leave the surviving owner keyed by canonical path",
     );
 }
@@ -409,7 +415,12 @@ fn test_open_activation_retains_failed_paths_without_blocking_reopen() {
             && status_text_contains(&window, &missing_status)
     });
     assert!(
-        window.imp().open_paths.borrow().contains(&missing),
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&missing),
         "a missing activation target should retain retryable duplicate-tab bookkeeping",
     );
 
@@ -433,7 +444,12 @@ fn test_open_activation_retains_failed_paths_without_blocking_reopen() {
             && status_text_contains(&window, &unreadable_status)
     });
     assert!(
-        window.imp().open_paths.borrow().contains(&unreadable_key),
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&unreadable_key),
         "an unreadable activation target should retain its canonical retry identity",
     );
 
@@ -495,7 +511,7 @@ fn test_open_activation_keeps_explicit_file_active_after_session_restore() {
             tabs: vec![SessionTab {
                 path: Some(restored),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -528,7 +544,7 @@ fn test_open_activation_bypasses_restored_failed_placeholder_after_file_becomes_
             tabs: vec![SessionTab {
                 path: Some(restored_missing.clone()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -590,7 +606,12 @@ fn test_open_activation_modified_failed_placeholder_remains_recoverable_without_
     wait_until(Duration::from_secs(3), || {
         failed_editor.load_state() == EditorLoadState::Failed
             && failed_editor.file_path().as_deref() == Some(missing.as_path())
-            && window.imp().open_paths.borrow().contains(&missing)
+            && window
+                .imp()
+                .shell_runtime
+                .borrow()
+                .open_paths
+                .contains(&missing)
             && status_text_contains(&window, &missing_status)
     });
     drop(load_delay);
@@ -670,7 +691,12 @@ fn test_save_after_modified_failed_placeholder_restores_duplicate_bookkeeping() 
     wait_until(Duration::from_secs(3), || {
         failed_editor.load_state() == EditorLoadState::Failed
             && failed_editor.file_path().as_deref() == Some(missing.as_path())
-            && window.imp().open_paths.borrow().contains(&missing)
+            && window
+                .imp()
+                .shell_runtime
+                .borrow()
+                .open_paths
+                .contains(&missing)
     });
     drop(load_delay);
 
@@ -679,7 +705,12 @@ fn test_save_after_modified_failed_placeholder_restores_duplicate_bookkeeping() 
     wait_until(Duration::from_secs(3), || {
         !failed_editor.is_saving()
             && !failed_editor.is_modified()
-            && window.imp().open_paths.borrow().contains(&missing)
+            && window
+                .imp()
+                .shell_runtime
+                .borrow()
+                .open_paths
+                .contains(&missing)
     });
 
     assert_eq!(
@@ -746,7 +777,7 @@ fn test_open_activation_stays_selected_after_session_restore_failure_settles() {
             tabs: vec![SessionTab {
                 path: Some(restored_missing.clone()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,

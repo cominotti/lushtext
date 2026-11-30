@@ -67,9 +67,9 @@ impl LushtextSidebar {
     pub(super) fn persist(&self) {
         let should_schedule = {
             let imp = self.imp();
-            let mut state = imp.persistence.borrow_mut();
-            state.request_mutation();
-            state.in_flight_generation().is_none()
+            let mut persistence = imp.persistence.borrow_mut();
+            persistence.state.request_mutation();
+            persistence.state.in_flight_generation().is_none()
         };
         if !should_schedule {
             return;
@@ -90,33 +90,31 @@ impl LushtextSidebar {
     }
 
     fn start_persist_worker(&self, reason: WorkspacePersistenceStartReason) {
-        let Some(generation) = self.imp().persistence.borrow_mut().start(reason) else {
+        let Some(generation) = self.imp().persistence.borrow_mut().state.start(reason) else {
             return;
         };
         let data_dir = json_store::data_dir();
-        let workspaces_file = self.imp().workspaces_file.borrow().clone();
+        let workspaces_file = self.imp().workspace_state.borrow().workspaces_file.clone();
 
         spawn_blocking_then(
             self.clone(),
             move || workspace_manager::save(&data_dir, &workspaces_file),
             move |sidebar, result| {
-                let had_failure = sidebar.imp().persistence.borrow().is_failed();
-                let effect = match result {
-                    Ok(()) => sidebar
-                        .imp()
-                        .persistence
-                        .borrow_mut()
-                        .apply_success(generation),
-                    Err(error) => {
-                        tracing::error!("Failed to save workspaces: {error}");
-                        sidebar
-                            .imp()
-                            .persistence
-                            .borrow_mut()
-                            .apply_failure(generation, "Workspace changes could not be saved.")
-                    }
+                let (had_failure, effect, close_waiting) = {
+                    let mut persistence = sidebar.imp().persistence.borrow_mut();
+                    let had_failure = persistence.state.is_failed();
+                    let effect = match result {
+                        Ok(()) => persistence.state.apply_success(generation),
+                        Err(error) => {
+                            tracing::error!("Failed to save workspaces: {error}");
+                            persistence
+                                .state
+                                .apply_failure(generation, "Workspace changes could not be saved.")
+                        }
+                    };
+                    let close_waiting = !persistence.flush_waiters.is_empty();
+                    (had_failure, effect, close_waiting)
                 };
-                let close_waiting = !sidebar.imp().persistence_flush_waiters.borrow().is_empty();
 
                 match effect {
                     WorkspacePersistenceTerminalEffect::StartNewest => {
@@ -179,24 +177,23 @@ impl LushtextSidebar {
         &self,
         callback: impl FnOnce(Result<(), WorkspacePersistenceFlushError>) + 'static,
     ) {
-        let close_decision = {
-            let persistence = self.imp().persistence.borrow();
-            persistence.close_decision()
-        };
+        let close_decision = self.imp().persistence.borrow().state.close_decision();
         match close_decision {
             WorkspacePersistenceCloseDecision::Durable => {
                 glib::idle_add_local_once(move || callback(Ok(())));
             }
             WorkspacePersistenceCloseDecision::WaitForInFlight(_) => {
                 self.imp()
-                    .persistence_flush_waiters
+                    .persistence
                     .borrow_mut()
+                    .flush_waiters
                     .push(Box::new(callback));
             }
             WorkspacePersistenceCloseDecision::StartNow(_) => {
                 self.imp()
-                    .persistence_flush_waiters
+                    .persistence
                     .borrow_mut()
+                    .flush_waiters
                     .push(Box::new(callback));
                 let _ = self.imp().persist_debounce.invalidate();
                 self.start_persist_worker(WorkspacePersistenceStartReason::CloseFlush);
@@ -205,12 +202,7 @@ impl LushtextSidebar {
     }
 
     fn resolve_workspace_flush_waiters(&self, result: &Result<(), WorkspacePersistenceFlushError>) {
-        let waiters = self
-            .imp()
-            .persistence_flush_waiters
-            .borrow_mut()
-            .drain(..)
-            .collect::<Vec<_>>();
+        let waiters = std::mem::take(&mut self.imp().persistence.borrow_mut().flush_waiters);
         for waiter in waiters {
             waiter(result.clone());
         }

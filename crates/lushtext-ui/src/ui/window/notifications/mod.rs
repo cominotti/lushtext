@@ -121,8 +121,8 @@ use glib::subclass::prelude::ObjectSubclassIsExt;
 
 use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_services::coordination::notifications::{
-    InlineActionNotification, InlineAlertAction, NotificationOwner, NotificationPayload,
-    NotificationSeverity, NotificationSurface, StatusMessage,
+    InlineActionNotification, NotificationOwner, NotificationPayload, NotificationSeverity,
+    NotificationSurface, StatusMessage,
 };
 
 use super::LushtextWindow;
@@ -229,18 +229,12 @@ impl LushtextWindow {
         // before it hides instead of leaving GTK a deferred move to an
         // ancestor at the next painted frame.
         alert.set_releases_focus_when_hidden(true);
-        let forward = |action: InlineAlertAction| {
-            let window_weak = self.downgrade();
-            move || {
-                if let Some(window) = window_weak.upgrade() {
-                    execution::forward_preview_document_alert(&window, action);
-                }
+        let window_weak = self.downgrade();
+        alert.connect_action(move |action| {
+            if let Some(window) = window_weak.upgrade() {
+                execution::forward_preview_document_alert(&window, action);
             }
-        };
-        alert.connect_retry(forward(InlineAlertAction::Retry));
-        alert.connect_discard(forward(InlineAlertAction::Primary));
-        alert.connect_save(forward(InlineAlertAction::Secondary));
-        alert.connect_dismissed(forward(InlineAlertAction::Dismiss));
+        });
     }
 
     /// Stage 4 — arm the recurring expiry sweep.

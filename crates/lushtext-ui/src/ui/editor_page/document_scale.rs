@@ -79,47 +79,45 @@ enum NoticePhase {
     Pending,
 }
 
+#[derive(Clone, Copy, Default)]
+struct DocumentScaleMetrics {
+    scale: DocumentScale,
+    watch: ProfileWatchState,
+    total_bytes: lushtext_model::values::Bytes,
+    lines_before_edit: u64,
+    announced: ReducedFeatures,
+    before_protected_entry: Option<(DocumentScale, ProfileWatchState)>,
+    notice: NoticePhase,
+    reads: u64,
+    fast_steps: u64,
+    window_steps: u64,
+    unwraps: u64,
+    rewraps: u64,
+}
+
 /// Per-tab document scale state.
 #[derive(Default)]
 pub struct DocumentScaleState {
-    /// The effective scale: the session meet of presentation features, the
-    /// byte tiers of the latest loaded or saved bytes.
-    scale: Cell<DocumentScale>,
-    /// The live edit-time profile (session high-waters plus the carried
-    /// density bound).
-    watch: Cell<ProfileWatchState>,
-    /// Bytes of the latest load or save, for the byte tiers.
-    total_bytes: Cell<u64>,
-    /// Line count recorded by the before-handlers of one edit.
-    lines_before_edit: Cell<u64>,
-    /// The presentation reductions the notice has already announced.
-    announced: Cell<ReducedFeatures>,
-    /// The scale and watch state from just before the edit that entered
-    /// Protected View (`long-line-protected-view` design D2): what the one
-    /// bounded entry undo restores. `None` unless the session entered by edit.
-    before_protected_entry: Cell<Option<(DocumentScale, ProfileWatchState)>>,
-    notice: Cell<NoticePhase>,
-    /// Test evidence: cumulative watch line reads and steps.
-    reads: Cell<u64>,
-    fast_steps: Cell<u64>,
-    window_steps: Cell<u64>,
-    /// Paragraphs the per-paragraph wrap gate unwrapped and rewrapped
-    /// (`paragraph_wrap.rs`), cumulative.
-    unwraps: Cell<u64>,
-    rewraps: Cell<u64>,
+    metrics: Cell<DocumentScaleMetrics>,
     /// Buffer and info-bar handlers, disconnected on dispose.
     pub(crate) signals: SignalBag,
 }
 
 impl DocumentScaleState {
+    fn update(&self, f: impl FnOnce(&mut DocumentScaleMetrics)) {
+        let mut metrics = self.metrics.get();
+        f(&mut metrics);
+        self.metrics.set(metrics);
+    }
+
     /// Count one paragraph the wrap gate unwrapped.
     pub(super) fn record_unwrap(&self) {
-        self.unwraps.set(self.unwraps.get().saturating_add(1));
+        self.update(|m| m.unwraps = m.unwraps.saturating_add(1));
     }
 
     /// Count one paragraph the wrap gate let wrap again.
     pub(super) fn record_rewrap(&self) {
-        self.rewraps.set(self.rewraps.get().saturating_add(1));
+        self.update(|m| m.rewraps = m.rewraps.saturating_add(1));
     }
 }
 
@@ -210,11 +208,11 @@ fn record_lines_before_edit(
     buffer: &sourceview5::Buffer,
 ) {
     if let Some(editor) = editor_weak.upgrade() {
+        let count = line_count(buffer);
         editor
             .imp()
             .document_scale
-            .lines_before_edit
-            .set(line_count(buffer));
+            .update(|m| m.lines_before_edit = count);
     }
 }
 
@@ -222,25 +220,24 @@ impl LushtextEditorPage {
     /// The effective document scale of this tab.
     #[must_use]
     pub fn document_scale(&self) -> DocumentScale {
-        self.imp().document_scale.scale.get()
+        self.imp().document_scale.metrics.get().scale
     }
 
     /// Observable document-scale state.
     #[must_use]
     pub fn document_scale_evidence(&self) -> DocumentScaleEvidence {
-        let state = &self.imp().document_scale;
-        let watch = state.watch.get();
+        let m = self.imp().document_scale.metrics.get();
         DocumentScaleEvidence {
-            scale: state.scale.get(),
-            longest_paragraph_chars: watch.longest_paragraph_chars(),
-            worst_batch_chars: watch.worst_batch_chars(),
-            watch_line_reads: state.reads.get(),
-            watch_fast_steps: state.fast_steps.get(),
-            watch_window_steps: state.window_steps.get(),
-            notice_pending: state.notice.get() == NoticePhase::Pending,
-            notice_announced: state.announced.get(),
-            paragraphs_unwrapped: state.unwraps.get(),
-            paragraphs_rewrapped: state.rewraps.get(),
+            scale: m.scale,
+            longest_paragraph_chars: m.watch.longest_paragraph_chars(),
+            worst_batch_chars: m.watch.worst_batch_chars(),
+            watch_line_reads: m.reads,
+            watch_fast_steps: m.fast_steps,
+            watch_window_steps: m.window_steps,
+            notice_pending: m.notice == NoticePhase::Pending,
+            notice_announced: m.announced,
+            paragraphs_unwrapped: m.unwraps,
+            paragraphs_rewrapped: m.rewraps,
         }
     }
 
@@ -248,9 +245,9 @@ impl LushtextEditorPage {
     /// paragraphs holds more than `V_SLICE` visible characters
     /// (`bound-post-open-settle`, D6 and D9). Read from the live watch.
     pub(crate) fn is_dense_document(&self) -> bool {
-        let state = &self.imp().document_scale;
+        let m = self.imp().document_scale.metrics.get();
         lushtext_model::document::buffer_replacement::batch_exceeds_slice(
-            state.watch.get().summary(state.total_bytes.get()),
+            m.watch.summary(m.total_bytes),
         )
     }
 
@@ -296,29 +293,44 @@ impl LushtextEditorPage {
         );
         self.cancel_reanalysis_pacing();
         let state = &self.imp().document_scale;
-        let previous = state.scale.get();
-        let (scale, watch) = if keep_floor {
-            (previous.join(loaded), state.watch.get().absorb(summary))
+        let m = state.metrics.get();
+        let previous = m.scale;
+        let (scale, watch, announced, notice) = if keep_floor {
+            (
+                previous.join(loaded),
+                m.watch.absorb(summary),
+                m.announced,
+                m.notice,
+            )
         } else {
-            state.announced.set(ReducedFeatures::NONE);
-            if state.notice.get() == NoticePhase::Pending {
-                state.notice.set(NoticePhase::Idle);
-            }
-            (loaded, ProfileWatchState::from_profile(summary))
+            (
+                loaded,
+                ProfileWatchState::from_profile(summary),
+                ReducedFeatures::NONE,
+                if m.notice == NoticePhase::Pending {
+                    NoticePhase::Idle
+                } else {
+                    m.notice
+                },
+            )
         };
-        state.total_bytes.set(summary.total_bytes);
-        state.watch.set(watch);
-        state.scale.set(scale);
+        state.update(|metrics| {
+            metrics.total_bytes = summary.total_bytes;
+            metrics.watch = watch;
+            metrics.scale = scale;
+            metrics.announced = announced;
+            metrics.notice = notice;
+        });
         self.apply_document_scale_gates();
         self.request_reduced_features_notice();
     }
 
     /// Join a saved document's byte size: byte tiers follow it, presentation
     /// features never come back on.
-    pub(crate) fn join_saved_document_scale(&self, saved_bytes: u64) {
+    pub(crate) fn join_saved_document_scale(&self, saved_bytes: lushtext_model::values::Bytes) {
         let state = &self.imp().document_scale;
-        state.total_bytes.set(saved_bytes);
-        let previous = state.scale.get();
+        state.update(|m| m.total_bytes = saved_bytes);
+        let previous = state.metrics.get().scale;
         self.adopt_document_scale(
             previous,
             previous.join(DocumentScale::for_total_bytes(saved_bytes)),
@@ -328,14 +340,14 @@ impl LushtextEditorPage {
     /// Join a whole-buffer replacement's worker profile into the session.
     pub(crate) fn join_installed_profile(&self, profile: &DocumentProfile) {
         let state = &self.imp().document_scale;
-        state.watch.set(state.watch.get().absorb(profile.summary()));
-        let previous = state.scale.get();
+        state.update(|m| m.watch = m.watch.absorb(profile.summary()));
+        let previous = state.metrics.get().scale;
         self.adopt_document_scale(previous, self.scale_for_incoming_profile(profile));
     }
 
     /// Store `next` and apply whatever it turned off since `previous`.
     pub(super) fn adopt_document_scale(&self, previous: DocumentScale, next: DocumentScale) {
-        self.imp().document_scale.scale.set(next);
+        self.imp().document_scale.update(|m| m.scale = next);
         if next == previous {
             return;
         }
@@ -468,15 +480,16 @@ impl LushtextEditorPage {
         let mut before = start;
         let between_cr_and_lf =
             before.backward_char() && before.char() == '\r' && end.char() == '\n';
+        let m = self.imp().document_scale.metrics.get();
         let facts = InsertFacts {
             run,
-            line_count_before: self.imp().document_scale.lines_before_edit.get(),
+            line_count_before: m.lines_before_edit,
             line_count_after: line_count(&buffer),
             start_line: line_of(&start),
             end_line: line_of(end),
             between_cr_and_lf,
         };
-        let state = self.imp().document_scale.watch.get();
+        let state = m.watch;
         let plan = plan_insert(state, ProfileConfig::PRODUCTION, &facts);
         self.complete_watch_step(&buffer, state, &plan);
         self.pace_reanalysis_after_edit(start.offset());
@@ -488,13 +501,14 @@ impl LushtextEditorPage {
             return;
         }
         let buffer = self.buffer();
+        let m = self.imp().document_scale.metrics.get();
         let facts = DeleteFacts {
-            line_count_before: self.imp().document_scale.lines_before_edit.get(),
+            line_count_before: m.lines_before_edit,
             line_count_after: line_count(&buffer),
             line: line_of(start),
         };
         let plan = plan_delete(ProfileConfig::PRODUCTION, facts);
-        let state = self.imp().document_scale.watch.get();
+        let state = m.watch;
         self.complete_watch_step(&buffer, state, &plan);
         self.pace_reanalysis_after_edit(start.offset());
     }
@@ -524,36 +538,33 @@ impl LushtextEditorPage {
             &window
         };
         let scale_state = &self.imp().document_scale;
-        scale_state
-            .reads
-            .set(scale_state.reads.get().saturating_add(reads.len() as u64));
-        match plan {
-            WatchPlan::FastPath { .. } => scale_state
-                .fast_steps
-                .set(scale_state.fast_steps.get().saturating_add(1)),
-            WatchPlan::ReadWindow(_) => scale_state
-                .window_steps
-                .set(scale_state.window_steps.get().saturating_add(1)),
-            WatchPlan::Nothing => {}
-        }
         let next = complete(state, ProfileConfig::PRODUCTION, plan, reads);
-        scale_state.watch.set(next);
-        let previous = scale_state.scale.get();
+        let mut previous = DocumentScale::default();
+        let mut total_bytes = lushtext_model::values::Bytes::ZERO;
+        scale_state.update(|m| {
+            m.reads = m.reads.saturating_add(reads.len() as u64);
+            match plan {
+                WatchPlan::FastPath { .. } => m.fast_steps = m.fast_steps.saturating_add(1),
+                WatchPlan::ReadWindow(_) => m.window_steps = m.window_steps.saturating_add(1),
+                WatchPlan::Nothing => {}
+            }
+            m.watch = next;
+            previous = m.scale;
+            total_bytes = m.total_bytes;
+        });
         let candidate = DocumentScale::for_profile_in_with(
-            next.summary(scale_state.total_bytes.get()),
+            next.summary(total_bytes),
             self.syntax_language(),
             lushtext_model::document::document_scale::markdown_chunked_cap(),
         );
         // Presentation features meet; the byte tiers stay those of the latest
         // load or save (an edit does not toggle undo, design Open Question 4).
         self.adopt_document_scale(previous, candidate.join(previous));
-        if !previous.protected_view && scale_state.scale.get().protected_view {
+        if !previous.protected_view && scale_state.metrics.get().scale.protected_view {
             // This edit made the document protected: enter Protected View in
             // this same emission, before any validation idle runs (design D2),
             // keeping what the entry undo restores.
-            scale_state
-                .before_protected_entry
-                .set(Some((previous, state)));
+            scale_state.update(|m| m.before_protected_entry = Some((previous, state)));
             let lines: Vec<u64> = match plan {
                 WatchPlan::FastPath { touched_line, .. } => vec![*touched_line],
                 _ => plan.lines_to_read().collect(),
@@ -570,11 +581,14 @@ impl LushtextEditorPage {
     /// by `long-line-protected-view`). Returns false when no edit entered.
     pub(crate) fn restore_document_scale_before_protected_entry(&self) -> bool {
         let state = &self.imp().document_scale;
-        let Some((scale, watch)) = state.before_protected_entry.take() else {
+        let Some((scale, watch)) = state.metrics.get().before_protected_entry else {
             return false;
         };
-        state.watch.set(watch);
-        state.scale.set(scale);
+        state.update(|m| {
+            m.before_protected_entry = None;
+            m.watch = watch;
+            m.scale = scale;
+        });
         self.apply_document_scale_gates();
         if scale.minimap_allowed {
             self.schedule_minimap_refresh();
@@ -590,14 +604,13 @@ impl LushtextEditorPage {
     /// not announced yet, and refresh the document properties either way.
     fn request_reduced_features_notice(&self) {
         let state = &self.imp().document_scale;
-        if state
-            .scale
-            .get()
+        let m = state.metrics.get();
+        if m.scale
             .reduced
-            .newly_reduced_presentation(state.announced.get())
+            .newly_reduced_presentation(m.announced)
             .any_presentation()
         {
-            state.notice.set(NoticePhase::Pending);
+            state.update(|metrics| metrics.notice = NoticePhase::Pending);
         }
         // An idle, so the load or edit that changed the scale finishes first.
         let editor_weak = self.downgrade();
@@ -623,23 +636,27 @@ impl LushtextEditorPage {
         }
         window.refresh_status_bar();
         let state = &self.imp().document_scale;
-        if state.notice.get() != NoticePhase::Pending {
+        let m = state.metrics.get();
+        if m.notice != NoticePhase::Pending {
             return;
         }
-        state.notice.set(NoticePhase::Idle);
-        let reduced = state.scale.get().reduced;
+        state.update(|metrics| metrics.notice = NoticePhase::Idle);
+        let reduced = m.scale.reduced;
         // The Protected View alert replaces this notice for a protected
         // document, so it never shows both (`protected-view-inspector-and-surfaces`).
         if self.is_protected_view() {
-            state.announced.set(reduced.presentation_only());
+            state.update(|metrics| metrics.announced = reduced.presentation_only());
             return;
         }
         let Some(description) = reduced.describe() else {
             return;
         };
-        let message = a11y::bounded_announcement_text(&description, REDUCED_FEATURES_NOTICE_LIMIT);
+        let message = a11y::bounded_announcement_text(
+            &description,
+            lushtext_model::values::CharCount::from_usize_saturating(REDUCED_FEATURES_NOTICE_LIMIT),
+        );
         window.publish_status_message(&message, MessageKind::Warning);
-        state.announced.set(reduced.presentation_only());
+        state.update(|metrics| metrics.announced = reduced.presentation_only());
     }
 }
 
@@ -656,7 +673,12 @@ mod notice_limit_tests {
     fn no_loss_the_reduced_features_notice_keeps_every_character_main_kept() {
         let notice = "n".repeat(320);
         assert_eq!(
-            a11y::bounded_announcement_text(&notice, REDUCED_FEATURES_NOTICE_LIMIT),
+            a11y::bounded_announcement_text(
+                &notice,
+                lushtext_model::values::CharCount::from_usize_saturating(
+                    REDUCED_FEATURES_NOTICE_LIMIT
+                ),
+            ),
             notice.as_str()
         );
         const { assert!(256 <= REDUCED_FEATURES_NOTICE_LIMIT) };

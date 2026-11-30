@@ -35,6 +35,7 @@
 mod kani_proofs;
 
 use crate::budgets::responsiveness_budget::{B_INTERACT_US, B_SETTLE_US};
+use crate::values::{CharCount, Micros};
 
 /// The re-analysis one pacing session may spend before syntax highlighting
 /// is removed, µs: `B_SETTLE_US`, the budget a key that flips the syntax
@@ -127,9 +128,9 @@ pub enum StepReport {
     /// The analysis reached the step's bound without merging.
     ReachedBound {
         /// Characters the report covered.
-        analysed_chars: u64,
-        /// Microseconds the step took.
-        took_us: u64,
+        analysed_chars: CharCount,
+        /// Duration the step took.
+        took: Micros,
     },
 }
 
@@ -145,13 +146,13 @@ pub enum PacingNext {
 }
 
 /// The next step's size after one that analysed `analysed_chars` in
-/// `took_us`: the size that would take [`STEP_TARGET_US`] at that rate,
+/// `took`: the size that would take [`STEP_TARGET_US`] at that rate,
 /// at most twice `current`, within [`MIN_STEP_CHARS`] and
 /// [`MAX_STEP_CHARS`].
 #[must_use]
-pub const fn next_step_chars(current: u32, analysed_chars: u64, took_us: u64) -> u32 {
-    let took = if took_us == 0 { 1 } else { took_us };
-    let scaled = analysed_chars.saturating_mul(STEP_TARGET_US) / took;
+pub const fn next_step_chars(current: u32, analysed_chars: CharCount, took: Micros) -> u32 {
+    let took_raw = if took.as_us() == 0 { 1 } else { took.as_us() };
+    let scaled = analysed_chars.get().saturating_mul(STEP_TARGET_US) / took_raw;
     let doubled = (current as u64).saturating_mul(2);
     let grown_cap = if doubled > MAX_STEP_CHARS as u64 {
         MAX_STEP_CHARS as u64
@@ -181,31 +182,31 @@ pub const fn next_step_chars(current: u32, analysed_chars: u64, took_us: u64) ->
 /// [`REANALYSIS_ALLOWANCE_US`].
 #[must_use]
 pub const fn after_step(session: PacingSession, report: StepReport) -> PacingNext {
-    after_step_within(session, report, REANALYSIS_ALLOWANCE_US)
+    after_step_within(session, report, Micros::from_us(REANALYSIS_ALLOWANCE_US))
 }
 
-/// [`after_step`] against `allowance_us`; the editor passes the shipped
+/// [`after_step`] against `allowance`; the editor passes the shipped
 /// allowance unless a widget test overrides it (`test-utils`).
 #[must_use]
 pub const fn after_step_within(
     session: PacingSession,
     report: StepReport,
-    allowance_us: u64,
+    allowance: Micros,
 ) -> PacingNext {
     match report {
         StepReport::Merged => PacingNext::Finished,
         StepReport::ReachedBound {
             analysed_chars,
-            took_us,
+            took,
         } => {
-            let spent_us = session.spent_us.saturating_add(took_us);
+            let spent_us = session.spent_us.saturating_add(took.as_us());
             let steps = session.steps.saturating_add(1);
-            if spent_us > allowance_us || steps >= MAX_STEPS {
+            if spent_us > allowance.as_us() || steps >= MAX_STEPS {
                 PacingNext::Downgrade
             } else {
                 PacingNext::Continue(PacingSession {
                     spent_us,
-                    step_chars: next_step_chars(session.step_chars, analysed_chars, took_us),
+                    step_chars: next_step_chars(session.step_chars, analysed_chars, took),
                     steps,
                 })
             }
@@ -275,8 +276,8 @@ mod tests {
         let next = after_step(
             PacingSession::START,
             StepReport::ReachedBound {
-                analysed_chars: 512,
-                took_us: 1_000,
+                analysed_chars: CharCount::new(512),
+                took: Micros::from_us(1_000),
             },
         );
         let PacingNext::Continue(session) = next else {
@@ -299,8 +300,8 @@ mod tests {
             after_step(
                 session,
                 StepReport::ReachedBound {
-                    analysed_chars: 4_096,
-                    took_us: 101,
+                    analysed_chars: CharCount::new(4_096),
+                    took: Micros::from_us(101),
                 }
             ),
             PacingNext::Downgrade
@@ -309,8 +310,8 @@ mod tests {
             after_step(
                 session,
                 StepReport::ReachedBound {
-                    analysed_chars: 4_096,
-                    took_us: 100,
+                    analysed_chars: CharCount::new(4_096),
+                    took: Micros::from_us(100),
                 }
             ),
             PacingNext::Continue(_)
@@ -324,8 +325,8 @@ mod tests {
             match after_step(
                 session,
                 StepReport::ReachedBound {
-                    analysed_chars: 1,
-                    took_us: 0,
+                    analysed_chars: CharCount::new(1),
+                    took: Micros::ZERO,
                 },
             ) {
                 PacingNext::Continue(next) => session = next,
@@ -336,8 +337,8 @@ mod tests {
             after_step(
                 session,
                 StepReport::ReachedBound {
-                    analysed_chars: 1,
-                    took_us: 0,
+                    analysed_chars: CharCount::new(1),
+                    took: Micros::ZERO,
                 }
             ),
             PacingNext::Downgrade
@@ -347,17 +348,36 @@ mod tests {
     #[test]
     fn step_sizes_follow_the_measured_rate_within_their_bounds() {
         // Slow: 256 chars in 4 ms towards 2 ms is 128.
-        assert_eq!(next_step_chars(512, 256, 4_000), 128);
+        assert_eq!(
+            next_step_chars(512, CharCount::new(256), Micros::from_us(4_000)),
+            128
+        );
         // Very slow: clamped up to the minimum.
-        assert_eq!(next_step_chars(512, 10, 8_000), MIN_STEP_CHARS);
+        assert_eq!(
+            next_step_chars(512, CharCount::new(10), Micros::from_us(8_000)),
+            MIN_STEP_CHARS
+        );
         // Fast: at most twice the current step.
-        assert_eq!(next_step_chars(512, 100_000, 100), 1_024);
+        assert_eq!(
+            next_step_chars(512, CharCount::new(100_000), Micros::from_us(100)),
+            1_024
+        );
         // Never above the maximum.
-        assert_eq!(next_step_chars(MAX_STEP_CHARS, u64::MAX, 1), MAX_STEP_CHARS);
+        assert_eq!(
+            next_step_chars(MAX_STEP_CHARS, CharCount::new(u64::MAX), Micros::from_us(1)),
+            MAX_STEP_CHARS
+        );
         // A zero duration counts as one microsecond.
-        assert_eq!(next_step_chars(512, 1, 0), 1_024);
+        assert_eq!(next_step_chars(512, CharCount::new(1), Micros::ZERO), 1_024);
         // On target: unchanged.
-        assert_eq!(next_step_chars(1_000, 1_000, STEP_TARGET_US), 1_000);
+        assert_eq!(
+            next_step_chars(
+                1_000,
+                CharCount::new(1_000),
+                Micros::from_us(STEP_TARGET_US)
+            ),
+            1_000
+        );
     }
 
     #[test]

@@ -176,3 +176,10 @@ The `gtk-lush-session` binary SHALL export its own path as `GTK_LUSH_SESSION_BIN
 #### Scenario: A probe needs a control session
 - **WHEN** code inside a helper session runs `$GTK_LUSH_SESSION_BIN run` with different options
 - **THEN** the nested session gets its own bus, system bus, runtime directory and guard, and the outer session's guard sees none of its names or messages
+
+### Requirement: Session plan decoding fails closed on invalid serialized fields
+`Plan::decode` in `gtk-lush-proof-harness` SHALL reject unknown `stage` tokens, malformed `system_bus` strings, and boolean fields not equal to `"0"` or `"1"` with an explicit error instead of falling back silently.
+
+#### Scenario: Unknown stage or malformed bus value fails decoding
+- **WHEN** `Plan::decode` receives `stage=invalid` or `system_bus=bad` or `expect_dirty=true`
+- **THEN** it returns `Err` naming the invalid field rather than defaulting to `Stage::Session`, `SystemBus::Host`, or `false`

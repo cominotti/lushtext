@@ -208,11 +208,8 @@ impl LushtextEditorPage {
         if activated || self.line_inspector_visible() {
             let extent = range.and_then(|range| {
                 ParagraphExtent::new(
-                    range.head_chars.as_chars(),
-                    range
-                        .head_chars
-                        .as_chars()
-                        .saturating_add(range.tail_chars.as_chars()),
+                    range.head_chars,
+                    range.head_chars.saturating_add(range.tail_chars),
                 )
             });
             if let Some(NavigationTarget::Inspect { paragraph, .. }) = extent

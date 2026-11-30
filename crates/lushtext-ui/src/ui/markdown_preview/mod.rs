@@ -249,13 +249,20 @@ impl LushtextMarkdownPreview {
     /// Whether current planning/projection blocks exact preview readiness.
     #[must_use]
     pub fn render_pending(&self) -> bool {
-        self.imp().render_session.borrow().pending()
-            || self.imp().planning_worker_running.get()
-            || self.imp().queued_plan.borrow().is_some()
-            || self.imp().deferred_work.borrow().is_some()
-            || self.imp().plain_retirement_pending.load(Ordering::Acquire) > 0
-            || self.imp().current_image_work_count.get() > 0
-            || self.imp().retirement.borrow().is_some()
+        let imp = self.imp();
+        let planning = imp.planning.borrow();
+        let retirement = imp.retirement_state.borrow();
+        planning.render_session.pending()
+            || planning.planning_worker_running
+            || planning.queued_plan.is_some()
+            || retirement.deferred_work.is_some()
+            || imp
+                .telemetry
+                .plain_retirement_pending
+                .load(Ordering::Acquire)
+                > 0
+            || imp.images.borrow().current_work_count > 0
+            || retirement.retirement.is_some()
     }
 }
 

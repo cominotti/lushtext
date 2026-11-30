@@ -12,6 +12,7 @@ use glib::prelude::ToValue;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use lushtext_model::persistence::recent_document::{RecentDocumentEntry, RecentDocumentRow};
+use lushtext_model::values::UnixSecs;
 use lushtext_services::persistence::recent_documents;
 use lushtext_ui::ui::accessibility::test_audit::AccessibleAudit;
 use lushtext_ui::ui::open_popover::LushtextOpenPopover;
@@ -39,7 +40,7 @@ fn journal_evidence(window: &LushtextWindow) -> RecentDocumentsJournalEvidence {
 }
 
 fn recent_entry(path: impl Into<PathBuf>, secs: u64) -> RecentDocumentEntry {
-    RecentDocumentEntry::new(path.into(), None, secs)
+    RecentDocumentEntry::new(path.into(), None, UnixSecs::new(secs))
 }
 
 fn recent_entry_with_canonical(
@@ -47,11 +48,11 @@ fn recent_entry_with_canonical(
     canonical: impl Into<PathBuf>,
     secs: u64,
 ) -> RecentDocumentEntry {
-    RecentDocumentEntry::new(path.into(), Some(canonical.into()), secs)
+    RecentDocumentEntry::new(path.into(), Some(canonical.into()), UnixSecs::new(secs))
 }
 
 fn row(path: impl Into<PathBuf>, secs: u64) -> RecentDocumentRow {
-    RecentDocumentRow::from_entry(&recent_entry(path, secs), secs)
+    RecentDocumentRow::from_entry(&recent_entry(path, secs), UnixSecs::new(secs))
 }
 
 fn open_recent_action(window: &LushtextWindow) {
@@ -1265,7 +1266,7 @@ fn test_open_popover_ignores_stale_display_and_canonical_open_identities() {
         canonical.clone(),
         20,
     )]);
-    window.imp().open_paths.borrow_mut().extend([
+    window.imp().shell_runtime.borrow_mut().open_paths.extend([
         path,
         canonical,
         dir.path().join("unrelated-stale-key.txt"),
@@ -1358,8 +1359,14 @@ fn test_open_popover_bulk_path_close_reconciles_after_batch() {
             == vec!["first-open.txt", "second-open.txt"]
     });
 
-    assert_eq!(window.imp().tab_projection_refresh_defer_depth.get(), 0);
-    assert!(window.imp().open_paths.borrow().is_empty());
+    assert_eq!(
+        window
+            .imp()
+            .shell_flags()
+            .tab_projection_refresh_defer_depth,
+        0
+    );
+    assert!(window.imp().shell_runtime.borrow().open_paths.is_empty());
 }
 
 #[test]

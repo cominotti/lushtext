@@ -194,16 +194,28 @@ impl HeldSettleSchedule {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct HeldInputTracking {
+    user_action: UserActionPhase,
+    drop_targets_held: bool,
+    notice_times: [Option<i64>; 3],
+    evidence: HeldInputEvidence,
+}
+
 /// One editor's held-typing state.
 #[derive(Default)]
 pub struct HeldInputState {
     episode: RefCell<HeldEpisodePhase>,
-    user_action: Cell<UserActionPhase>,
     settle: RefCell<HeldSettleSchedule>,
-    /// The view's drop targets are held for the held window.
-    drop_targets_held: Cell<bool>,
-    notice_times: Cell<[Option<i64>; 3]>,
-    evidence: Cell<HeldInputEvidence>,
+    tracking: Cell<HeldInputTracking>,
+}
+
+impl HeldInputState {
+    fn update_tracking(&self, f: impl FnOnce(&mut HeldInputTracking)) {
+        let mut tracking = self.tracking.get();
+        f(&mut tracking);
+        self.tracking.set(tracking);
+    }
 }
 
 impl LushtextEditorPage {
@@ -248,16 +260,14 @@ impl LushtextEditorPage {
     /// What held typing has done, for tests.
     #[must_use]
     pub fn held_input_evidence(&self) -> HeldInputEvidence {
-        let mut evidence = self.held_state().evidence.get();
+        let mut evidence = self.held_state().tracking.get().evidence;
         evidence.held_chars = self.held_char_count();
         evidence
     }
 
     fn update_held_evidence(&self, update: impl FnOnce(&mut HeldInputEvidence)) {
-        let state = self.held_state();
-        let mut evidence = state.evidence.get();
-        update(&mut evidence);
-        state.evidence.set(evidence);
+        self.held_state()
+            .update_tracking(|t| update(&mut t.evidence));
     }
 
     /// The held text, for the input method's surrounding text.
@@ -270,6 +280,8 @@ impl LushtextEditorPage {
 
     /// Apply an input method's `delete-surrounding` to the held text when it
     /// falls inside it. Returns whether it did.
+    ///
+    /// lushtext-lint: allow(boundary_primitive_units) — GTK IM contract.
     pub(super) fn delete_surrounding_in_held_text(&self, offset: i32, n_chars: i32) -> bool {
         if !self.has_held_text() || super::edit_lock::own_edit_in_progress() {
             return false;
@@ -306,7 +318,7 @@ impl LushtextEditorPage {
         buffer.connect_begin_user_action(move |_| {
             if let Some(editor) = editor.upgrade() {
                 let state = editor.held_state();
-                let next = match state.user_action.get() {
+                let next = match state.tracking.get().user_action {
                     UserActionPhase::Idle => {
                         let start_len = match &*state.episode.borrow() {
                             HeldEpisodePhase::Idle => 0,
@@ -328,14 +340,14 @@ impl LushtextEditorPage {
                         disposition,
                     },
                 };
-                state.user_action.set(next);
+                state.update_tracking(|t| t.user_action = next);
             }
         });
         let editor = self.downgrade();
         buffer.connect_end_user_action(move |_| {
             if let Some(editor) = editor.upgrade() {
                 let state = editor.held_state();
-                let next = match state.user_action.get() {
+                let next = match state.tracking.get().user_action {
                     UserActionPhase::Active {
                         depth,
                         start_len,
@@ -347,7 +359,7 @@ impl LushtextEditorPage {
                     },
                     UserActionPhase::Active { .. } | UserActionPhase::Idle => UserActionPhase::Idle,
                 };
-                state.user_action.set(next);
+                state.update_tracking(|t| t.user_action = next);
             }
         });
         let view = self.source_view();
@@ -374,7 +386,7 @@ impl LushtextEditorPage {
         text: &str,
     ) -> bool {
         let state = self.held_state();
-        let (user_action, tainted) = match state.user_action.get() {
+        let (user_action, tainted) = match state.tracking.get().user_action {
             UserActionPhase::Idle => (false, false),
             UserActionPhase::Active { disposition, .. } => {
                 (true, disposition == UserActionDisposition::Tainted)
@@ -397,8 +409,8 @@ impl LushtextEditorPage {
                 self.hold_typed_text(buffer, text);
                 true
             }
-            InsertDisposition::Refuse { notify } => {
-                if notify {
+            InsertDisposition::Refuse(notice) => {
+                if notice.should_notify() {
                     self.refuse_user_edit();
                 }
                 true
@@ -411,7 +423,10 @@ impl LushtextEditorPage {
     /// user's request whatever the user action. Returns whether to stop it.
     pub(super) fn decide_removal(&self, user_request: bool) -> bool {
         let state = self.held_state();
-        let user_action = matches!(state.user_action.get(), UserActionPhase::Active { .. });
+        let user_action = matches!(
+            state.tracking.get().user_action,
+            UserActionPhase::Active { .. }
+        );
         let facts = RemovalFacts {
             own_edit: super::edit_lock::own_edit_in_progress(),
             locked: self.edits_locked(),
@@ -421,20 +436,22 @@ impl LushtextEditorPage {
         match removal_disposition(facts) {
             InsertDisposition::Pass => false,
             InsertDisposition::Hold => true,
-            InsertDisposition::Refuse { notify } => {
+            InsertDisposition::Refuse(notice) => {
                 if let UserActionPhase::Active {
                     depth, start_len, ..
-                } = state.user_action.get()
+                } = state.tracking.get().user_action
                 {
                     // The rest of this user action is a different edit's
                     // (typing over a selection, Replace, moving lines).
-                    state.user_action.set(UserActionPhase::Active {
-                        depth,
-                        start_len,
-                        disposition: UserActionDisposition::Tainted,
+                    state.update_tracking(|t| {
+                        t.user_action = UserActionPhase::Active {
+                            depth,
+                            start_len,
+                            disposition: UserActionDisposition::Tainted,
+                        };
                     });
                 }
-                if notify {
+                if notice.should_notify() {
                     self.refuse_user_edit();
                 }
                 true
@@ -445,7 +462,7 @@ impl LushtextEditorPage {
     fn hold_typed_text(&self, buffer: &gtk4::TextBuffer, text: &str) {
         let state = self.held_state();
         if matches!(
-            state.user_action.get(),
+            state.tracking.get().user_action,
             UserActionPhase::Active {
                 disposition: UserActionDisposition::Overflowed,
                 ..
@@ -505,14 +522,16 @@ impl LushtextEditorPage {
             HoldOutcome::Overflow => {
                 // Paste atomicity: what this action already held goes too, so
                 // a multi-segment paste is never partly held.
-                let start = match state.user_action.get() {
+                let start = match state.tracking.get().user_action {
                     UserActionPhase::Active {
                         depth, start_len, ..
                     } => {
-                        state.user_action.set(UserActionPhase::Active {
-                            depth,
-                            start_len,
-                            disposition: UserActionDisposition::Overflowed,
+                        state.update_tracking(|t| {
+                            t.user_action = UserActionPhase::Active {
+                                depth,
+                                start_len,
+                                disposition: UserActionDisposition::Overflowed,
+                            };
                         });
                         start_len
                     }
@@ -599,8 +618,8 @@ impl LushtextEditorPage {
     pub(super) fn sync_held_input_window(&self) {
         let hold = self.load_state() == EditorLoadState::Loading || self.has_held_text();
         let state = self.held_state();
-        if hold != state.drop_targets_held.get() {
-            state.drop_targets_held.set(hold);
+        if hold != state.tracking.get().drop_targets_held {
+            state.update_tracking(|t| t.drop_targets_held = hold);
             if hold {
                 self.hold_drop_targets(DropTargetHold::HeldInput);
             } else {
@@ -926,7 +945,13 @@ impl LushtextEditorPage {
             })
             .map_or_else(
                 || "Untitled".to_owned(),
-                |name| crate::ui::accessibility::bounded_announcement_text(&name, 64).into_owned(),
+                |name| {
+                    crate::ui::accessibility::bounded_announcement_text(
+                        &name,
+                        lushtext_model::values::CharCount::new(64),
+                    )
+                    .into_owned()
+                },
             )
     }
 
@@ -934,14 +959,17 @@ impl LushtextEditorPage {
     /// interval per notice (Protected View's `notice_due`).
     fn publish_held_notice(&self, notice: HeldNotice, text: &str, kind: MessageKind) {
         let state = self.held_state();
-        let now = glib::monotonic_time();
-        let mut times = state.notice_times.get();
+        let now = lushtext_model::values::MonotonicMicros::new(glib::monotonic_time());
+        let mut times = state.tracking.get().notice_times;
         let slot = notice.slot();
-        if !super::protected_view::policy::notice_due(times[slot], now) {
+        if !super::protected_view::policy::notice_due(
+            times[slot].map(lushtext_model::values::MonotonicMicros::new),
+            now,
+        ) {
             return;
         }
-        times[slot] = Some(now);
-        state.notice_times.set(times);
+        times[slot] = Some(now.get());
+        state.update_tracking(|t| t.notice_times = times);
         self.update_held_evidence(|e| e.notices = e.notices.saturating_add(1));
         if let Some(window) = self.root().and_downcast::<LushtextWindow>() {
             window.publish_status_message(text, kind);

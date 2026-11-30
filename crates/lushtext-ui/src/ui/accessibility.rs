@@ -443,7 +443,11 @@ pub fn clear_row_accessibility_for_list_item(item: &gtk4::ListItem) {
 
 /// Return a bounded announcement message, preserving UTF-8 character boundaries.
 #[must_use]
-pub fn bounded_announcement_text(message: &str, max_chars: usize) -> Cow<'_, str> {
+pub fn bounded_announcement_text(
+    message: &str,
+    max_chars: lushtext_model::values::CharCount,
+) -> Cow<'_, str> {
+    let max_chars = usize::try_from(max_chars.as_chars()).unwrap_or(usize::MAX);
     if max_chars == 0 {
         return Cow::Borrowed("");
     }
@@ -503,7 +507,10 @@ pub fn announce<W: IsA<gtk4::Accessible>>(
     if !announcement_is_safe(widget) {
         return;
     }
-    let message = bounded_announcement_text(message, DEFAULT_ANNOUNCEMENT_LIMIT);
+    let message = bounded_announcement_text(
+        message,
+        lushtext_model::values::CharCount::from_usize_saturating(DEFAULT_ANNOUNCEMENT_LIMIT),
+    );
     widget.announce(message.as_ref(), priority);
 }
 

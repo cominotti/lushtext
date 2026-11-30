@@ -14,7 +14,7 @@ use proptest::prelude::*;
 proptest! {
     #[test]
     fn transient_weight_never_wraps(source_bytes in any::<u64>()) {
-        let weight = transient_load_weight(source_bytes);
+        let weight = transient_load_weight(lushtext_model::values::Bytes::from_bytes(source_bytes)).as_bytes();
         let expected = source_bytes
             .saturating_mul(TRANSIENT_LOAD_SOURCE_MULTIPLIER)
             .saturating_add(TRANSIENT_LOAD_FIXED_OVERHEAD_BYTES);

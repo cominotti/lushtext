@@ -127,22 +127,28 @@ pub const PROTECTED_CLEAR_SLICE_BYTES: Bytes = Bytes::kib(256);
 /// Kind: cap, a power of two.
 pub const PROTECTED_TAIL_SCAN_BYTES: Bytes = Bytes::mib(32);
 
-/// Where the paragraph whose content continues at `from` ends: `Ok` with
-/// its content end (the first paragraph delimiter at or after `from`, or the
-/// text's end), when it lies within `limit` bytes; otherwise `Err` with the
-/// offset the next scan resumes from.
-///
-/// # Errors
-///
-/// The resume offset, when no paragraph end lies within `limit` bytes.
-pub fn paragraph_content_end(text: &str, from: usize, limit: usize) -> Result<usize, usize> {
+/// Outcome of scanning one bounded window for the end of a paragraph's content.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ParagraphContentEnd {
+    /// Paragraph delimiter or end of text found at this byte offset.
+    Found(usize),
+    /// No delimiter lay within the window; resume the next scan from this offset.
+    ContinueFrom(usize),
+}
+
+/// Where the paragraph whose content continues at `from` ends: [`ParagraphContentEnd::Found`]
+/// with its content end (the first paragraph delimiter at or after `from`, or the
+/// text's end), when it lies within `limit` bytes; otherwise
+/// [`ParagraphContentEnd::ContinueFrom`] with the offset the next scan resumes from.
+#[must_use]
+pub fn paragraph_content_end(text: &str, from: usize, limit: usize) -> ParagraphContentEnd {
     let bytes = text.as_bytes();
     let window_end = from.saturating_add(limit).min(bytes.len());
     match first_delimiter_in(bytes, from, window_end) {
-        Some(end) => Ok(end),
-        None if window_end == bytes.len() => Ok(bytes.len()),
+        Some(end) => ParagraphContentEnd::Found(end),
+        None if window_end == bytes.len() => ParagraphContentEnd::Found(bytes.len()),
         // A U+2029 may straddle the window's end: resume two bytes back.
-        None => Err(window_end.saturating_sub(2).max(from + 1)),
+        None => ParagraphContentEnd::ContinueFrom(window_end.saturating_sub(2).max(from + 1)),
     }
 }
 
@@ -269,6 +275,34 @@ impl ProtectedInstallLimits {
     }
 }
 
+/// Whether a hidden-tail slice finishes its folded paragraph's tail.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum TailSliceEnd {
+    /// More hidden-tail slices follow for this paragraph.
+    Continuing,
+    /// This slice reaches the paragraph's content end.
+    Last,
+}
+
+impl TailSliceEnd {
+    /// Build from whether the slice ended at the paragraph's content end.
+    #[must_use]
+    pub const fn from_last(is_last: bool) -> Self {
+        if is_last {
+            Self::Last
+        } else {
+            Self::Continuing
+        }
+    }
+
+    /// Whether this slice is the final one of its tail.
+    #[must_use]
+    pub const fn is_last(self) -> bool {
+        matches!(self, Self::Last)
+    }
+}
+
 /// What one slice of a protected install is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SliceKind {
@@ -278,8 +312,22 @@ pub enum SliceKind {
     /// start here and inserts the head there once the tail is in.
     Head,
     /// Part of a folded paragraph's tail, inserted with the fold tag and
-    /// followed by a boundary mark.
-    HiddenTail,
+    /// followed by a boundary mark, carrying whether it ends its tail.
+    HiddenTail(TailSliceEnd),
+}
+
+impl SliceKind {
+    /// Whether this slice belongs to a hidden tail (either continuing or last).
+    #[must_use]
+    pub const fn is_hidden_tail(self) -> bool {
+        matches!(self, Self::HiddenTail(_))
+    }
+
+    /// Whether this slice is the final slice of a hidden tail.
+    #[must_use]
+    pub const fn is_last_of_tail(self) -> bool {
+        matches!(self, Self::HiddenTail(TailSliceEnd::Last))
+    }
 }
 
 /// One planned slice: the text from the previous slice's end to `end`.
@@ -287,10 +335,8 @@ pub enum SliceKind {
 pub struct ProtectedSlice {
     /// Byte offset just after the slice.
     pub end: usize,
-    /// What the slice is.
+    /// What the slice is (visible, head, or hidden-tail position).
     pub kind: SliceKind,
-    /// For a hidden-tail slice, whether it ends its paragraph's tail.
-    pub last_of_tail: bool,
 }
 
 /// Where the planner is.
@@ -440,8 +486,7 @@ fn plan_with(
                     cursor.offset = content_end;
                     return Some(ProtectedSlice {
                         end: content_end,
-                        kind: SliceKind::HiddenTail,
-                        last_of_tail: true,
+                        kind: SliceKind::HiddenTail(TailSliceEnd::Last),
                     });
                 }
                 let end = if window_end == bytes.len() {
@@ -456,8 +501,7 @@ fn plan_with(
                 cursor.offset = end;
                 return Some(ProtectedSlice {
                     end,
-                    kind: SliceKind::HiddenTail,
-                    last_of_tail: last,
+                    kind: SliceKind::HiddenTail(TailSliceEnd::from_last(last)),
                 });
             }
             Phase::ParagraphStart
@@ -478,7 +522,6 @@ fn plan_with(
                 return Some(ProtectedSlice {
                     end: head_end,
                     kind: SliceKind::Head,
-                    last_of_tail: false,
                 });
             }
             Phase::ParagraphStart | Phase::AtDelimiter => {
@@ -542,7 +585,6 @@ fn visible_slice(
     ProtectedSlice {
         end,
         kind: SliceKind::Visible,
-        last_of_tail: false,
     }
 }
 

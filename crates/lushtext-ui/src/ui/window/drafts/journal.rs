@@ -31,7 +31,7 @@ use gtk4::prelude::*;
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_model::persistence::draft::{
-    DraftEntry, DraftManifestAuthority, PreloadedDraftRestore, StaleDraftPreservation,
+    BackingMtime, DraftEntry, DraftManifestAuthority, PreloadedDraftRestore, StaleDraftPreservation,
 };
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::persistence::draft_service::journal_core;
@@ -58,7 +58,9 @@ impl LushtextWindow {
     /// Revoke destructive cleanup immediately after a manifest command loses
     /// completeness or durable replacement eligibility.
     pub(super) fn reject_draft_manifest_authority(&self, authority: DraftManifestAuthority) {
-        self.imp().drafts.manifest_authority.set(authority);
+        self.imp()
+            .drafts
+            .update_flags(|f| f.manifest_authority = authority);
         self.imp().drafts.dispose_orphan_cleanup();
         self.mirror_draft_authority_to_peers(authority);
     }
@@ -76,16 +78,22 @@ impl LushtextWindow {
     ) {
         let drafts = &self.imp().drafts;
         {
-            let order = drafts.mutation_order.borrow();
-            let mut tombstones = drafts.delete_tombstones.borrow_mut();
-            tombstones.retain(|_, intent| order.is_current(intent));
+            let mut rt = drafts.runtime.borrow_mut();
+            let crate::ui::window::drafts::seams::DraftRuntime {
+                mutation_order,
+                delete_tombstones,
+                ..
+            } = &mut *rt;
+            delete_tombstones.retain(|_, intent| mutation_order.is_current(intent));
             manifest
                 .drafts
-                .retain(|entry| !tombstones.contains_key(entry.draft_id.as_str()));
+                .retain(|entry| !delete_tombstones.contains_key(entry.draft_id.as_str()));
         }
-        let became_trusted =
-            !drafts.manifest_authority.get().is_trusted() && authority.is_trusted();
-        drafts.manifest_authority.set(authority);
+        let became_trusted = drafts.update_flags(|f| {
+            let was = f.manifest_authority.is_trusted();
+            f.manifest_authority = authority;
+            !was && authority.is_trusted()
+        });
         *drafts.manifest.borrow_mut() = manifest;
         if became_trusted {
             self.schedule_orphan_cleanup(true);
@@ -139,7 +147,7 @@ impl LushtextWindow {
     /// of the ownership check.
     pub(super) fn draft_body_write_decision(
         &self,
-        draft_id: &str,
+        draft_id: &lushtext_model::values::DraftId,
         file_backed: bool,
     ) -> journal_core::BodyWriteDecision {
         let registered = self.draft_manifest_entry(draft_id).is_some();
@@ -155,13 +163,16 @@ impl LushtextWindow {
             journal_core::registration_required(journal_core::RegistrationFacts {
                 file_backed,
                 registered_in_known_manifest: registered,
-                known_manifest_trusted: self.imp().drafts.manifest_authority.get().is_trusted(),
+                known_manifest_trusted: self.imp().drafts.flags().manifest_authority.is_trusted(),
             }),
         )
     }
 
     /// The window's current manifest entry for `draft_id`, if any.
-    pub(super) fn draft_manifest_entry(&self, draft_id: &str) -> Option<DraftEntry> {
+    pub(super) fn draft_manifest_entry(
+        &self,
+        draft_id: &lushtext_model::values::DraftId,
+    ) -> Option<DraftEntry> {
         self.imp()
             .drafts
             .manifest
@@ -181,23 +192,24 @@ impl LushtextWindow {
     }
 
     /// Hold autosave of `draft_id` while one more restore ticket for it is outstanding.
-    pub(super) fn hold_draft_restore(&self, draft_id: &str) {
+    pub(super) fn hold_draft_restore(&self, draft_id: &lushtext_model::values::DraftId) {
         *self
             .imp()
             .drafts
-            .restore_pending_ids
+            .runtime
             .borrow_mut()
-            .entry(draft_id.to_owned())
+            .restore_pending_ids
+            .entry(draft_id.clone())
             .or_insert(0) += 1;
     }
 
     /// Release one [`Self::hold_draft_restore`] hold; the last release lifts it.
-    pub(super) fn release_draft_restore(&self, draft_id: &str) {
-        let mut pending = self.imp().drafts.restore_pending_ids.borrow_mut();
-        if let Some(count) = pending.get_mut(draft_id) {
+    pub(super) fn release_draft_restore(&self, draft_id: &lushtext_model::values::DraftId) {
+        let mut rt = self.imp().drafts.runtime.borrow_mut();
+        if let Some(count) = rt.restore_pending_ids.get_mut(draft_id) {
             *count = count.saturating_sub(1);
             if *count == 0 {
-                pending.remove(draft_id);
+                rt.restore_pending_ids.remove(draft_id);
             }
         }
     }
@@ -206,24 +218,29 @@ impl LushtextWindow {
     /// `editor`: held typing waits for it, so text typed while a recovered
     /// document loads goes into the recovered text, not to set-aside.
     pub(crate) fn draft_restore_pending_for(&self, editor: &LushtextEditorPage) -> bool {
-        let pending = self.imp().drafts.restore_pending_ids.borrow();
-        if pending.is_empty() {
+        let rt = self.imp().drafts.runtime.borrow();
+        if rt.restore_pending_ids.is_empty() {
             return false;
         }
         editor
             .draft_id()
-            .is_some_and(|draft_id| pending.contains_key(&draft_id))
-            || editor
-                .file_path()
-                .is_some_and(|path| pending.contains_key(&draft_service::draft_id_for_path(&path)))
+            .is_some_and(|draft_id| rt.restore_pending_ids.contains_key(&draft_id))
+            || editor.file_path().is_some_and(|path| {
+                rt.restore_pending_ids
+                    .contains_key(&draft_service::draft_id_for_path(&path))
+            })
     }
 
     /// Whether a restore of `draft_id` is still queued or reading its body.
-    pub(super) fn draft_restore_is_pending(&self, draft_id: &str) -> bool {
+    pub(super) fn draft_restore_is_pending(
+        &self,
+        draft_id: &lushtext_model::values::DraftId,
+    ) -> bool {
         self.imp()
             .drafts
-            .restore_pending_ids
+            .runtime
             .borrow()
+            .restore_pending_ids
             .contains_key(draft_id)
     }
 
@@ -240,26 +257,35 @@ impl LushtextWindow {
         &self,
         manifest: lushtext_model::persistence::draft::DraftManifest,
         authority: DraftManifestAuthority,
-        preloaded: crate::ui::plain_disposal::DisposalOwned<HashMap<String, PreloadedDraftRestore>>,
+        preloaded: crate::ui::plain_disposal::DisposalOwned<
+            HashMap<lushtext_model::values::DraftId, PreloadedDraftRestore>,
+        >,
     ) {
         // A window that started without restoring holds only the copy it
         // adopted at construction; the restoring window's records are the
         // process's.
         self.mirror_draft_manifest_to_peers(&manifest, authority);
         *self.imp().drafts.manifest.borrow_mut() = manifest;
-        self.imp().drafts.manifest_authority.set(authority);
+        self.imp()
+            .drafts
+            .update_flags(|f| f.manifest_authority = authority);
         *self.imp().drafts.preloaded.borrow_mut() = preloaded;
     }
 
     /// Tell the user, once per draft id, that this editor's changes are not
     /// autosaved here because another window owns the id's draft.
-    pub(super) fn report_draft_claim_hold(&self, draft_id: &str, editor: &LushtextEditorPage) {
+    pub(super) fn report_draft_claim_hold(
+        &self,
+        draft_id: &lushtext_model::values::DraftId,
+        editor: &LushtextEditorPage,
+    ) {
         if !self
             .imp()
             .drafts
-            .claim_holds_reported
+            .runtime
             .borrow_mut()
-            .insert(draft_id.to_string())
+            .claim_holds_reported
+            .insert(draft_id.clone())
         {
             return;
         }
@@ -305,11 +331,11 @@ impl LushtextWindow {
         }
         let tab_view = &self.imp().tab_view;
         let data_dir = json_store::data_dir();
-        let now = editor_io::now_epoch_secs();
+        let now = lushtext_model::values::UnixSecs::now();
         let mut manifest_updates = Vec::new();
         let mut write_errors = Vec::new();
         let mut registration_errors = Vec::new();
-        let discarded_draft_ids = self.imp().drafts.close_discard_ids.borrow().clone();
+        let discarded_draft_ids = self.imp().drafts.runtime.borrow().close_discard_ids.clone();
 
         for i in 0..tab_view.n_pages() {
             let page = tab_view.nth_page(i);
@@ -351,7 +377,7 @@ impl LushtextWindow {
             let buffer = editor.buffer();
             let text = match buffer_snapshot::snapshot_buffer_text_direct_budgeted(
                 &buffer,
-                automatic_draft_limit(),
+                lushtext_model::values::Bytes::from_bytes(automatic_draft_limit()),
             ) {
                 buffer_snapshot::BufferSnapshotOutcome::Captured(text) => text.into_direct_string(),
                 buffer_snapshot::BufferSnapshotOutcome::ExceededLimit { .. } => {
@@ -370,7 +396,7 @@ impl LushtextWindow {
             let mtime = original_path.as_deref().and_then(editor_io::mtime_secs);
             // Write-ahead registration, as in the asynchronous pipelines: a
             // body is never written for an id the persisted manifest lacks.
-            let authority = self.imp().drafts.manifest_authority.get();
+            let authority = self.imp().drafts.flags().manifest_authority;
             let mut token = draft_service::RegisteredDraft::without_registration(
                 &draft_id,
                 journal_core::RegistrationFacts {
@@ -385,11 +411,14 @@ impl LushtextWindow {
                 == journal_core::BodyWriteDecision::RegisterFirst
             {
                 let session = self.collect_session_for_draft_reconciliation();
-                let entry = DraftEntry {
-                    draft_id: draft_id.clone(),
-                    original_path: original_path.clone(),
-                    original_mtime_secs: mtime,
-                    saved_at_secs: now,
+                let entry = match &original_path {
+                    Some(path) => DraftEntry::file_backed(
+                        draft_id.clone(),
+                        path.clone(),
+                        mtime.map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
+                        now,
+                    ),
+                    None => DraftEntry::untitled(draft_id.clone(), now),
                 };
                 let result = draft_service::register_draft_entries(
                     &data_dir,
@@ -416,17 +445,20 @@ impl LushtextWindow {
                 write_errors.push(format!("{draft_id}: {e}"));
                 continue;
             }
-            manifest_updates.push(DraftEntry {
-                draft_id,
-                original_path,
-                original_mtime_secs: mtime,
-                saved_at_secs: now,
+            manifest_updates.push(match original_path {
+                Some(path) => DraftEntry::file_backed(
+                    draft_id,
+                    path,
+                    mtime.map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
+                    now,
+                ),
+                None => DraftEntry::untitled(draft_id, now),
             });
         }
         let had_manifest_updates = !manifest_updates.is_empty();
         if had_manifest_updates {
             let session = self.collect_session_for_draft_reconciliation();
-            let authority = self.imp().drafts.manifest_authority.get();
+            let authority = self.imp().drafts.flags().manifest_authority;
             let commit =
                 match draft_service::update_manifest(&data_dir, &session, authority, |manifest| {
                     for entry in manifest_updates {
@@ -478,13 +510,18 @@ impl LushtextWindow {
     /// when that fails. The warning is published once the destination is known.
     pub(super) fn retire_stale_draft(&self, entry: DraftEntry) {
         let draft_id = entry.draft_id.clone();
-        self.imp().drafts.stale_preservations.borrow_mut().insert(
-            draft_id.clone(),
-            PendingPreservation {
-                entry,
-                announce_as_stale: true,
-            },
-        );
+        self.imp()
+            .drafts
+            .runtime
+            .borrow_mut()
+            .stale_preservations
+            .insert(
+                draft_id.clone(),
+                PendingPreservation {
+                    entry,
+                    announce_as_stale: true,
+                },
+            );
         self.delete_draft_by_id(&draft_id);
     }
 
@@ -525,18 +562,19 @@ impl LushtextWindow {
     /// the map untouched. A persistent failure therefore costs at most one
     /// small worker a minute.
     pub(super) fn retry_unrestored_copies(&self) {
-        let now = self.imp().drafts.autosave_timer_ticks.get();
+        let now = self.imp().drafts.flags().autosave_timer_ticks;
         let due: Vec<(DraftEntry, u32)> = {
-            let mut retries = self.imp().drafts.unrestored_copy_retries.borrow_mut();
-            let due_ids: Vec<String> = retries
+            let mut rt = self.imp().drafts.runtime.borrow_mut();
+            let due_ids: Vec<lushtext_model::values::DraftId> = rt
+                .unrestored_copy_retries
                 .iter()
-                .filter(|(_, (_, _, next_due_tick))| *next_due_tick <= now)
+                .filter(|(_, retry)| retry.next_due_tick <= now)
                 .map(|(draft_id, _)| draft_id.clone())
                 .collect();
             due_ids
                 .iter()
-                .filter_map(|draft_id| retries.remove(draft_id))
-                .map(|(entry, failures, _)| (entry, failures))
+                .filter_map(|draft_id| rt.unrestored_copy_retries.remove(draft_id))
+                .map(|retry| (retry.entry, retry.failures))
                 .collect()
         };
         for (entry, failures) in due {
@@ -581,13 +619,17 @@ impl LushtextWindow {
                         let failures = failures.saturating_add(1);
                         let drafts = &window.imp().drafts;
                         let next_due_tick = drafts
+                            .flags()
                             .autosave_timer_ticks
-                            .get()
                             .saturating_add(policy::unrestored_copy_retry_delay_ticks(failures));
-                        drafts
-                            .unrestored_copy_retries
-                            .borrow_mut()
-                            .insert(draft_id, (entry, failures, next_due_tick));
+                        drafts.runtime.borrow_mut().unrestored_copy_retries.insert(
+                            draft_id,
+                            super::seams::UnrestoredCopyRetry {
+                                entry,
+                                failures,
+                                next_due_tick,
+                            },
+                        );
                         return;
                     }
                 };
@@ -602,7 +644,7 @@ impl LushtextWindow {
     /// edits went in the status bar instead of interrupting the tab.
     fn publish_preservation_outcome(
         &self,
-        draft_id: &str,
+        draft_id: &lushtext_model::values::DraftId,
         preservation: StaleDraftPreservation,
         announce_as_stale: bool,
     ) {
@@ -612,7 +654,7 @@ impl LushtextWindow {
             for index in 0..tab_view.n_pages() {
                 let child = tab_view.nth_page(index).child();
                 if let Some(editor) = child.downcast_ref::<LushtextEditorPage>()
-                    && editor.draft_id().as_deref() == Some(draft_id)
+                    && editor.has_draft_id(draft_id)
                     && !editor.is_modified()
                 {
                     Self::show_stale_draft_skipped(editor, preservation);
@@ -635,7 +677,7 @@ impl LushtextWindow {
     ///
     /// A draft whose restore is still pending was never shown to the user; a
     /// save or discard of its tab then deletes it only after preserving it.
-    pub fn delete_draft_by_id(&self, draft_id: &str) {
+    pub fn delete_draft_by_id(&self, draft_id: &lushtext_model::values::DraftId) {
         // Never delete a body another window of the process owns: that
         // window's editor still holds, or has accepted, the work in it.
         if !journal_core::window_may_journal_draft(self.claim_draft_id(draft_id)) {
@@ -645,8 +687,9 @@ impl LushtextWindow {
         let preservation_queued = self
             .imp()
             .drafts
-            .stale_preservations
+            .runtime
             .borrow()
+            .stale_preservations
             .contains_key(draft_id);
         let entry = self.draft_manifest_entry(draft_id);
         let restore_pending = self.draft_restore_is_pending(draft_id);
@@ -676,50 +719,47 @@ impl LushtextWindow {
             && !preservation_queued
             && let Some(entry) = entry
         {
-            self.imp().drafts.stale_preservations.borrow_mut().insert(
-                draft_id.to_string(),
-                PendingPreservation {
-                    entry,
-                    announce_as_stale: false,
-                },
-            );
+            self.imp()
+                .drafts
+                .runtime
+                .borrow_mut()
+                .stale_preservations
+                .insert(
+                    draft_id.clone(),
+                    PendingPreservation {
+                        entry,
+                        announce_as_stale: false,
+                    },
+                );
         }
         // Intent is assigned on GTK before an older body worker can finish and
         // before this compact delete waits behind the single-flight mutation.
-        let intent = self
-            .imp()
-            .drafts
-            .mutation_order
-            .borrow_mut()
-            .advance(draft_id);
-        self.imp()
-            .drafts
-            .delete_tombstones
-            .borrow_mut()
-            .insert(draft_id.to_string(), intent.clone());
-        self.imp()
-            .drafts
-            .manifest
-            .borrow_mut()
-            .remove_by_id(draft_id);
-
         let drafts = &self.imp().drafts;
-        let already_pending = !drafts
-            .pending_delete_ids
-            .borrow_mut()
-            .insert(draft_id.to_string());
-        let mut pending_deletes = drafts.pending_deletes.borrow_mut();
-        // Preserve global order by moving a superseded same-ID command to the
-        // tail. Distinct-ID admission stays O(1) for large close batches.
-        if already_pending
-            && let Some(index) = pending_deletes
-                .iter()
-                .position(|pending| pending.draft_id == draft_id)
-        {
-            pending_deletes.remove(index);
-        }
-        pending_deletes.push_back(intent);
-        drop(pending_deletes);
+        let intent = {
+            let mut rt = drafts.runtime.borrow_mut();
+            let crate::ui::window::drafts::seams::DraftRuntime {
+                mutation_order,
+                delete_tombstones,
+                pending_delete_ids,
+                pending_deletes,
+                ..
+            } = &mut *rt;
+            let intent = mutation_order.advance(draft_id);
+            delete_tombstones.insert(draft_id.clone(), intent.clone());
+            // Preserve global order by moving a superseded same-ID command to the
+            // tail. Distinct-ID admission stays O(1) for large close batches.
+            if !pending_delete_ids.insert(draft_id.clone())
+                && let Some(index) = pending_deletes
+                    .iter()
+                    .position(|pending| &pending.draft_id == draft_id)
+            {
+                pending_deletes.remove(index);
+            }
+            pending_deletes.push_back(intent.clone());
+            intent
+        };
+        let _ = intent;
+        drafts.manifest.borrow_mut().remove_by_id(draft_id);
         self.drive_pending_draft_mutations();
     }
 
@@ -729,7 +769,14 @@ impl LushtextWindow {
             // Another window holds the lane: its release wakes this window.
             return;
         }
-        if self.imp().drafts.pending_deletes.borrow().is_empty() {
+        if self
+            .imp()
+            .drafts
+            .runtime
+            .borrow()
+            .pending_deletes
+            .is_empty()
+        {
             let rerun = self.imp().drafts.replace_autosave_pending(false);
             if rerun {
                 self.autosave_tick();
@@ -739,27 +786,23 @@ impl LushtextWindow {
         if !self.take_journal_lane() {
             return;
         }
-        let Some(intent) = self.imp().drafts.pending_deletes.borrow_mut().pop_front() else {
-            self.return_unused_journal_lane();
-            return;
+        let (intent, stale_entry) = {
+            let mut rt = self.imp().drafts.runtime.borrow_mut();
+            let Some(intent) = rt.pending_deletes.pop_front() else {
+                drop(rt);
+                self.return_unused_journal_lane();
+                return;
+            };
+            rt.pending_delete_ids.remove(&intent.draft_id);
+            let stale_entry = rt.stale_preservations.remove(&intent.draft_id);
+            (intent, stale_entry)
         };
-        self.imp()
-            .drafts
-            .pending_delete_ids
-            .borrow_mut()
-            .remove(&intent.draft_id);
         self.imp().drafts.begin_mutation_run();
 
         let data_dir = json_store::data_dir();
-        let draft_id = intent.draft_id.clone();
-        let stale_entry = self
-            .imp()
-            .drafts
-            .stale_preservations
-            .borrow_mut()
-            .remove(&draft_id);
         let session = self.collect_session_for_draft_reconciliation();
-        let authority = self.imp().drafts.manifest_authority.get();
+        let authority = self.imp().drafts.flags().manifest_authority;
+        let draft_id = intent.draft_id.clone();
         let window_weak = self.downgrade();
         spawn_blocking_then(
             (),
@@ -844,8 +887,9 @@ impl LushtextWindow {
                             window
                                 .imp()
                                 .drafts
-                                .stale_preservations
+                                .runtime
                                 .borrow_mut()
+                                .stale_preservations
                                 .insert(pending.entry.draft_id.clone(), pending);
                             window.publish_preservation_outcome(
                                 &intent.draft_id,
@@ -881,19 +925,10 @@ impl LushtextWindow {
                         None => {}
                     }
                     if deletion_terminal {
-                        let drafts = &window.imp().drafts;
-                        let tombstone_is_current =
-                            drafts.delete_tombstones.borrow().get(&intent.draft_id)
-                                == Some(&intent);
-                        if tombstone_is_current {
-                            drafts
-                                .delete_tombstones
-                                .borrow_mut()
-                                .remove(&intent.draft_id);
-                            drafts
-                                .mutation_order
-                                .borrow_mut()
-                                .retire_if_current(&intent);
+                        let mut rt = window.imp().drafts.runtime.borrow_mut();
+                        if rt.delete_tombstones.get(&intent.draft_id) == Some(&intent) {
+                            rt.delete_tombstones.remove(&intent.draft_id);
+                            rt.mutation_order.retire_if_current(&intent);
                         }
                     }
                     window.imp().drafts.finish_mutation_run();

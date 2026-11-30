@@ -31,7 +31,7 @@ use crate::ui::accessibility::{self, RowAccessibility};
 impl imp::LushtextSearchPanel {
     /// Install a fresh grouped model while preserving the already-wired factory.
     pub(super) fn install_results_model(&self) {
-        let root_store = self.runtime.root_store.borrow().clone();
+        let root_store = self.runtime.root_store();
         // Use WeakRef to the panel so the callback sees live file groups
         // instead of any state captured at construction time.
         let panel_weak = self.obj().downgrade();
@@ -49,8 +49,9 @@ impl imp::LushtextSearchPanel {
                     panel
                         .imp()
                         .runtime
-                        .file_groups
+                        .results
                         .borrow()
+                        .file_groups
                         .get(path.as_path())
                         .map(|group| group.child_store.clone().upcast())
                 } else {
@@ -98,11 +99,13 @@ impl imp::LushtextSearchPanel {
                     return;
                 };
                 let imp = panel.imp();
-                let Some(has_checked) = imp
+                let has_checked = match imp
                     .replace_execution
                     .set_match_checked(match_id, checkbox.is_active())
-                else {
-                    return;
+                {
+                    super::replace_execution::PreviewSelectionUpdate::Inactive => return,
+                    super::replace_execution::PreviewSelectionUpdate::NoneChecked => false,
+                    super::replace_execution::PreviewSelectionUpdate::HasChecked => true,
                 };
                 panel.refresh_preview_summary();
                 imp.replace_all_button.set_sensitive(has_checked);
@@ -150,7 +153,7 @@ impl imp::LushtextSearchPanel {
                     .imp()
                     .bound_result_items
                     .borrow_mut()
-                    .insert(list_item.as_ptr() as usize, list_item.downgrade());
+                    .insert(crate::ui::widget_ptr_key(list_item), list_item.downgrade());
             }
             bind_result_row(&bind_panel_weak, list_item);
         });
@@ -165,7 +168,7 @@ impl imp::LushtextSearchPanel {
                     .imp()
                     .bound_result_items
                     .borrow_mut()
-                    .remove(&(list_item.as_ptr() as usize));
+                    .remove(&crate::ui::widget_ptr_key(list_item));
             }
             unbind_result_row(list_item);
         });
@@ -462,7 +465,10 @@ pub(super) fn apply_result_row_accessibility(
     }
 
     let line_content = result_item.line_content();
-    let bounded_line = accessibility::bounded_announcement_text(&line_content, 120);
+    let bounded_line = accessibility::bounded_announcement_text(
+        &line_content,
+        lushtext_model::values::CharCount::new(120),
+    );
     let label = format!("Line {} search match", result_item.line_number());
     let description = format!("{}: {}", result_item.file_path(), bounded_line);
     accessibility::apply_row_accessibility(

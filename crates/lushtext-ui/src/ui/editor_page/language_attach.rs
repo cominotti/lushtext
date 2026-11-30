@@ -63,7 +63,9 @@ use super::LushtextEditorPage;
 use super::load::policy::{ATTACH_DEADLINE_US, INPUT_QUIET_US, deferred_attach_may_run};
 use crate::ui::responsiveness_probe::PostOpenSpan;
 use lushtext_model::document::buffer_replacement::SliceBudget;
-use lushtext_model::document::highlight_chunking::{ChunkFacts, ChunkGate, chunk_gate};
+use lushtext_model::document::highlight_chunking::{
+    AnalysisExtent, AttachStage, ChunkFacts, ChunkGate, ChunkWaitState, chunk_gate,
+};
 
 /// What the editor knows about the language its document wants.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -142,34 +144,34 @@ struct ChunkedHighlightOwners {
     replacement: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct LanguageAttachMetrics {
+    generation: LanguageAttachGeneration,
+    first_frame_us: Option<i64>,
+    stages_run: u64,
+    deadline_runs: u64,
+    coverage: HighlightCoverage,
+    install_requests: u64,
+    chunks_on_coverage: u64,
+    chunks_after_wait: u64,
+    owners: ChunkedHighlightOwners,
+}
+
 /// One editor's attach-stage state.
 #[derive(Default)]
 pub struct LanguageAttachState {
     requested: RefCell<RequestedLanguage>,
-    /// Advanced by every request and cancellation; a stage of an older one
-    /// does nothing.
-    generation: Cell<LanguageAttachGeneration>,
-    /// When the editor's first frame after it was mapped was painted.
-    first_frame_us: Cell<Option<i64>>,
     phase: RefCell<AttachStagePhase>,
     map_handler: gtk_lush_signals::SignalSlot,
-    /// Evidence: attach stages that ran, and of those how many ran past the
-    /// deadline rather than after input-quiet.
-    stages_run: Cell<u64>,
-    deadline_runs: Cell<u64>,
-    /// The largest `highlight-updated` end since the last reset (ledger A84).
-    coverage: Cell<HighlightCoverage>,
-    /// Evidence: attach stages a chunked install requested.
-    install_requests: Cell<u64>,
-    /// Evidence: chunks let in because the engine reported the buffer
-    /// analysed (A84), and because one `G_PRIORITY_LOW + 1` wait had passed.
-    chunks_on_coverage: Cell<u64>,
-    chunks_after_wait: Cell<u64>,
-    /// Whether a chunked highlighted install owns the buffer: set by the
-    /// load or the replacement when it starts one, cleared at its terminal or
-    /// when it drops the highlight (review S-c: an explicit fact, never
-    /// inferred from a borrowed session).
-    owners: Cell<ChunkedHighlightOwners>,
+    metrics: Cell<LanguageAttachMetrics>,
+}
+
+impl LanguageAttachState {
+    fn update_metrics(&self, f: impl FnOnce(&mut LanguageAttachMetrics)) {
+        let mut metrics = self.metrics.get();
+        f(&mut metrics);
+        self.metrics.set(metrics);
+    }
 }
 
 /// Observable attach-stage state, projected into the load evidence.
@@ -261,24 +263,43 @@ impl LushtextEditorPage {
         chunks_inserted: u64,
     ) -> ChunkDecision {
         loop {
+            let attach = if !chunks.attach_requested {
+                AttachStage::NotRequested
+            } else if self.language_attach_pending() {
+                AttachStage::Pending
+            } else if self.buffer().language().is_some() {
+                AttachStage::Attached
+            } else {
+                AttachStage::Unavailable
+            };
+            let analysis = if self.highlight_analysed_to_end() {
+                AnalysisExtent::ToEnd
+            } else {
+                AnalysisExtent::Partial
+            };
+            let wait = if chunks.waited {
+                ChunkWaitState::Waited
+            } else {
+                ChunkWaitState::Initial
+            };
             let facts = ChunkFacts {
                 chunks_inserted,
-                attach_requested: chunks.attach_requested,
-                attach_pending: self.language_attach_pending(),
-                language_attached: self.buffer().language().is_some(),
-                analysed_to_end: self.highlight_analysed_to_end(),
-                waited: chunks.waited,
+                attach,
+                analysis,
+                wait,
             };
             match chunk_gate(facts) {
                 ChunkGate::Insert => {
                     if chunks_inserted > 0 {
                         let state = &self.imp().language_attach;
-                        let counter = if facts.analysed_to_end {
-                            &state.chunks_on_coverage
-                        } else {
-                            &state.chunks_after_wait
-                        };
-                        counter.set(counter.get().saturating_add(1));
+                        let to_end = matches!(facts.analysis, AnalysisExtent::ToEnd);
+                        state.update_metrics(|m| {
+                            if to_end {
+                                m.chunks_on_coverage = m.chunks_on_coverage.saturating_add(1);
+                            } else {
+                                m.chunks_after_wait = m.chunks_after_wait.saturating_add(1);
+                            }
+                        });
                     }
                     chunks.waited = false;
                     return ChunkDecision::Insert;
@@ -346,24 +367,22 @@ impl LushtextEditorPage {
     /// Whether a chunked highlighted install (the load's or a whole-buffer
     /// replacement's) owns the buffer now.
     fn chunked_highlight_install_active(&self) -> bool {
-        let owners = self.imp().language_attach.owners.get();
+        let owners = self.imp().language_attach.metrics.get().owners;
         owners.load || owners.replacement
     }
 
     /// Record whether the load's installation is a chunked highlighted one.
     pub(crate) fn set_load_chunked_owner(&self, owns: bool) {
-        let owners_cell = &self.imp().language_attach.owners;
-        let mut owners = owners_cell.get();
-        owners.load = owns;
-        owners_cell.set(owners);
+        self.imp()
+            .language_attach
+            .update_metrics(|m| m.owners.load = owns);
     }
 
     /// Record whether the replacement's session is a chunked highlighted one.
     pub(crate) fn set_replacement_chunked_owner(&self, owns: bool) {
-        let owners_cell = &self.imp().language_attach.owners;
-        let mut owners = owners_cell.get();
-        owners.replacement = owns;
-        owners_cell.set(owners);
+        self.imp()
+            .language_attach
+            .update_metrics(|m| m.owners.replacement = owns);
     }
 
     /// Ask for the attach on behalf of a chunked highlighted install
@@ -373,15 +392,14 @@ impl LushtextEditorPage {
     /// must not wait for the tab to be shown, so an unmapped editor arms the
     /// stage at once (it still waits for input-quiet or the deadline).
     pub(crate) fn request_language_attach_for_install(&self) {
-        let state = &self.imp().language_attach;
-        state
-            .install_requests
-            .set(state.install_requests.get().saturating_add(1));
+        self.imp()
+            .language_attach
+            .update_metrics(|m| m.install_requests = m.install_requests.saturating_add(1));
         self.request_language_attach_now(true);
     }
 
     fn request_language_attach_now(&self, for_install: bool) {
-        let Some(path) = self.imp().file_path.borrow().clone() else {
+        let Some(path) = self.file_path() else {
             self.cancel_language_attach();
             return;
         };
@@ -466,20 +484,22 @@ impl LushtextEditorPage {
     /// Forget what the engine reported, before a chunk goes in (ledger A84).
     pub(crate) fn reset_highlight_coverage(&self) {
         let state = &self.imp().language_attach;
-        let watched = matches!(state.coverage.get(), HighlightCoverage::Watched { .. });
-        state
-            .coverage
-            .set(HighlightCoverage::Watched { covered_to: 0 });
+        let watched = matches!(
+            state.metrics.get().coverage,
+            HighlightCoverage::Watched { .. }
+        );
+        state.update_metrics(|m| m.coverage = HighlightCoverage::Watched { covered_to: 0 });
         if !watched {
             let editor = self.downgrade();
             self.buffer().connect_highlight_updated(move |_, _, end| {
                 if let Some(editor) = editor.upgrade() {
-                    let coverage = &editor.imp().language_attach.coverage;
-                    if let HighlightCoverage::Watched { covered_to } = coverage.get() {
-                        coverage.set(HighlightCoverage::Watched {
-                            covered_to: covered_to.max(end.offset()),
-                        });
-                    }
+                    editor.imp().language_attach.update_metrics(|m| {
+                        if let HighlightCoverage::Watched { covered_to } = m.coverage {
+                            m.coverage = HighlightCoverage::Watched {
+                                covered_to: covered_to.max(end.offset()),
+                            };
+                        }
+                    });
                 }
             });
         }
@@ -501,7 +521,7 @@ impl LushtextEditorPage {
             }
             iter.offset()
         };
-        match self.imp().language_attach.coverage.get() {
+        match self.imp().language_attach.metrics.get().coverage {
             HighlightCoverage::Unwatched => 0 >= target,
             HighlightCoverage::Watched { covered_to } => covered_to >= target,
         }
@@ -517,15 +537,15 @@ impl LushtextEditorPage {
 
     /// Observable attach-stage state.
     pub(crate) fn language_attach_evidence(&self) -> LanguageAttachEvidence {
-        let state = &self.imp().language_attach;
+        let m = self.imp().language_attach.metrics.get();
         LanguageAttachEvidence {
             pending: self.language_attach_pending(),
-            first_frame_seen: state.first_frame_us.get().is_some(),
-            stages_run: state.stages_run.get(),
-            deadline_runs: state.deadline_runs.get(),
-            install_requests: state.install_requests.get(),
-            chunks_on_coverage: state.chunks_on_coverage.get(),
-            chunks_after_wait: state.chunks_after_wait.get(),
+            first_frame_seen: m.first_frame_us.is_some(),
+            stages_run: m.stages_run,
+            deadline_runs: m.deadline_runs,
+            install_requests: m.install_requests,
+            chunks_on_coverage: m.chunks_on_coverage,
+            chunks_after_wait: m.chunks_after_wait,
         }
     }
 
@@ -537,7 +557,7 @@ impl LushtextEditorPage {
 
     fn cancel_scheduled_attach(&self) {
         let state = &self.imp().language_attach;
-        state.generation.set(state.generation.get().next());
+        state.update_metrics(|m| m.generation = m.generation.next());
         let retired = {
             let mut phase = state.phase.borrow_mut();
             match &mut *phase {
@@ -596,12 +616,13 @@ impl LushtextEditorPage {
             }
             return;
         }
-        if state.first_frame_us.get().is_some() {
+        let metrics = state.metrics.get();
+        if metrics.first_frame_us.is_some() {
             self.arm_attach_idle();
             return;
         }
         if let Some(clock) = view.frame_clock() {
-            let generation = state.generation.get();
+            let generation = metrics.generation;
             let editor = self.downgrade();
             let handler = clock.connect_after_paint(move |_| {
                 if let Some(editor) = editor.upgrade() {
@@ -615,7 +636,7 @@ impl LushtextEditorPage {
                 let mut phase = state.phase.borrow_mut();
                 match &mut *phase {
                     AttachStagePhase::Pending { step, .. }
-                        if state.generation.get() == generation =>
+                        if state.metrics.get().generation == generation =>
                     {
                         Ok(std::mem::replace(step, new_step))
                     }
@@ -645,10 +666,12 @@ impl LushtextEditorPage {
         if let Some(step) = frame_step {
             step.retire();
         }
-        if state.first_frame_us.get().is_none() {
-            state.first_frame_us.set(Some(glib::monotonic_time()));
-        }
-        if state.generation.get() == generation && self.language_attach_pending() {
+        state.update_metrics(|m| {
+            if m.first_frame_us.is_none() {
+                m.first_frame_us = Some(glib::monotonic_time());
+            }
+        });
+        if state.metrics.get().generation == generation && self.language_attach_pending() {
             self.arm_attach_idle();
         }
     }
@@ -658,6 +681,7 @@ impl LushtextEditorPage {
     fn arm_attach_idle(&self) {
         let state = &self.imp().language_attach;
         let now = glib::monotonic_time();
+        let metrics = state.metrics.get();
         let (generation, armed_since_us) = {
             let phase = state.phase.borrow();
             let AttachStagePhase::Pending { step, .. } = &*phase else {
@@ -667,12 +691,11 @@ impl LushtextEditorPage {
                 AttachWaitStep::AwaitingQuiet { armed_since_us, .. } => *armed_since_us,
                 AttachWaitStep::Idle
                 | AttachWaitStep::AwaitingMap
-                | AttachWaitStep::AwaitingFirstFrame(_) => state
-                    .first_frame_us
-                    .get()
-                    .map_or(now, |first| first.max(now)),
+                | AttachWaitStep::AwaitingFirstFrame(_) => {
+                    metrics.first_frame_us.map_or(now, |first| first.max(now))
+                }
             };
-            (state.generation.get(), armed)
+            (metrics.generation, armed)
         };
         let editor = self.downgrade();
         let source = glib::idle_add_local_full(glib::Priority::LOW, move || {
@@ -687,7 +710,7 @@ impl LushtextEditorPage {
 
     fn clear_attach_quiet_source(&self, generation: LanguageAttachGeneration) {
         let state = &self.imp().language_attach;
-        if state.generation.get() != generation {
+        if state.metrics.get().generation != generation {
             return;
         }
         if let AttachStagePhase::Pending {
@@ -713,7 +736,9 @@ impl LushtextEditorPage {
         let replaced = {
             let mut phase = state.phase.borrow_mut();
             match &mut *phase {
-                AttachStagePhase::Pending { step, .. } if state.generation.get() == generation => {
+                AttachStagePhase::Pending { step, .. }
+                    if state.metrics.get().generation == generation =>
+                {
                     Ok(std::mem::replace(step, new_step))
                 }
                 _ => Err(new_step),
@@ -727,7 +752,7 @@ impl LushtextEditorPage {
 
     fn attach_idle_dispatched(&self, generation: LanguageAttachGeneration) {
         let state = &self.imp().language_attach;
-        if state.generation.get() != generation {
+        if state.metrics.get().generation != generation {
             return;
         }
         let (for_install, armed_since) = match &*state.phase.borrow() {
@@ -750,7 +775,11 @@ impl LushtextEditorPage {
         // all, keeps waiting for input-quiet or the deadline, so the parse
         // never lands while the user types elsewhere.
         if !self.install_attach_skips_input_quiet(for_install)
-            && !deferred_attach_may_run(now, armed_since, last_input)
+            && !deferred_attach_may_run(
+                lushtext_model::values::MonotonicMicros::new(now),
+                armed_since.map(lushtext_model::values::MonotonicMicros::new),
+                last_input.map(lushtext_model::values::MonotonicMicros::new),
+            )
         {
             // Come back when the quiet interval or the deadline can have
             // passed, whichever is sooner.
@@ -789,7 +818,7 @@ impl LushtextEditorPage {
     fn run_language_attach(&self, generation: LanguageAttachGeneration, past_deadline: bool) {
         let state = &self.imp().language_attach;
         let (for_install, waiters) = {
-            if state.generation.get() != generation {
+            if state.metrics.get().generation != generation {
                 return;
             }
             let old = std::mem::take(&mut *state.phase.borrow_mut());
@@ -805,14 +834,12 @@ impl LushtextEditorPage {
                 AttachStagePhase::Idle => return,
             }
         };
-        state
-            .stages_run
-            .set(state.stages_run.get().saturating_add(1));
-        if past_deadline {
-            state
-                .deadline_runs
-                .set(state.deadline_runs.get().saturating_add(1));
-        }
+        state.update_metrics(|m| {
+            m.stages_run = m.stages_run.saturating_add(1);
+            if past_deadline {
+                m.deadline_runs = m.deadline_runs.saturating_add(1);
+            }
+        });
         self.attach_language_now(for_install);
         for waiter in waiters {
             waiter();
@@ -824,7 +851,7 @@ impl LushtextEditorPage {
         if !for_install && !self.document_scale().syntax_enabled {
             return;
         }
-        let Some(path) = self.imp().file_path.borrow().clone() else {
+        let Some(path) = self.file_path() else {
             return;
         };
         let language = path.to_str().and_then(|name| {

@@ -427,14 +427,19 @@ impl WorkspacesFile {
     }
 }
 
-/// Generate a unique-enough identifier for workspace ids.
+/// Generate a unique, monotonic identifier for workspace ids without panicking on clock skew.
 fn generate_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    static WORKSPACE_ID_SEQ: AtomicU64 = AtomicU64::new(0);
+
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .expect("system clock should not be earlier than the UNIX epoch")
+        .unwrap_or_default()
         .as_nanos();
-    format!("{:016x}-{:04x}", nanos, std::process::id())
+    let seq = WORKSPACE_ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("{nanos:016x}-{:04x}-{seq:04x}", std::process::id())
 }
 
 #[cfg(test)]
@@ -800,5 +805,13 @@ mod tests {
         .expect("empty workspace config");
 
         assert!(restored.folders.is_empty());
+    }
+
+    #[test]
+    fn generate_id_is_unique_across_rapid_consecutive_calls() {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..64 {
+            assert!(seen.insert(generate_id()), "generated id must not collide");
+        }
     }
 }

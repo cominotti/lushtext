@@ -333,7 +333,7 @@ where
 pub(crate) fn stream_bounded<F, C, E>(
     path: &Path,
     byte_limit: u64,
-    chunk_bytes: usize,
+    chunk_bytes: lushtext_model::values::Bytes,
     mut cancelled: F,
     mut consume: C,
 ) -> Result<u64, super::read::BoundedStreamError<E>>
@@ -343,7 +343,10 @@ where
 {
     use super::read::BoundedStreamError;
     let mut file = open_for_read(path).map_err(BoundedStreamError::Io)?;
-    let mut chunk = vec![0u8; chunk_bytes.max(1)].into_boxed_slice();
+    let chunk_len = usize::try_from(chunk_bytes.as_bytes())
+        .unwrap_or(usize::MAX)
+        .max(1);
+    let mut chunk = vec![0u8; chunk_len].into_boxed_slice();
     let mut streamed = 0u64;
     loop {
         if cancelled() {

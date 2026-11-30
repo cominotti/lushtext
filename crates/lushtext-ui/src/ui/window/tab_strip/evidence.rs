@@ -83,7 +83,7 @@ pub fn tab_strip_evidence(window: &LushtextWindow) -> TabStripEvidence {
             menu_action_enabled: [false; 5],
             preconfirmed_close_count: imp.tab_management.preconfirmed_close_pages.borrow().len(),
             configured_page_count: imp.tab_management.configured_pages.borrow().len(),
-            projection_refresh_defer_depth: imp.tab_projection_refresh_defer_depth.get(),
+            projection_refresh_defer_depth: imp.shell_flags().tab_projection_refresh_defer_depth,
             any_page_saving: false,
         };
     };
@@ -134,7 +134,7 @@ pub fn tab_strip_evidence(window: &LushtextWindow) -> TabStripEvidence {
         menu_action_enabled,
         preconfirmed_close_count,
         configured_page_count,
-        projection_refresh_defer_depth: imp.tab_projection_refresh_defer_depth.get(),
+        projection_refresh_defer_depth: imp.shell_flags().tab_projection_refresh_defer_depth,
         any_page_saving,
     }
 }

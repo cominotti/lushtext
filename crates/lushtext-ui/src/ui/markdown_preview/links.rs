@@ -105,9 +105,8 @@ impl LushtextMarkdownPreview {
     /// the desktop's default handler. Widget tests install a callback instead
     /// so they can assert which URI would have been launched.
     pub fn connect_link_activated<F: Fn(&str) + 'static>(&self, f: F) {
-        self.imp()
-            .link_activation_callback
-            .replace(Some(Box::new(move |uri| f(&uri))));
+        self.imp().layout_ui.borrow_mut().link_activation_callback =
+            Some(std::rc::Rc::new(move |uri| f(&uri)));
     }
 
     /// Install click and hover controllers for launchable text-buffer links.
@@ -174,8 +173,9 @@ impl LushtextMarkdownPreview {
     /// Resolve one launchable text link from a buffer offset.
     fn link_target_at_buffer_offset(&self, offset: i32) -> Option<PreviewLaunchTarget> {
         self.imp()
-            .text_link_targets
+            .layout_ui
             .borrow()
+            .text_link_targets
             .iter()
             .find(|link| offset >= link.start_offset && offset < link.end_offset)
             .map(|link| link.target.clone())
@@ -183,7 +183,13 @@ impl LushtextMarkdownPreview {
 
     /// Launch one previously resolved preview target.
     pub(super) fn activate_link_target(&self, target: &PreviewLaunchTarget) -> bool {
-        if let Some(callback) = self.imp().link_activation_callback.borrow().as_ref() {
+        if let Some(callback) = self
+            .imp()
+            .layout_ui
+            .borrow()
+            .link_activation_callback
+            .clone()
+        {
             callback(target.uri.clone());
             return true;
         }

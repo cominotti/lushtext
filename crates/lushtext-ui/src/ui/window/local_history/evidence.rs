@@ -168,24 +168,25 @@ impl LushtextEditorPage {
             self.live_local_history_availability_for_chars(char_count)
         });
 
+        let meta = state.meta();
         LocalHistoryEvidence {
             availability,
             live_availability,
             browse_available: availability.allows_browsing(),
             automatic_capture_available: live_availability.allows_automatic_capture(),
             baseline_candidate_present,
-            baseline_retry_budget: state.baseline_retry_budget.get(),
-            baseline_retry_pending: state.baseline_retry_pending.get(),
+            baseline_retry_budget: meta.baseline_retry_budget,
+            baseline_retry_pending: meta.baseline_retry_pending,
             automatic_capture_inflight:
                 crate::ui::editor_page::local_history::automatic_capture_inflight(),
-            automatic_capture_suppressed: state.automatic_capture_suppressed.get(),
+            automatic_capture_suppressed: meta.automatic_capture_suppressed,
             periodic_snapshot_inflight,
             periodic_timer_pending: state.periodic_timer.is_armed(),
-            periodic_generation: state.periodic_generation.get(),
-            edit_generation: state.edit_generation.get(),
-            path_generation: state.path_generation.get(),
-            editor_generation: state.editor_generation.get(),
-            clean_baseline_generation: state.clean_baseline_generation.get(),
+            periodic_generation: meta.periodic_generation,
+            edit_generation: meta.edit_generation,
+            path_generation: meta.path_generation,
+            editor_generation: meta.editor_generation,
+            clean_baseline_generation: meta.clean_baseline_generation,
             restore_undo_available,
             buffer_char_count,
         }

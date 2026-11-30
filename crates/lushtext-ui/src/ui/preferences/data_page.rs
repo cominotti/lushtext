@@ -62,7 +62,7 @@ impl LushtextPreferences {
     /// Run a Data-page scan on a background thread.
     fn run_data_scan(&self, presentation: DataScanPresentation) {
         let imp = self.imp();
-        if imp.data_operation_inflight.replace(true) {
+        if !imp.begin_data_operation() {
             return;
         }
         self.show_data_operation_in_progress("Verifying app data formats");
@@ -102,11 +102,11 @@ impl LushtextPreferences {
     /// Run a supported conversion from the Data page.
     pub(super) fn run_data_convert(&self) {
         let imp = self.imp();
-        if imp.data_operation_inflight.replace(true) {
+        if !imp.begin_data_operation() {
             return;
         }
-        if !imp.data_last_scan_offers_convert.get() {
-            imp.data_operation_inflight.set(false);
+        if !imp.data_last_scan_offers_convert() {
+            imp.update_data_flags(|f| f.operation_inflight = false);
             return;
         }
 
@@ -127,7 +127,7 @@ impl LushtextPreferences {
             },
             |prefs, result| {
                 let imp = prefs.imp();
-                imp.data_operation_inflight.set(false);
+                imp.update_data_flags(|f| f.operation_inflight = false);
                 imp.data_scan_button.set_sensitive(true);
                 match result {
                     DataConvertWorkerResult::NoConvert(plan) => {
@@ -178,7 +178,7 @@ impl LushtextPreferences {
         } else {
             "Convert"
         });
-        imp.data_last_scan_offers_convert.set(offers_convert);
+        imp.update_data_flags(|f| f.last_scan_offers_convert = offers_convert);
         self.render_data_details(plan, failure);
         self.refresh_data_accessibility_state();
         self.announce_data_plan_status(&status, failure);
@@ -197,7 +197,7 @@ impl LushtextPreferences {
     /// Accept a completed scan after any visible verification dwell has elapsed.
     fn complete_data_scan(&self, plan: &format_upgrade::FormatPlan) {
         let imp = self.imp();
-        imp.data_operation_inflight.set(false);
+        imp.update_data_flags(|f| f.operation_inflight = false);
         imp.data_scan_button.set_sensitive(true);
         self.render_data_plan(plan, None);
     }
@@ -311,8 +311,8 @@ impl LushtextPreferences {
             .subtitle()
             .unwrap_or_else(|| "Checking app data formats".into());
         accessibility::set_value_text(&*imp.data_status_row, status.as_str());
-        accessibility::set_busy(&*imp.data_status_row, imp.data_operation_inflight.get());
-        accessibility::set_busy(&*imp.data_scan_button, imp.data_operation_inflight.get());
+        accessibility::set_busy(&*imp.data_status_row, imp.is_data_operation_inflight());
+        accessibility::set_busy(&*imp.data_scan_button, imp.is_data_operation_inflight());
         accessibility::set_disabled(&*imp.data_scan_button, !imp.data_scan_button.is_sensitive());
         accessibility::set_disabled(
             &*imp.data_convert_button,

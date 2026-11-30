@@ -115,12 +115,12 @@ pub enum NotificationPayload {
 }
 
 /// Reducer event used to mutate the notification store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotificationEvent {
     /// Insert or replace a notification payload.
-    Publish,
+    Publish(NotificationPayload),
     /// Update an existing progress payload or publish it if missing.
-    Update,
+    Update(NotificationPayload),
     /// Refresh an existing progress timeout without changing its text.
     Heartbeat,
     /// Remove one owner/surface notification.
@@ -167,11 +167,10 @@ impl NotificationBus {
         payload: NotificationPayload,
     ) -> bool {
         self.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(payload),
             Instant::now(),
             owner,
             surface,
-            Some(payload),
         )
     }
 
@@ -184,37 +183,24 @@ impl NotificationBus {
         severity: NotificationSeverity,
     ) -> bool {
         self.reduce_at(
-            NotificationEvent::Update,
-            Instant::now(),
-            owner,
-            surface,
-            Some(NotificationPayload::Progress(StatusMessage {
+            NotificationEvent::Update(NotificationPayload::Progress(StatusMessage {
                 text: text.into(),
                 severity,
             })),
+            Instant::now(),
+            owner,
+            surface,
         )
     }
 
     /// Refresh the timeout for an existing progress notification.
     pub fn heartbeat(&self, owner: NotificationOwner, surface: NotificationSurface) -> bool {
-        self.reduce_at(
-            NotificationEvent::Heartbeat,
-            Instant::now(),
-            owner,
-            surface,
-            None,
-        )
+        self.reduce_at(NotificationEvent::Heartbeat, Instant::now(), owner, surface)
     }
 
     /// Remove one notification identified by owner and surface.
     pub fn resolve(&self, owner: NotificationOwner, surface: NotificationSurface) -> bool {
-        self.reduce_at(
-            NotificationEvent::Resolve,
-            Instant::now(),
-            owner,
-            surface,
-            None,
-        )
+        self.reduce_at(NotificationEvent::Resolve, Instant::now(), owner, surface)
     }
 
     /// Remove all notifications owned by one workflow.
@@ -224,7 +210,6 @@ impl NotificationBus {
             Instant::now(),
             owner,
             NotificationSurface::StatusBar,
-            None,
         )
     }
 
@@ -240,7 +225,6 @@ impl NotificationBus {
             now,
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            None,
         )
     }
 
@@ -308,17 +292,17 @@ impl NotificationBus {
         now: Instant,
         owner: NotificationOwner,
         surface: NotificationSurface,
-        payload: Option<NotificationPayload>,
     ) -> bool {
         let expired_changed = self.prune_expired(now);
 
         let mut records = self.records.borrow_mut();
         let event_changed = match event {
-            NotificationEvent::Publish => payload
-                .is_some_and(|payload| publish_record(&mut records, owner, surface, payload, now)),
-            NotificationEvent::Update => payload.is_some_and(|payload| {
+            NotificationEvent::Publish(payload) => {
+                publish_record(&mut records, owner, surface, payload, now)
+            }
+            NotificationEvent::Update(payload) => {
                 update_progress_record(&mut records, owner, surface, payload, now)
-            }),
+            }
             NotificationEvent::Heartbeat => {
                 renew_progress_record(&mut records, owner, surface, now)
             }
@@ -492,25 +476,22 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Searching 100 files…")),
             now,
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Searching 100 files…")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(transient("File saved", NotificationSeverity::Info)),
             now + Duration::from_secs(1),
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(transient("File saved", NotificationSeverity::Info)),
         ));
         assert!(bus.reduce_at(
             NotificationEvent::Heartbeat,
             now + Duration::from_secs(8),
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            None,
         ));
 
         assert_eq!(
@@ -551,25 +532,22 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Decoy same owner")),
             now,
             NotificationOwner::Search,
             NotificationSurface::EditorInfoBar(EditorId::new(1)),
-            Some(progress("Decoy same owner")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Decoy same surface")),
             now + Duration::from_millis(1),
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(progress("Decoy same surface")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Target")),
             now + Duration::from_millis(2),
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Target")),
         ));
 
         assert!(bus.reduce_at(
@@ -577,7 +555,6 @@ mod tests {
             now + Duration::from_secs(1),
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            None,
         ));
 
         let records = bus.records.borrow();
@@ -611,11 +588,10 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Searching 8100 files…")),
             now,
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Searching 8100 files…")),
         ));
 
         assert!(
@@ -634,11 +610,10 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(transient("Saved", NotificationSeverity::Info)),
             now,
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(transient("Saved", NotificationSeverity::Info)),
         ));
 
         let just_before_expiry =
@@ -654,18 +629,16 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Searching 100 files…")),
             now,
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Searching 100 files…")),
         ));
         assert!(bus.reduce_at(
             NotificationEvent::Heartbeat,
             now + Duration::from_secs(8),
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            None,
         ));
 
         assert!(
@@ -700,21 +673,19 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Searching 1 file…")),
             now,
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Searching 1 file…")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Update,
-            now + Duration::from_secs(1),
-            NotificationOwner::Search,
-            NotificationSurface::StatusBar,
-            Some(NotificationPayload::Progress(StatusMessage {
+            NotificationEvent::Update(NotificationPayload::Progress(StatusMessage {
                 text: "Search stalled".to_string(),
                 severity: NotificationSeverity::Warning,
             })),
+            now + Duration::from_secs(1),
+            NotificationOwner::Search,
+            NotificationSurface::StatusBar,
         ));
 
         let view = bus
@@ -730,36 +701,32 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Decoy same owner")),
             now,
             NotificationOwner::Search,
             NotificationSurface::EditorInfoBar(EditorId::new(1)),
-            Some(progress("Decoy same owner")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Decoy same surface")),
             now + Duration::from_millis(1),
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(progress("Decoy same surface")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Target")),
             now + Duration::from_millis(2),
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Target")),
         ));
 
         assert!(bus.reduce_at(
-            NotificationEvent::Update,
-            now + Duration::from_secs(1),
-            NotificationOwner::Search,
-            NotificationSurface::StatusBar,
-            Some(progress_with_severity(
+            NotificationEvent::Update(progress_with_severity(
                 "Updated target",
                 NotificationSeverity::Warning
             )),
+            now + Duration::from_secs(1),
+            NotificationOwner::Search,
+            NotificationSurface::StatusBar,
         ));
 
         let records = bus.records.borrow();
@@ -807,11 +774,10 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(transient("Saved", NotificationSeverity::Info)),
             now,
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(transient("Saved", NotificationSeverity::Info)),
         ));
 
         assert!(
@@ -830,11 +796,10 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(transient("Saved", NotificationSeverity::Info)),
             now,
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(transient("Saved", NotificationSeverity::Info)),
         ));
         let generation_before_sweep = bus.generation();
 
@@ -853,11 +818,10 @@ mod tests {
 
         assert!(!bus.sweep_expired());
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(transient("Saved", NotificationSeverity::Info)),
             now,
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(transient("Saved", NotificationSeverity::Info)),
         ));
         assert!(!bus.sweep_expired_at(now + Duration::from_secs(1)));
     }
@@ -885,18 +849,16 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Searching…")),
             now,
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Searching…")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(inline("Document Restored")),
             now,
             NotificationOwner::Editor(EditorId::new(9)),
             NotificationSurface::EditorInfoBar(EditorId::new(9)),
-            Some(inline("Document Restored")),
         ));
 
         assert!(bus.reduce_at(
@@ -904,7 +866,6 @@ mod tests {
             now + Duration::from_secs(1),
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            None,
         ));
 
         assert!(
@@ -923,18 +884,16 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(transient("Window saved", NotificationSeverity::Info)),
             now,
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(transient("Window saved", NotificationSeverity::Info)),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Searching…")),
             now + Duration::from_millis(1),
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Searching…")),
         ));
 
         assert!(bus.reduce_at(
@@ -942,7 +901,6 @@ mod tests {
             now + Duration::from_secs(1),
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            None,
         ));
 
         let records = bus.records.borrow();
@@ -957,11 +915,10 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(inline("File Has Changed on Disk")),
             now,
             NotificationOwner::Editor(EditorId::new(4)),
             NotificationSurface::EditorInfoBar(EditorId::new(4)),
-            Some(inline("File Has Changed on Disk")),
         ));
 
         assert!(
@@ -993,11 +950,10 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(inline("Draft Changes Restored")),
             now,
             NotificationOwner::Editor(EditorId::new(7)),
             NotificationSurface::EditorInfoBar(EditorId::new(7)),
-            Some(inline("Draft Changes Restored")),
         ));
 
         assert_eq!(
@@ -1034,25 +990,25 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Search progress")),
             now,
             NotificationOwner::Search,
             NotificationSurface::StatusBar,
-            Some(progress("Search progress")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(transient("First transient", NotificationSeverity::Info)),
             now + Duration::from_millis(1),
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(transient("First transient", NotificationSeverity::Info)),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(transient(
+                "Second transient",
+                NotificationSeverity::Warning
+            )),
             now + Duration::from_millis(2),
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(transient("Second transient", NotificationSeverity::Warning)),
         ));
 
         {
@@ -1071,18 +1027,16 @@ mod tests {
         }
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Window progress")),
             now + Duration::from_millis(3),
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(progress("Window progress")),
         ));
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(progress("Window progress updated")),
             now + Duration::from_millis(4),
             NotificationOwner::Window,
             NotificationSurface::StatusBar,
-            Some(progress("Window progress updated")),
         ));
 
         let records = bus.records.borrow();
@@ -1121,18 +1075,16 @@ mod tests {
         let now = Instant::now();
 
         assert!(bus.reduce_at(
-            NotificationEvent::Publish,
+            NotificationEvent::Publish(inline("File Has Changed on Disk")),
             now,
             NotificationOwner::Editor(EditorId::new(3)),
             NotificationSurface::EditorInfoBar(EditorId::new(3)),
-            Some(inline("File Has Changed on Disk")),
         ));
         assert!(bus.reduce_at(
             NotificationEvent::DismissOwner,
             now + Duration::from_secs(1),
             NotificationOwner::Editor(EditorId::new(3)),
             NotificationSurface::StatusBar,
-            None,
         ));
 
         assert!(

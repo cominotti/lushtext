@@ -24,7 +24,7 @@
 //! the note's text ([`NoteBody::snapshot_text`]) go to the source for a folded
 //! note: the buffer snapshot is quadratic inside a hidden tail (ledger A66).
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -58,17 +58,35 @@ const BUSY_NOTE_NOTICE: &str =
 /// when the install was deferred (`None` for a body installed at once).
 type InstalledCallback = Box<dyn FnOnce(&Rc<NoteBody>, Option<&Arc<DisposalOwned<String>>>)>;
 
+/// Installation lifecycle for [`NoteBody`]: editable/direct, background sliced
+/// install (with waiters and optional folded backing), or read-only folded.
+#[derive(Default)]
+enum NoteBodyPhase {
+    #[default]
+    Ready,
+    Installing {
+        waiting: Vec<InstalledCallback>,
+        folded: Option<Arc<DisposalOwned<String>>>,
+    },
+    Folded(Arc<DisposalOwned<String>>),
+}
+
+impl NoteBodyPhase {
+    fn folded_source(&self) -> Option<Arc<DisposalOwned<String>>> {
+        match self {
+            Self::Ready => None,
+            Self::Installing { folded, .. } => folded.clone(),
+            Self::Folded(text) => Some(Arc::clone(text)),
+        }
+    }
+}
+
 /// One note editor's body: its view, its install, and where its text is read.
 pub(super) struct NoteBody {
     view: gtk4::TextView,
     notice: gtk4::Label,
     copy: Rc<FoldedTextSurface>,
-    /// The text of a folded note, which is read-only: the source its copies,
-    /// renders and saves read.
-    folded: RefCell<Option<Arc<DisposalOwned<String>>>>,
-    /// `Some` while a deferred install runs: the work waiting for it.
-    waiting: RefCell<Option<Vec<InstalledCallback>>>,
-    installing: Cell<bool>,
+    phase: RefCell<NoteBodyPhase>,
 }
 
 impl NoteBody {
@@ -80,9 +98,7 @@ impl NoteBody {
             view: view.clone(),
             notice: notice.clone(),
             copy: FoldedTextSurface::attach(view),
-            folded: RefCell::new(None),
-            waiting: RefCell::new(None),
-            installing: Cell::new(false),
+            phase: RefCell::new(NoteBodyPhase::Ready),
         });
         // A body of at most `L_PROTECT_EDIT` bytes cannot hold a paragraph of
         // more than `L_PROTECT_EDIT` characters: no profile is needed.
@@ -100,8 +116,10 @@ impl NoteBody {
             notice.set_visible(true);
             return body;
         };
-        body.installing.set(true);
-        body.waiting.replace(Some(Vec::new()));
+        *body.phase.borrow_mut() = NoteBodyPhase::Installing {
+            waiting: Vec::new(),
+            folded: None,
+        };
         view.set_editable(false);
         view.set_cursor_visible(false);
         notice.set_label(LOADING_NOTE_NOTICE);
@@ -140,7 +158,7 @@ impl NoteBody {
         self: &Rc<Self>,
         then: impl FnOnce(&Rc<Self>, Option<&Arc<DisposalOwned<String>>>) + 'static,
     ) {
-        if let Some(waiting) = self.waiting.borrow_mut().as_mut() {
+        if let NoteBodyPhase::Installing { waiting, .. } = &mut *self.phase.borrow_mut() {
             waiting.push(Box::new(then));
             return;
         }
@@ -154,7 +172,7 @@ impl NoteBody {
 
     /// Whether the deferred install is still running.
     pub(super) fn is_installing(&self) -> bool {
-        self.installing.get()
+        matches!(*self.phase.borrow(), NoteBodyPhase::Installing { .. })
     }
 
     /// Read the note's text: from the folded note's source on a worker, else
@@ -170,7 +188,7 @@ impl NoteBody {
         &self,
         callback: Box<dyn FnOnce(buffer_snapshot::BufferSnapshotOutcome) + 'static>,
     ) -> Option<buffer_snapshot::BufferSnapshotHandle> {
-        if let Some(text) = self.folded.borrow().clone() {
+        if let Some(text) = self.phase.borrow().folded_source() {
             gtk_lush_tasks::spawn_blocking_then(
                 self.view.clone(),
                 move || text.as_str().to_owned(),
@@ -191,7 +209,9 @@ impl NoteBody {
         plan: Option<Arc<FoldPlan>>,
     ) {
         if let Some(plan) = plan.as_ref() {
-            *self.folded.borrow_mut() = Some(Arc::clone(&text));
+            if let NoteBodyPhase::Installing { folded, .. } = &mut *self.phase.borrow_mut() {
+                *folded = Some(Arc::clone(&text));
+            }
             let weak = Arc::downgrade(&text);
             let source: std::sync::Weak<dyn SurfaceText> = weak;
             self.copy
@@ -208,8 +228,26 @@ impl NoteBody {
     }
 
     fn finish_install(self: &Rc<Self>, text: &Arc<DisposalOwned<String>>) {
-        self.installing.set(false);
-        if self.folded.borrow().is_some() {
+        let (is_folded, waiting) = {
+            let mut phase = self.phase.borrow_mut();
+            let current = std::mem::take(&mut *phase);
+            match current {
+                NoteBodyPhase::Installing { waiting, folded } => {
+                    let is_folded = folded.is_some();
+                    *phase = match folded {
+                        Some(folded_text) => NoteBodyPhase::Folded(folded_text),
+                        None => NoteBodyPhase::Ready,
+                    };
+                    (is_folded, waiting)
+                }
+                other @ (NoteBodyPhase::Ready | NoteBodyPhase::Folded(_)) => {
+                    let is_folded = matches!(other, NoteBodyPhase::Folded(_));
+                    *phase = other;
+                    (is_folded, Vec::new())
+                }
+            }
+        };
+        if is_folded {
             self.notice.set_label(FOLDED_NOTE_NOTICE);
             crate::ui::accessibility::set_labelled_description(
                 &self.view,
@@ -221,7 +259,6 @@ impl NoteBody {
             self.view.set_editable(true);
             self.view.set_cursor_visible(true);
         }
-        let waiting = self.waiting.take().unwrap_or_default();
         for then in waiting {
             then(self, Some(text));
         }
@@ -230,10 +267,14 @@ impl NoteBody {
 
 impl std::fmt::Debug for NoteBody {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let phase = self.phase.borrow();
+        let installing = matches!(*phase, NoteBodyPhase::Installing { .. });
+        let folded = phase.folded_source().is_some();
+        drop(phase);
         formatter
             .debug_struct("NoteBody")
-            .field("installing", &self.installing.get())
-            .field("folded", &self.folded.borrow().is_some())
+            .field("installing", &installing)
+            .field("folded", &folded)
             .finish_non_exhaustive()
     }
 }
@@ -260,7 +301,7 @@ impl InstallSession {
         let Some(body) = self.body.upgrade() else {
             return;
         };
-        let started_us = glib::monotonic_time();
+        let started_us = crate::ui::construction_spans::now_us();
         let step = install_slice(
             &body.view.buffer(),
             &self.text,
@@ -269,14 +310,14 @@ impl InstallSession {
             &self.boundaries,
         );
         if step == InstallSlice::Inserted {
-            let ended_us = glib::monotonic_time();
+            let ended_us = crate::ui::construction_spans::now_us();
             crate::ui::responsiveness_probe::record_span(
                 "note_body_install_slice",
                 started_us,
                 ended_us,
             );
             NOTE_BODY_INSTALL_SLICES.fetch_add(1, Ordering::Release);
-            let elapsed = u64::try_from(ended_us.saturating_sub(started_us)).unwrap_or(0);
+            let elapsed = started_us.saturating_elapsed(ended_us).as_us();
             NOTE_BODY_LARGEST_SLICE_US.fetch_max(elapsed, Ordering::AcqRel);
         }
         if step == InstallSlice::Broken {

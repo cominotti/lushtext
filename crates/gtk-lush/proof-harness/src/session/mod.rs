@@ -555,11 +555,11 @@ impl Plan {
             let (key, value) = part.split_once('=').ok_or("malformed plan field")?;
             match key {
                 "stage" => {
-                    plan.stage = if value == "run" {
-                        Stage::Run
-                    } else {
-                        Stage::Session
-                    }
+                    plan.stage = match value {
+                        "run" => Stage::Run,
+                        "session" => Stage::Session,
+                        _ => return Err(format!("unknown plan stage {value:?}")),
+                    };
                 }
                 "profile" => {
                     plan.profile = profiles::profile_named(value)
@@ -570,14 +570,16 @@ impl Plan {
                 "media" => plan.media = parse_media(value)?,
                 "portals" => plan.portals = parse_portals(value)?,
                 "system_bus" => {
-                    plan.system_bus = if value == "private" {
-                        SystemBus::Private
-                    } else {
-                        // Only a reason compiled into a profile can reach here;
-                        // keep the text but not its identity.
-                        SystemBus::Host {
-                            reason: "host system bus requested",
-                        }
+                    plan.system_bus = match value {
+                        "private" => SystemBus::Private,
+                        _ => match value.strip_prefix("host:") {
+                            Some(reason) if !reason.is_empty() => SystemBus::Host {
+                                // Only a reason compiled into a profile can reach here;
+                                // keep the text semantics without trusting arbitrary inputs.
+                                reason: "host system bus requested",
+                            },
+                            _ => return Err(format!("malformed system_bus {value:?}")),
+                        },
                     };
                 }
                 "monitors" => {
@@ -588,8 +590,8 @@ impl Plan {
                         .collect();
                 }
                 "log_dir" => plan.log_dir = (!value.is_empty()).then(|| PathBuf::from(value)),
-                "expect_dirty" => plan.expect_dirty = value == "1",
-                "export_bin" => plan.export_bin = value == "1",
+                "expect_dirty" => plan.expect_dirty = parse_plan_bool("expect_dirty", value)?,
+                "export_bin" => plan.export_bin = parse_plan_bool("export_bin", value)?,
                 "command" => {
                     plan.command = decode_command_args(value)?;
                 }
@@ -600,6 +602,14 @@ impl Plan {
             return Err("the plan has no command".to_string());
         }
         Ok(plan)
+    }
+}
+
+fn parse_plan_bool(field: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("invalid boolean {field}={value:?}")),
     }
 }
 
@@ -2270,10 +2280,32 @@ mod tests {
         );
         let bad_control = Plan {
             command: vec![format!("bad{FIELD_SEPARATOR}arg")],
-            ..plan
+            ..plan.clone()
         };
         assert!(bad_control.encode().is_err());
         assert!(Plan::decode("v0").is_err());
+
+        let base = plan.encode().expect("encode base");
+        let bad_stage = base.replace("stage=run", "stage=invalid");
+        assert!(
+            Plan::decode(&bad_stage).is_err_and(|err| err.contains("stage")),
+            "unknown stage must fail closed"
+        );
+        let bad_bus = base.replace("system_bus=private", "system_bus=bogus");
+        assert!(
+            Plan::decode(&bad_bus).is_err_and(|err| err.contains("system_bus")),
+            "malformed system_bus must fail closed"
+        );
+        let bad_dirty = base.replace("expect_dirty=0", "expect_dirty=true");
+        assert!(
+            Plan::decode(&bad_dirty).is_err_and(|err| err.contains("expect_dirty")),
+            "non-0/1 expect_dirty must fail closed"
+        );
+        let bad_export = base.replace("export_bin=1", "export_bin=yes");
+        assert!(
+            Plan::decode(&bad_export).is_err_and(|err| err.contains("export_bin")),
+            "non-0/1 export_bin must fail closed"
+        );
     }
 
     #[test]

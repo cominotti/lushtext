@@ -58,7 +58,7 @@ pub struct TransientDismissalEvidence {
 pub fn transient_dismissal_evidence(window: &LushtextWindow) -> TransientDismissalEvidence {
     // The facade's own stage-1 observation, called rather than repeated.
     let surfaces = super::surfaces::observed_surface_state(window);
-    let child_escape_handled = window.imp().transient_child_escape_handled.get();
+    let child_escape_handled = window.imp().shell_flags().transient_child_escape_handled;
     let focus_mode_active = window.is_focus_mode_active();
 
     TransientDismissalEvidence {

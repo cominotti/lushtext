@@ -52,6 +52,13 @@ pub struct AsyncWalk {
     pub worst_dispatch_us: u128,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeLookup {
+    Pending,
+    Missing,
+    Line(i32),
+}
+
 /// Start `forward_async` on `context` from `from_line` and drive the main
 /// loop until it calls back, timing every dispatch.
 #[must_use]
@@ -60,17 +67,19 @@ pub fn walk_async(context: &sourceview5::SearchContext, from_line: i32) -> Async
     let from = buffer
         .iter_at_line(from_line)
         .unwrap_or_else(|| buffer.start_iter());
-    let found: Rc<Cell<Option<Option<i32>>>> = Rc::new(Cell::new(None));
+    let found = Rc::new(Cell::new(ProbeLookup::Pending));
     let start = Instant::now();
     {
         let found = found.clone();
         context.forward_async(&from, None::<&gtk4::gio::Cancellable>, move |result| {
-            found.set(Some(result.ok().map(|(start, _, _)| start.line())));
+            found.set(result.ok().map_or(ProbeLookup::Missing, |(start, _, _)| {
+                ProbeLookup::Line(start.line())
+            }));
         });
     }
     let mut worst = Duration::ZERO;
     let main = gtk4::glib::MainContext::default();
-    while found.get().is_none() && start.elapsed() < WALK_BUDGET {
+    while found.get() == ProbeLookup::Pending && start.elapsed() < WALK_BUDGET {
         let turn = Instant::now();
         if main.iteration(false) {
             worst = worst.max(turn.elapsed());
@@ -78,8 +87,12 @@ pub fn walk_async(context: &sourceview5::SearchContext, from_line: i32) -> Async
             std::thread::sleep(Duration::from_micros(200));
         }
     }
+    let line = match found.get() {
+        ProbeLookup::Line(line) => Some(line),
+        ProbeLookup::Pending | ProbeLookup::Missing => None,
+    };
     AsyncWalk {
-        line: found.get().flatten(),
+        line,
         elapsed_us: start.elapsed().as_micros(),
         worst_dispatch_us: worst.as_micros(),
     }

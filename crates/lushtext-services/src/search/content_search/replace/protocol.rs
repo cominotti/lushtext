@@ -19,6 +19,8 @@
 //! theorems (a write that fails before its rename leaves the previous bytes).
 
 /// One step of the apply protocol for one file (design D3, P0–P6).
+use lushtext_model::workspace::content_search::ReplaceSkipReason;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileAction {
     /// P0: take the target's write guard and its identity facts.
@@ -94,14 +96,42 @@ pub(crate) enum FileOutcome {
     RenamedUnconfirmed,
 }
 
-/// Per-run facts the protocol needs: whether this is the run's first body and
-/// first entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct RunJournalState {
-    /// The previous run's journal was already removed.
-    pub(crate) prepared: bool,
-    /// The incremental manifest is already armed.
-    pub(crate) armed: bool,
+/// Per-run journal lifecycle shared across files in a Replace All apply run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum RunJournalState {
+    /// Prior launch journal has not been swept yet.
+    #[default]
+    Unprepared,
+    /// Prior journal was removed; the incremental manifest is not yet armed.
+    PreparedUnarmed,
+    /// Journal is prepared and incremental manifest is armed.
+    Armed,
+}
+
+impl RunJournalState {
+    /// Whether the previous run's journal has already been cleared.
+    #[must_use]
+    pub(crate) const fn is_prepared(self) -> bool {
+        !matches!(self, Self::Unprepared)
+    }
+
+    /// Whether the incremental manifest has already been armed.
+    #[must_use]
+    pub(crate) const fn is_armed(self) -> bool {
+        matches!(self, Self::Armed)
+    }
+}
+
+/// Artifacts materialized on disk for the current file inside [`ReplaceFileProtocol`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ReplaceArtifacts {
+    /// Neither body nor entry exists yet.
+    #[default]
+    None,
+    /// Backup body was written (or may exist) on disk.
+    BodyOnly,
+    /// Backup body and journal entry both exist (or may exist) on disk.
+    BodyAndEntry,
 }
 
 /// The apply protocol for one file.
@@ -111,10 +141,8 @@ pub(crate) struct ReplaceFileProtocol {
     journal: RunJournalState,
     /// The end the cleanup currently under way leads to.
     pending_end: FileEnd,
-    /// The body exists (or may exist) and is this file's.
-    body_written: bool,
-    /// The entry exists (or may exist).
-    entry_written: bool,
+    /// Files created for this file that cleanup may need to remove in order.
+    artifacts: ReplaceArtifacts,
 }
 
 impl ReplaceFileProtocol {
@@ -125,8 +153,7 @@ impl ReplaceFileProtocol {
             action: FileAction::AcquireTarget,
             journal,
             pending_end: FileEnd::NotReplaced { cleaned: true },
-            body_written: false,
-            entry_written: false,
+            artifacts: ReplaceArtifacts::None,
         };
         (protocol, protocol.action)
     }
@@ -147,33 +174,33 @@ impl ReplaceFileProtocol {
             // the body) is larger than `main`'s first-pass limit, so the file
             // goes to the second pass untouched.
             (A::AcquireTarget | A::WriteBody, O::Defer) => A::Finish(FileEnd::Deferred),
-            (A::AdmitBody, O::Done) if self.journal.prepared => A::WriteBody,
+            (A::AdmitBody, O::Done) if self.journal.is_prepared() => A::WriteBody,
             (A::AdmitBody, O::Done) => A::PrepareJournal,
             (A::PrepareJournal, O::Done) => {
-                self.journal.prepared = true;
+                self.journal = RunJournalState::PreparedUnarmed;
                 A::WriteBody
             }
             (A::WriteBody, O::Done) => {
-                self.body_written = true;
+                self.artifacts = ReplaceArtifacts::BodyOnly;
                 A::AdmitOutput
             }
             (A::WriteBody, O::BodyUnconfirmed) => {
-                self.body_written = true;
+                self.artifacts = ReplaceArtifacts::BodyOnly;
                 self.cleanup(FileEnd::NotReplaced { cleaned: true })
             }
             (A::WriteBody, O::NoChange) => A::Finish(FileEnd::Unchanged),
             (A::WriteBody | A::WriteTarget, O::Cancelled) => self.cleanup(FileEnd::Cancelled),
             (A::AdmitOutput, O::Done) => A::WriteEntry,
-            (A::WriteEntry, O::Done) if self.journal.armed => {
-                self.entry_written = true;
+            (A::WriteEntry, O::Done) if self.journal.is_armed() => {
+                self.artifacts = ReplaceArtifacts::BodyAndEntry;
                 A::WriteTarget
             }
             (A::WriteEntry, O::Done) => {
-                self.entry_written = true;
+                self.artifacts = ReplaceArtifacts::BodyAndEntry;
                 A::ArmJournal
             }
             (A::ArmJournal, O::Done) => {
-                self.journal.armed = true;
+                self.journal = RunJournalState::Armed;
                 A::WriteTarget
             }
             (A::WriteTarget, O::Done) => A::Finish(FileEnd::Replaced { durable: true }),
@@ -183,11 +210,11 @@ impl ReplaceFileProtocol {
             (A::WriteEntry, _) => {
                 // A failed entry write may have left a partial entry: remove it
                 // before the body like any other.
-                self.entry_written = true;
+                self.artifacts = ReplaceArtifacts::BodyAndEntry;
                 self.cleanup(FileEnd::NotReplaced { cleaned: true })
             }
             (A::RemoveEntry, O::Done) => {
-                self.entry_written = false;
+                self.artifacts = ReplaceArtifacts::BodyOnly;
                 A::RemoveBody
             }
             (A::RemoveEntry, _) => {
@@ -200,7 +227,7 @@ impl ReplaceFileProtocol {
                 })
             }
             (A::RemoveBody, O::Done) => {
-                self.body_written = false;
+                self.artifacts = ReplaceArtifacts::None;
                 A::Finish(self.pending_end)
             }
             (A::RemoveBody, _) => A::Finish(match self.pending_end {
@@ -218,13 +245,39 @@ impl ReplaceFileProtocol {
 
     fn cleanup(&mut self, end: FileEnd) -> FileAction {
         self.pending_end = end;
-        if self.entry_written {
-            FileAction::RemoveEntry
-        } else if self.body_written {
-            FileAction::RemoveBody
-        } else {
-            FileAction::Finish(end)
+        match self.artifacts {
+            ReplaceArtifacts::BodyAndEntry => FileAction::RemoveEntry,
+            ReplaceArtifacts::BodyOnly => FileAction::RemoveBody,
+            ReplaceArtifacts::None => FileAction::Finish(end),
         }
+    }
+}
+
+#[derive(Default)]
+pub(super) enum ProducerVerdict {
+    #[default]
+    Unset,
+    Defer,
+    Cancelled,
+    Unchanged,
+    Skip {
+        reason: ReplaceSkipReason,
+        line: Option<u64>,
+    },
+}
+
+impl ProducerVerdict {
+    pub(super) fn fail(&mut self, reason: ReplaceSkipReason) -> std::io::Error {
+        *self = Self::Skip { reason, line: None };
+        std::io::Error::other(format!("{reason:?}"))
+    }
+
+    pub(super) fn fail_at(&mut self, reason: ReplaceSkipReason, line: u64) -> std::io::Error {
+        *self = Self::Skip {
+            reason,
+            line: Some(line),
+        };
+        std::io::Error::other(format!("{reason:?}"))
     }
 }
 
@@ -371,6 +424,15 @@ impl ReplaceUndoProtocol {
     }
 }
 
+/// Terminal body disposition when shrinking a retired replace-undo entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShrinkBodyDisposition {
+    /// The body was kept because its entry may still reference it.
+    Kept,
+    /// The entry and its body were both removed.
+    Removed,
+}
+
 /// The order a journal shrink removes one retired entry's files in: the entry
 /// first, then its body, and the body only once the entry is gone (D3a, D9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,11 +441,8 @@ pub(crate) enum ShrinkAction {
     RemoveEntry,
     /// Remove the body the entry referenced.
     RemoveBody,
-    /// Done with this entry; `body_kept` when the entry removal failed.
-    Finish {
-        /// The body was kept because its entry may still reference it.
-        body_kept: bool,
-    },
+    /// Done with this entry and whether its body stayed on disk.
+    Finish(ShrinkBodyDisposition),
 }
 
 /// Next shrink action after `action` ended with `succeeded`.
@@ -391,9 +450,9 @@ pub(crate) enum ShrinkAction {
 pub(crate) fn shrink_step(action: ShrinkAction, succeeded: bool) -> ShrinkAction {
     match (action, succeeded) {
         (ShrinkAction::RemoveEntry, true) => ShrinkAction::RemoveBody,
-        (ShrinkAction::RemoveEntry, false) => ShrinkAction::Finish { body_kept: true },
-        (ShrinkAction::RemoveBody | ShrinkAction::Finish { .. }, _) => {
-            ShrinkAction::Finish { body_kept: false }
+        (ShrinkAction::RemoveEntry, false) => ShrinkAction::Finish(ShrinkBodyDisposition::Kept),
+        (ShrinkAction::RemoveBody | ShrinkAction::Finish(_), _) => {
+            ShrinkAction::Finish(ShrinkBodyDisposition::Removed)
         }
     }
 }
@@ -443,10 +502,7 @@ mod tests {
     /// file, however many files follow (design D3a, P4).
     #[test]
     fn a_run_prepares_and_arms_the_journal_once() {
-        let mut journal = RunJournalState {
-            prepared: false,
-            armed: false,
-        };
+        let mut journal = RunJournalState::Unprepared;
         let mut all = Vec::new();
         for _ in 0..3 {
             let (actions, next) = replace_one(journal);
@@ -461,7 +517,7 @@ mod tests {
         assert_eq!(count(FileAction::PrepareJournal), 1);
         assert_eq!(count(FileAction::ArmJournal), 1);
         assert_eq!(count(FileAction::WriteTarget), 3);
-        assert!(journal.prepared && journal.armed);
+        assert_eq!(journal, RunJournalState::Armed);
     }
 
     /// An Undo in a later launch re-arms the manifest once, before its first

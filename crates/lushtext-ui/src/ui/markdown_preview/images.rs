@@ -14,7 +14,7 @@ use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{self, gdk};
 use lushtext_model::values::RenderGeneration;
-use lushtext_services::notes::markdown_render::MarkdownEvent;
+use lushtext_services::notes::markdown_render::{MarkdownEvent, MarkdownImageAdmission};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -132,20 +132,56 @@ pub(super) struct BufferedImage {
     alt_text: String,
 }
 
+/// RAII guard for one admitted local-image worker charge in `MarkdownImageAdmission`.
+#[derive(Debug)]
+pub(super) struct ImageAdmissionTicket {
+    admission: std::rc::Weak<std::cell::RefCell<MarkdownImageAdmission>>,
+    charge_bytes: lushtext_model::values::Bytes,
+}
+
+impl ImageAdmissionTicket {
+    fn try_admit(
+        admission: &std::rc::Rc<std::cell::RefCell<MarkdownImageAdmission>>,
+        charge_bytes: lushtext_model::values::Bytes,
+        max_items: usize,
+        max_bytes: lushtext_model::values::Bytes,
+    ) -> Option<Self> {
+        if admission
+            .borrow_mut()
+            .try_admit(charge_bytes, max_items, max_bytes)
+        {
+            Some(Self {
+                admission: std::rc::Rc::downgrade(admission),
+                charge_bytes,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for ImageAdmissionTicket {
+    fn drop(&mut self) {
+        if let Some(admission) = self.admission.upgrade() {
+            admission.borrow_mut().release(self.charge_bytes);
+        }
+    }
+}
+
 /// Compact queued local-image work owned by one render generation.
 pub(super) struct PendingImageWork {
     generation: RenderGeneration,
     raw_target: String,
     target: ImageWorkTarget,
     container: glib::WeakRef<gtk4::Box>,
-    charge_bytes: u64,
+    ticket: ImageAdmissionTicket,
 }
 
 /// Scalar completion identity retained while one image worker is active.
 pub(super) struct ActiveImageWork {
     generation: RenderGeneration,
     container: glib::WeakRef<gtk4::Box>,
-    charge_bytes: u64,
+    ticket: ImageAdmissionTicket,
     cancel: Arc<AtomicBool>,
 }
 
@@ -282,9 +318,9 @@ where
     }
     let current = fs_metadata::file_facts(path)
         .map_err(|error| ImageDecodeError::Failed(error.to_string()))?;
-    if current.identity != facts.identity
+    if current.identity() != facts.identity()
         || current.byte_size != facts.byte_size
-        || current.modified_at_nanos != facts.modified_at_nanos
+        || current.modified_at() != facts.modified_at()
     {
         return Err(ImageDecodeError::Failed(
             "image changed while it was being read for preview".to_string(),
@@ -647,61 +683,69 @@ impl LushtextMarkdownPreview {
         target: ImageWorkTarget,
         layout: EmbeddedBlockLayout,
     ) {
-        let generation = self.imp().render_session.borrow().generation();
-        if !self.imp().image_admission.borrow_mut().try_admit(
-            PREVIEW_IMAGE_WORK_CHARGE_BYTES,
+        let imp = self.imp();
+        let generation = imp.planning.borrow().render_session.generation();
+        let admission = std::rc::Rc::clone(&imp.images.borrow().admission);
+        let Some(ticket) = ImageAdmissionTicket::try_admit(
+            &admission,
+            lushtext_model::values::Bytes::from_bytes(PREVIEW_IMAGE_WORK_CHARGE_BYTES),
             MAX_PREVIEW_IMAGE_WORK_ITEMS,
-            MAX_PREVIEW_IMAGE_WORK_BYTES,
-        ) {
+            lushtext_model::values::Bytes::from_bytes(MAX_PREVIEW_IMAGE_WORK_BYTES),
+        ) else {
             let fallback = build_image_fallback_widget(
                 "Image preview limited",
                 "Only four local images are loaded automatically per render",
             );
             self.insert_embedded_widget(buffer, iter, &fallback, layout);
             return;
-        }
+        };
 
         let container = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         container.append(&build_image_fallback_widget("Loading image", raw_target));
         self.insert_embedded_widget(buffer, iter, container.upcast_ref::<gtk4::Widget>(), layout);
 
-        let imp = self.imp();
-        imp.current_image_work_count
-            .set(imp.current_image_work_count.get().saturating_add(1));
-        imp.image_queue.borrow_mut().push_back(PendingImageWork {
-            generation,
-            raw_target: raw_target.to_string(),
-            target,
-            container: container.downgrade(),
-            charge_bytes: PREVIEW_IMAGE_WORK_CHARGE_BYTES,
-        });
+        {
+            let mut images = imp.images.borrow_mut();
+            images.current_work_count = images.current_work_count.saturating_add(1);
+            images.queue.push_back(PendingImageWork {
+                generation,
+                raw_target: raw_target.to_string(),
+                target,
+                container: container.downgrade(),
+                ticket,
+            });
+        }
         self.start_next_image_work();
     }
 
     /// Start at most one decoder while queued descriptors remain payload-free.
     pub(super) fn start_next_image_work(&self) {
         let imp = self.imp();
-        if imp.active_image.borrow().is_some() {
-            return;
-        }
-        let Some(work) = imp.image_queue.borrow_mut().pop_front() else {
-            return;
+        let (generation, raw_target, target, cancel) = {
+            let mut images = imp.images.borrow_mut();
+            if images.active.is_some() {
+                return;
+            }
+            let Some(work) = images.queue.pop_front() else {
+                return;
+            };
+            let PendingImageWork {
+                generation,
+                raw_target,
+                target,
+                container,
+                ticket,
+            } = work;
+            let cancel = Arc::new(AtomicBool::new(false));
+            images.active = Some(ActiveImageWork {
+                generation,
+                container,
+                ticket,
+                cancel: Arc::clone(&cancel),
+            });
+            (generation, raw_target, target, cancel)
         };
-        let PendingImageWork {
-            generation,
-            raw_target,
-            target,
-            container,
-            charge_bytes,
-        } = work;
-        let cancel = Arc::new(AtomicBool::new(false));
-        imp.active_image.replace(Some(ActiveImageWork {
-            generation,
-            container,
-            charge_bytes,
-            cancel: Arc::clone(&cancel),
-        }));
-        let render_generation = Arc::clone(&imp.render_generation);
+        let telemetry = Arc::clone(&imp.telemetry);
         let Some(reservation) =
             crate::ui::plain_disposal::try_reserve_for_gtk(PREVIEW_IMAGE_WORK_CHARGE_BYTES)
         else {
@@ -718,7 +762,7 @@ impl LushtextMarkdownPreview {
             move || {
                 let result = first_loadable_ordered_image_cancellable(raw_target, target, || {
                     cancel.load(Ordering::Acquire)
-                        || render_generation.load(Ordering::Acquire) != generation.get()
+                        || telemetry.render_generation.load() != generation
                 });
                 reservation.own(result)
             },
@@ -729,16 +773,22 @@ impl LushtextMarkdownPreview {
     /// Release exact scalar ownership and apply only a current image completion.
     pub(super) fn finish_image_work(&self, result: GuardedOrderedImageCandidateResult) {
         let imp = self.imp();
-        let Some(active) = imp.active_image.take() else {
+        let Some(active) = imp.images.borrow_mut().active.take() else {
             return;
         };
-        imp.image_admission
-            .borrow_mut()
-            .release(active.charge_bytes);
-        if imp.render_session.borrow().is_current(active.generation) {
-            imp.current_image_work_count
-                .set(imp.current_image_work_count.get().saturating_sub(1));
-            if let Some(container) = active.container.upgrade() {
+        let ActiveImageWork {
+            generation,
+            container,
+            ticket,
+            ..
+        } = active;
+        drop(ticket);
+        if imp.planning.borrow().render_session.is_current(generation) {
+            {
+                let mut images = imp.images.borrow_mut();
+                images.current_work_count = images.current_work_count.saturating_sub(1);
+            }
+            if let Some(container) = container.upgrade() {
                 Self::replace_ordered_image_placeholder(
                     &container,
                     result.into_inner_for_current_install(),
@@ -750,15 +800,15 @@ impl LushtextMarkdownPreview {
 
     /// Release queued descriptor ownership while an active worker drains safely.
     pub(super) fn cancel_queued_image_work(&self) {
-        let imp = self.imp();
-        if let Some(active) = imp.active_image.borrow().as_ref() {
-            active.cancel.store(true, Ordering::Release);
-        }
-        let queued = imp.image_queue.borrow_mut().drain(..).collect::<Vec<_>>();
-        for work in queued {
-            imp.image_admission.borrow_mut().release(work.charge_bytes);
-        }
-        imp.current_image_work_count.set(0);
+        let queued: Vec<_> = {
+            let mut images = self.imp().images.borrow_mut();
+            if let Some(active) = images.active.as_ref() {
+                active.cancel.store(true, Ordering::Release);
+            }
+            images.current_work_count = 0;
+            images.queue.drain(..).collect()
+        };
+        drop(queued);
     }
 
     /// Replace an async image placeholder with the resolved image or fallback.

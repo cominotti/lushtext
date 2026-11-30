@@ -8,6 +8,7 @@ use super::*;
 use crate::filesystem::fixture;
 use crate::filesystem::{metadata as fs_metadata, read as fs_read, write as fs_write};
 use crate::search::search_backup;
+use lushtext_model::values::{Bytes, LineNumber};
 use lushtext_model::workspace::content_search::{
     MAX_REPLACE_PREVIEW_ROWS, ReplacePreviewIneligibleFile, ReplaceSkipReason, Replacement,
 };
@@ -30,7 +31,7 @@ fn make_replacement(
     Replacement {
         match_id: lushtext_model::workspace::content_search::SearchMatchId::from_index(0),
         path: path.to_path_buf(),
-        line_number,
+        line_number: LineNumber::try_new(line_number).unwrap_or(LineNumber::ONE),
         original_line: original_line.to_string().into(),
         replaced_line,
         replacement: replacement.to_string().into(),
@@ -115,7 +116,10 @@ fn undo_descriptors_retain_paths_only_never_file_bytes() {
         weight < 4 * 1024,
         "a descriptor holds paths and digests, not the 4 MiB file: {weight}"
     );
-    assert_eq!(outcome.metrics.undo_descriptor_bytes, weight);
+    assert_eq!(
+        outcome.metrics.undo_descriptor_bytes,
+        Bytes::from_bytes(weight)
+    );
 }
 
 #[test]
@@ -696,7 +700,7 @@ fn replace_all_failure_heavy_summary_is_exact_bounded_and_content_free() {
         .map(|index| Replacement {
             match_id: lushtext_model::workspace::content_search::SearchMatchId::from_index(index),
             path: dir.path().join(format!("missing-{index:05}.txt")),
-            line_number: 1,
+            line_number: LineNumber::ONE,
             original_line: private_line.clone(),
             replaced_line: "done".to_string(),
             replacement: replacement.clone(),
@@ -1108,7 +1112,9 @@ fn the_engine_reports_a_stale_line_and_invalid_utf8_split_across_chunks() {
     for chunk in 1..=4 {
         assert_eq!(
             engine("needle\nother\n", &stale, chunk).0,
-            ReplacementTextOutcome::StaleLine { line_number: 2 }
+            ReplacementTextOutcome::StaleLine {
+                line_number: LineNumber::from_usize_clamped(2),
+            }
         );
     }
     let replacements = [make_replacement(&path, 1, "needle", "x", 0..6)];
@@ -1152,8 +1158,7 @@ fn malformed_ranges_are_rejected_before_any_byte_is_read() {
         make_replacement(&path, 1, "needle", "x", 0..4),
         make_replacement(&path, 1, "needle", "y", 2..6),
     ];
-    let zero_line = make_replacement(&path, 0, "needle", "x", 0..6);
-    for replacements in [vec![reversed], overlapping.to_vec(), vec![zero_line]] {
+    for replacements in [vec![reversed], overlapping.to_vec()] {
         let mut refs: Vec<&Replacement> = replacements.iter().collect();
         assert!(matches!(
             plan_edits(&mut refs, || false),
@@ -1182,9 +1187,9 @@ fn the_engine_buffers_only_targeted_lines() {
         ReplacementTextOutcome::Replaced { .. }
     ));
     assert!(
-        summary.metrics.retained_line_bytes <= 16,
+        summary.metrics.retained_line_bytes.as_bytes() <= 16,
         "an untargeted 1 MiB line is streamed, not buffered: {}",
-        summary.metrics.retained_line_bytes
+        summary.metrics.retained_line_bytes.as_bytes()
     );
 }
 
@@ -1243,14 +1248,14 @@ fn bounded_domain_edit_sets(singles: &[Replacement]) -> Vec<Vec<Replacement>> {
             for range in bounded_ranges(&first.original_line, first.match_range.end) {
                 let second = make_replacement(
                     &first.path,
-                    first.line_number,
+                    first.line_number.get(),
                     &first.original_line,
                     replacement,
                     range,
                 );
                 sets.push(vec![first.clone(), second]);
             }
-            for line_number in first.line_number + 1..=3 {
+            for line_number in first.line_number.get() + 1..=3 {
                 for line in BOUNDED_LINES {
                     for range in bounded_ranges(line, 0) {
                         let second =
@@ -1436,7 +1441,7 @@ fn check_bounded_source(
                 }
                 let targeted = |index: usize| {
                     let line = line_of(source, index);
-                    edits.iter().any(|edit| edit.line_number == line)
+                    edits.iter().any(|edit| edit.line_number.get() == line)
                 };
                 if seams
                     .iter()
@@ -2227,8 +2232,9 @@ fn a_crash_between_the_fourth_body_and_its_entry_keeps_undo_for_the_first_three(
     )));
 
     let recovered = search_backup::load_recovering(crashed.path());
-    assert!(recovered.active, "an orphan body never costs Undo");
-    let backup = recovered.active_backup();
+    let backup = recovered
+        .active_backup
+        .expect("an orphan body never costs Undo");
     assert_eq!(
         backup.keys().cloned().collect::<Vec<_>>(),
         files[..3].to_vec()
@@ -2287,7 +2293,10 @@ fn a_truncated_body_costs_the_runs_undo_and_never_a_files_bytes() {
     fixture::write_bytes(&truncated, b"need");
 
     let first = search_backup::load_recovering(journal.path());
-    assert!(!first.active, "no Undo for a run with a damaged body");
+    assert!(
+        first.active_backup.is_none(),
+        "no Undo for a run with a damaged body"
+    );
     assert!(
         first.diagnostics.iter().any(|diagnostic| diagnostic
             .preservation
@@ -2296,13 +2305,15 @@ fn a_truncated_body_costs_the_runs_undo_and_never_a_files_bytes() {
         "the damaged entry is preserved in quarantine: {:?}",
         first.diagnostics
     );
-    assert!(first.active_backup().is_empty());
     assert!(fs_metadata::exists(
         &search_backup::journal_dir(journal.path()).join("cleanup-in-progress.json")
     ));
 
     let relaunch = search_backup::load_recovering(journal.path());
-    assert!(!relaunch.active, "a relaunch before cleanup offers no Undo");
+    assert!(
+        relaunch.active_backup.is_none(),
+        "a relaunch before cleanup offers no Undo"
+    );
 
     assert!(
         search_backup::cleanup_stale(journal.path())
@@ -2381,8 +2392,7 @@ fn a_cancelled_file_whose_entry_removal_fails_keeps_both_and_undo_retires_them()
     );
 
     let recovered = search_backup::load_recovering(journal.path());
-    assert!(recovered.active);
-    let backup = recovered.active_backup();
+    let backup = recovered.active_backup.expect("recovered active backup");
     assert!(backup.contains_key(&a) && backup.contains_key(&b));
 
     let undone = undo_replacements(&backup);
@@ -2414,8 +2424,9 @@ fn a_cancelled_file_whose_body_removal_fails_leaves_only_an_orphan_body() {
     );
 
     let recovered = search_backup::load_recovering(journal.path());
-    assert!(recovered.active, "an orphan body never costs Undo");
-    let backup = recovered.active_backup();
+    let backup = recovered
+        .active_backup
+        .expect("an orphan body never costs Undo");
     assert_eq!(backup.keys().cloned().collect::<Vec<_>>(), vec![a]);
     search_backup::shrink_journal_to(journal.path(), &backup).expect("shrink");
     assert!(
@@ -2668,7 +2679,7 @@ fn streaming_line_discovery_observes_cancellation_between_dense_chunks() {
     let streamed = stream_bounded(
         &file,
         u64::MAX,
-        64,
+        Bytes::from_bytes(64),
         || {
             let next = checks.get() + 1;
             checks.set(next);
@@ -2769,7 +2780,7 @@ fn test_apply_replacements_rejects_entry_one_byte_over_undo_cap_without_write() 
         1
     );
     assert!(outcome.undo_backup.is_empty());
-    assert_eq!(outcome.metrics.undo_live_bytes, 0);
+    assert_eq!(outcome.metrics.undo_live_bytes, Bytes::ZERO);
     assert_eq!(fixture::read_text(&file), "needle\n");
     assert!(!fs_metadata::exists(&search_backup::body_path(
         journal.path(),

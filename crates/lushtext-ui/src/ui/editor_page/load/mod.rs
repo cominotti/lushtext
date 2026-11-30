@@ -162,6 +162,7 @@ pub(crate) mod watch;
 
 pub use evidence::LoadEvidence;
 pub use policy::{EditorLoadState, LoadInstallPhase, LoadOutcome};
+pub use watch::RetiredRequestCancellation;
 
 pub(crate) use watch::{LoadBufferStatus, LoadState, LoadTrackingState};
 
@@ -225,8 +226,9 @@ impl LushtextEditorPage {
         self.imp()
             .load
             .callbacks
-            .file_loaded
+            .listeners
             .borrow_mut()
+            .file_loaded
             .push(Box::new(f));
     }
 
@@ -249,14 +251,17 @@ impl LushtextEditorPage {
         self.imp()
             .load
             .callbacks
-            .content_republished
+            .listeners
             .borrow_mut()
+            .content_republished
             .push(Box::new(f));
     }
 
     /// Invoke every content-republished listener; re-entrant registration is safe.
     pub(in crate::ui::editor_page) fn fire_content_republished(&self) {
-        execution::invoke_reentrant_callbacks(&self.imp().load.callbacks.content_republished);
+        watch::invoke_reentrant_listeners(&self.imp().load.callbacks.listeners, |l| {
+            &mut l.content_republished
+        });
     }
 
     /// Register the one-shot terminal for the load request the window is about
@@ -267,11 +272,7 @@ impl LushtextEditorPage {
     /// has actually arrived. It is one-shot by design: stage 7 takes the
     /// callback, so a later reload of the same tab does not re-run tab setup.
     pub(crate) fn connect_load_completed_once<F: FnOnce() + 'static>(&self, f: F) {
-        self.imp()
-            .load
-            .callbacks
-            .completed
-            .replace(Some(Box::new(f)));
+        self.imp().load.callbacks.one_shot.borrow_mut().completed = Some(Box::new(f));
     }
 
     /// Register the one-shot terminal for a load request that fails.
@@ -279,7 +280,7 @@ impl LushtextEditorPage {
     /// Window-level open flows undo provisional tab and path state from here,
     /// rather than guessing at failure before the background read has settled.
     pub(crate) fn connect_load_failed_once<F: FnOnce(String) + 'static>(&self, f: F) {
-        self.imp().load.callbacks.failed.replace(Some(Box::new(f)));
+        self.imp().load.callbacks.one_shot.borrow_mut().failed = Some(Box::new(f));
     }
 
     /// Whether document-amplifying callbacks must ignore installation edits.
@@ -289,7 +290,8 @@ impl LushtextEditorPage {
     /// because a projection must stand down for either.
     #[must_use]
     pub(crate) fn load_projection_suspended(&self) -> bool {
-        self.imp().load.projection_suspended.get() || self.buffer_replacement_projection_suspended()
+        self.imp().load.facts().projection_suspended
+            || self.buffer_replacement_projection_suspended()
     }
 
     /// Whether the buffer does not yet hold one trustworthy document: a load is
@@ -311,7 +313,7 @@ impl LushtextEditorPage {
     /// feed it to `drafts::policy::draft_candidate_is_eligible`.
     #[must_use]
     pub fn has_incomplete_load_installation(&self) -> bool {
-        self.imp().load.buffer_status.get().is_incomplete()
+        self.imp().load.facts().buffer_status.is_incomplete()
     }
 
     /// Whether the buffer may not be captured as the document's text right

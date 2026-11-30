@@ -13,3 +13,6 @@ platforms = [
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
 ]
+
+[traversal-excludes]
+workspace-members = ["lushtext-lint"]

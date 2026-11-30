@@ -277,19 +277,20 @@ fn begin_load_request_now(
     }
 
     let file_path = path.to_path_buf();
-    let error_state = policy::load_failure_state(editor.imp().load_state.get());
+    let error_state = policy::load_failure_state(editor.load_state());
     retirement::cancel_noninstall_load_resources(editor);
     editor
         .imp()
         .load
         .callbacks
-        .planning_terminal
-        .replace(planning_terminal);
-    editor.imp().file_path.replace(Some(file_path.clone()));
-    editor.imp().canonical_file_path.borrow_mut().take();
-    editor.imp().file_size.set(None);
-    editor.imp().load_state.set(EditorLoadState::Loading);
-    editor.imp().latest_load_failed.set(false);
+        .one_shot
+        .borrow_mut()
+        .planning_terminal = planning_terminal;
+    editor
+        .imp()
+        .backing
+        .borrow_mut()
+        .set_pending_load(file_path.clone());
     editor.notify_memory_policy_changed();
     editor.refresh_accessibility_metadata();
     editor.stop_file_monitor();
@@ -310,12 +311,13 @@ fn begin_load_request_now(
         move || {
             let plan = editor_io::plan_text_file(&file_path, &cancel_for_plan);
             let joined = PlanningJoin {
-                language_guess: glob_table.map(|table| {
-                    file_path
-                        .to_str()
-                        .and_then(|name| table.guess(name))
-                        .map(str::to_owned)
-                }),
+                language_guess: match glob_table {
+                    None => LanguageGuessOutcome::CatalogNotReady,
+                    Some(table) => match file_path.to_str().and_then(|name| table.guess(name)) {
+                        Some(language) => LanguageGuessOutcome::Matched(language.to_owned()),
+                        None => LanguageGuessOutcome::NoMatch,
+                    },
+                },
                 editorconfig: resolve_editorconfig.then(|| {
                     lushtext_services::workspace::editorconfig::resolve_for_path(&file_path)
                 }),
@@ -364,11 +366,20 @@ fn begin_load_request_now(
     );
 }
 
+/// Outcome of guessing a document language from the catalog glob table.
+enum LanguageGuessOutcome {
+    /// The catalog had not finished building when planning ran.
+    CatalogNotReady,
+    /// The catalog matched no language to the file name.
+    NoMatch,
+    /// The catalog matched a specific language id.
+    Matched(String),
+}
+
 /// What the planning worker resolves beside the plan.
 struct PlanningJoin {
-    /// The language id the catalog's glob table guesses for the path: `None`
-    /// when the catalog was not ready, `Some(None)` for no language.
-    language_guess: Option<Option<String>>,
+    /// The language id the catalog's glob table guessed for the path.
+    language_guess: LanguageGuessOutcome,
     /// The path's EditorConfig overrides, when EditorConfig is in use.
     editorconfig: Option<lushtext_model::document::formatting_overrides::FormattingOverrides>,
 }
@@ -377,17 +388,20 @@ impl PlanningJoin {
     /// Record both on a current editor: the guess at once, the formatting for
     /// the install to apply after any clear and before the first insert.
     fn adopt(self, editor: &LushtextEditorPage) {
-        if let Some(guess) = self.language_guess {
-            editor.set_requested_language_guess(guess.as_deref());
+        match self.language_guess {
+            LanguageGuessOutcome::CatalogNotReady => {}
+            LanguageGuessOutcome::NoMatch => editor.set_requested_language_guess(None),
+            LanguageGuessOutcome::Matched(guess) => {
+                editor.set_requested_language_guess(Some(&guess));
+            }
         }
-        editor
-            .imp()
-            .load
-            .pending_formatting
-            .set(self.editorconfig.map_or(
-                super::watch::PendingEditorConfig::None,
-                super::watch::PendingEditorConfig::Overrides,
-            ));
+        let pending_formatting = self.editorconfig.map_or(
+            super::watch::PendingEditorConfig::None,
+            super::watch::PendingEditorConfig::Overrides,
+        );
+        editor.imp().load.update_facts(|facts| {
+            facts.pending_formatting = pending_formatting;
+        });
     }
 }
 
@@ -479,7 +493,15 @@ pub(super) fn retire_load_identity(editor: &LushtextEditorPage) {
 
 /// Release the background planning owner, whichever path reached the terminal.
 pub(super) fn finish_load_planning(editor: &LushtextEditorPage) {
-    if let Some(callback) = editor.imp().load.callbacks.planning_terminal.take() {
+    let callback = editor
+        .imp()
+        .load
+        .callbacks
+        .one_shot
+        .borrow_mut()
+        .planning_terminal
+        .take();
+    if let Some(callback) = callback {
         callback();
     }
 }
@@ -492,7 +514,7 @@ fn submit(
     reopen_as: Option<DocumentEncoding>,
     error_state: EditorLoadState,
 ) {
-    let editor_id = EditorId::new(editor.as_ptr() as usize);
+    let editor_id = editor.editor_id();
     COORDINATOR.with_borrow_mut(|coordinator| {
         coordinator.next_request_id = coordinator.next_request_id.wrapping_add(1);
         coordinator.next_sequence = coordinator.next_sequence.wrapping_add(1);
@@ -523,7 +545,7 @@ fn submit(
 
 /// Drop every queued request this editor owns.
 pub(super) fn cancel_for_editor(editor: &LushtextEditorPage) {
-    let editor_id = EditorId::new(editor.as_ptr() as usize);
+    let editor_id = editor.editor_id();
     COORDINATOR.with_borrow_mut(|coordinator| {
         coordinator.retire_queued_where(|request| request.editor_id == editor_id);
     });
@@ -650,7 +672,8 @@ fn reservation_weight_for(source_bytes: u64) -> u64 {
     if let Some(override_weight) = super::test_policy::take_disposal_reservation_weight_override() {
         return override_weight;
     }
-    decoded_body_reservation_weight(source_bytes)
+    decoded_body_reservation_weight(lushtext_model::values::Bytes::from_bytes(source_bytes))
+        .as_bytes()
 }
 
 /// Stage 5: read and decode the admitted request on a worker.

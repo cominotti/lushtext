@@ -6,8 +6,11 @@
 //! file parsing, section matching, and multi-level override merging.
 
 use super::common::TestContext;
-use lushtext_model::document::encoding::{DocumentEncoding, LineEnding};
-use lushtext_model::document::formatting_overrides::IndentWidthSetting;
+use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, IndentStyleSetting, IndentWidthSetting, TrailingWhitespacePolicy,
+};
+use lushtext_model::values::TabWidth;
 use lushtext_services::workspace::editorconfig;
 
 #[test]
@@ -20,9 +23,12 @@ fn single_editorconfig_with_root() {
     let file = ctx.write_file("src/main.rs", "fn main() {}");
 
     let overrides = editorconfig::resolve_for_path(&file);
-    assert_eq!(overrides.tab_width, Some(2));
-    assert_eq!(overrides.insert_spaces, Some(true));
-    assert_eq!(overrides.indent_width, Some(IndentWidthSetting::Spaces(4)));
+    assert_eq!(overrides.tab_width, Some(TabWidth::from_u32_clamped(2)));
+    assert_eq!(overrides.insert_spaces, Some(IndentStyleSetting::Spaces));
+    assert_eq!(
+        overrides.indent_width,
+        Some(IndentWidthSetting::Spaces(TabWidth::from_u32_clamped(4)))
+    );
 }
 
 #[test]
@@ -41,8 +47,8 @@ fn nested_editorconfig_files_merge() {
     let file = ctx.write_file("src/lib.rs", "// lib");
 
     let overrides = editorconfig::resolve_for_path(&file);
-    assert_eq!(overrides.tab_width, Some(2)); // From closer file
-    assert_eq!(overrides.insert_spaces, Some(false)); // Inherited from root
+    assert_eq!(overrides.tab_width, Some(TabWidth::from_u32_clamped(2))); // From closer file
+    assert_eq!(overrides.insert_spaces, Some(IndentStyleSetting::Tabs)); // Inherited from root
 }
 
 #[test]
@@ -63,18 +69,21 @@ fn section_glob_pattern_matching() {
     let txt = ctx.write_file("readme.txt", "");
 
     let rs_result = editorconfig::resolve_for_path(&rs);
-    assert_eq!(rs_result.insert_spaces, Some(true));
-    assert_eq!(rs_result.tab_width, Some(4));
+    assert_eq!(rs_result.insert_spaces, Some(IndentStyleSetting::Spaces));
+    assert_eq!(rs_result.tab_width, Some(TabWidth::from_u32_clamped(4)));
     assert_eq!(rs_result.indent_width, None);
 
     let py_result = editorconfig::resolve_for_path(&py);
-    assert_eq!(py_result.insert_spaces, Some(true));
-    assert_eq!(py_result.tab_width, Some(4));
-    assert_eq!(py_result.indent_width, Some(IndentWidthSetting::Spaces(4)));
+    assert_eq!(py_result.insert_spaces, Some(IndentStyleSetting::Spaces));
+    assert_eq!(py_result.tab_width, Some(TabWidth::from_u32_clamped(4)));
+    assert_eq!(
+        py_result.indent_width,
+        Some(IndentWidthSetting::Spaces(TabWidth::from_u32_clamped(4)))
+    );
 
     let mk_result = editorconfig::resolve_for_path(&mk);
-    assert_eq!(mk_result.insert_spaces, Some(false));
-    assert_eq!(mk_result.tab_width, Some(8));
+    assert_eq!(mk_result.insert_spaces, Some(IndentStyleSetting::Tabs));
+    assert_eq!(mk_result.tab_width, Some(TabWidth::from_u32_clamped(8)));
 
     // txt doesn't match any section
     let txt_result = editorconfig::resolve_for_path(&txt);
@@ -94,10 +103,16 @@ fn save_policy_properties_resolve_from_editorconfig() {
     let md = ctx.write_file("notes.md", "");
     let result = editorconfig::resolve_for_path(&md);
 
-    assert_eq!(result.line_ending, Some(LineEnding::Crlf));
+    assert_eq!(result.line_ending, Some(SaveLineEnding::Crlf));
     assert_eq!(result.save_encoding, Some(DocumentEncoding::Utf8Bom));
-    assert_eq!(result.trim_trailing_whitespace, Some(true));
-    assert_eq!(result.insert_final_newline, Some(true));
+    assert_eq!(
+        result.trim_trailing_whitespace,
+        Some(TrailingWhitespacePolicy::Trim)
+    );
+    assert_eq!(
+        result.insert_final_newline,
+        Some(FinalNewlinePolicy::Ensure)
+    );
 }
 
 #[test]
@@ -141,7 +156,7 @@ fn root_true_stops_walk_at_subdirectory() {
 
     let overrides = editorconfig::resolve_for_path(&file);
     // root=true stops the walk, so top-level tab_width=8 is never seen
-    assert_eq!(overrides.tab_width, Some(2));
+    assert_eq!(overrides.tab_width, Some(TabWidth::from_u32_clamped(2)));
 }
 
 #[test]
@@ -156,8 +171,8 @@ fn deeply_nested_file_inherits_from_root() {
     let file = ctx.write_file("a/b/c/d/e/f.rs", "");
 
     let overrides = editorconfig::resolve_for_path(&file);
-    assert_eq!(overrides.tab_width, Some(4));
-    assert_eq!(overrides.insert_spaces, Some(true));
+    assert_eq!(overrides.tab_width, Some(TabWidth::from_u32_clamped(4)));
+    assert_eq!(overrides.insert_spaces, Some(IndentStyleSetting::Spaces));
 }
 
 #[test]
@@ -176,9 +191,12 @@ fn partial_overrides_merge_correctly() {
     let file = ctx.write_file("src/main.rs", "");
 
     let overrides = editorconfig::resolve_for_path(&file);
-    assert_eq!(overrides.tab_width, Some(2)); // From closer
-    assert_eq!(overrides.insert_spaces, Some(true)); // From root
-    assert_eq!(overrides.indent_width, Some(IndentWidthSetting::Spaces(4))); // From root
+    assert_eq!(overrides.tab_width, Some(TabWidth::from_u32_clamped(2))); // From closer
+    assert_eq!(overrides.insert_spaces, Some(IndentStyleSetting::Spaces)); // From root
+    assert_eq!(
+        overrides.indent_width,
+        Some(IndentWidthSetting::Spaces(TabWidth::from_u32_clamped(4)))
+    ); // From root
 }
 
 #[test]

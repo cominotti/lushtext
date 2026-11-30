@@ -73,7 +73,9 @@ mod execution;
 mod test_policy;
 
 use crate::ui::editor_page::LushtextEditorPage;
-use lushtext_model::document::encoding::{DocumentEncoding, InvisibleCharactersMode, LineEnding};
+use lushtext_model::document::encoding::{
+    DocumentEncoding, InvisibleCharactersMode, SaveLineEnding,
+};
 use lushtext_services::editor_io::LossyEncodingPreview;
 
 use super::LushtextWindow;
@@ -124,7 +126,7 @@ impl LushtextWindow {
     }
 
     /// Stage C — the user chose a line-ending style.
-    pub(super) fn apply_line_ending_choice(&self, line_ending: LineEnding) {
+    pub(super) fn apply_line_ending_choice(&self, line_ending: SaveLineEnding) {
         execution::apply_line_ending(self, line_ending);
     }
 

@@ -130,8 +130,8 @@ pub(super) struct SnapshotLivenessFacts {
 /// capture yielded makes its text unconfirmed too.
 #[must_use]
 pub(super) fn captured_snapshot_is_current(
-    live_draft_id: Option<&str>,
-    expected_draft_id: &str,
+    live_draft_id: Option<&lushtext_model::values::DraftId>,
+    expected_draft_id: &lushtext_model::values::DraftId,
     live_dirty_generation: DraftGeneration,
     expected_dirty_generation: DraftGeneration,
     liveness: SnapshotLivenessFacts,
@@ -478,7 +478,7 @@ pub(super) fn grouped_orphan_cleanup_failure_message(
 /// User intent assigned before a draft snapshot or deletion starts background work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DraftMutationIntent {
-    pub(crate) draft_id: String,
+    pub(crate) draft_id: lushtext_model::values::DraftId,
     pub(crate) sequence: u64,
     pub(crate) epoch: u64,
 }
@@ -487,20 +487,23 @@ pub(crate) struct DraftMutationIntent {
 #[derive(Debug, Default)]
 pub(crate) struct DraftMutationOrder {
     next_sequence: u64,
-    epochs: HashMap<String, u64>,
+    epochs: HashMap<lushtext_model::values::DraftId, u64>,
 }
 
 impl DraftMutationOrder {
     /// Assign intent synchronously, before document-sized or filesystem work can reorder it.
-    pub(crate) fn advance(&mut self, draft_id: &str) -> DraftMutationIntent {
+    pub(crate) fn advance(
+        &mut self,
+        draft_id: &lushtext_model::values::DraftId,
+    ) -> DraftMutationIntent {
         self.next_sequence = self.next_sequence.wrapping_add(1);
         let epoch = self
             .epochs
-            .entry(draft_id.to_string())
+            .entry(draft_id.clone())
             .and_modify(|epoch| *epoch = epoch.wrapping_add(1))
             .or_insert(1);
         DraftMutationIntent {
-            draft_id: draft_id.to_string(),
+            draft_id: draft_id.clone(),
             sequence: self.next_sequence,
             epoch: *epoch,
         }
@@ -580,7 +583,7 @@ mod tests {
             detail: "denied".to_string(),
         });
         let delete = DraftOrphanCleanupFailure::Delete(DraftOrphanCleanupDeleteError {
-            draft_id: "a".to_string(),
+            draft_id: lushtext_model::values::DraftId::from("a"),
             path: PathBuf::from("/drafts/a.draft"),
             detail: "busy".to_string(),
         });
@@ -654,7 +657,7 @@ mod tests {
 
         let body_delete_only = vec![DraftOrphanCleanupFailure::Delete(
             DraftOrphanCleanupDeleteError {
-                draft_id: "a".to_string(),
+                draft_id: lushtext_model::values::DraftId::from("a"),
                 path: PathBuf::from("/drafts/a.draft"),
                 detail: "busy".to_string(),
             },
@@ -742,40 +745,42 @@ mod tests {
             evicted: false,
             buffer_untrusted: false,
         };
+        let draft_a = lushtext_model::values::DraftId::from("draft-a");
+        let draft_b = lushtext_model::values::DraftId::from("draft-b");
         assert!(captured_snapshot_is_current(
-            Some("draft-a"),
-            "draft-a",
+            Some(&draft_a),
+            &draft_a,
             DraftGeneration::new(7),
             DraftGeneration::new(7),
             healthy,
         ));
         // Identity swapped, or lost entirely.
         assert!(!captured_snapshot_is_current(
-            Some("draft-b"),
-            "draft-a",
+            Some(&draft_b),
+            &draft_a,
             DraftGeneration::new(7),
             DraftGeneration::new(7),
             healthy,
         ));
         assert!(!captured_snapshot_is_current(
             None,
-            "draft-a",
+            &draft_a,
             DraftGeneration::new(7),
             DraftGeneration::new(7),
             healthy,
         ));
         // A newer edit landed during the capture.
         assert!(!captured_snapshot_is_current(
-            Some("draft-a"),
-            "draft-a",
+            Some(&draft_a),
+            &draft_a,
             DraftGeneration::new(8),
             DraftGeneration::new(7),
             healthy,
         ));
         // Went clean, was evicted, or a load installation was cancelled mid-capture.
         assert!(!captured_snapshot_is_current(
-            Some("draft-a"),
-            "draft-a",
+            Some(&draft_a),
+            &draft_a,
             DraftGeneration::new(7),
             DraftGeneration::new(7),
             SnapshotLivenessFacts {
@@ -784,8 +789,8 @@ mod tests {
             },
         ));
         assert!(!captured_snapshot_is_current(
-            Some("draft-a"),
-            "draft-a",
+            Some(&draft_a),
+            &draft_a,
             DraftGeneration::new(7),
             DraftGeneration::new(7),
             SnapshotLivenessFacts {
@@ -794,8 +799,8 @@ mod tests {
             },
         ));
         assert!(!captured_snapshot_is_current(
-            Some("draft-a"),
-            "draft-a",
+            Some(&draft_a),
+            &draft_a,
             DraftGeneration::new(7),
             DraftGeneration::new(7),
             SnapshotLivenessFacts {
@@ -1038,8 +1043,9 @@ mod tests {
     #[test]
     fn later_delete_invalidates_older_autosave_intent() {
         let mut order = DraftMutationOrder::default();
-        let autosave = order.advance("draft-a");
-        let delete = order.advance("draft-a");
+        let draft_a = lushtext_model::values::DraftId::from("draft-a");
+        let autosave = order.advance(&draft_a);
+        let delete = order.advance(&draft_a);
 
         assert!(!order.is_current(&autosave));
         assert!(order.is_current(&delete));
@@ -1049,9 +1055,10 @@ mod tests {
     #[test]
     fn later_edit_can_create_recovery_after_delete() {
         let mut order = DraftMutationOrder::default();
-        let _autosave = order.advance("draft-a");
-        let delete = order.advance("draft-a");
-        let later_edit = order.advance("draft-a");
+        let draft_a = lushtext_model::values::DraftId::from("draft-a");
+        let _autosave = order.advance(&draft_a);
+        let delete = order.advance(&draft_a);
+        let later_edit = order.advance(&draft_a);
 
         assert!(!order.is_current(&delete));
         assert!(order.is_current(&later_edit));
@@ -1060,8 +1067,10 @@ mod tests {
     #[test]
     fn one_draft_does_not_invalidate_another() {
         let mut order = DraftMutationOrder::default();
-        let first = order.advance("draft-a");
-        let second = order.advance("draft-b");
+        let draft_a = lushtext_model::values::DraftId::from("draft-a");
+        let draft_b = lushtext_model::values::DraftId::from("draft-b");
+        let first = order.advance(&draft_a);
+        let second = order.advance(&draft_b);
 
         assert!(order.is_current(&first));
         assert!(order.is_current(&second));
@@ -1070,17 +1079,18 @@ mod tests {
 
     #[test]
     fn wraparound_uses_exact_epoch_equality() {
+        let draft_a = lushtext_model::values::DraftId::from("draft-a");
         let mut order = DraftMutationOrder {
             next_sequence: u64::MAX,
-            epochs: HashMap::from([("draft-a".to_string(), u64::MAX)]),
+            epochs: HashMap::from([(draft_a.clone(), u64::MAX)]),
         };
-        let wrapped = order.advance("draft-a");
+        let wrapped = order.advance(&draft_a);
 
         assert_eq!(wrapped.sequence, 0);
         assert_eq!(wrapped.epoch, 0);
         assert!(order.is_current(&wrapped));
         assert!(!order.is_current(&DraftMutationIntent {
-            draft_id: "draft-a".to_string(),
+            draft_id: draft_a,
             sequence: u64::MAX,
             epoch: u64::MAX,
         }));
@@ -1089,9 +1099,11 @@ mod tests {
     #[test]
     fn completed_delete_retires_only_the_current_identity() {
         let mut order = DraftMutationOrder::default();
-        let current = order.advance("draft-a");
-        let stale = order.advance("draft-b");
-        let later = order.advance("draft-b");
+        let draft_a = lushtext_model::values::DraftId::from("draft-a");
+        let draft_b = lushtext_model::values::DraftId::from("draft-b");
+        let current = order.advance(&draft_a);
+        let stale = order.advance(&draft_b);
+        let later = order.advance(&draft_b);
 
         order.retire_if_current(&current);
         order.retire_if_current(&stale);

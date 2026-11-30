@@ -41,36 +41,77 @@ pub(super) enum MinimapAnalysisRun {
     },
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct MinimapAnalysisMetrics {
+    pub(super) generation: AnalysisGeneration,
+    pub(super) lifetime: u64,
+    #[cfg(feature = "test-utils")]
+    pub(super) slices: usize,
+    #[cfg(feature = "test-utils")]
+    pub(super) chars_per_slice_high_water: usize,
+    #[cfg(feature = "test-utils")]
+    pub(super) cancellations: usize,
+    #[cfg(feature = "test-utils")]
+    pub(super) terminals: usize,
+}
+
 #[derive(Default)]
 pub(super) struct MinimapAnalysis {
-    pub(super) generation: Cell<AnalysisGeneration>,
-    pub(super) lifetime: Cell<u64>,
+    pub(super) metrics: Cell<MinimapAnalysisMetrics>,
     pub(super) run: RefCell<MinimapAnalysisRun>,
     pub(super) cache: RefCell<Option<MinimapAnalysisCache>>,
     #[cfg(feature = "test-utils")]
-    pub(super) slices: Cell<usize>,
-    #[cfg(feature = "test-utils")]
-    pub(super) chars_per_slice_high_water: Cell<usize>,
-    #[cfg(feature = "test-utils")]
-    pub(super) cancellations: Cell<usize>,
-    #[cfg(feature = "test-utils")]
-    pub(super) terminals: Cell<usize>,
-    #[cfg(feature = "test-utils")]
     pub(super) after_slice_hook: RefCell<Option<Box<dyn FnOnce()>>>,
+}
+
+impl MinimapAnalysis {
+    pub(super) fn metrics(&self) -> MinimapAnalysisMetrics {
+        self.metrics.get()
+    }
+
+    pub(super) fn update_metrics<R>(&self, f: impl FnOnce(&mut MinimapAnalysisMetrics) -> R) -> R {
+        let mut metrics = self.metrics.get();
+        let out = f(&mut metrics);
+        self.metrics.set(metrics);
+        out
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct MinimapProjectionMeta {
+    pub(super) maps_built: u64,
+    pub(super) marker_generation: MarkerGeneration,
+    pub(super) search_generation: SearchGeneration,
+    pub(super) availability: MinimapAvailability,
+}
+
+#[derive(Default)]
+pub(super) struct MinimapMarkerSurface {
+    pub(super) strip: Option<gtk4::DrawingArea>,
+    pub(super) bins: Option<MinimapMarkerBins>,
 }
 
 #[derive(Default)]
 pub(super) struct MinimapProjection {
     pub(super) map_signals: SignalBag,
-    pub(super) maps_built: Cell<u64>,
+    pub(super) meta: Cell<MinimapProjectionMeta>,
     pub(super) retired_maps: RefCell<Vec<glib::WeakRef<sourceview5::Map>>>,
-    pub(super) marker_strip: RefCell<Option<gtk4::DrawingArea>>,
-    pub(super) marker_bins: RefCell<Option<MinimapMarkerBins>>,
-    pub(super) marker_generation: Cell<MarkerGeneration>,
-    pub(super) search_generation: Cell<SearchGeneration>,
+    pub(super) markers: RefCell<MinimapMarkerSurface>,
     pub(super) watched_search_context: RefCell<Option<glib::WeakRef<sourceview5::SearchContext>>>,
     pub(super) search_signals: SignalBag,
-    pub(super) availability: Cell<MinimapAvailability>,
+}
+
+impl MinimapProjection {
+    pub(super) fn meta(&self) -> MinimapProjectionMeta {
+        self.meta.get()
+    }
+
+    pub(super) fn update_meta<R>(&self, f: impl FnOnce(&mut MinimapProjectionMeta) -> R) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
 }
 
 #[derive(Default)]
@@ -111,10 +152,9 @@ impl MinimapState {
         self.buffer_signals.clear();
         self.projection.map_signals.clear();
         self.source_map.take();
-        self.projection.marker_strip.take();
+        *self.projection.markers.borrow_mut() = MinimapMarkerSurface::default();
         self.render_hold.take();
         self.projection.search_signals.clear();
-        self.projection.marker_bins.take();
     }
 }
 
@@ -122,7 +162,7 @@ impl LushtextEditorPage {
     /// Report the current minimap availability for this editor page.
     #[must_use]
     pub(super) fn minimap_availability_state(&self) -> MinimapAvailability {
-        self.imp().minimap.projection.availability.get()
+        self.imp().minimap.projection.meta().availability
     }
 
     /// Whether the minimap is currently visible for this editor page.
@@ -184,7 +224,7 @@ impl LushtextEditorPage {
 
         let imp = self.imp();
         let analysis = &imp.minimap.analysis;
-        let current_generation = analysis.generation.get();
+        let current_generation = analysis.metrics().generation;
         let cache_satisfies = analysis.cache.borrow().as_ref().is_some_and(|cache| {
             cache.generation == current_generation
                 && (!request.long_line_markers || cache.markers_collected)
@@ -214,9 +254,11 @@ impl LushtextEditorPage {
 
         // Reserve a fresh generation: cancellation above already advanced it, so
         // read it again rather than incrementing the stale value read on entry.
-        let generation = analysis.generation.get().next();
-        analysis.generation.set(generation);
-        let lifetime = analysis.lifetime.get();
+        let (generation, lifetime) = analysis.update_metrics(|metrics| {
+            let generation = metrics.generation.next();
+            metrics.generation = generation;
+            (generation, metrics.lifetime)
+        });
         let buffer = self.buffer();
         let cursor_mark = buffer.create_mark(None, &buffer.start_iter(), true);
         let policy = MinimapAnalysisPolicy::PRODUCTION;
@@ -275,6 +317,6 @@ pub(super) fn minimap_analysis_request(editor: &LushtextEditorPage) -> MinimapAn
 pub(super) fn wrapped_layout_analysis_required(editor: &LushtextEditorPage) -> bool {
     wrapped_layout_analysis_required_for_bytes(
         editor.source_view().wrap_mode() != gtk4::WrapMode::None,
-        editor.estimated_live_buffer_bytes(),
+        lushtext_model::values::Bytes::from_bytes(editor.estimated_live_buffer_bytes()),
     )
 }

@@ -63,9 +63,9 @@
 //! `core-protected-install-step-visible`).
 
 use super::{
-    MAX_SLICE_BYTES, MIN_TAIL_SLICE_BYTES, Phase, ProtectedInstallCursor, ProtectedInstallLimits,
-    ProtectedSlice, SliceBudgetUnattainable, SliceKind, clear_ranges_for_turn,
-    plan_protected_install, plan_with,
+    MAX_SLICE_BYTES, MIN_TAIL_SLICE_BYTES, ParagraphContentEnd, Phase, ProtectedInstallCursor,
+    ProtectedInstallLimits, ProtectedSlice, SliceBudgetUnattainable, SliceKind, TailSliceEnd,
+    clear_ranges_for_turn, plan_protected_install, plan_with,
 };
 use crate::document::buffer_replacement::SliceBudget;
 use crate::document::protected_fold::{
@@ -545,7 +545,11 @@ fn any_step_budget() -> SliceBudget {
     kani::assume((1..=8).contains(&bytes) && (1..=3).contains(&chars));
     SliceBudget {
         bytes,
-        chars: if limited { chars } else { u64::MAX },
+        chars: if limited {
+            Some(CharCount::new(chars))
+        } else {
+            None
+        },
     }
 }
 
@@ -671,30 +675,33 @@ impl Step {
         let start = self.cursor.offset;
         let length = slice.end - start;
         let budget = self.limits.tail_slice_bytes().as_bytes() as usize;
-        assert!(slice.kind == SliceKind::HiddenTail);
+        let SliceKind::HiddenTail(tail_end_kind) = slice.kind else {
+            panic!("expected hidden tail slice");
+        };
         assert!(slice.end > start);
         // K4: no delimiter byte, inside the folded paragraph being finished,
-        // and `last_of_tail` exactly at its content end.
+        // and `Last` exactly at its content end.
         let tail_end = document.content_end_of(start);
         assert!(slice.end <= tail_end);
         assert!(after.next_range == self.cursor.next_range);
         assert!(after.paragraph == self.ranges()[after.next_range - 1].paragraph);
-        assert!(slice.last_of_tail == (slice.end == tail_end));
+        let is_last = tail_end_kind.is_last();
+        assert!(is_last == (slice.end == tail_end));
         // K5.
         assert!(length <= budget);
-        if slice.last_of_tail {
+        if is_last {
             assert!(after.phase == Phase::AtDelimiter);
         } else {
             assert!(length + 3 >= budget);
             // K6.
             assert!(after.phase == Phase::InTail);
         }
-        kani::cover!(!slice.last_of_tail && length + 1 == budget);
-        kani::cover!(!slice.last_of_tail && length + 2 == budget);
-        kani::cover!(!slice.last_of_tail && length + 3 == budget);
-        kani::cover!(slice.last_of_tail && length == budget);
-        kani::cover!(slice.last_of_tail && slice.end == document.len);
-        kani::cover!(slice.last_of_tail && slice.end < document.len);
+        kani::cover!(!is_last && length + 1 == budget);
+        kani::cover!(!is_last && length + 2 == budget);
+        kani::cover!(!is_last && length + 3 == budget);
+        kani::cover!(is_last && length == budget);
+        kani::cover!(is_last && slice.end == document.len);
+        kani::cover!(is_last && slice.end < document.len);
         kani::cover!(
             start + budget < document.len
                 && document.bytes[start + budget] == b'\n'
@@ -706,7 +713,7 @@ impl Step {
     fn check_visible(&self, slice: ProtectedSlice, after: &ProtectedInstallCursor) {
         let document = &self.document;
         let start = self.cursor.offset;
-        assert!(slice.kind == SliceKind::Visible && !slice.last_of_tail);
+        assert!(slice.kind == SliceKind::Visible);
         assert!(slice.end > start);
         // K4: whole paragraphs, ending at a paragraph start or the text's end.
         let last = document.paragraph_of(slice.end);
@@ -728,7 +735,11 @@ impl Step {
         let length = (slice.end - start) as u64;
         let chars = document.chars_between(start, slice.end);
         let one_unit = slice.end == document.unit_end(start);
-        assert!(one_unit || (length <= self.budget.bytes && chars <= self.budget.chars));
+        assert!(
+            one_unit
+                || (length <= self.budget.bytes
+                    && self.budget.chars.is_none_or(|cap| chars <= cap.get()))
+        );
         // Maximal, as the ordinary slicer cuts: a slice that stops before the
         // text's end and before the next fold could not take its next unit
         // (`PacedSlice::admit` refuses exactly when either total would exceed
@@ -739,7 +750,10 @@ impl Step {
             let next = document.unit_end(slice.end);
             let next_bytes = (next - start) as u64;
             let next_chars = document.chars_between(start, next);
-            assert!(next_bytes > self.budget.bytes || next_chars > self.budget.chars);
+            assert!(
+                next_bytes > self.budget.bytes
+                    || self.budget.chars.is_some_and(|cap| next_chars > cap.get())
+            );
         }
         if slice.end < document.len {
             let before_fold = next_fold == Some(last);
@@ -835,7 +849,7 @@ fn step_head_ends_at_the_fold_point() {
     step.check_common(slice, &after);
     let document = &step.document;
     let start = step.cursor.offset;
-    assert!(slice.kind == SliceKind::Head && !slice.last_of_tail);
+    assert!(slice.kind == SliceKind::Head);
     assert!(slice.end == document.head_end(start, step.ranges[next].head_chars.as_chars()));
     assert!(slice.end <= document.content_end_of(start));
     // K1: an empty head still moves the phase forward.

@@ -179,7 +179,7 @@ fn a_turn_stops_at_the_first_unit_after_the_slice() {
     let mut elapsed = 0u64;
     let mut done = 0usize;
     let mut largest = 0u64;
-    while done < MAX_SEQUENCE && turn_continues(elapsed, done) {
+    while done < MAX_SEQUENCE && turn_continues(crate::values::Micros::from_us(elapsed), done) {
         let cost: u64 = kani::any();
         kani::assume(cost < 1 << 32);
         largest = largest.max(cost);

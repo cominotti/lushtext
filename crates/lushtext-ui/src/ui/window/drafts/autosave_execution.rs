@@ -34,7 +34,8 @@ use gtk4::prelude::*;
 
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::LushtextEditorPage;
-use lushtext_model::persistence::draft::{DraftEntry, DraftManifestAuthority};
+use lushtext_model::persistence::draft::{BackingMtime, DraftEntry, DraftManifestAuthority};
+use lushtext_model::values::{Bytes, DraftId, UnixSecs};
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::persistence::draft_service::journal_core;
 use lushtext_services::{editor_io, persistence::draft_service, persistence::json_store};
@@ -69,7 +70,7 @@ impl LushtextWindow {
             window.periodic_autosave_tick();
             glib::ControlFlow::Continue
         });
-        *self.imp().drafts.autosave_source_id.borrow_mut() = Some(source_id);
+        self.imp().drafts.runtime.borrow_mut().autosave_source_id = Some(source_id);
     }
 
     /// One tick of the 5 s timer: count it, retry the unrestored copies whose
@@ -79,8 +80,9 @@ impl LushtextWindow {
     /// pending rerun call `autosave_tick` directly, because neither has
     /// anything to do with the copy's failure cause.
     fn periodic_autosave_tick(&self) {
-        let ticks = &self.imp().drafts.autosave_timer_ticks;
-        ticks.set(ticks.get().saturating_add(1));
+        self.imp()
+            .drafts
+            .update_flags(|f| f.autosave_timer_ticks = f.autosave_timer_ticks.saturating_add(1));
         self.retry_unrestored_copies();
         self.autosave_tick();
     }
@@ -121,7 +123,7 @@ impl LushtextWindow {
                 candidates,
                 Vec::new(),
                 DraftPipelineFailures {
-                    body_write: refused,
+                    body_write: refused.into_iter().map(DraftId::into_string).collect(),
                     ..DraftPipelineFailures::default()
                 },
             );
@@ -143,9 +145,9 @@ impl LushtextWindow {
     /// refused.
     fn register_new_draft_ids_then<F>(&self, candidates: Vec<DirtyDraftCandidate>, then: F)
     where
-        F: FnOnce(&Self, Vec<WritableDraftCandidate>, Vec<String>) + 'static,
+        F: FnOnce(&Self, Vec<WritableDraftCandidate>, Vec<DraftId>) + 'static,
     {
-        let trusted = self.imp().drafts.manifest_authority.get().is_trusted();
+        let trusted = self.imp().drafts.flags().manifest_authority.is_trusted();
         // The journal core mints the body-write token directly when no
         // registration is needed; otherwise only a committed registration
         // below may. Candidates keep their collection order.
@@ -178,7 +180,7 @@ impl LushtextWindow {
                 })
                 .collect()
         };
-        let registrations: Vec<(String, Option<std::path::PathBuf>)> = staged
+        let registrations: Vec<(DraftId, Option<std::path::PathBuf>)> = staged
             .iter()
             .filter_map(|staged| match staged {
                 StagedDraftCandidate::NeedsRegistration(candidate) => {
@@ -194,20 +196,23 @@ impl LushtextWindow {
         }
         let data_dir = json_store::data_dir();
         let session = self.collect_session_for_draft_reconciliation();
-        let authority = self.imp().drafts.manifest_authority.get();
+        let authority = self.imp().drafts.flags().manifest_authority;
         let window_weak = self.downgrade();
         spawn_blocking_then(
             (),
             move || {
                 let entries = registrations
                     .into_iter()
-                    .map(|(draft_id, original_path)| DraftEntry {
-                        draft_id,
-                        original_mtime_secs: original_path
-                            .as_deref()
-                            .and_then(editor_io::mtime_secs),
-                        original_path,
-                        saved_at_secs: editor_io::now_epoch_secs(),
+                    .map(|(draft_id, original_path)| {
+                        let now = UnixSecs::now();
+                        match original_path {
+                            Some(path) => {
+                                let backing = editor_io::mtime_secs(&path)
+                                    .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known);
+                                DraftEntry::file_backed(draft_id, path, backing, now)
+                            }
+                            None => DraftEntry::untitled(draft_id, now),
+                        }
                     })
                     .collect::<Vec<_>>();
                 let result = match injected_draft_registration_failure_for_test() {
@@ -318,7 +323,7 @@ impl LushtextWindow {
     /// Also returns how many tabs were held back by a pending draft restore;
     /// the close reports them as unconfirmed so it stays retryable.
     pub(super) fn collect_close_draft_candidates(&self) -> (Vec<DirtyDraftCandidate>, usize) {
-        let discarded_draft_ids = self.imp().drafts.close_discard_ids.borrow().clone();
+        let discarded_draft_ids = self.imp().drafts.runtime.borrow().close_discard_ids.clone();
         self.collect_draft_candidates(false, &discarded_draft_ids)
     }
 
@@ -337,7 +342,7 @@ impl LushtextWindow {
     fn collect_draft_candidates(
         &self,
         require_draft_dirty: bool,
-        discarded_draft_ids: &HashSet<String>,
+        discarded_draft_ids: &HashSet<DraftId>,
     ) -> (Vec<DirtyDraftCandidate>, usize) {
         let tab_view = &self.imp().tab_view;
         let mut dirty_tabs = Vec::new();
@@ -378,12 +383,7 @@ impl LushtextWindow {
                 restore_blocked += 1;
                 continue;
             }
-            let intent = self
-                .imp()
-                .drafts
-                .mutation_order
-                .borrow_mut()
-                .advance(&draft_id);
+            let intent = self.imp().drafts.advance_mutation(&draft_id);
             dirty_tabs.push(DirtyDraftCandidate {
                 draft_id,
                 original_path: editor.file_path(),
@@ -429,8 +429,8 @@ impl LushtextWindow {
                     // Chunked capture yields to GTK. A mismatch is unconfirmed and
                     // must block close rather than publish stale text.
                     if !captured_snapshot_is_current(
-                        editor.draft_id().as_deref(),
-                        candidate.draft_id.as_str(),
+                        editor.draft_id().as_ref(),
+                        &candidate.draft_id,
                         editor.draft_generation(),
                         candidate.dirty_generation,
                         SnapshotLivenessFacts {
@@ -463,14 +463,16 @@ impl LushtextWindow {
                             delay_draft_body_for_test();
                             fail_next_draft_body_for_test()?;
                             draft_service::write_draft(&data_dir, &registered, &text)?;
-                            Ok::<_, DraftBodyStageError>(DraftEntry {
-                                draft_id,
-                                original_mtime_secs: original_path
-                                    .as_deref()
-                                    .and_then(editor_io::mtime_secs),
-                                original_path,
-                                saved_at_secs: editor_io::now_epoch_secs(),
-                            })
+                            let now = UnixSecs::now();
+                            let entry = match original_path {
+                                Some(path) => {
+                                    let backing = editor_io::mtime_secs(&path)
+                                        .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known);
+                                    DraftEntry::file_backed(draft_id, path, backing, now)
+                                }
+                                None => DraftEntry::untitled(draft_id, now),
+                            };
+                            Ok::<_, DraftBodyStageError>(entry)
                         },
                         move |(), result| {
                             let Some(window) = window_weak.upgrade() else {
@@ -512,14 +514,14 @@ impl LushtextWindow {
         if buffer_snapshot::buffer_requires_chunked_snapshot(&candidate.buffer) {
             let snapshot = buffer_snapshot::snapshot_buffer_text_async_budgeted(
                 candidate.buffer,
-                automatic_draft_limit(),
+                Bytes::from_bytes(automatic_draft_limit()),
                 finish_snapshot,
             );
             self.imp().drafts.set_close_snapshot(snapshot);
         } else {
             finish_snapshot(buffer_snapshot::snapshot_buffer_text_direct_budgeted(
                 &candidate.buffer,
-                automatic_draft_limit(),
+                Bytes::from_bytes(automatic_draft_limit()),
             ));
         }
     }
@@ -538,16 +540,11 @@ impl LushtextWindow {
                 failures.snapshot_cancelled += 1;
                 continue;
             };
-            if editor.draft_id().as_deref() == Some(completion.draft_id.as_str())
+            if editor.has_draft_id(&completion.draft_id)
                 && editor.draft_generation() == completion.dirty_generation
                 && editor.is_modified()
                 && !editor.is_evicted()
-                && self
-                    .imp()
-                    .drafts
-                    .mutation_order
-                    .borrow()
-                    .is_current(&completion.intent)
+                && self.imp().drafts.is_mutation_current(&completion.intent)
             {
                 accepted_entries.push(accepted.entry);
             } else {
@@ -556,7 +553,7 @@ impl LushtextWindow {
         }
         let data_dir = json_store::data_dir();
         let session = self.collect_session_for_draft_reconciliation();
-        let authority = self.imp().drafts.manifest_authority.get();
+        let authority = self.imp().drafts.flags().manifest_authority;
         let window_weak = self.downgrade();
 
         spawn_blocking_then(
@@ -639,8 +636,8 @@ impl LushtextWindow {
         if close_flush_must_wait(CloseFlushWaitFacts {
             mutation_inflight: self.imp().drafts.is_mutation_inflight(),
             cleanup_inflight: false,
-            pending_deletes: !self.imp().drafts.pending_deletes.borrow().is_empty(),
-            restores_inflight: self.imp().drafts.restore_inflight_count.get() > 0,
+            pending_deletes: self.imp().drafts.has_pending_deletes(),
+            restores_inflight: self.imp().drafts.flags().restore_inflight_count > 0,
         }) {
             let window_weak = self.downgrade();
             glib::timeout_add_local_once(policy::DRAFT_MUTATION_WAIT_POLL_INTERVAL, move || {
@@ -683,8 +680,8 @@ impl LushtextWindow {
                     // Capture spans main-loop turns. Discard stale text and
                     // request a new pass when identity or generation changed.
                     if !captured_snapshot_is_current(
-                        editor.draft_id().as_deref(),
-                        candidate.draft_id.as_str(),
+                        editor.draft_id().as_ref(),
+                        &candidate.draft_id,
                         editor.draft_generation(),
                         candidate.dirty_generation,
                         SnapshotLivenessFacts {
@@ -718,13 +715,18 @@ impl LushtextWindow {
                             delay_draft_body_for_test();
                             fail_next_draft_body_for_test()?;
                             let result = draft_service::write_draft(&data_dir, &registered, &text)
-                                .map(|()| DraftEntry {
-                                    draft_id,
-                                    original_mtime_secs: original_path
-                                        .as_deref()
-                                        .and_then(editor_io::mtime_secs),
-                                    original_path,
-                                    saved_at_secs: editor_io::now_epoch_secs(),
+                                .map(|()| {
+                                    let now = UnixSecs::now();
+                                    match original_path {
+                                        Some(path) => {
+                                            let backing = editor_io::mtime_secs(&path).map_or(
+                                                BackingMtime::UnknownAtSave,
+                                                BackingMtime::Known,
+                                            );
+                                            DraftEntry::file_backed(draft_id, path, backing, now)
+                                        }
+                                        None => DraftEntry::untitled(draft_id, now),
+                                    }
                                 })
                                 .map_err(DraftBodyStageError::from);
                             drop(text);
@@ -741,7 +743,7 @@ impl LushtextWindow {
                                 Ok(entry) => accepted.push(AcceptedDraft { entry, completion }),
                                 Err(error) => {
                                     tracing::warn!("Failed to write draft: {error}");
-                                    failures.body_write.push(completion.draft_id);
+                                    failures.body_write.push(completion.draft_id.into_string());
                                 }
                             }
                             window.drive_dirty_draft_pipeline(candidates, accepted, failures);
@@ -753,7 +755,7 @@ impl LushtextWindow {
                     let mut failures = failures;
                     failures.over_limit += 1;
                     if let Some(editor) = candidate.editor.upgrade()
-                        && editor.draft_id().as_deref() == Some(candidate.draft_id.as_str())
+                        && editor.has_draft_id(&candidate.draft_id)
                         && editor.draft_generation() == candidate.dirty_generation
                     {
                         Self::show_automatic_recovery_limit(&editor);
@@ -773,14 +775,14 @@ impl LushtextWindow {
         if buffer_snapshot::buffer_requires_chunked_snapshot(&candidate.buffer) {
             let snapshot = buffer_snapshot::snapshot_buffer_text_async_budgeted(
                 candidate.buffer,
-                automatic_draft_limit(),
+                Bytes::from_bytes(automatic_draft_limit()),
                 finish_snapshot,
             );
             self.imp().drafts.set_autosave_snapshot(snapshot);
         } else {
             finish_snapshot(buffer_snapshot::snapshot_buffer_text_direct_budgeted(
                 &candidate.buffer,
-                automatic_draft_limit(),
+                Bytes::from_bytes(automatic_draft_limit()),
             ));
         }
     }
@@ -799,7 +801,7 @@ impl LushtextWindow {
         let window_weak = self.downgrade();
         let entries: Vec<DraftEntry> = accepted.iter().map(|item| item.entry.clone()).collect();
         let session = self.collect_session_for_draft_reconciliation();
-        let authority = self.imp().drafts.manifest_authority.get();
+        let authority = self.imp().drafts.flags().manifest_authority;
 
         spawn_blocking_then(
             (),
@@ -830,15 +832,9 @@ impl LushtextWindow {
                                 };
                                 // Durability covers only this captured generation;
                                 // a newer edit must remain dirty for a later pass.
-                                if editor.draft_id().as_deref()
-                                    == Some(completion.draft_id.as_str())
+                                if editor.has_draft_id(&completion.draft_id)
                                     && editor.draft_generation() == completion.dirty_generation
-                                    && window
-                                        .imp()
-                                        .drafts
-                                        .mutation_order
-                                        .borrow()
-                                        .is_current(&completion.intent)
+                                    && window.imp().drafts.is_mutation_current(&completion.intent)
                                 {
                                     editor.set_draft_dirty(false);
                                     window.clear_automatic_recovery_limit(&editor);
@@ -876,20 +872,19 @@ impl LushtextWindow {
     /// its high-water mark, and the boundedness invariant they prove — never more
     /// than one complete body in flight — holds in production too.
     pub(super) fn note_complete_draft_body_admitted(&self) {
-        let retained = self.imp().drafts.retained_complete_bodies.get() + 1;
-        self.imp().drafts.retained_complete_bodies.set(retained);
-        self.imp().drafts.max_retained_complete_bodies.set(
-            self.imp()
-                .drafts
+        self.imp().drafts.update_flags(|f| {
+            f.retained_complete_bodies += 1;
+            f.max_retained_complete_bodies = f
                 .max_retained_complete_bodies
-                .get()
-                .max(retained),
-        );
+                .max(f.retained_complete_bodies);
+        });
     }
 
     /// Record that the worker released the complete draft body.
     pub(super) fn note_complete_draft_body_released(&self) {
-        self.imp().drafts.retained_complete_bodies.set(0);
+        self.imp()
+            .drafts
+            .update_flags(|f| f.retained_complete_bodies = 0);
     }
 
     /// Remember that a fresh autosave pass is needed after the active batch.
@@ -912,8 +907,8 @@ impl LushtextWindow {
         if close_flush_must_wait(CloseFlushWaitFacts {
             mutation_inflight: self.journal_mutation_busy(),
             cleanup_inflight: self.imp().drafts.is_orphan_cleanup_inflight(),
-            pending_deletes: !self.imp().drafts.pending_deletes.borrow().is_empty(),
-            restores_inflight: self.imp().drafts.restore_inflight_count.get() > 0,
+            pending_deletes: self.imp().drafts.has_pending_deletes(),
+            restores_inflight: self.imp().drafts.flags().restore_inflight_count > 0,
         }) {
             let window_weak = self.downgrade();
             glib::timeout_add_local_once(policy::DRAFT_MUTATION_WAIT_POLL_INTERVAL, move || {
@@ -975,7 +970,7 @@ fn finish_registration(
     staged: Vec<StagedDraftCandidate>,
     mut tokens: Vec<draft_service::RegisteredDraft>,
     committed: bool,
-) -> (Vec<WritableDraftCandidate>, Vec<String>) {
+) -> (Vec<WritableDraftCandidate>, Vec<DraftId>) {
     let mut writable = Vec::new();
     let mut refused = Vec::new();
     for staged in staged {
@@ -997,7 +992,7 @@ fn finish_registration(
         ) {
             tokens
                 .iter()
-                .position(|token| token.draft_id() == candidate.draft_id)
+                .position(|token| token.draft_id() == &candidate.draft_id)
                 .map(|index| tokens.swap_remove(index))
         } else {
             None

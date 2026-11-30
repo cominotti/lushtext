@@ -9,6 +9,7 @@ use super::{
     MARKDOWN_BYTES_PER_PROJECTION_SLICE, MARKDOWN_EVENTS_PER_PROJECTION_SLICE,
     MAX_MARKDOWN_CARRIED_EMBED_BYTES, MAX_MARKDOWN_CARRIED_TABLE_CELLS, kibibytes,
 };
+use lushtext_model::values::Bytes;
 
 /// Heading level (H1–H6) for a Markdown heading block.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -477,7 +478,7 @@ pub enum MarkdownOmissionScope {
 /// Content the planner parsed and charged but deliberately did not retain.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct UnretainedEmbedCounts {
-    pub source_bytes: usize,
+    pub source_bytes: Bytes,
     pub cells: usize,
 }
 
@@ -571,11 +572,11 @@ impl MarkdownCarrySignature {
 /// Direct resource counters for one immutable plan.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MarkdownPlanMetrics {
-    pub source_bytes: usize,
+    pub source_bytes: Bytes,
     pub events: usize,
     pub max_depth: usize,
     pub embed_descriptors: usize,
-    pub retained_bytes: usize,
+    pub retained_bytes: Bytes,
     pub omissions: usize,
 }
 
@@ -583,7 +584,7 @@ pub struct MarkdownPlanMetrics {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MarkdownEventBatch {
     pub(super) events: Vec<MarkdownEvent>,
-    pub(super) retained_bytes: usize,
+    pub(super) retained_bytes: Bytes,
     pub(super) omissions: Vec<MarkdownOmissionMarker>,
     pub(super) expected_carry: MarkdownCarrySignature,
     pub(super) open_carry: MarkdownCarrySignature,
@@ -601,7 +602,7 @@ impl MarkdownEventBatch {
     }
 
     #[must_use]
-    pub fn retained_bytes(&self) -> usize {
+    pub fn retained_bytes(&self) -> Bytes {
         self.retained_bytes
     }
 

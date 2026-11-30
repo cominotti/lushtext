@@ -47,7 +47,7 @@ use lushtext_model::values::SharedPath;
 pub(super) struct PendingMaterialization {
     store: glib::WeakRef<gio::ListStore>,
     path: SharedPath,
-    lifetime: u64,
+    lifetime: super::imp::ChildScanLifetime,
     retired: bool,
 }
 
@@ -64,18 +64,19 @@ pub(super) fn enqueue_child_store_materialization(
     store: &gio::ListStore,
 ) {
     let imp = section.imp();
-    let refresh = &imp.refresh_runtime;
-    refresh
-        .child_model_creations
-        .set(refresh.child_model_creations.get().saturating_add(1));
+    imp.refresh_runtime
+        .update_metrics(|m| m.child_model_creations = m.child_model_creations.saturating_add(1));
 
     let entry = PendingMaterialization {
         store: store.downgrade(),
         path: SharedPath::from(dir_path),
-        lifetime: imp.child_scan_lifetime.get(),
+        lifetime: imp.flags().child_scan_lifetime,
         retired: false,
     };
-    imp.pending_materializations.borrow_mut().push_back(entry);
+    imp.child_stores
+        .borrow_mut()
+        .pending_materializations
+        .push_back(entry);
     arm_materialization_drain(section);
 }
 
@@ -84,13 +85,18 @@ pub(super) fn enqueue_child_store_materialization(
 /// drain" for "scanned and empty".
 pub(super) fn has_live_pending_materializations(section: &LushtextWorkspaceSection) -> bool {
     let imp = section.imp();
-    if imp.disposed.get() {
+    let flags = imp.flags();
+    if flags.is_disposed() {
         return false;
     }
-    let current_lifetime = imp.child_scan_lifetime.get();
-    imp.pending_materializations.borrow().iter().any(|entry| {
-        !entry.retired && entry.lifetime == current_lifetime && entry.store.upgrade().is_some()
-    })
+    let current_lifetime = flags.child_scan_lifetime;
+    imp.child_stores
+        .borrow()
+        .pending_materializations
+        .iter()
+        .any(|entry| {
+            !entry.retired && entry.lifetime == current_lifetime && entry.store.upgrade().is_some()
+        })
 }
 
 /// Mark queued entries under `roots` retired when `clear_dir_states` removes
@@ -104,11 +110,11 @@ pub(super) fn retire_materializations_under_roots(
     }
     let under_removed_root =
         |path: &Path| path.ancestors().any(|ancestor| roots.contains(ancestor));
-    for entry in section
+    for entry in &mut section
         .imp()
-        .pending_materializations
+        .child_stores
         .borrow_mut()
-        .iter_mut()
+        .pending_materializations
     {
         if under_removed_root(&entry.path) {
             entry.retired = true;
@@ -125,11 +131,11 @@ pub(super) fn retire_materializations_for_store(
 ) -> bool {
     let target_ptr = store.as_ptr();
     let mut retired_any = false;
-    for entry in section
+    for entry in &mut section
         .imp()
-        .pending_materializations
+        .child_stores
         .borrow_mut()
-        .iter_mut()
+        .pending_materializations
     {
         if !entry.retired
             && entry
@@ -147,19 +153,27 @@ pub(super) fn retire_materializations_for_store(
 /// Cancel the armed drain and discard all queued entries on full rebuild or dispose.
 pub(super) fn retire_all_materializations(section: &LushtextWorkspaceSection) {
     let imp = section.imp();
-    imp.materialization_drain_armed.set(false);
-    if let Some(source) = imp.materialization_drain_source.borrow_mut().take() {
+    imp.update_flags(|f| f.materialization_drain_armed = false);
+    let (source, drained) = {
+        let mut stores = imp.child_stores.borrow_mut();
+        (
+            stores.materialization_drain_source.take(),
+            std::mem::take(&mut stores.pending_materializations),
+        )
+    };
+    if let Some(source) = source {
         source.remove();
     }
-    imp.pending_materializations.borrow_mut().clear();
+    drop(drained);
 }
 
 fn arm_materialization_drain(section: &LushtextWorkspaceSection) {
     let imp = section.imp();
-    if imp.disposed.get() || imp.materialization_drain_armed.get() {
+    let flags = imp.flags();
+    if flags.is_disposed() || flags.materialization_drain_armed {
         return;
     }
-    imp.materialization_drain_armed.set(true);
+    imp.update_flags(|f| f.materialization_drain_armed = true);
     let section_weak = section.downgrade();
     // `Priority::HIGH` dispatches in the same main-loop iteration, before
     // default-priority readiness polls, watch refreshes, and GDK redraws.
@@ -170,24 +184,22 @@ fn arm_materialization_drain(section: &LushtextWorkspaceSection) {
         drain_pending_materializations(&section);
         glib::ControlFlow::Break
     });
-    imp.materialization_drain_source
-        .borrow_mut()
-        .replace(source);
+    imp.child_stores.borrow_mut().materialization_drain_source = Some(source);
 }
 
 fn drain_pending_materializations(section: &LushtextWorkspaceSection) {
     let imp = section.imp();
-    imp.materialization_drain_source.borrow_mut().take();
-    imp.materialization_drain_armed.set(false);
-
     let (batch, rearm) = {
-        let mut queue = imp.pending_materializations.borrow_mut();
-        let step = materialization_drain_step(queue.len());
-        let batch: Vec<PendingMaterialization> = queue.drain(..step.take).collect();
+        let mut stores = imp.child_stores.borrow_mut();
+        stores.materialization_drain_source.take();
+        let step = materialization_drain_step(stores.pending_materializations.len());
+        let batch: Vec<PendingMaterialization> =
+            stores.pending_materializations.drain(..step.take).collect();
         (batch, step.rearm)
     };
+    imp.update_flags(|f| f.materialization_drain_armed = false);
 
-    if rearm && !imp.disposed.get() {
+    if rearm && !imp.flags().is_disposed() {
         arm_materialization_drain(section);
     }
 
@@ -196,8 +208,9 @@ fn drain_pending_materializations(section: &LushtextWorkspaceSection) {
     for entry in batch {
         // Re-read inside the loop so a re-entrant lifetime bump or dispose during
         // an earlier `populate_child_store` call governs remaining batch entries.
-        let current_lifetime = imp.child_scan_lifetime.get();
-        let disposed = imp.disposed.get();
+        let flags = imp.flags();
+        let current_lifetime = flags.child_scan_lifetime;
+        let disposed = flags.is_disposed();
         let upgraded = entry.store.upgrade();
         let already_materialized = upgraded.as_ref().is_some_and(|store| {
             let store_key = super::scan_execution::child_store_key(store);
@@ -211,19 +224,18 @@ fn drain_pending_materializations(section: &LushtextWorkspaceSection) {
         };
         match materialization_disposition(facts) {
             MaterializationDisposition::DiscardProbe => {
-                let refresh = &imp.refresh_runtime;
-                refresh
-                    .child_model_probes_discarded
-                    .set(refresh.child_model_probes_discarded.get().saturating_add(1));
+                imp.refresh_runtime.update_metrics(|m| {
+                    m.child_model_probes_discarded =
+                        m.child_model_probes_discarded.saturating_add(1);
+                });
             }
             MaterializationDisposition::Retired
             | MaterializationDisposition::AlreadyMaterialized => {}
             MaterializationDisposition::Materialize => {
                 if let Some(store) = upgraded {
-                    let refresh = &imp.refresh_runtime;
-                    refresh
-                        .child_materializations
-                        .set(refresh.child_materializations.get().saturating_add(1));
+                    imp.refresh_runtime.update_metrics(|m| {
+                        m.child_materializations = m.child_materializations.saturating_add(1);
+                    });
                     applied_materialize = true;
                     super::scan_execution::populate_child_store(section, &entry.path, &store);
                 }

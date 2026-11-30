@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Changed:** Consolidated `RenderHoldOverlay`'s cover/warmed/opacity
+  sentinels into `HoldPhase` and `ViewportSliceBin`'s sync/outer-link sentinels
+  into `OuterLinks`, `OuterForwardPhase`, and `SliceSyncState`.
 - **Changed:** `RenderHoldOverlay::capture()` now scales the snapshot CTM and
   render viewport by `scale_factor().max(1)` for crisp HiDPI covers, validates
   that the live child is still a direct child of the overlay (returning

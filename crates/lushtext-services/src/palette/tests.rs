@@ -758,10 +758,13 @@ fn file_index_build_metrics_bound_unicode_paths_and_complete_installed_graph() {
     };
 
     assert_eq!(index.len(), 24);
-    assert_eq!(metrics.retained_index_bytes, index.retained_byte_weight());
+    assert_eq!(
+        metrics.retained_index_bytes.as_bytes(),
+        index.retained_byte_weight()
+    );
     assert_eq!(metrics.current_build_bytes, metrics.retained_index_bytes);
-    assert!(metrics.retained_index_bytes <= super::MAX_FILE_INDEX_RETAINED_BYTES);
-    assert!(metrics.peak_build_bytes <= super::MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
+    assert!(metrics.retained_index_bytes.as_bytes() <= super::MAX_FILE_INDEX_RETAINED_BYTES);
+    assert!(metrics.peak_build_bytes.as_bytes() <= super::MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
     assert!(metrics.peak_build_bytes >= metrics.retained_index_bytes);
 }
 
@@ -797,7 +800,7 @@ fn file_index_build_limit_accepts_exact_peak_and_truncates_deterministically_one
         &roots,
         64,
         64,
-        exact_limit,
+        exact_limit.as_bytes(),
         &PaletteSearchCancellation::default(),
     )
     else {
@@ -812,7 +815,7 @@ fn file_index_build_limit_accepts_exact_peak_and_truncates_deterministically_one
             &roots,
             64,
             64,
-            exact_limit.saturating_sub(1),
+            exact_limit.as_bytes().saturating_sub(1),
             &PaletteSearchCancellation::default(),
         )
     };
@@ -1016,10 +1019,16 @@ fn file_index_cancelled_outcome_releases_partial_inventory() {
     };
     assert!(metrics.retained_files > 0);
     assert!(metrics.retained_files < 64);
-    assert_eq!(metrics.current_build_bytes, 0);
-    assert_eq!(metrics.retained_index_bytes, 0);
-    assert!(metrics.peak_build_bytes > 0);
-    assert!(metrics.peak_build_bytes <= super::MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
+    assert_eq!(
+        metrics.current_build_bytes,
+        lushtext_model::values::Bytes::ZERO
+    );
+    assert_eq!(
+        metrics.retained_index_bytes,
+        lushtext_model::values::Bytes::ZERO
+    );
+    assert!(metrics.peak_build_bytes > lushtext_model::values::Bytes::ZERO);
+    assert!(metrics.peak_build_bytes.as_bytes() <= super::MAX_FILE_INDEX_BUILD_RETAINED_BYTES);
 }
 
 #[test]

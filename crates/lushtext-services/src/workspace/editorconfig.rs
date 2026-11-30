@@ -11,8 +11,10 @@ use crate::filesystem::read as fs_read;
 use editorconfig_parser::{
     Charset, EditorConfig, EditorConfigProperties, EditorConfigProperty, EndOfLine, IndentStyle,
 };
-use lushtext_model::document::encoding::{DocumentEncoding, LineEnding};
-use lushtext_model::document::formatting_overrides::FormattingOverrides;
+use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, FormattingOverrides, IndentStyleSetting, TrailingWhitespacePolicy,
+};
 use std::path::Path;
 
 /// Resolve EditorConfig formatting overrides for a file.
@@ -54,143 +56,93 @@ pub fn resolve_for_path(file_path: &Path) -> FormattingOverrides {
         }
     }
 
-    // Resolve and merge: closest file's properties win.
-    // Track which fields have been resolved (by `Value` or `Unset`) to
-    // prevent farther files from overriding.
-    let mut result = FormattingOverrides::default();
-    let mut resolved_tab_width = false;
-    let mut resolved_insert_spaces = false;
-    let mut resolved_indent_width = false;
-    let mut resolved_line_ending = false;
-    let mut resolved_save_encoding = false;
-    let mut resolved_trim_trailing_whitespace = false;
-    let mut resolved_insert_final_newline = false;
-
+    // Resolve and merge: closest file's properties win (preserving `Unset` so
+    // ancestor files cannot refill an explicitly unset field).
+    let mut merged = EditorConfigProperties::default();
     for config in &configs {
         let props = resolve_preserving_unset(config, file_path);
+        inherit_if_none(&mut merged.tab_width, &props.tab_width);
+        inherit_if_none(&mut merged.indent_style, &props.indent_style);
+        inherit_if_none(&mut merged.indent_size, &props.indent_size);
+        inherit_if_none(&mut merged.end_of_line, &props.end_of_line);
+        inherit_if_none(&mut merged.charset, &props.charset);
+        inherit_if_none(
+            &mut merged.trim_trailing_whitespace,
+            &props.trim_trailing_whitespace,
+        );
+        inherit_if_none(
+            &mut merged.insert_final_newline,
+            &props.insert_final_newline,
+        );
 
-        if !resolved_tab_width {
-            match props.tab_width {
-                EditorConfigProperty::Value(w) => {
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        reason = "The value is clamped to the GtkSourceView tab-width range before converting to u32"
-                    )]
-                    let w = (w as u32).clamp(1, 12);
-                    result.tab_width = Some(w);
-                    resolved_tab_width = true;
-                }
-                EditorConfigProperty::Unset => {
-                    // Explicitly unset: no override, but don't inherit from parent.
-                    resolved_tab_width = true;
-                }
-                EditorConfigProperty::None => {}
-            }
-        }
-
-        if !resolved_insert_spaces {
-            match props.indent_style {
-                EditorConfigProperty::Value(IndentStyle::Space) => {
-                    result.insert_spaces = Some(true);
-                    resolved_insert_spaces = true;
-                }
-                EditorConfigProperty::Value(IndentStyle::Tab) => {
-                    result.insert_spaces = Some(false);
-                    resolved_insert_spaces = true;
-                }
-                EditorConfigProperty::Unset => {
-                    resolved_insert_spaces = true;
-                }
-                EditorConfigProperty::None => {}
-            }
-        }
-
-        if !resolved_indent_width {
-            match props.indent_size {
-                EditorConfigProperty::Value(s) => {
-                    let s = u8::try_from(s).unwrap_or(12).clamp(1, 12);
-                    result.indent_width = Some(
-                        lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
-                            s,
-                        ),
-                    );
-                    resolved_indent_width = true;
-                }
-                EditorConfigProperty::Unset => {
-                    result.indent_width =
-                        Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::InheritTabWidth);
-                    resolved_indent_width = true;
-                }
-                EditorConfigProperty::None => {}
-            }
-        }
-
-        if !resolved_line_ending {
-            match props.end_of_line {
-                EditorConfigProperty::Value(value) => {
-                    result.line_ending = Some(map_line_ending(value));
-                    resolved_line_ending = true;
-                }
-                EditorConfigProperty::Unset => {
-                    resolved_line_ending = true;
-                }
-                EditorConfigProperty::None => {}
-            }
-        }
-
-        if !resolved_save_encoding {
-            match props.charset {
-                EditorConfigProperty::Value(value) => {
-                    result.save_encoding = map_charset(value);
-                    resolved_save_encoding = true;
-                }
-                EditorConfigProperty::Unset => {
-                    resolved_save_encoding = true;
-                }
-                EditorConfigProperty::None => {}
-            }
-        }
-
-        if !resolved_trim_trailing_whitespace {
-            match props.trim_trailing_whitespace {
-                EditorConfigProperty::Value(value) => {
-                    result.trim_trailing_whitespace = Some(value);
-                    resolved_trim_trailing_whitespace = true;
-                }
-                EditorConfigProperty::Unset => {
-                    resolved_trim_trailing_whitespace = true;
-                }
-                EditorConfigProperty::None => {}
-            }
-        }
-
-        if !resolved_insert_final_newline {
-            match props.insert_final_newline {
-                EditorConfigProperty::Value(value) => {
-                    result.insert_final_newline = Some(value);
-                    resolved_insert_final_newline = true;
-                }
-                EditorConfigProperty::Unset => {
-                    resolved_insert_final_newline = true;
-                }
-                EditorConfigProperty::None => {}
-            }
-        }
-
-        // Early exit: all fields resolved, no need to check parent files.
-        if resolved_tab_width
-            && resolved_insert_spaces
-            && resolved_indent_width
-            && resolved_line_ending
-            && resolved_save_encoding
-            && resolved_trim_trailing_whitespace
-            && resolved_insert_final_newline
-        {
+        if all_resolved(&merged) {
             break;
         }
     }
 
-    result
+    FormattingOverrides {
+        tab_width: match merged.tab_width {
+            EditorConfigProperty::Value(w) => Some(
+                lushtext_model::values::TabWidth::from_u8_clamped(u8::try_from(w).unwrap_or(12)),
+            ),
+            EditorConfigProperty::Unset | EditorConfigProperty::None => None,
+        },
+        insert_spaces: match merged.indent_style {
+            EditorConfigProperty::Value(IndentStyle::Space) => Some(IndentStyleSetting::Spaces),
+            EditorConfigProperty::Value(IndentStyle::Tab) => Some(IndentStyleSetting::Tabs),
+            EditorConfigProperty::Unset | EditorConfigProperty::None => None,
+        },
+        indent_width: match merged.indent_size {
+            EditorConfigProperty::Value(s) => Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::from_u8_clamped(
+                        u8::try_from(s).unwrap_or(12),
+                    ),
+                ),
+            ),
+            EditorConfigProperty::Unset => Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::InheritTabWidth,
+            ),
+            EditorConfigProperty::None => None,
+        },
+        line_ending: match merged.end_of_line {
+            EditorConfigProperty::Value(value) => Some(map_line_ending(value)),
+            EditorConfigProperty::Unset | EditorConfigProperty::None => None,
+        },
+        save_encoding: match merged.charset {
+            EditorConfigProperty::Value(value) => map_charset(value),
+            EditorConfigProperty::Unset | EditorConfigProperty::None => None,
+        },
+        trim_trailing_whitespace: match merged.trim_trailing_whitespace {
+            EditorConfigProperty::Value(true) => Some(TrailingWhitespacePolicy::Trim),
+            EditorConfigProperty::Value(false) => Some(TrailingWhitespacePolicy::Preserve),
+            EditorConfigProperty::Unset | EditorConfigProperty::None => None,
+        },
+        insert_final_newline: match merged.insert_final_newline {
+            EditorConfigProperty::Value(true) => Some(FinalNewlinePolicy::Ensure),
+            EditorConfigProperty::Value(false) => Some(FinalNewlinePolicy::Strip),
+            EditorConfigProperty::Unset | EditorConfigProperty::None => None,
+        },
+    }
+}
+
+fn inherit_if_none<T: Clone>(
+    target: &mut EditorConfigProperty<T>,
+    source: &EditorConfigProperty<T>,
+) {
+    if matches!(target, EditorConfigProperty::None) {
+        *target = source.clone();
+    }
+}
+
+fn all_resolved(props: &EditorConfigProperties) -> bool {
+    !matches!(props.tab_width, EditorConfigProperty::None)
+        && !matches!(props.indent_style, EditorConfigProperty::None)
+        && !matches!(props.indent_size, EditorConfigProperty::None)
+        && !matches!(props.end_of_line, EditorConfigProperty::None)
+        && !matches!(props.charset, EditorConfigProperty::None)
+        && !matches!(props.trim_trailing_whitespace, EditorConfigProperty::None)
+        && !matches!(props.insert_final_newline, EditorConfigProperty::None)
 }
 
 /// Resolve one parsed file while preserving `unset` so parent files cannot refill that field.
@@ -242,11 +194,11 @@ fn merge_property<T: Copy>(target: &mut EditorConfigProperty<T>, source: &Editor
 
 /// Map EditorConfig line-ending values onto LushText's save-policy vocabulary.
 #[must_use]
-fn map_line_ending(value: EndOfLine) -> LineEnding {
+fn map_line_ending(value: EndOfLine) -> SaveLineEnding {
     match value {
-        EndOfLine::Lf => LineEnding::Lf,
-        EndOfLine::Cr => LineEnding::Cr,
-        EndOfLine::Crlf => LineEnding::Crlf,
+        EndOfLine::Lf => SaveLineEnding::Lf,
+        EndOfLine::Cr => SaveLineEnding::Cr,
+        EndOfLine::Crlf => SaveLineEnding::Crlf,
     }
 }
 
@@ -302,8 +254,11 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(2));
-        assert_eq!(result.insert_spaces, Some(true));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
+        assert_eq!(result.insert_spaces, Some(IndentStyleSetting::Spaces));
         assert_eq!(result.indent_width, None);
     }
 
@@ -318,10 +273,16 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.line_ending, Some(LineEnding::Crlf));
+        assert_eq!(result.line_ending, Some(SaveLineEnding::Crlf));
         assert_eq!(result.save_encoding, Some(DocumentEncoding::Utf8Bom));
-        assert_eq!(result.trim_trailing_whitespace, Some(true));
-        assert_eq!(result.insert_final_newline, Some(true));
+        assert_eq!(
+            result.trim_trailing_whitespace,
+            Some(TrailingWhitespacePolicy::Trim)
+        );
+        assert_eq!(
+            result.insert_final_newline,
+            Some(FinalNewlinePolicy::Ensure)
+        );
     }
 
     #[test]
@@ -349,8 +310,11 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(4));
-        assert_eq!(result.insert_spaces, Some(false));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::FOUR)
+        );
+        assert_eq!(result.insert_spaces, Some(IndentStyleSetting::Tabs));
     }
 
     #[test]
@@ -363,7 +327,11 @@ mod tests {
         let result = resolve_for_path(&file);
         assert_eq!(
             result.indent_width,
-            Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(3))
+            Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::from_u8_clamped(3)
+                )
+            )
         );
     }
 
@@ -403,7 +371,10 @@ mod tests {
 
         let result = resolve_for_path(&file);
         // Child's root = true stops the walk; parent's tab_width = 8 is not seen.
-        assert_eq!(result.tab_width, Some(2));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
     }
 
     #[test]
@@ -426,9 +397,12 @@ mod tests {
 
         let result = resolve_for_path(&file);
         // Closer file's tab_width wins.
-        assert_eq!(result.tab_width, Some(2));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
         // indent_style inherited from root (not overridden by closer file).
-        assert_eq!(result.insert_spaces, Some(false));
+        assert_eq!(result.insert_spaces, Some(IndentStyleSetting::Tabs));
     }
 
     #[test]
@@ -450,16 +424,29 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(2));
-        assert_eq!(result.insert_spaces, Some(true));
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
+        assert_eq!(result.insert_spaces, Some(IndentStyleSetting::Spaces));
         assert_eq!(
             result.indent_width,
-            Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(3))
+            Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::from_u8_clamped(3)
+                )
+            )
         );
-        assert_eq!(result.line_ending, Some(LineEnding::Lf));
+        assert_eq!(result.line_ending, Some(SaveLineEnding::Lf));
         assert_eq!(result.save_encoding, Some(DocumentEncoding::Utf8));
-        assert_eq!(result.trim_trailing_whitespace, Some(false));
-        assert_eq!(result.insert_final_newline, Some(true));
+        assert_eq!(
+            result.trim_trailing_whitespace,
+            Some(TrailingWhitespacePolicy::Preserve)
+        );
+        assert_eq!(
+            result.insert_final_newline,
+            Some(FinalNewlinePolicy::Ensure)
+        );
     }
 
     #[test]
@@ -473,16 +460,26 @@ mod tests {
         let rs_file = tmp.path().join("main.rs");
         touch(&rs_file);
         let rs_result = resolve_for_path(&rs_file);
-        assert_eq!(rs_result.tab_width, Some(2));
+        assert_eq!(
+            rs_result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
+        );
         assert_eq!(rs_result.indent_width, None); // indent_size only in [*.py]
 
         let py_file = tmp.path().join("main.py");
         touch(&py_file);
         let py_result = resolve_for_path(&py_file);
-        assert_eq!(py_result.tab_width, Some(4));
+        assert_eq!(
+            py_result.tab_width,
+            Some(lushtext_model::values::TabWidth::FOUR)
+        );
         assert_eq!(
             py_result.indent_width,
-            Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(4))
+            Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::FOUR
+                )
+            )
         );
     }
 
@@ -494,7 +491,10 @@ mod tests {
         touch(&file);
 
         let result = resolve_for_path(&file);
-        assert_eq!(result.tab_width, Some(12)); // Clamped to max
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(12))
+        ); // Clamped to max
     }
 
     #[test]
@@ -507,7 +507,11 @@ mod tests {
         let result = resolve_for_path(&file);
         assert_eq!(
             result.indent_width,
-            Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(1))
+            Some(
+                lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(
+                    lushtext_model::values::TabWidth::from_u8_clamped(1)
+                )
+            )
         ); // Clamped to min
     }
 
@@ -527,5 +531,23 @@ mod tests {
         // Pathological case: file_path has no parent.
         let result = resolve_for_path(Path::new("orphan.txt"));
         assert!(result.is_empty());
+    }
+
+    #[test]
+    fn oversized_tab_width_saturates_to_max_instead_of_truncating_to_one() {
+        let tmp = TempDir::new().expect("expected operation to succeed");
+        let u32_wrap = u64::from(u32::MAX) + 1;
+        write_editorconfig(
+            tmp.path(),
+            &format!("root = true\n\n[*]\ntab_width = {u32_wrap}\n"),
+        );
+        let file = tmp.path().join("huge.rs");
+        touch(&file);
+
+        let result = resolve_for_path(&file);
+        assert_eq!(
+            result.tab_width,
+            Some(lushtext_model::values::TabWidth::from_u8_clamped(12))
+        );
     }
 }

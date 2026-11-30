@@ -43,58 +43,78 @@ impl LushtextMarkdownPreview {
         context: MarkdownPreviewRenderContext,
     ) {
         let imp = self.imp();
-        if imp.planning_worker_running.get() {
-            if let Some(cancel) = imp.planning_cancel_token.borrow().as_ref() {
-                cancel.store(true, Ordering::Release);
+        let worker_running = {
+            let mut planning = imp.planning.borrow_mut();
+            if planning.planning_worker_running {
+                if let Some(cancel) = planning.planning_cancel_token.as_ref() {
+                    cancel.store(true, Ordering::Release);
+                }
+                if let Some(queued) = planning.queued_plan.as_mut() {
+                    queued.generation = generation;
+                    queued.source.clear();
+                    queued.source.push_str(markdown);
+                    queued.context = context;
+                    return;
+                }
+                true
+            } else {
+                false
             }
-            if let Some(queued) = imp.queued_plan.borrow_mut().as_mut() {
-                queued.generation = generation;
-                queued.source.clear();
-                queued.source.push_str(markdown);
-                queued.context = context;
-                return;
-            }
-            let Some(request) = try_guard_markdown_source(generation, markdown, &context) else {
-                self.finish_markdown_capacity_pressure(generation, markdown.len());
-                return;
-            };
-            if let Some(retired) = imp.queued_plan.replace(Some(request)) {
+        };
+        let Some(request) = try_guard_markdown_source(generation, markdown, &context) else {
+            self.finish_markdown_capacity_pressure(
+                generation,
+                lushtext_model::values::Bytes::from_bytes(
+                    u64::try_from(markdown.len()).unwrap_or(u64::MAX),
+                ),
+            );
+            return;
+        };
+        if worker_running {
+            let retired = imp.planning.borrow_mut().queued_plan.replace(request);
+            if let Some(retired) = retired {
                 self.retire_guarded_markdown(retired);
             }
             return;
         }
-        let Some(request) = try_guard_markdown_source(generation, markdown, &context) else {
-            self.finish_markdown_capacity_pressure(generation, markdown.len());
-            return;
-        };
         self.show_pending_markdown_plan();
         self.spawn_markdown_plan(request);
     }
 
     pub(super) fn enqueue_owned_markdown_plan(&self, request: GuardedPendingMarkdownPlan) {
         let imp = self.imp();
-        if imp.planning_worker_running.get() {
-            if let Some(cancel) = imp.planning_cancel_token.borrow().as_ref() {
-                cancel.store(true, Ordering::Release);
+        let worker_running = {
+            let mut planning = imp.planning.borrow_mut();
+            if planning.planning_worker_running {
+                if let Some(cancel) = planning.planning_cancel_token.as_ref() {
+                    cancel.store(true, Ordering::Release);
+                }
+                let retired = planning.queued_plan.replace(request);
+                drop(planning);
+                if let Some(retired) = retired {
+                    self.retire_guarded_markdown(retired);
+                }
+                return;
             }
-            if let Some(retired) = imp.queued_plan.replace(Some(request)) {
-                self.retire_guarded_markdown(retired);
-            }
-        } else {
+            planning.planning_worker_running
+        };
+        if !worker_running {
             self.spawn_markdown_plan(request);
         }
     }
 
     pub(super) fn spawn_markdown_plan(&self, request: GuardedPendingMarkdownPlan) {
         let imp = self.imp();
-        imp.planning_worker_running.set(true);
         let cancel = Arc::new(AtomicBool::new(false));
-        imp.planning_cancel_token.replace(Some(cancel.clone()));
+        {
+            let mut planning = imp.planning.borrow_mut();
+            planning.planning_worker_running = true;
+            planning.planning_cancel_token = Some(cancel.clone());
+        }
         let generation = request.generation;
         let context = request.context.clone();
         let request = request;
-        let generation_counter = imp.render_generation.clone();
-        let retirement_jobs = imp.plain_retirement_jobs.clone();
+        let telemetry = imp.telemetry.clone();
         let preview_weak = self.downgrade();
         spawn_blocking_then(
             preview_weak,
@@ -119,16 +139,20 @@ impl LushtextMarkdownPreview {
                         InlineFootnoteLowering::Unchanged => {
                             plan_markdown_cancellable(&source, &cancel)
                         }
-                        InlineFootnoteLowering::Limited => {
-                            Some(inline_footnote_limited_plan(source.len()))
-                        }
+                        InlineFootnoteLowering::Limited => Some(inline_footnote_limited_plan(
+                            lushtext_model::values::Bytes::from_bytes(
+                                u64::try_from(source.len()).unwrap_or(u64::MAX),
+                            ),
+                        )),
                         InlineFootnoteLowering::Cancelled => None,
                     };
-                    if generation_counter.load(Ordering::Acquire) == generation.get() {
+                    if telemetry.render_generation.load() == generation {
                         plan
                     } else {
                         if plan.is_some() {
-                            retirement_jobs.fetch_add(1, Ordering::AcqRel);
+                            telemetry
+                                .plain_retirement_jobs
+                                .fetch_add(1, Ordering::AcqRel);
                         }
                         None
                     }
@@ -148,18 +172,27 @@ impl LushtextMarkdownPreview {
                     return;
                 };
                 let imp = preview.imp();
-                imp.planning_worker_running.set(false);
-                imp.planning_cancel_token.take();
+                let current_for_plan = {
+                    let mut planning = imp.planning.borrow_mut();
+                    planning.planning_worker_running = false;
+                    planning.planning_cancel_token.take();
+                    planning.render_session.is_current(generation)
+                };
                 if let Some(plan) = plan {
-                    if imp.render_session.borrow().is_current(generation) {
+                    if current_for_plan {
                         preview.start_render_plan(generation, plan, context);
                     } else {
                         preview.retire_guarded_markdown(plan);
                     }
                 }
-                let queued = imp.queued_plan.take();
+                let queued = imp.planning.borrow_mut().queued_plan.take();
                 if let Some(queued) = queued {
-                    if imp.render_session.borrow().is_current(queued.generation) {
+                    if imp
+                        .planning
+                        .borrow()
+                        .render_session
+                        .is_current(queued.generation)
+                    {
                         preview.spawn_markdown_plan(queued);
                     } else {
                         preview.retire_guarded_markdown(queued);
@@ -170,11 +203,14 @@ impl LushtextMarkdownPreview {
     }
 
     pub(super) fn cancel_pending_markdown_planning(&self) {
-        let imp = self.imp();
-        if let Some(cancel) = imp.planning_cancel_token.borrow().as_ref() {
-            cancel.store(true, Ordering::Release);
-        }
-        if let Some(retired) = imp.queued_plan.take() {
+        let retired = {
+            let mut planning = self.imp().planning.borrow_mut();
+            if let Some(cancel) = planning.planning_cancel_token.as_ref() {
+                cancel.store(true, Ordering::Release);
+            }
+            planning.queued_plan.take()
+        };
+        if let Some(retired) = retired {
             self.retire_guarded_markdown(retired);
         }
     }

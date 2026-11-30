@@ -81,11 +81,14 @@ impl LushtextPreferences {
     fn project_excluded_names(&self) {
         let imp = self.imp();
         let expander = &*imp.workspace_excluded_names_row;
-        for row in imp.workspace_excluded_rows.take() {
-            expander.remove(&row);
-        }
-        if let Some(empty_row) = imp.workspace_excluded_empty_row.take() {
-            expander.remove(&empty_row);
+        {
+            let mut excluded = imp.excluded_rows.borrow_mut();
+            for row in excluded.rows.drain(..) {
+                expander.remove(&row);
+            }
+            if let Some(empty_row) = excluded.empty_row.take() {
+                expander.remove(&empty_row);
+            }
         }
 
         let names = excluded_names(&imp.settings);
@@ -125,7 +128,7 @@ impl LushtextPreferences {
             expander.add_row(&row);
             rows.push(row);
         }
-        if rows.is_empty() {
+        let empty_row = rows.is_empty().then(|| {
             let empty_row = libadwaita::ActionRow::builder()
                 .title(EMPTY_EXCLUDED_NAMES_TITLE)
                 .subtitle("Every entry follows the hidden-files switch")
@@ -136,9 +139,9 @@ impl LushtextPreferences {
                     .description("Every entry follows the hidden-files switch"),
             );
             expander.add_row(&empty_row);
-            imp.workspace_excluded_empty_row.replace(Some(empty_row));
-        }
-        imp.workspace_excluded_rows.replace(rows);
+            empty_row
+        });
+        *imp.excluded_rows.borrow_mut() = super::imp::ExcludedNameRows { rows, empty_row };
         expander.set_subtitle(&excluded_names_subtitle(total));
     }
 
@@ -157,8 +160,9 @@ impl LushtextPreferences {
                 self.clear_excluded_name_error();
                 let trimmed = raw.trim();
                 if let Some(row) = imp
-                    .workspace_excluded_rows
+                    .excluded_rows
                     .borrow()
+                    .rows
                     .iter()
                     .find(|row| row.title().as_str() == trimmed)
                 {

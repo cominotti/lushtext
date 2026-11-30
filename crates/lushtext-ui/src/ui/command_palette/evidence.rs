@@ -160,7 +160,22 @@ impl LushtextCommandPalette {
     #[must_use]
     pub fn evidence(&self) -> CommandPaletteEvidence {
         let imp = self.imp();
-        let category = imp.category.get();
+        let (
+            category,
+            category_matching,
+            category_limited,
+            category_entry_announcements,
+            category_notice_announcements,
+        ) = {
+            let cat = imp.category_state.borrow();
+            (
+                cat.category,
+                cat.matching,
+                cat.limited,
+                cat.entry_announcements,
+                cat.notice_announcements,
+            )
+        };
         let category_shown = category.is_some();
         let more_rows = (0..imp.results_store.n_items())
             .filter_map(|position| {
@@ -197,12 +212,8 @@ impl LushtextCommandPalette {
             } else {
                 0
             },
-            category_total: if category_shown {
-                imp.category_matching.get()
-            } else {
-                0
-            },
-            category_limited: category_shown && imp.category_limited.get(),
+            category_total: if category_shown { category_matching } else { 0 },
+            category_limited: category_shown && category_limited,
             category_holds_sources: imp.category_model.holds_sources(),
             category_rows_retiring: imp.category_rows_retiring(),
             category_growing_rows: imp.category_model.growing_rows(),
@@ -210,18 +221,18 @@ impl LushtextCommandPalette {
             selected_position,
             selected_more,
             more_rows,
-            category_entry_announcements: imp.category_entry_announcements.get(),
-            category_notice_announcements: imp.category_notice_announcements.get(),
+            category_entry_announcements,
+            category_notice_announcements,
             category_notice,
             #[cfg(feature = "test-utils")]
             category_item_requests: imp.category_model.item_requests(),
 
             searching: self.is_searching(),
-            search_flight: imp.search_flight.borrow().snapshot(),
+            search_flight: imp.search.borrow().search_flight.snapshot(),
             #[cfg(feature = "test-utils")]
-            observed_search_cancellations: imp.observed_search_cancellations.get(),
+            observed_search_cancellations: imp.search.borrow().observed_search_cancellations,
             #[cfg(feature = "test-utils")]
-            last_cancelled_search_examined: imp.last_cancelled_search_examined.get(),
+            last_cancelled_search_examined: imp.search.borrow().last_cancelled_search_examined,
 
             file_index_len: self.file_index_len(),
             file_index_reservation_weight: self.file_index_reservation_weight(),
@@ -229,10 +240,10 @@ impl LushtextCommandPalette {
             open_tab_source_count: self.open_tab_source_count(),
 
             pending_index_update_count: self.pending_index_update_count(),
-            queued_index_updates: imp.pending_index_updates.borrow().len(),
-            queued_index_update_bytes: imp.pending_index_update_bytes.get(),
-            index_rebuild_pending: imp.index_update_rebuild_pending.get(),
-            index_update_worker_running: imp.index_update_worker_running.get(),
+            queued_index_updates: imp.index_updates.borrow().pending_updates.len(),
+            queued_index_update_bytes: imp.index_updates.borrow().pending_update_bytes.as_bytes(),
+            index_rebuild_pending: imp.index_updates.borrow().rebuild_pending,
+            index_update_worker_running: imp.index_updates.borrow().worker_running,
             max_queued_index_updates: policy::MAX_PENDING_INDEX_UPDATES,
             max_queued_index_update_bytes: policy::MAX_PENDING_INDEX_UPDATE_BYTES,
         }
@@ -253,7 +264,7 @@ impl LushtextCommandPalette {
     /// The current search mode.
     #[must_use]
     pub fn mode(&self) -> SearchMode {
-        self.imp().mode.get()
+        self.imp().search.borrow().mode
     }
 
     /// Items in the visible list's model (the category model's length in a
@@ -261,7 +272,7 @@ impl LushtextCommandPalette {
     #[must_use]
     pub fn result_count(&self) -> u32 {
         let imp = self.imp();
-        if imp.category.get().is_some() {
+        if imp.category_state.borrow().category.is_some() {
             if imp.category_rows_current() {
                 imp.category_model.full_len()
             } else {
@@ -275,41 +286,45 @@ impl LushtextCommandPalette {
     /// Whether the visible palette owns active or latest query work.
     #[must_use]
     pub fn is_searching(&self) -> bool {
-        self.imp().searching.get()
+        self.imp().search.borrow().searching
     }
 
     /// Number of files in the current index (used as capacity hint for rebuilds).
     #[must_use]
     pub fn file_index_len(&self) -> usize {
-        self.imp().file_index.borrow().len()
+        self.imp().sources.borrow().file_index.len()
     }
 
     /// Byte credit held by the currently installed guarded file index.
     #[must_use]
     pub(crate) fn file_index_reservation_weight(&self) -> Option<u64> {
-        self.imp().file_index.borrow().reservation_weight()
+        self.imp().sources.borrow().file_index.reservation_weight()
     }
 
     /// Byte credit held by the currently installed guarded note source.
     #[must_use]
     pub(crate) fn note_source_reservation_weight(&self) -> Option<u64> {
-        self.imp().note_entries.borrow().reservation_weight()
+        self.imp()
+            .sources
+            .borrow()
+            .note_entries
+            .reservation_weight()
     }
 
     /// Number of open file-backed tabs supplied by the window shell.
     #[must_use]
     pub fn open_tab_source_count(&self) -> usize {
-        self.imp().open_tabs.borrow().len()
+        self.imp().sources.borrow().open_tabs.len()
     }
 
     /// Queued mutations plus any pending rebuild plus any active worker.
     #[must_use]
     pub fn pending_index_update_count(&self) -> usize {
-        let imp = self.imp();
-        imp.pending_index_updates
-            .borrow()
+        let updates = self.imp().index_updates.borrow();
+        updates
+            .pending_updates
             .len()
-            .saturating_add(usize::from(imp.index_update_rebuild_pending.get()))
-            .saturating_add(usize::from(imp.index_update_worker_running.get()))
+            .saturating_add(usize::from(updates.rebuild_pending))
+            .saturating_add(usize::from(updates.worker_running))
     }
 }

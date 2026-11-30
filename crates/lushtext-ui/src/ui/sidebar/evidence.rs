@@ -101,6 +101,49 @@ use gtk4::prelude::*;
 use super::LushtextSidebar;
 use super::workspace_section::{self, LushtextWorkspaceSection};
 
+/// Workspace scope observation carried by workflow evidence and snapshots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkspaceScopeEvidence {
+    /// All configured workspaces are in scope.
+    All,
+    /// Scope narrows to one workspace.
+    Workspace {
+        /// Concrete workspace identifier.
+        id: String,
+        /// User-visible name of the workspace, when known in `workspaces.json`.
+        name: Option<String>,
+    },
+}
+
+impl WorkspaceScopeEvidence {
+    /// Wire token for the scope mode (`"all"` or `"workspace"`).
+    #[must_use]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Workspace { .. } => "workspace",
+        }
+    }
+
+    /// Concrete workspace id when scoped to a single workspace.
+    #[must_use]
+    pub fn workspace_id(&self) -> Option<&str> {
+        match self {
+            Self::All => None,
+            Self::Workspace { id, .. } => Some(id.as_str()),
+        }
+    }
+
+    /// User-visible workspace name when scoped and non-empty.
+    #[must_use]
+    pub fn workspace_name(&self) -> Option<&str> {
+        match self {
+            Self::All => None,
+            Self::Workspace { name, .. } => name.as_deref(),
+        }
+    }
+}
+
 /// One complete observation of the workspace tree workflow's state.
 ///
 /// Every field is a scalar or an owned value: the surface never hands out a borrow,
@@ -132,12 +175,8 @@ pub struct WorkspaceTreeEvidence {
     pub sections: Vec<WorkspaceSectionEvidence>,
 
     // --- scope and its filter animation ---
-    /// Current scope kind: `all` or `workspace`.
-    pub scope_kind: String,
-    /// Concrete workspace id when the scope targets one workspace.
-    pub scope_workspace_id: Option<String>,
-    /// User-visible name of the scoped workspace, if any.
-    pub scope_workspace_name: Option<String>,
+    /// Current workspace scope (all workspaces or one scoped workspace).
+    pub scope: WorkspaceScopeEvidence,
     /// Whether the scope filter fade sequence is running.
     pub filter_animation_active: bool,
 
@@ -224,39 +263,37 @@ impl LushtextSidebar {
     pub(crate) fn workspace_snapshot_evidence(&self) -> WorkspaceSnapshotEvidence {
         let imp = self.imp();
 
-        let (workspace_count, folder_count, no_workspaces) = {
-            let file = imp.workspaces_file.borrow();
+        let (workspace_count, folder_count, no_workspaces, scope) = {
+            let ws = imp.workspace_state.borrow();
+            let scope = match &ws.current_scope {
+                lushtext_model::workspace::WorkspaceScope::Workspace(id) => {
+                    let name = ws
+                        .workspaces_file
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == *id)
+                        .map_or_default(|w| w.name.clone());
+                    WorkspaceScopeEvidence::Workspace {
+                        id: id.as_str().to_string(),
+                        name: (!name.is_empty()).then_some(name),
+                    }
+                }
+                lushtext_model::workspace::WorkspaceScope::All => WorkspaceScopeEvidence::All,
+            };
             (
-                file.workspaces.len(),
-                file.all_workspace_folder_paths().len(),
-                file.workspaces.is_empty(),
+                ws.workspaces_file.workspaces.len(),
+                ws.workspaces_file.all_workspace_folder_paths().len(),
+                ws.workspaces_file.workspaces.is_empty(),
+                scope,
             )
         };
         let scoped_folder_count = self.current_scope_folder_paths().len();
 
-        let scope = imp.current_scope.borrow().clone();
-        let scope_kind = super::policy::workspace_scope_kind_name(&scope).to_string();
-        let (scope_workspace_id, scope_workspace_name) = match &scope {
-            lushtext_model::workspace::WorkspaceScope::Workspace(id) => {
-                // `None`, not `Some("")`, when the scoped workspace is not in the file.
-                // The exported field is documented as "the selected workspace name, **if
-                // any**", and `workspace_name_for_id` answers with an empty string for an
-                // unknown id — so passing it through unfiltered would report a present
-                // name that is not a name, next to a non-null `scope_workspace_id`.
-                let name = self.workspace_name_for_id(id);
-                (
-                    Some(id.as_str().to_string()),
-                    (!name.is_empty()).then_some(name),
-                )
-            }
-            lushtext_model::workspace::WorkspaceScope::All => (None, None),
-        };
-
         let (persistence_pending, persistence_inflight) = {
-            let state = imp.persistence.borrow();
+            let persistence = imp.persistence.borrow();
             (
-                state.has_pending_work(),
-                state.in_flight_generation().is_some(),
+                persistence.state.has_pending_work(),
+                persistence.state.in_flight_generation().is_some(),
             )
         };
         // Cells only: reading a reveal neither polls it nor touches the tree.
@@ -275,16 +312,14 @@ impl LushtextSidebar {
             );
 
         WorkspaceSnapshotEvidence {
-            scope_kind,
-            scope_workspace_id,
-            scope_workspace_name,
+            scope,
             workspace_count,
             folder_count,
             scoped_folder_count,
             no_workspaces,
             persistence_inflight,
             persistence_pending,
-            filter_animation_active: imp.workspace_filter_animation_active.get(),
+            filter_animation_active: imp.flags().workspace_filter_animation_active,
             reveal_status: reveal.status,
             reveal_generation: reveal.generation,
             reveal_depth: reveal.depth,
@@ -309,19 +344,24 @@ impl LushtextSidebar {
         let shared = self.workspace_snapshot_evidence();
 
         // --- persistence generations, which the exported contract does not carry ---
-        let (persistence_failed, persistence_requested_generation, persistence_durable_generation) = {
-            let state = imp.persistence.borrow();
+        let (
+            persistence_failed,
+            persistence_requested_generation,
+            persistence_durable_generation,
+            persistence_flush_waiters,
+        ) = {
+            let persistence = imp.persistence.borrow();
             (
-                state.is_failed(),
+                persistence.state.is_failed(),
                 lushtext_model::values::PersistenceGeneration::new(
-                    state.requested_generation().value(),
+                    persistence.state.requested_generation().value(),
                 ),
                 lushtext_model::values::PersistenceGeneration::new(
-                    state.durable_generation().value(),
+                    persistence.state.durable_generation().value(),
                 ),
+                persistence.flush_waiters.len(),
             )
         };
-        let persistence_flush_waiters = imp.persistence_flush_waiters.borrow().len();
 
         // --- per-section evidence, one pass over the live section set ---
         // The `sections` borrow is dropped before the struct literal is built.
@@ -375,9 +415,7 @@ impl LushtextSidebar {
             section_count,
             visible_section_count,
             sections: section_evidence,
-            scope_kind: shared.scope_kind,
-            scope_workspace_id: shared.scope_workspace_id,
-            scope_workspace_name: shared.scope_workspace_name,
+            scope: shared.scope,
             filter_animation_active: shared.filter_animation_active,
             persistence_pending: shared.persistence_pending,
             persistence_inflight: shared.persistence_inflight,
@@ -416,9 +454,7 @@ impl LushtextSidebar {
     reason = "read-only workflow evidence DTO"
 )]
 pub(crate) struct WorkspaceSnapshotEvidence {
-    pub(crate) scope_kind: String,
-    pub(crate) scope_workspace_id: Option<String>,
-    pub(crate) scope_workspace_name: Option<String>,
+    pub(crate) scope: WorkspaceScopeEvidence,
     pub(crate) workspace_count: usize,
     pub(crate) folder_count: usize,
     pub(crate) scoped_folder_count: usize,
@@ -588,18 +624,29 @@ impl LushtextWorkspaceSection {
 
         let refresh_blocks_readiness = self.workspace_refresh_blocks_readiness();
         let scan_pressure = self.child_scan_pressure_evidence();
-        let dir_store_liveness = imp
-            .dir_stores
-            .borrow()
-            .iter()
-            .map(|(path, weak)| (path.clone(), weak.upgrade().is_some()))
-            .collect();
-        let registered_child_store_paths =
-            imp.child_store_paths.borrow().values().cloned().collect();
+        let (dir_store_liveness, expanded_paths, file_row_state_snapshot) = {
+            let tree = imp.tree_state.borrow();
+            (
+                tree.dir_stores
+                    .iter()
+                    .map(|(path, weak)| (path.clone(), weak.upgrade().is_some()))
+                    .collect(),
+                tree.expanded_paths.clone(),
+                tree.file_row_state_snapshot.clone(),
+            )
+        };
+        let (registered_child_store_paths, child_reconcile_sources) = {
+            let stores = imp.child_stores.borrow();
+            (
+                stores.registered_store_paths().into_iter().collect(),
+                stores.reconcile_source_count(),
+            )
+        };
         let scan_submissions_by_path = imp
             .refresh_runtime
-            .scan_submissions_by_path
+            .diagnostics
             .borrow()
+            .scan_submissions_by_path
             .iter()
             .map(|(path, count)| (path.clone(), *count))
             .collect();
@@ -612,18 +659,18 @@ impl LushtextWorkspaceSection {
             )
         };
         let refresh = &imp.refresh_runtime;
-        let reconcile_batch_count = refresh.reconcile_batch_count.get();
-        let reconcile_max_batch_rows = refresh.reconcile_max_batch_rows.get();
-        let reconcile_terminal_count = refresh.reconcile_terminal_count.get();
-        let reconcile_superseded_count = refresh.reconcile_superseded_count.get();
-        let child_reconcile_sources = imp.child_reconcile_sources.borrow().len();
-        let cache_rebuild_input_rows = refresh.cache_rebuild_input_rows.get();
-        let cache_rebuild_operations = refresh.cache_rebuild_operations.get();
-        let cache_full_rebuilds = refresh.cache_full_rebuilds.get();
-        let cache_owner_resets = refresh.cache_owner_resets.get();
-        let cache_batch_operations_high_water = refresh.cache_batch_operations_high_water.get();
-        let reconcile_max_batches_per_turn = refresh.reconcile_max_batches_per_turn.get();
-        let reconcile_last_terminal_us = refresh.reconcile_last_terminal_us.get();
+        let metrics = refresh.metrics();
+        let reconcile_batch_count = metrics.reconcile_batch_count;
+        let reconcile_max_batch_rows = metrics.reconcile_max_batch_rows;
+        let reconcile_terminal_count = metrics.reconcile_terminal_count;
+        let reconcile_superseded_count = metrics.reconcile_superseded_count;
+        let cache_rebuild_input_rows = metrics.cache_rebuild_input_rows;
+        let cache_rebuild_operations = metrics.cache_rebuild_operations;
+        let cache_full_rebuilds = metrics.cache_full_rebuilds;
+        let cache_owner_resets = metrics.cache_owner_resets;
+        let cache_batch_operations_high_water = metrics.cache_batch_operations_high_water;
+        let reconcile_max_batches_per_turn = metrics.reconcile_max_batches_per_turn;
+        let reconcile_last_terminal_us = metrics.reconcile_last_terminal_us.as_us();
         let directory_listings = self.directory_listing_evidence();
         let empty_probe_reads = refresh.empty_probe_reads_for_evidence();
 
@@ -639,30 +686,26 @@ impl LushtextWorkspaceSection {
         let watcher_worker_starts = imp.watch_runtime.worker_starts_for_evidence();
         let watch_last_poll_notices = imp.watch_runtime.last_poll_notices_for_evidence();
 
-        let expanded_paths = imp.expanded_paths.borrow().clone();
-        let expansion_capture_scans = refresh.expansion_capture_scans.get();
-        let expansion_capture_rows = refresh.expansion_capture_rows.get();
+        let expansion_capture_scans = metrics.expansion_capture_scans;
+        let expansion_capture_rows = metrics.expansion_capture_rows;
 
         let (context_target_path, context_target_workspace_folder_id) =
             imp.context_target_evidence();
 
         let reorder_drag_hover_fallback_count = workspace_section::drag_hover_child_model_count();
 
-        let (open_row_paths, active_row_paths) = {
-            let snapshot = imp.file_row_state_snapshot.borrow();
-            (
-                snapshot
-                    .open_identities()
-                    .iter()
-                    .map(lushtext_model::values::SharedPath::to_path_buf)
-                    .collect(),
-                snapshot
-                    .active_identities()
-                    .iter()
-                    .map(lushtext_model::values::SharedPath::to_path_buf)
-                    .collect(),
-            )
-        };
+        let (open_row_paths, active_row_paths) = (
+            file_row_state_snapshot
+                .open_identities()
+                .iter()
+                .map(lushtext_model::values::SharedPath::to_path_buf)
+                .collect(),
+            file_row_state_snapshot
+                .active_identities()
+                .iter()
+                .map(lushtext_model::values::SharedPath::to_path_buf)
+                .collect(),
+        );
 
         WorkspaceSectionEvidence {
             refresh_blocks_readiness,
@@ -710,13 +753,13 @@ impl LushtextWorkspaceSection {
     /// (inert: no store is read and nothing is materialized).
     fn directory_listing_evidence(&self) -> Vec<DirectoryListingEvidence> {
         use lushtext_services::workspace::file_tree::DirectoryPlaceholder;
-        let imp = self.imp();
-        let paths = imp.child_store_paths.borrow();
-        let mirrors = imp.child_row_mirrors.borrow();
-        let mut listings = mirrors
-            .iter()
-            .filter_map(|(key, rows)| {
-                let path = paths.get(key)?.clone();
+        let stores = self.imp().child_stores.borrow();
+        let mut listings = stores
+            .slots
+            .values()
+            .filter_map(|slot| {
+                let path = slot.store_path.as_ref()?.clone();
+                let rows = slot.row_mirror.as_ref()?;
                 let listed = rows.iter().filter(|row| row.path().is_some()).count();
                 let budget = rows.iter().rev().find_map(|row| match row.placeholder() {
                     Some(DirectoryPlaceholder::Budget { total, .. }) => Some(total),
@@ -743,10 +786,14 @@ impl LushtextWorkspaceSection {
     /// still loading: their last mirror row only, for the polled snapshot.
     pub(crate) fn directory_tail_counts(&self) -> (usize, usize) {
         use lushtext_services::workspace::file_tree::DirectoryPlaceholder;
-        let mirrors = self.imp().child_row_mirrors.borrow();
+        let stores = self.imp().child_stores.borrow();
         let mut limited = 0;
         let mut loading = 0;
-        for rows in mirrors.values() {
+        for rows in stores
+            .slots
+            .values()
+            .filter_map(|slot| slot.row_mirror.as_ref())
+        {
             match rows
                 .last()
                 .and_then(lushtext_services::workspace::file_tree::DirectoryRowState::placeholder)

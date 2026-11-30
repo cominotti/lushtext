@@ -753,7 +753,7 @@ impl LocalHistoryBrowserState {
                 (source, plan)
             }));
         self.preview_title
-            .set_label(&format_history_time(snapshot.meta.captured_at_millis));
+            .set_label(&format_history_time(snapshot.meta.captured_at_millis.get()));
         self.preview_meta.set_label(&policy::format_snapshot_meta(
             snapshot.meta.origin,
             snapshot.meta.byte_len,
@@ -828,17 +828,17 @@ impl LocalHistoryBrowserState {
         if self.is_disposed() {
             return;
         }
-        let started_us = glib::monotonic_time();
+        let started_us = crate::ui::construction_spans::now_us();
         let buffer: &gtk4::TextBuffer = self.preview_buffer.upcast_ref();
         let deleted = clear_preview_turn(buffer, &self.preview_boundaries);
-        let ended_us = glib::monotonic_time();
+        let ended_us = crate::ui::construction_spans::now_us();
         crate::ui::responsiveness_probe::record_span(
             "local_history_preview_clear_turn",
             started_us,
             ended_us,
         );
         PREVIEW_LONGEST_CLEAR_TURN_US.fetch_max(
-            usize::try_from(ended_us.saturating_sub(started_us)).unwrap_or(usize::MAX),
+            usize::try_from(started_us.saturating_elapsed(ended_us).as_us()).unwrap_or(usize::MAX),
             Ordering::AcqRel,
         );
         PREVIEW_CLEAR_TURNS.fetch_add(1, Ordering::Release);
@@ -934,7 +934,7 @@ impl LocalHistoryBrowserState {
             PreviewStackState::Content,
             &format!(
                 "Snapshot from {}",
-                format_history_time(snapshot.meta.captured_at_millis)
+                format_history_time(snapshot.meta.captured_at_millis.get())
             ),
         );
         set_local_history_action_enabled(&self.copy_button, true);
@@ -1057,16 +1057,18 @@ const PREVIEW_DIRECT_CLEAR_CHARS: i32 =
 /// Returns the characters (or, for a ledger turn, bytes) deleted.
 fn clear_preview_turn(buffer: &gtk4::TextBuffer, ledger: &BoundaryLedger) -> usize {
     if let Some(turn) = ledger.clear_turn(buffer) {
-        return usize::try_from(turn.deleted_bytes).unwrap_or(usize::MAX);
+        return usize::try_from(turn.deleted_bytes.as_bytes()).unwrap_or(usize::MAX);
     }
-    let count =
-        lushtext_model::document::buffer_replacement::next_clear_char_count(buffer.char_count());
-    if count == 0 {
+    let remaining = lushtext_model::values::CharCount::from_usize_saturating(
+        usize::try_from(buffer.char_count().max(0)).unwrap_or(0),
+    );
+    let count = lushtext_model::document::buffer_replacement::next_clear_char_count(remaining);
+    if count.is_zero() {
         return 0;
     }
     let mut start = buffer.start_iter();
     let mut end = start;
-    let _ = end.forward_chars(count);
+    let _ = end.forward_chars(i32::try_from(count.as_chars()).unwrap_or(i32::MAX));
     if !end.is_end() && !end.starts_line() {
         let _ = end.forward_line();
     }
@@ -1082,7 +1084,7 @@ fn populate_history_sidebar(state: &LocalHistoryBrowserState) {
         let subtitle = policy::format_snapshot_meta(meta.origin, meta.byte_len);
         section.append(
             libadwaita::SidebarItem::builder()
-                .title(format_history_time(meta.captured_at_millis))
+                .title(format_history_time(meta.captured_at_millis.get()))
                 .subtitle(subtitle.clone())
                 .tooltip(subtitle)
                 .icon_name("document-open-recent-symbolic")

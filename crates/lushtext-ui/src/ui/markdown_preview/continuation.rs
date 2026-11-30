@@ -610,11 +610,13 @@ impl MarkdownProjectionContinuation {
                             if let Some(target) = link.target
                                 && link.start_offset < iter.offset()
                             {
-                                imp.text_link_targets.borrow_mut().push(RenderedTextLink {
-                                    start_offset: link.start_offset,
-                                    end_offset: iter.offset(),
-                                    target,
-                                });
+                                imp.layout_ui.borrow_mut().text_link_targets.push(
+                                    RenderedTextLink {
+                                        start_offset: link.start_offset,
+                                        end_offset: iter.offset(),
+                                        target,
+                                    },
+                                );
                             }
                         }
                     }
@@ -806,7 +808,10 @@ impl MarkdownProjectionContinuation {
                 let Some(code_block) = self.active_code_block.as_mut() else {
                     return Err(ContinuationBreach::MissingEmbedCharge);
                 };
-                code_block.charge_unretained_source_bytes(omission.unretained.source_bytes);
+                code_block.charge_unretained_source_bytes(
+                    usize::try_from(omission.unretained.source_bytes.as_bytes())
+                        .unwrap_or(usize::MAX),
+                );
                 Ok(())
             }
             MarkdownOmissionReason::CarriedEmbedCells => {
@@ -1145,7 +1150,7 @@ mod tests {
                 reason,
                 scope: MarkdownOmissionScope::ContainerSegment,
                 unretained: UnretainedEmbedCounts {
-                    source_bytes: 4096,
+                    source_bytes: lushtext_model::values::Bytes::from_bytes(4096),
                     cells: 8,
                 },
             };

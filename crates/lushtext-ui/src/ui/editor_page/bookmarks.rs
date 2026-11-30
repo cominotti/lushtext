@@ -7,6 +7,7 @@
 //! module bridges those two shapes and keeps the public editor facade small.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk_lush_settle::Debounce;
@@ -18,18 +19,49 @@ use lushtext_model::values::BookmarkGeneration;
 
 use super::LushtextEditorPage;
 
-type NotesChangedCallback = Box<dyn Fn()>;
+pub(super) type NotesChangedCallback = Rc<dyn Fn()>;
 type BookmarkActivatedCallback = Box<dyn Fn(BookmarkRecord)>;
+
+/// Shared atomic mirror of [`BookmarkGeneration`] for superseded bookmark writes.
+#[derive(Debug, Default)]
+pub struct AtomicBookmarkGeneration(std::sync::atomic::AtomicU64);
+
+impl AtomicBookmarkGeneration {
+    /// Load the current bookmark save generation.
+    #[must_use]
+    pub fn load(&self) -> BookmarkGeneration {
+        BookmarkGeneration::new(self.0.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Advance the bookmark save generation atomically and return the previous value.
+    pub fn fetch_next(&self) -> BookmarkGeneration {
+        BookmarkGeneration::new(self.0.fetch_add(1, std::sync::atomic::Ordering::AcqRel))
+    }
+}
+
+/// Consolidated save/dirty/resolved flags for `NotesPersistenceState`.
+#[derive(Clone, Copy, Default)]
+pub struct NotesPersistenceFlags {
+    pub save_inflight: bool,
+    pub save_dirty: bool,
+    pub save_failure_streak: u32,
+    pub sidecar_resolved: bool,
+}
 
 /// Debounced persistence state shared by note-sidecar projections.
 #[derive(Default)]
 pub struct NotesPersistenceState {
     pub save_debounce: Debounce,
-    pub save_inflight: Cell<bool>,
-    pub save_dirty: Cell<bool>,
-    pub save_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
-    pub save_failure_streak: Cell<u32>,
-    pub sidecar_resolved: Cell<bool>,
+    pub flags: Cell<NotesPersistenceFlags>,
+    pub save_generation: std::sync::Arc<AtomicBookmarkGeneration>,
+}
+
+impl NotesPersistenceState {
+    pub fn update_flags(&self, f: impl FnOnce(&mut NotesPersistenceFlags)) {
+        let mut flags = self.flags.get();
+        f(&mut flags);
+        self.flags.set(flags);
+    }
 }
 
 /// One live bookmark projected into a `GtkSourceMark`.
@@ -153,7 +185,12 @@ pub(super) fn bookmark_records_bounded(
     editor: &LushtextEditorPage,
     max_records: usize,
 ) -> Vec<BookmarkRecord> {
-    bookmark_records_bounded_by_retained_bytes(editor, max_records, u64::MAX).0
+    bookmark_records_bounded_by_retained_bytes(
+        editor,
+        max_records,
+        lushtext_model::values::Bytes::MAX,
+    )
+    .0
 }
 
 /// Clone a prefix of live bookmark metadata under count and retained-byte caps.
@@ -164,12 +201,13 @@ pub(super) fn bookmark_records_bounded(
 pub(super) fn bookmark_records_bounded_by_retained_bytes(
     editor: &LushtextEditorPage,
     max_records: usize,
-    max_retained_bytes: u64,
+    max_retained_bytes: lushtext_model::values::Bytes,
 ) -> (Vec<BookmarkRecord>, u64, bool) {
     let entries = editor.imp().bookmarks.entries.borrow();
     let record_size = std::mem::size_of::<BookmarkRecord>();
+    let max_retained_raw = max_retained_bytes.as_bytes();
     let byte_limited_records =
-        usize::try_from(max_retained_bytes / u64::try_from(record_size.max(1)).unwrap_or(u64::MAX))
+        usize::try_from(max_retained_raw / u64::try_from(record_size.max(1)).unwrap_or(u64::MAX))
             .unwrap_or(usize::MAX);
     let capacity = max_records.min(entries.len()).min(byte_limited_records);
     let mut bookmarks = Vec::with_capacity(capacity);
@@ -191,7 +229,7 @@ pub(super) fn bookmark_records_bounded_by_retained_bytes(
             .capacity()
             .saturating_add(entry.record.label.as_ref().map_or(0, String::capacity));
         let heap_bytes = u64::try_from(heap_bytes).unwrap_or(u64::MAX);
-        if retained_bytes.saturating_add(heap_bytes) > max_retained_bytes {
+        if retained_bytes.saturating_add(heap_bytes) > max_retained_raw {
             truncated = true;
             break;
         }
@@ -311,7 +349,7 @@ pub(super) fn load_bookmarks(editor: &LushtextEditorPage, bookmarks: &[BookmarkR
     let buffer = editor.buffer();
     let mut live_entries = Vec::with_capacity(bookmarks.len());
     for bookmark in bookmarks {
-        let iter = iter_at_line_or_last(&buffer, bookmark.line);
+        let iter = iter_at_line_or_last(&buffer, bookmark.line.get());
         let mark = buffer.create_source_mark(Some(&bookmark.id.0), BOOKMARK_MARK_CATEGORY, &iter);
 
         live_entries.push(LiveBookmark {
@@ -367,7 +405,7 @@ pub(super) fn toggle_bookmark_at_cursor(editor: &LushtextEditorPage) -> Bookmark
     }
 
     let iter = iter_at_line_or_last(&editor.buffer(), line);
-    let record = BookmarkRecord::new(line, None);
+    let record = BookmarkRecord::new(lushtext_model::values::LineIndex::new(line), None);
     let mark =
         editor
             .buffer()
@@ -453,6 +491,8 @@ pub(super) fn activate_bookmark_at_line(
 /// GTK main thread, moves the live `GtkSourceMark`, rejects invalid or occupied
 /// target lines before mutating state, and emits the bookmark-changed callback
 /// so minimap refresh and sidecar persistence use the existing path.
+///
+/// lushtext-lint: allow(boundary_primitive_units) — validates raw 1-based user line input (0..=max).
 pub(super) fn update_bookmark(
     editor: &LushtextEditorPage,
     id: &BookmarkId,
@@ -494,7 +534,9 @@ pub(super) fn update_bookmark(
         .find(|entry| entry.record.id == *id)
         .ok_or(BookmarkEditError::NotFound)?;
     entry.record.set_label(label);
-    let _ = entry.record.move_to_line(target_zero_based);
+    let _ = entry
+        .record
+        .move_to_line(lushtext_model::values::LineIndex::new(target_zero_based));
     entries.sort_by(|left, right| {
         left.record
             .line
@@ -515,41 +557,34 @@ pub(super) fn navigate_bookmark(
     direction: BookmarkNavigationDirection,
 ) -> Option<BookmarkRecord> {
     let bookmarks = bookmark_records(editor);
-    if bookmarks.is_empty() {
-        return None;
-    }
+    let first = bookmarks.first()?;
+    let last = bookmarks.last()?;
 
-    let current_line = editor.cursor_position().0;
+    let current_line = lushtext_model::values::LineIndex::new(editor.cursor_position().0);
     let target = match direction {
         BookmarkNavigationDirection::Next => bookmarks
             .iter()
             .find(|bookmark| bookmark.line > current_line)
-            .cloned()
-            .unwrap_or_else(|| bookmarks[0].clone()),
+            .unwrap_or(first)
+            .clone(),
         BookmarkNavigationDirection::Previous => bookmarks
             .iter()
             .rev()
             .find(|bookmark| bookmark.line < current_line)
-            .cloned()
-            .unwrap_or_else(|| bookmarks.last().cloned().expect("non-empty")),
+            .unwrap_or(last)
+            .clone(),
     };
 
-    scroll_cursor_to_line(editor, target.line);
+    scroll_cursor_to_line(editor, target.line.get());
     Some(target)
 }
 
 /// Emit the bookmark-changed callback when one is registered.
 pub(super) fn emit_bookmarks_changed(editor: &LushtextEditorPage) {
     bump_bookmark_change_generation(editor);
-    let callback = editor.imp().bookmarks.changed_callback.borrow_mut().take();
+    let callback = editor.imp().bookmarks.changed_callback.borrow().clone();
     if let Some(callback) = callback {
         callback();
-        editor
-            .imp()
-            .bookmarks
-            .changed_callback
-            .borrow_mut()
-            .get_or_insert(callback);
     }
     editor.schedule_minimap_refresh();
 }
@@ -561,7 +596,7 @@ pub(super) fn emit_bookmarks_changed(editor: &LushtextEditorPage) {
 /// optional label and the current line so the icon is meaningful on its own.
 #[must_use]
 fn bookmark_gutter_tooltip(bookmark: &BookmarkRecord) -> String {
-    let line = bookmark.line.saturating_add(1);
+    let line = bookmark.line.get().saturating_add(1);
     match bookmark.label.as_deref() {
         Some(label) => format!("Bookmark {label} at line {line}"),
         None => format!("Bookmark at line {line}"),
@@ -634,9 +669,14 @@ fn bookmark_record_at_index(editor: &LushtextEditorPage, index: usize) -> Option
 
 /// Return the current live bookmark line for a source mark.
 #[must_use]
-fn current_mark_line(editor: &LushtextEditorPage, mark: &sourceview5::Mark) -> Option<u32> {
+fn current_mark_line(
+    editor: &LushtextEditorPage,
+    mark: &sourceview5::Mark,
+) -> Option<lushtext_model::values::LineIndex> {
     let iter = editor.buffer().iter_at_mark(mark);
-    u32::try_from(iter.line()).ok()
+    u32::try_from(iter.line())
+        .ok()
+        .map(lushtext_model::values::LineIndex::new)
 }
 
 /// Resolve the bookmark index that currently occupies `line`.
@@ -648,7 +688,10 @@ fn bookmark_index_at_line(editor: &LushtextEditorPage, line: u32) -> Option<usiz
         .entries
         .borrow()
         .iter()
-        .position(|entry| current_mark_line(editor, &entry.mark) == Some(line))
+        .position(|entry| {
+            current_mark_line(editor, &entry.mark)
+                == Some(lushtext_model::values::LineIndex::new(line))
+        })
 }
 
 #[must_use]
@@ -669,13 +712,11 @@ fn bookmark_line_occupied_by_other(
     line: u32,
     id: &BookmarkId,
 ) -> bool {
-    editor
-        .imp()
-        .bookmarks
-        .entries
-        .borrow()
-        .iter()
-        .any(|entry| entry.record.id != *id && current_mark_line(editor, &entry.mark) == Some(line))
+    editor.imp().bookmarks.entries.borrow().iter().any(|entry| {
+        entry.record.id != *id
+            && current_mark_line(editor, &entry.mark)
+                == Some(lushtext_model::values::LineIndex::new(line))
+    })
 }
 
 /// Return the current buffer line count in the 1-based domain used by dialogs.

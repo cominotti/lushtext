@@ -103,15 +103,20 @@ pub struct SettingsWriterEvidence {
     pub flushing_allowed: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct SettingsWriterMetrics {
+    dropped_before_set: u64,
+    writes_before_first_frame: u64,
+    first_frame_presented: bool,
+}
+
 struct SettingsWriter {
     /// The shared delayed instance every LushText reader uses.
     settings: gio::Settings,
     /// A plain instance on the same backend: what is persisted now.
     persisted: gio::Settings,
     batch: RefCell<SettingsWriteBatch<String, glib::Variant>>,
-    dropped_before_set: Cell<u64>,
-    writes_before_first_frame: Cell<u64>,
-    first_frame_presented: Cell<bool>,
+    metrics: Cell<SettingsWriterMetrics>,
     flush_timer: SupersedingTimer,
     flush_idle: RefCell<Option<glib::SourceId>>,
 }
@@ -132,9 +137,7 @@ impl SettingsWriter {
             settings,
             persisted: gio::Settings::new(config::APP_ID),
             batch: RefCell::new(SettingsWriteBatch::with_capacity(SCHEMA_KEYS_HINT)),
-            dropped_before_set: Cell::new(0),
-            writes_before_first_frame: Cell::new(0),
-            first_frame_presented: Cell::new(false),
+            metrics: Cell::new(SettingsWriterMetrics::default()),
             flush_timer: SupersedingTimer::new(),
             flush_idle: RefCell::new(None),
         });
@@ -178,12 +181,13 @@ impl SettingsWriter {
     }
 
     fn count_dropped(&self) {
-        self.dropped_before_set
-            .set(self.dropped_before_set.get().saturating_add(1));
+        let mut metrics = self.metrics.get();
+        metrics.dropped_before_set = metrics.dropped_before_set.saturating_add(1);
+        self.metrics.set(metrics);
     }
 
     fn schedule_flush(&self) {
-        if !self.first_frame_presented.get() {
+        if !self.metrics.get().first_frame_presented {
             return;
         }
         // Re-arming removes the superseded timeout, so a resize drag that
@@ -248,9 +252,10 @@ impl SettingsWriter {
         self.settings.apply();
         construction_spans::emit("settings_flush", start_us, construction_spans::now_us());
         self.batch.borrow_mut().acknowledge(&snapshot);
-        if !self.first_frame_presented.get() {
-            self.writes_before_first_frame
-                .set(self.writes_before_first_frame.get().saturating_add(1));
+        let mut metrics = self.metrics.get();
+        if !metrics.first_frame_presented {
+            metrics.writes_before_first_frame = metrics.writes_before_first_frame.saturating_add(1);
+            self.metrics.set(metrics);
         }
     }
 
@@ -265,15 +270,16 @@ impl SettingsWriter {
     fn evidence(&self) -> SettingsWriterEvidence {
         let batch = self.batch.borrow();
         let counters = batch.counters();
+        let metrics = self.metrics.get();
         SettingsWriterEvidence {
             pending: u64::try_from(batch.pending_len()).unwrap_or(u64::MAX),
             flushed: counters.flushed_values,
             flushes: counters.flushes,
             dropped_equal: counters
                 .dropped_equal
-                .saturating_add(self.dropped_before_set.get()),
-            writes_before_first_frame: self.writes_before_first_frame.get(),
-            flushing_allowed: self.first_frame_presented.get(),
+                .saturating_add(metrics.dropped_before_set),
+            writes_before_first_frame: metrics.writes_before_first_frame,
+            flushing_allowed: metrics.first_frame_presented,
         }
     }
 }
@@ -355,9 +361,12 @@ pub fn reset(key: &str) {
 /// The first window presented its first frame: flushing may start.
 pub(crate) fn first_frame_presented() {
     let writer = instance();
-    if writer.first_frame_presented.replace(true) {
+    let mut metrics = writer.metrics.get();
+    if metrics.first_frame_presented {
         return;
     }
+    metrics.first_frame_presented = true;
+    writer.metrics.set(metrics);
     if !writer.batch.borrow().is_empty() {
         writer.schedule_flush();
     }

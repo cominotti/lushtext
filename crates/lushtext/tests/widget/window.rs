@@ -33,7 +33,7 @@ use lushtext_model::document::editor_memory::{
 };
 use lushtext_model::document::encoding::{
     DocumentEncoding, DocumentEncodingState, FileHealthFindingKind, InvisibleCharactersMode,
-    LineEnding,
+    SaveLineEnding,
 };
 use lushtext_model::persistence::draft::{
     DraftEntry, DraftManifest, PreloadedDraftRestore, PreloadedDraftSkip,
@@ -42,6 +42,9 @@ use lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin;
 use lushtext_model::persistence::note::RichNoteBody;
 use lushtext_model::persistence::recent_document::RecentDocumentEntry;
 use lushtext_model::persistence::session::{SessionData, SessionTab};
+use lushtext_model::values::{
+    Bytes, CharCount, DraftId, LineIndex, LineNumber, UnixMillis, UnixSecs,
+};
 use lushtext_model::workspace::content_search::SearchMatch;
 use lushtext_model::workspace::palette::PaletteFileIdentity;
 use lushtext_model::workspace::{
@@ -518,8 +521,9 @@ fn wait_for_workspace_consumers(
             .search_panel
             .imp()
             .runtime
-            .workspace_folders
+            .control
             .borrow()
+            .workspace_folders
             .len()
             == expected_folders
             && window.imp().command_palette.evidence().file_index_len == expected_index
@@ -634,7 +638,7 @@ struct EditorPrintState {
     text: String,
     modified: bool,
     path: Option<PathBuf>,
-    draft_id: Option<String>,
+    draft_id: Option<DraftId>,
 }
 
 fn editor_print_state(editor: &LushtextEditorPage) -> EditorPrintState {
@@ -822,15 +826,18 @@ fn wait_for_save_changes_dialog(window: &LushtextWindow) {
     });
 }
 
-fn seed_file_backed_draft(window: &LushtextWindow, path: &Path, content: &str) -> String {
+fn seed_file_backed_draft(window: &LushtextWindow, path: &Path, content: &str) -> DraftId {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(path);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: Some(path.to_path_buf()),
-        original_mtime_secs: editor_io::mtime_secs(path),
-        saved_at_secs: editor_io::now_epoch_secs(),
-    };
+    let entry = DraftEntry::file_backed(
+        draft_id.clone(),
+        path.to_path_buf(),
+        editor_io::mtime_secs(path).map_or(
+            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            lushtext_model::persistence::draft::BackingMtime::Known,
+        ),
+        UnixSecs::now(),
+    );
     draft_service::fixture::write_body(&data_dir, &draft_id, content).expect("seed draft bytes");
     let mut manifest = draft_service::load_manifest(&data_dir).expect("load draft manifest");
     manifest.upsert(entry.clone());
@@ -2768,7 +2775,7 @@ fn test_open_document_restores_bookmarks() {
         &data_dir,
         &file_path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("bookmark".to_string()),
         )],
     )
@@ -2810,7 +2817,7 @@ fn test_stale_bookmark_sidecar_load_does_not_replace_local_edits() {
     let _ = editor.toggle_bookmark_at_cursor();
     let local_bookmark = editor.bookmark_at_line(0).expect("local bookmark");
     let stale_snapshot = [lushtext_model::persistence::bookmark::BookmarkRecord::new(
-        2,
+        LineIndex::new(2),
         Some("stale sidecar".to_string()),
     )];
 
@@ -2954,12 +2961,12 @@ fn test_bookmark_gutter_edit_dialog_validates_moves_and_persists() {
         bookmark_service::load_for_path(&json_store::data_dir(), &file_path).is_ok_and(|document| {
             document.bookmarks.iter().any(|bookmark| {
                 bookmark.id == first_id
-                    && bookmark.line == 3
+                    && bookmark.line == LineIndex::new(3)
                     && bookmark.label.as_deref() == Some("Moved bookmark")
             }) && document
                 .bookmarks
                 .iter()
-                .any(|bookmark| bookmark.id == second_id && bookmark.line == 2)
+                .any(|bookmark| bookmark.id == second_id && bookmark.line == LineIndex::new(2))
         })
     });
 }
@@ -3024,8 +3031,9 @@ fn select_sidebar_path(section: &lushtext_ui::ui::sidebar::WorkspaceSection, pat
             .expect("sidebar section should use SingleSelection");
         let tree_model = section
             .imp()
-            .tree_model
+            .tree_state
             .borrow()
+            .tree_model
             .as_ref()
             .cloned()
             .expect("tree model should be loaded");
@@ -3164,8 +3172,7 @@ fn test_sidebar_peek_does_not_create_tab_until_promoted() {
             && section
                 .imp()
                 .peek_widgets
-                .open_button
-                .borrow()
+                .open_button()
                 .as_ref()
                 .is_some_and(gtk4::Button::is_sensitive)
     });
@@ -3212,8 +3219,7 @@ fn test_sidebar_peek_promotion_reuses_existing_tab() {
             && section
                 .imp()
                 .peek_widgets
-                .open_button
-                .borrow()
+                .open_button()
                 .as_ref()
                 .is_some_and(gtk4::Button::is_sensitive)
     });
@@ -4181,7 +4187,11 @@ fn test_target_state_actions_drive_visible_surfaces_without_toggle_parity() {
     assert!(!action_state_bool(&window, "toggle-minimap"));
 
     let recent_path = PathBuf::from("/tmp/lushtext-open-popover-filter-target.txt");
-    window.set_recent_documents_for_test(vec![RecentDocumentEntry::new(recent_path, None, 42)]);
+    window.set_recent_documents_for_test(vec![RecentDocumentEntry::new(
+        recent_path,
+        None,
+        UnixSecs::new(42),
+    )]);
     activate_action(&window, "open-recent");
     wait_until(Duration::from_secs(2), || {
         window.imp().open_popover.is_visible()
@@ -4249,18 +4259,20 @@ fn test_target_state_actions_drive_visible_surfaces_without_toggle_parity() {
 
     activate_boolean_action(&window, "set-preview-pane-visible", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get() && action_state_bool(&window, "toggle-preview-pane")
+        window.imp().preview().is_pane_visible()
+            && action_state_bool(&window, "toggle-preview-pane")
     });
     activate_boolean_action(&window, "set-preview-mode", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get()
-            && !window.imp().preview_visible.get()
+        window.imp().preview().is_preview_only()
+            && !window.imp().preview().is_pane_visible()
             && action_state_bool(&window, "toggle-preview-mode")
             && !action_state_bool(&window, "toggle-preview-pane")
     });
     activate_boolean_action(&window, "set-preview-mode", false);
     wait_until(Duration::from_secs(2), || {
-        !window.imp().preview_mode.get() && !action_state_bool(&window, "toggle-preview-mode")
+        !window.imp().preview().is_preview_only()
+            && !action_state_bool(&window, "toggle-preview-mode")
     });
 }
 
@@ -4350,10 +4362,7 @@ fn test_automation_snapshot_reports_bounded_live_window_state() {
         100,
     ));
     assert!(search_ready.ok);
-    assert_eq!(
-        search_ready.status,
-        AutomationReadinessStatus::Ready.as_str()
-    );
+    assert_eq!(search_ready.status, AutomationReadinessStatus::Ready);
     let window_actions_ready = glib::MainContext::default().block_on(wait_for_ready_for_test(
         app.clone(),
         AutomationReadinessPredicate::WindowActionsExported,
@@ -4429,7 +4438,7 @@ fn test_automation_snapshot_reports_bounded_live_window_state() {
     assert!(!idle_result.ok);
     assert_eq!(
         idle_result.status,
-        AutomationReadinessStatus::PredicateTimeout.as_str()
+        AutomationReadinessStatus::PredicateTimeout
     );
     assert_eq!(idle_result.blocker.as_deref(), Some("preview-animation"));
     let (ok, detail) =
@@ -4487,19 +4496,25 @@ fn test_automation_snapshot_reports_bounded_live_window_state() {
     // Seed enough search-panel state to enter Replace Preview; the preview
     // delay is the blocker under test for `search-complete`.
     window.imp().search_panel.set_query("hello");
-    window.imp().search_panel.imp().runtime.total_matches.set(1);
     window
         .imp()
         .search_panel
         .imp()
         .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(vec![SearchMatch::new(
-            PathBuf::from("/tmp/search.rs"),
-            1,
-            "let hello = 1;",
-            4..9,
-        )])));
+        .update_counters(|c| c.total_matches = 1);
+    window
+        .imp()
+        .search_panel
+        .imp()
+        .runtime
+        .results
+        .borrow_mut()
+        .accepted_matches = Some(Arc::new(vec![SearchMatch::new(
+        PathBuf::from("/tmp/search.rs"),
+        LineNumber::ONE,
+        "let hello = 1;",
+        4..9,
+    )]));
     window.imp().search_panel.enter_preview_mode("goodbye");
     assert_eq!(
         current_idle_blocker(&app).as_deref(),
@@ -4513,7 +4528,7 @@ fn test_automation_snapshot_reports_bounded_live_window_state() {
     assert!(!search_result.ok);
     assert_eq!(
         search_result.status,
-        AutomationReadinessStatus::PredicateTimeout.as_str()
+        AutomationReadinessStatus::PredicateTimeout
     );
     assert_eq!(search_result.blocker.as_deref(), Some("replace-preview"));
     window.set_preview_transition_pending_for_test(true);
@@ -4687,7 +4702,7 @@ fn test_new_document_exits_markdown_preview_only_mode() {
 
     activate_action(&window, "toggle-preview-mode");
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
             && window.imp().markdown_preview.property::<bool>("visible")
             && action_state_bool(&window, "toggle-preview-mode")
     });
@@ -4706,7 +4721,7 @@ fn test_new_document_exits_markdown_preview_only_mode() {
         "New Document should not leave the Markdown tab selected"
     );
     assert!(
-        !window.imp().preview_mode.get(),
+        !window.imp().preview().is_preview_only(),
         "New Document should clear preview-only mode"
     );
     assert!(
@@ -4956,14 +4971,14 @@ fn test_focus_mode_restores_side_by_side_preview_when_unchanged() {
     window.new_tab();
     present_window(&window);
     activate_action(&window, "toggle-preview-pane");
-    assert!(window.imp().preview_visible.get());
+    assert!(window.imp().preview().is_pane_visible());
 
     activate_action(&window, "toggle-focus-mode");
-    assert!(!window.imp().preview_visible.get());
+    assert!(!window.imp().preview().is_pane_visible());
 
     activate_action(&window, "toggle-focus-mode");
     assert!(
-        window.imp().preview_visible.get(),
+        window.imp().preview().is_pane_visible(),
         "side-by-side preview should restore when Focus Mode exits untouched"
     );
 }
@@ -4975,20 +4990,20 @@ fn test_alt_p_preview_only_works_inside_focus_mode_and_blocks_preview_restore() 
     window.new_tab();
     present_window(&window);
     activate_action(&window, "toggle-preview-pane");
-    assert!(window.imp().preview_visible.get());
+    assert!(window.imp().preview().is_pane_visible());
 
     activate_action(&window, "toggle-focus-mode");
     activate_action(&window, "toggle-preview-mode");
 
     assert!(window.imp().focus_mode.is_active());
-    assert!(window.imp().preview_mode.get());
+    assert!(window.imp().preview().is_preview_only());
     assert!(window.imp().markdown_preview.property::<bool>("visible"));
 
     activate_action(&window, "toggle-focus-mode");
 
-    assert!(!window.imp().preview_mode.get());
+    assert!(!window.imp().preview().is_preview_only());
     assert!(
-        !window.imp().preview_visible.get(),
+        !window.imp().preview().is_pane_visible(),
         "focused preview changes should prevent side-by-side preview restoration"
     );
 }
@@ -5158,8 +5173,9 @@ fn test_focus_mode_typewriter_scrolling_defaults_off_and_tracks_setting() {
         !active_editor(&window)
             .imp()
             .focus_mode
-            .typewriter_scrolling
+            .presentation
             .get()
+            .typewriter_scrolling
     );
 
     settings
@@ -5170,8 +5186,9 @@ fn test_focus_mode_typewriter_scrolling_defaults_off_and_tracks_setting() {
         active_editor(&window)
             .imp()
             .focus_mode
-            .typewriter_scrolling
+            .presentation
             .get()
+            .typewriter_scrolling
     );
 }
 
@@ -5274,19 +5291,21 @@ fn test_mode_toggles_record_state_specific_workflow_announcements() {
 
     activate_action(&window, "toggle-preview-pane");
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
     });
     assert_workflow_announcement_recorded(&window, "preview-pane-shown");
 
     activate_boolean_action(&window, "set-preview-mode", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get() && !window.imp().preview_visible.get()
+        window.imp().preview().is_preview_only() && !window.imp().preview().is_pane_visible()
     });
     assert_workflow_announcement_recorded(&window, "preview-pane-hidden");
     assert_workflow_announcement_recorded(&window, "preview-mode-on");
 
     activate_boolean_action(&window, "set-preview-mode", false);
-    wait_until(Duration::from_secs(2), || !window.imp().preview_mode.get());
+    wait_until(Duration::from_secs(2), || {
+        !window.imp().preview().is_preview_only()
+    });
     assert_workflow_announcement_recorded(&window, "preview-mode-off");
 
     activate_action(&window, "toggle-minimap");
@@ -5781,8 +5800,22 @@ fn test_too_large_file_refuses_to_load_but_keeps_retryable_file_identity() {
     assert!(info_bar.alert_body.label().contains("too large to edit"));
     assert_eq!(editor.file_path().as_deref(), Some(path.as_path()));
     assert_eq!(editor.file_size(), None);
-    assert!(window.imp().open_paths.borrow().contains(&path));
-    assert!(window.imp().open_paths.borrow().contains(&canonical_path));
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&path)
+    );
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&canonical_path)
+    );
     assert_eq!(
         window.collect_session().tabs[0].path.as_deref(),
         Some(path.as_path()),
@@ -5798,12 +5831,12 @@ fn test_failed_file_retry_reads_durable_draft_after_preload_release() {
     let path = dir.path().join("temporarily-unavailable.txt");
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&path);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: Some(path.clone()),
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::file_backed(
+        draft_id.clone(),
+        path.clone(),
+        lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+        UnixSecs::new(1),
+    );
     draft_service::fixture::write_body(&data_dir, &draft_id, "durable recovered content\n")
         .expect("write durable draft fallback");
     let manifest = DraftManifest {
@@ -5911,7 +5944,14 @@ fn test_memory_pressure_evicts_background_tab_and_reloads_without_path_corruptio
     wait_until(Duration::from_secs(5), || first_editor.is_evicted());
     assert_eq!(editor_buffer_text(&first_editor), "");
     assert_eq!(window.imp().tab_view.n_pages(), 2);
-    assert!(window.imp().open_paths.borrow().contains(&first_key));
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&first_key)
+    );
 
     window.imp().tab_view.set_selected_page(&first_page);
     flush_events();
@@ -5919,7 +5959,14 @@ fn test_memory_pressure_evicts_background_tab_and_reloads_without_path_corruptio
         !first_editor.is_evicted() && editor_buffer_text(&first_editor) == first_text
     });
     assert_eq!(first_editor.file_path(), Some(first_path.clone()));
-    assert!(window.imp().open_paths.borrow().contains(&first_key));
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&first_key)
+    );
 
     window.open_document(&first_path);
     flush_events();
@@ -6329,11 +6376,11 @@ fn test_delayed_session_restore_completions_preserve_active_and_modified_pages()
             canonical_path: Some(
                 fs_metadata::canonical_path(path).expect("canonical restore path"),
             ),
-            mtime: Some(1),
+            mtime: Some(UnixSecs::new(1)),
             encoding_state: DocumentEncodingState::default(),
             has_bom: false,
             file_health: Vec::new(),
-            decode_round_trips: None,
+            decode_round_trip: editor_io::DecodeRoundTripStatus::NotChecked,
         },
         content: content.to_string(),
     };
@@ -6461,8 +6508,8 @@ fn test_selected_restore_tab_gets_bounded_priority_after_capacity_releases() {
 fn bounded_restore_tab(path: Option<PathBuf>, ordinal: usize) -> SessionTab {
     SessionTab {
         path,
-        draft_id: Some(format!("untitled-bounded-{ordinal}")),
-        cursor_line: u32::try_from(ordinal).expect("bounded restore ordinal"),
+        draft_id: Some(DraftId::from(format!("untitled-bounded-{ordinal}"))),
+        cursor_line: LineIndex::new(u32::try_from(ordinal).expect("bounded restore ordinal")),
         cursor_col: 0,
         scroll_line: 0,
         pinned: false,
@@ -6735,7 +6782,10 @@ fn test_close_before_startup_descriptors_merges_new_untitled_recovery() {
     let saved = session_service::load(&json_store::data_dir()).expect("load merged session");
     assert_eq!(saved.tabs.len(), 2);
     assert_eq!(saved.tabs[0].path.as_deref(), Some(restored_path.as_path()));
-    assert_eq!(saved.tabs[1].draft_id.as_deref(), Some(draft_id.as_str()));
+    assert_eq!(
+        saved.tabs[1].draft_id.as_ref().map(DraftId::as_str),
+        Some(draft_id.as_str())
+    );
     assert_eq!(saved.active_tab_index, Some(1));
     assert_eq!(
         draft_service::read_draft(&json_store::data_dir(), &draft_id)
@@ -6761,12 +6811,7 @@ fn test_pre_restore_untitled_creation_cannot_overwrite_existing_draft_identity()
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: existing_id.clone(),
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::untitled(existing_id.clone(), UnixSecs::new(1))],
             cleanup_continuation: None,
         },
     )
@@ -6777,7 +6822,7 @@ fn test_pre_restore_untitled_creation_cannot_overwrite_existing_draft_identity()
             tabs: vec![SessionTab {
                 path: None,
                 draft_id: Some(existing_id.clone()),
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -6830,10 +6875,13 @@ fn test_pre_restore_untitled_creation_cannot_overwrite_existing_draft_identity()
     let saved = session_service::load(&data_dir).expect("load merged untitled session");
     assert_eq!(saved.tabs.len(), 2);
     assert_eq!(
-        saved.tabs[0].draft_id.as_deref(),
+        saved.tabs[0].draft_id.as_ref().map(DraftId::as_str),
         Some(existing_id.as_str())
     );
-    assert_eq!(saved.tabs[1].draft_id.as_deref(), Some(new_id.as_str()));
+    assert_eq!(
+        saved.tabs[1].draft_id.as_ref().map(DraftId::as_str),
+        Some(new_id.as_str())
+    );
     assert_eq!(saved.active_tab_index, Some(1));
     assert_eq!(
         draft_service::read_draft(&data_dir, &existing_id)
@@ -7028,7 +7076,7 @@ fn test_close_session_snapshot_preserves_not_yet_mounted_restore_descriptors() {
     );
     for (ordinal, tab) in saved.tabs.iter().enumerate().take(10).skip(3) {
         assert_eq!(
-            tab.draft_id.as_deref(),
+            tab.draft_id.as_ref().map(DraftId::as_str),
             Some(format!("untitled-bounded-{ordinal}").as_str())
         );
     }
@@ -7401,7 +7449,11 @@ fn test_split_view_allocation_sync_does_not_rewrite_persisted_properties_width()
     settings
         .set_double(keys::PROPERTIES_SIDEBAR_WIDTH_FRACTION, 0.73)
         .expect("seed sentinel properties width");
-    let synced_width = window.imp().split_width_synced_for_width.get();
+    let synced_width = window
+        .imp()
+        .shell_flags()
+        .split_width_synced_for_width
+        .as_sp();
 
     // Allocation can be queued by Adwaita animation frames. It must keep to
     // runtime geometry and avoid writing persisted settings on each frame.
@@ -7409,7 +7461,11 @@ fn test_split_view_allocation_sync_does_not_rewrite_persisted_properties_width()
     flush_after_delay(Duration::from_millis(50));
 
     assert_eq!(
-        window.imp().split_width_synced_for_width.get(),
+        window
+            .imp()
+            .shell_flags()
+            .split_width_synced_for_width
+            .as_sp(),
         synced_width
     );
     assert_eq!(
@@ -7877,7 +7933,7 @@ fn test_close_tab_is_blocked_while_save_is_in_progress() {
     let editor = active_editor(&window);
     let temp = tempfile::NamedTempFile::new().expect("temp file");
     editor.set_file_path(temp.path());
-    editor.imp().file_size.set(Some(10_000_000));
+    editor.set_file_size_for_test(Some(10_000_000));
     editor.buffer().set_text(&"x".repeat(70_000));
 
     let save_done = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -8399,12 +8455,7 @@ fn test_draft_pipeline_lazy_restore_rejects_stale_editor_and_advances_queue() {
             .drafts
             .manifest
             .borrow_mut()
-            .upsert(DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            });
+            .upsert(DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1)));
         window.imp().drafts.preloaded.borrow_mut().insert(
             draft_id.clone(),
             PreloadedDraftRestore::Skip(PreloadedDraftSkip::LazyAggregateBudget),
@@ -8441,12 +8492,7 @@ fn test_ordinary_untitled_restore_rejects_edit_and_preserves_recovery() {
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1));
     draft_service::fixture::write_body(&data_dir, &draft_id, "older recovery")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8489,12 +8535,7 @@ fn test_ordinary_restore_blocks_readiness_and_empty_candidate_close() {
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1));
     draft_service::fixture::write_body(&data_dir, &draft_id, "recovery in flight")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8553,12 +8594,7 @@ fn test_edits_during_a_pending_restore_never_overwrite_the_recovery_body() {
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1_700_000_777,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1_700_000_777));
     draft_service::fixture::write_body(&data_dir, &draft_id, "recovery not yet restored")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8622,12 +8658,7 @@ fn test_a_failed_set_aside_copy_keeps_autosave_off_the_unshown_draft() {
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1_700_000_666,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1_700_000_666));
     draft_service::fixture::write_body(&data_dir, &draft_id, "only copy of earlier work")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8685,25 +8716,20 @@ fn test_a_failed_set_aside_copy_keeps_autosave_off_the_unshown_draft() {
 /// failing (a regular file where the set-aside directory belongs), after the
 /// first failure was recorded. The real 5 s autosave timer is stopped, so the
 /// test's `autosave_tick_for_test` calls are the only timer ticks.
-fn window_with_a_failing_unrestored_copy() -> (LushtextWindow, LushtextEditorPage, String) {
+fn window_with_a_failing_unrestored_copy() -> (LushtextWindow, LushtextEditorPage, DraftId) {
     set_first_dirty_autosave_delay_for_test(60_000);
     set_draft_restore_delay_for_test(300);
     let window = test_window();
     window.new_tab();
     present_window(&window);
     wait_for_startup_data_flow(&window);
-    if let Some(source) = window.imp().drafts.autosave_source_id.take() {
+    if let Some(source) = window.imp().drafts.take_autosave_source_id() {
         source.remove();
     }
     let editor = active_editor(&window);
     let draft_id = editor.draft_id().expect("draft id");
     let data_dir = json_store::data_dir();
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1_700_000_777,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1_700_000_777));
     draft_service::fixture::write_body(&data_dir, &draft_id, "only copy of earlier work")
         .expect("write recovery body");
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
@@ -8722,17 +8748,17 @@ fn window_with_a_failing_unrestored_copy() -> (LushtextWindow, LushtextEditorPag
 
 /// The failed attempts recorded for `draft_id`'s pending copy retry, or `None`
 /// while an attempt is in flight (or when no retry is pending).
-fn unrestored_copy_failures(window: &LushtextWindow, draft_id: &str) -> Option<u32> {
+fn unrestored_copy_failures(window: &LushtextWindow, draft_id: &DraftId) -> Option<u32> {
     window
         .draft_evidence()
         .unrestored_copy_failures
         .iter()
-        .find(|(id, _)| id == draft_id)
+        .find(|(id, _)| id == draft_id.as_str())
         .map(|(_, failures)| *failures)
 }
 
 /// Wait until no copy attempt is in flight and the autosave lane is idle.
-fn wait_for_unrestored_copy_settled(window: &LushtextWindow, draft_id: &str) {
+fn wait_for_unrestored_copy_settled(window: &LushtextWindow, draft_id: &DraftId) {
     wait_until(Duration::from_secs(10), || {
         let evidence = window.draft_evidence();
         unrestored_copy_failures(window, draft_id).is_some()
@@ -8827,7 +8853,7 @@ fn test_an_unrestored_copy_that_succeeds_after_backoff_releases_the_hold_once() 
     assert_eq!(unrestored_copy_failures(&window, &draft_id), Some(2));
     assert_eq!(
         window.draft_evidence().unrestored_copy_next_due_ticks,
-        vec![(draft_id.clone(), ticks + 3)]
+        vec![(draft_id.as_str().to_string(), ticks + 3)]
     );
 
     fs_mutate::remove_file_if_exists(&set_aside_dir).expect("unblock the set-aside area");
@@ -8875,15 +8901,18 @@ fn seed_registered_recovery_draft(
     path: &Path,
     body: &str,
     saved_at_secs: u64,
-) -> String {
+) -> DraftId {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(path);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: Some(path.to_path_buf()),
-        original_mtime_secs: editor_io::mtime_secs(path),
-        saved_at_secs,
-    };
+    let entry = DraftEntry::file_backed(
+        draft_id.clone(),
+        path.to_path_buf(),
+        editor_io::mtime_secs(path).map_or(
+            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            lushtext_model::persistence::draft::BackingMtime::Known,
+        ),
+        UnixSecs::new(saved_at_secs),
+    );
     draft_service::update_manifest(
         &data_dir,
         &SessionData::default(),
@@ -8985,12 +9014,7 @@ fn test_oversized_lazy_draft_is_kept_before_autosave_can_overwrite_it() {
     let body = draft_service::drafts_dir(&data_dir).join(format!("{draft_id}.draft"));
     fixture::create_dir_all(&draft_service::drafts_dir(&data_dir));
     fixture::create_sparse_file(&body, draft_service::MAX_AUTOMATIC_DRAFT_BYTES + 1);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1_700_000_999,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1_700_000_999));
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
 
     window.check_draft_by_id(&editor, &draft_id);
@@ -9029,12 +9053,15 @@ fn test_file_restore_rejects_reload_and_path_change() {
         editor.set_file_path(&path);
         window.assign_draft_id(&editor);
         let draft_id = editor.draft_id().expect("draft id");
-        let entry = DraftEntry {
-            draft_id: draft_id.clone(),
-            original_path: Some(path.clone()),
-            original_mtime_secs: editor_io::mtime_secs(&path),
-            saved_at_secs: 1,
-        };
+        let entry = DraftEntry::file_backed(
+            draft_id.clone(),
+            path.clone(),
+            editor_io::mtime_secs(&path).map_or(
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingMtime::Known,
+            ),
+            UnixSecs::new(1),
+        );
         let data_dir = json_store::data_dir();
         draft_service::fixture::write_body(&data_dir, &draft_id, "stale completion")
             .expect("write recovery body");
@@ -9083,12 +9110,15 @@ fn test_file_restore_rejects_manifest_replacement_and_closed_editor() {
         editor.set_file_path(&path);
         window.assign_draft_id(&editor);
         let draft_id = editor.draft_id().expect("draft id");
-        let entry = DraftEntry {
-            draft_id: draft_id.clone(),
-            original_path: Some(path.clone()),
-            original_mtime_secs: editor_io::mtime_secs(&path),
-            saved_at_secs: 1,
-        };
+        let entry = DraftEntry::file_backed(
+            draft_id.clone(),
+            path.clone(),
+            editor_io::mtime_secs(&path).map_or(
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingMtime::Known,
+            ),
+            UnixSecs::new(1),
+        );
         let data_dir = json_store::data_dir();
         draft_service::fixture::write_body(&data_dir, &draft_id, "preserved recovery")
             .expect("write recovery body");
@@ -9108,7 +9138,7 @@ fn test_file_restore_rejects_manifest_replacement_and_closed_editor() {
             drop(editor);
         } else {
             let mut replacement = entry;
-            replacement.saved_at_secs = 2;
+            replacement.saved_at_secs = UnixSecs::new(2);
             window
                 .imp()
                 .drafts
@@ -9156,12 +9186,7 @@ fn test_draft_pipeline_lazy_read_failure_preserves_body_and_reports_diagnostic()
         .drafts
         .manifest
         .borrow_mut()
-        .upsert(DraftEntry {
-            draft_id: draft_id.clone(),
-            original_path: None,
-            original_mtime_secs: None,
-            saved_at_secs: 1,
-        });
+        .upsert(DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1)));
     window.imp().drafts.preloaded.borrow_mut().insert(
         draft_id.clone(),
         PreloadedDraftRestore::Skip(PreloadedDraftSkip::LazyAggregateBudget),
@@ -9342,7 +9367,7 @@ fn test_draft_pipeline_partial_body_failure_does_not_publish_an_authoritative_su
 
     assert!(good.draft_dirty());
     assert!(failed.draft_dirty());
-    assert!(!window.imp().drafts.manifest_authority.get().is_trusted());
+    assert!(!window.imp().drafts.manifest_authority().is_trusted());
     assert_eq!(
         draft_service::read_draft(&data_dir, &good_id).expect("read good draft"),
         Some("good generation".to_string())
@@ -9359,7 +9384,7 @@ fn test_draft_pipeline_partial_body_failure_does_not_publish_an_authoritative_su
 
     assert!(!good.draft_dirty());
     assert!(!failed.draft_dirty());
-    assert!(window.imp().drafts.manifest_authority.get().is_trusted());
+    assert!(window.imp().drafts.manifest_authority().is_trusted());
     let manifest = draft_service::load_manifest(&data_dir).expect("load repaired manifest");
     assert!(manifest.find_by_id(&good_id).is_some());
     assert!(manifest.find_by_id(&failed_id).is_some());
@@ -9568,8 +9593,11 @@ fn test_new_file_backed_drafts_are_registered_before_their_first_body_write() {
         let entry = manifest
             .find_by_id(&draft_id)
             .unwrap_or_else(|| panic!("{} was written without a registered entry", path.display()));
-        assert_eq!(entry.original_path.as_deref(), Some(path.as_path()));
-        assert!(entry.original_mtime_secs.is_some());
+        assert_eq!(entry.original_path(), Some(path.as_path()));
+        assert!(matches!(
+            entry.backing_mtime(),
+            Some(lushtext_model::persistence::draft::BackingMtime::Known(_))
+        ));
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -9991,7 +10019,7 @@ fn test_file_backed_draft_body_delete_failure_keeps_an_explicit_retry_tombstone(
             tabs: vec![SessionTab {
                 path: Some(path),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -10110,9 +10138,9 @@ fn test_draft_pipeline_close_blocks_and_preserves_retry_state_over_limit() {
     window
         .imp()
         .drafts
-        .close_discard_ids
-        .borrow_mut()
-        .insert("unrelated-discard".to_string());
+        .insert_close_discard_id_for_test(lushtext_model::values::DraftId::from(
+            "unrelated-discard",
+        ));
     let result = Rc::new(RefCell::new(None));
     let result_clone = result.clone();
 
@@ -10140,12 +10168,10 @@ fn test_draft_pipeline_close_blocks_and_preserves_retry_state_over_limit() {
         window
             .imp()
             .drafts
-            .close_discard_ids
-            .borrow()
-            .contains("unrelated-discard"),
+            .close_discard_ids_contains("unrelated-discard"),
         "failed close safety must preserve retryable close state"
     );
-    assert_eq!(editor.draft_id().as_deref(), Some(draft_id.as_str()));
+    assert_eq!(editor.draft_id().as_ref(), Some(&draft_id));
 }
 
 #[test]
@@ -11301,8 +11327,9 @@ fn test_restored_folder_set_workspace_uses_one_section_with_ordered_folder_rows(
         "folder-set workspaces with folders should show the tree"
     );
 
-    let top_level_store = section.imp().top_level_store.borrow();
+    let top_level_store = section.imp().tree_state.borrow();
     let top_level_store = top_level_store
+        .top_level_store
         .as_ref()
         .expect("folder-set workspace should install a top-level store");
     let folder_paths = (0..top_level_store.n_items())
@@ -11383,8 +11410,9 @@ fn test_selecting_empty_workspace_scope_keeps_empty_coverage() {
                 .search_panel
                 .imp()
                 .runtime
-                .workspace_folders
+                .control
                 .borrow()
+                .workspace_folders
                 .is_empty()
             && window.imp().command_palette.evidence().file_index_len == 0
     });
@@ -11551,7 +11579,7 @@ fn test_remove_folder_from_workspace_refreshes_scope_consumers_without_changing_
 
     activate_action(&window, "toggle-preview-mode");
     wait_until(Duration::from_secs(3), || {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
             && markdown_preview_has_image_fallback_title(&window, "Image could not be loaded")
     });
     assert!(action_enabled(&window, "notes-open-folder-note"));
@@ -11837,6 +11865,7 @@ fn test_workspace_close_flush_failure_aborts_and_later_close_recovers() {
             .imp()
             .persistence
             .borrow()
+            .state
             .has_pending_work()
     );
     // Other close-abort blockers (for example the draft flush) can outrank
@@ -11907,6 +11936,7 @@ fn test_workspace_persistence_retry_resolves_feedback_and_readiness() {
             .imp()
             .persistence
             .borrow()
+            .state
             .has_pending_work()
             && window
                 .imp()
@@ -11951,6 +11981,7 @@ fn test_close_waits_for_inflight_workspace_save_then_flushes_newest_mutation() {
             .imp()
             .persistence
             .borrow()
+            .state
             .in_flight_generation()
             .is_some()
     });
@@ -11994,8 +12025,9 @@ fn test_workspace_selector_updates_search_and_palette_scope() {
             .search_panel
             .imp()
             .runtime
-            .workspace_folders
+            .control
             .borrow()
+            .workspace_folders
             .as_ref(),
         &[lushtext_model::values::SharedPath::from(
             left_folder.as_path()
@@ -12026,8 +12058,9 @@ fn test_restored_workspace_scope_narrows_consumers_on_startup() {
             .search_panel
             .imp()
             .runtime
-            .workspace_folders
+            .control
             .borrow()
+            .workspace_folders
             .as_ref(),
         &[lushtext_model::values::SharedPath::from(
             right_folder.as_path()
@@ -12086,9 +12119,7 @@ fn test_flush_dirty_drafts_skips_close_discarded_editors() {
     window
         .imp()
         .drafts
-        .close_discard_ids
-        .borrow_mut()
-        .insert(draft_id.clone());
+        .insert_close_discard_id_for_test(draft_id.clone());
     window
         .flush_dirty_drafts()
         .expect("discarded draft flush should succeed");
@@ -12099,7 +12130,7 @@ fn test_flush_dirty_drafts_skips_close_discarded_editors() {
         "discarded drafts must not be recreated during close flush",
     );
     assert!(
-        window.imp().drafts.close_discard_ids.borrow().is_empty(),
+        window.imp().drafts.close_discard_ids_is_empty(),
         "close discard state should be cleared after the flush",
     );
 }
@@ -12169,7 +12200,7 @@ fn test_complete_save_as_failure_keeps_existing_editor_identity() {
         &editor,
         None,
         None,
-        Some(old_draft_id.as_str()),
+        Some(&old_draft_id),
         &path,
         Err(EditorSaveError::WriteTemp {
             path: path.clone(),
@@ -12178,9 +12209,14 @@ fn test_complete_save_as_failure_keeps_existing_editor_identity() {
     );
 
     assert_eq!(editor.file_path(), None);
-    assert_eq!(editor.draft_id().as_deref(), Some(old_draft_id.as_str()));
+    assert_eq!(editor.draft_id().as_ref(), Some(&old_draft_id));
     assert!(
-        !window.imp().open_paths.borrow().contains(&path),
+        !window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&path),
         "failed Save As must not register the destination as open",
     );
     assert_eq!(
@@ -12210,19 +12246,17 @@ fn test_complete_save_as_success_updates_editor_identity_and_cleans_old_draft() 
     let path = dir.path().join("saved.txt");
     fixture::write_text(&path, "saved content");
 
-    window.complete_save_as(
-        &editor,
-        None,
-        None,
-        Some(old_draft_id.as_str()),
-        &path,
-        Ok(()),
-    );
+    window.complete_save_as(&editor, None, None, Some(&old_draft_id), &path, Ok(()));
 
     assert_eq!(editor.file_path(), Some(path.clone()));
     assert_eq!(editor.title(), "saved.txt");
     assert!(
-        window.imp().open_paths.borrow().contains(&path),
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&path),
         "successful Save As must register the new destination as open",
     );
     wait_until(Duration::from_secs(2), || {
@@ -12410,12 +12444,20 @@ fn test_file_chooser_save_as_existing_symlink_updates_target_without_replacing_l
         "Save As must update the symlink target without replacing the link"
     );
     assert_eq!(fs_read::text(&target).expect("read target"), "new target\n");
-    assert!(window.imp().open_paths.borrow().contains(&link));
     assert!(
         window
             .imp()
-            .open_paths
+            .shell_runtime
             .borrow()
+            .open_paths
+            .contains(&link)
+    );
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
             .contains(&fs_metadata::canonical_path(&target).expect("canonical target")),
         "Save As should register the canonical target for duplicate detection"
     );
@@ -12453,7 +12495,7 @@ fn test_save_as_stale_canonical_refresh_does_not_reinsert_previous_destination()
 
     flush_after_delay(Duration::from_millis(450));
 
-    let open_paths = window.imp().open_paths.borrow();
+    let open_paths = &window.imp().shell_runtime.borrow().open_paths;
     assert!(!open_paths.contains(&first_path));
     assert!(!open_paths.contains(&first_canonical));
     assert!(open_paths.contains(&second_path));
@@ -12544,7 +12586,7 @@ fn test_save_as_canonical_refresh_after_tab_close_does_not_reopen_path_key() {
 
     flush_after_delay(Duration::from_millis(450));
 
-    let open_paths = window.imp().open_paths.borrow();
+    let open_paths = &window.imp().shell_runtime.borrow().open_paths;
     assert!(!open_paths.contains(&path));
     assert!(!open_paths.contains(&canonical));
 }
@@ -12668,7 +12710,7 @@ fn test_workspace_row_state_window_restores_session_and_hidden_scope_projection(
             tabs: vec![SessionTab {
                 path: Some(right_file.clone()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -12836,7 +12878,7 @@ fn test_file_chooser_cancellation_preserves_document_workspace_and_draft_state()
     assert_tab_count(&window, 1);
     assert_eq!(editor.file_path(), None);
     assert!(editor.is_modified());
-    assert_eq!(editor.draft_id().as_deref(), Some(old_draft_id.as_str()));
+    assert_eq!(editor.draft_id().as_ref(), Some(&old_draft_id));
     assert_eq!(editor_buffer_text(&editor), "cancelled chooser draft\n");
     assert_eq!(
         draft_service::read_draft(&data_dir, &old_draft_id).expect("read draft"),
@@ -13062,7 +13104,7 @@ fn test_local_history_browser_warns_and_shows_repaired_snapshot() {
     let identity =
         local_history_service::resolve_document_identity(&path).expect("history identity");
     let index_path = local_history_service::local_history_dir(&data_dir)
-        .join(identity.sidecar_id)
+        .join(identity.sidecar_id.as_str())
         .join("index.json");
     fixture::write_text(&index_path, "not local-history json");
 
@@ -13784,7 +13826,7 @@ fn test_autosave_during_a_local_history_restore_keeps_the_previous_draft() {
 struct HistoryRestoreDraftFixture {
     window: LushtextWindow,
     editor: LushtextEditorPage,
-    draft_id: String,
+    draft_id: DraftId,
     _dir: tempfile::TempDir,
 }
 
@@ -14005,7 +14047,13 @@ fn test_a_small_restore_after_the_draft_settled_owes_a_draft() {
     editor.buffer().set_text(&working_copy);
     editor.buffer().set_modified(true);
     assert_eq!(
-        BufferReplacementPlan::for_sizes(editor.buffer().char_count(), restore_target.len()).mode,
+        BufferReplacementPlan::for_sizes(
+            CharCount::from_usize_saturating(
+                usize::try_from(editor.buffer().char_count()).unwrap_or(0)
+            ),
+            Bytes::from_usize_saturating(restore_target.len()),
+        )
+        .mode,
         BufferReplacementMode::Direct,
         "precondition: a direct replacement"
     );
@@ -14106,7 +14154,9 @@ fn test_a_save_formatting_mirror_back_owes_no_draft() {
     let editor = &fixture.editor;
     editor.apply_editorconfig_overrides(
         lushtext_model::document::formatting_overrides::FormattingOverrides {
-            trim_trailing_whitespace: Some(true),
+            trim_trailing_whitespace: Some(
+                lushtext_model::document::formatting_overrides::TrailingWhitespacePolicy::Trim,
+            ),
             ..Default::default()
         },
     );
@@ -14154,12 +14204,12 @@ fn test_a_recovered_draft_is_not_rewritten_before_an_edit() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -14170,7 +14220,7 @@ fn test_a_recovered_draft_is_not_rewritten_before_an_edit() {
             tabs: vec![SessionTab {
                 path: Some(file_path),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -14402,7 +14452,7 @@ fn test_local_history_restore_defers_compactly_until_progress_capacity_clears() 
     // otherwise empty, so wait for that asynchronous drain first.
     wait_until(Duration::from_secs(10), || {
         let progress = plain_disposal_evidence().progress;
-        progress.is_quiesced() && progress.snapshot.retained_bytes == 0
+        progress.is_quiesced() && progress.snapshot.retained_bytes == Bytes::ZERO
     });
     let progress_hold = hold_progress_disposal_capacity_for_test();
     let lane_before = plain_disposal_evidence().progress.snapshot;
@@ -15188,7 +15238,10 @@ fn test_mixed_line_endings_warning_opens_normalization_picker_and_updates_status
     assert_label_text_contains(&labels, "Opened With");
     click_alert_extra_button(&dialog, "LF");
 
-    assert_eq!(active_editor(&window).save_line_ending(), LineEnding::Lf);
+    assert_eq!(
+        active_editor(&window).save_line_ending(),
+        SaveLineEnding::Lf
+    );
     assert!(
         active_editor(&window)
             .file_health()
@@ -15876,7 +15929,7 @@ fn test_mixed_close_rejects_discarded_editor_changes_during_slow_save() {
             .as_deref(),
         Some("changed after confirmation\n")
     );
-    assert!(window.imp().drafts.close_discard_ids.borrow().is_empty());
+    assert!(window.imp().drafts.close_discard_ids_is_empty());
 }
 
 #[test]
@@ -15941,7 +15994,7 @@ fn test_multi_tab_close_admits_one_save_payload_at_a_time() {
     assert_eq!(snapshot.queued_count, 0);
     assert_eq!(
         snapshot.high_water_weight,
-        conservative_save_payload_weight(residency)
+        conservative_save_payload_weight(lushtext_model::values::Bytes::from_bytes(residency))
     );
     for (index, path) in files.iter().enumerate() {
         assert_eq!(
@@ -16001,7 +16054,8 @@ fn test_ordinary_save_admission_allows_bounded_concurrency() {
     assert_eq!(maximum_active.get(), 2);
     assert_eq!(
         editors[0].save_evidence().high_water_weight,
-        conservative_save_payload_weight(residency).saturating_mul(2)
+        conservative_save_payload_weight(lushtext_model::values::Bytes::from_bytes(residency))
+            .saturating_mul(2)
     );
 }
 
@@ -16030,7 +16084,8 @@ fn test_overweight_save_admission_is_process_exclusive() {
     });
 
     let residency = 40 * 1024 * 1024;
-    let weight = conservative_save_payload_weight(residency);
+    let weight =
+        conservative_save_payload_weight(lushtext_model::values::Bytes::from_bytes(residency));
     assert!(weight > SAVE_PAYLOAD_SHARED_BUDGET_BYTES);
     editors[0].reset_transient_save_admission_for_test();
     for (index, editor) in editors.iter().enumerate() {
@@ -17110,7 +17165,8 @@ fn test_primary_menu_markdown_preview_renders_active_markdown_buffer() {
     activate_primary_menu_item(&window, "Markdown Preview");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get() && window.imp().markdown_preview.is_showing_content()
+        window.imp().preview().is_preview_only()
+            && window.imp().markdown_preview.is_showing_content()
     });
     let rendered = window.imp().markdown_preview.buffer_text();
     assert!(
@@ -17153,7 +17209,7 @@ fn test_primary_menu_markdown_preview_pauses_large_markdown_buffer() {
 
     activate_primary_menu_item(&window, "Markdown Preview");
     flush_events();
-    assert!(window.imp().preview_mode.get());
+    assert!(window.imp().preview().is_preview_only());
     assert!(
         !window.imp().markdown_preview.is_showing_content(),
         "oversized Markdown should use the limited placeholder, state={:?}, description={:?}",
@@ -17173,7 +17229,9 @@ fn test_preview_only_definition_list_code_block_uses_live_column() {
 
     activate_action(&window, "toggle-preview-mode");
 
-    wait_until(Duration::from_secs(2), || window.imp().preview_mode.get());
+    wait_until(Duration::from_secs(2), || {
+        window.imp().preview().is_preview_only()
+    });
     wait_for_markdown_preview_shell(&window);
     assert_live_code_block_uses_preview_column(&window);
 }
@@ -17190,7 +17248,7 @@ fn test_side_by_side_definition_list_code_block_uses_live_column() {
     activate_action(&window, "toggle-preview-pane");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
     });
     wait_for_markdown_preview_shell(&window);
     assert_live_code_block_uses_preview_column(&window);
@@ -17290,7 +17348,7 @@ fn test_preview_only_shell_renders_a_carried_table_as_one_widget() {
     activate_boolean_action(&window, "set-preview-mode", true);
 
     wait_until(Duration::from_secs(5), || {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
             && preview_layout_name(&window).as_deref() == Some("preview")
     });
     wait_for_projected_preview_shell(&window);
@@ -17308,7 +17366,7 @@ fn test_side_by_side_shell_renders_a_carried_table_as_one_widget() {
     activate_action(&window, "toggle-preview-pane");
 
     wait_until(Duration::from_secs(5), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
             && window.imp().preview_split_view.shows_sidebar()
             && preview_layout_name(&window).as_deref() == Some("editor")
     });
@@ -17338,7 +17396,8 @@ fn test_primary_menu_markdown_preview_shows_placeholder_for_non_markdown() {
     activate_primary_menu_item(&window, "Markdown Preview");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get() && !window.imp().markdown_preview.is_showing_content()
+        window.imp().preview().is_preview_only()
+            && !window.imp().markdown_preview.is_showing_content()
     });
 }
 
@@ -17583,7 +17642,7 @@ fn test_notes_menu_popup_opens_for_add_and_remove_bookmark_states() {
         &data_dir,
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            LineIndex::ZERO,
             Some("bookmark".to_string()),
         )],
     )
@@ -17677,17 +17736,22 @@ fn test_sidebar_context_menus_include_note_entry_points() {
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .file_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
     let file_menu_labels = {
-        let menu_box = section.imp().context_menu_box.borrow();
+        let tree = section.imp().tree_state.borrow();
         action_button_labels(
-            menu_box
+            &tree
+                .context_menus
+                .file_menu
                 .as_ref()
-                .expect("file context menu action box should exist"),
+                .expect("file context menu action box should exist")
+                .menu_box,
         )
     };
     assert!(
@@ -17696,8 +17760,15 @@ fn test_sidebar_context_menus_include_note_entry_points() {
             .any(|label| label == "Open Document Note…"),
         "file context menu should expose document notes"
     );
-    if let Some(popover) = section.imp().context_menu.borrow().as_ref() {
-        popover.popdown();
+    if let Some(menu) = section
+        .imp()
+        .tree_state
+        .borrow()
+        .context_menus
+        .file_menu
+        .as_ref()
+    {
+        menu.popover.popdown();
         flush_events();
     }
 
@@ -17705,17 +17776,22 @@ fn test_sidebar_context_menus_include_note_entry_points() {
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .header_context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .header_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
     let header_menu_labels = {
-        let menu_box = section.imp().header_context_menu_box.borrow();
+        let tree = section.imp().tree_state.borrow();
         action_button_labels(
-            menu_box
+            &tree
+                .context_menus
+                .header_menu
                 .as_ref()
-                .expect("workspace header context menu action box should exist"),
+                .expect("workspace header context menu action box should exist")
+                .menu_box,
         )
     };
     assert!(
@@ -18474,7 +18550,8 @@ fn test_startup_migration_reconcile_re_resolves_open_editor_notes() {
         &json_store::data_dir(),
         &old_path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1, None,
+            LineIndex::new(1),
+            None,
         )],
     )
     .expect("seed old-path bookmark sidecar");
@@ -18895,7 +18972,7 @@ fn test_repeated_notes_activation_reuses_one_progress_owner() {
     wait_for_workspace_folders(&window, 2);
     wait_until(Duration::from_secs(5), || {
         let snapshot = plain_disposal_evidence().progress.snapshot;
-        snapshot.is_quiesced() && snapshot.retained_bytes == 0
+        snapshot.is_quiesced() && snapshot.retained_bytes == Bytes::ZERO
     });
     let progress_hold = hold_progress_disposal_capacity_for_test();
 
@@ -18941,7 +19018,7 @@ fn test_notes_browser_switches_modes_on_one_live_source_owner() {
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("mode bookmark".to_string()),
         )],
     )
@@ -19101,8 +19178,8 @@ fn test_notes_browser_open_editor_snapshot_is_bounded_by_bytes_not_rows() {
             active_editor(&window).file_path().as_deref() == Some(path.as_path())
         });
         active_editor(&window).load_bookmarks(&[
-            lushtext_model::persistence::bookmark::BookmarkRecord::new(0, None),
-            lushtext_model::persistence::bookmark::BookmarkRecord::new(1, None),
+            lushtext_model::persistence::bookmark::BookmarkRecord::new(LineIndex::ZERO, None),
+            lushtext_model::persistence::bookmark::BookmarkRecord::new(LineIndex::new(1), None),
         ]);
     }
 
@@ -19142,7 +19219,7 @@ fn test_notes_browser_open_editor_snapshot_caps_oversized_labels_before_admissio
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            LineIndex::ZERO,
             Some("x".repeat(5 * 1024 * 1024)),
         )],
     )
@@ -19172,7 +19249,7 @@ fn test_notes_browser_open_editor_snapshot_caps_oversized_labels_before_admissio
 
     wait_until(Duration::from_secs(5), || {
         let snapshot = plain_disposal_evidence().progress.snapshot;
-        snapshot.is_quiesced() && snapshot.retained_bytes == 0
+        snapshot.is_quiesced() && snapshot.retained_bytes == Bytes::ZERO
     });
     let progress_hold = hold_progress_disposal_capacity_for_test();
     activate_action(&window, "show-notes");
@@ -19261,7 +19338,7 @@ fn test_browse_notes_opens_bookmark_for_selected_row() {
         &data_dir,
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("jump here".to_string()),
         )],
     )
@@ -19330,7 +19407,7 @@ fn test_notes_browser_renders_markdown_bookmark_excerpt() {
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            2,
+            LineIndex::new(2),
             Some("markdown preview".to_string()),
         )],
     )
@@ -19380,7 +19457,7 @@ fn test_notes_browser_renders_raw_bookmark_excerpt_with_target_marker() {
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            2,
+            LineIndex::new(2),
             Some("raw preview".to_string()),
         )],
     )
@@ -19452,7 +19529,7 @@ fn test_notes_browser_bookmark_preview_uses_live_open_editor_buffer() {
         .set_text("live before\nlive target unsaved\nlive after\n");
     editor.load_bookmarks(
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("live preview".to_string()),
         )],
     );
@@ -19490,7 +19567,7 @@ fn test_notes_browser_ignores_stale_bookmark_excerpt_completion() {
         &json_store::data_dir(),
         &slow_path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("aaa slow preview".to_string()),
         )],
     )
@@ -19499,7 +19576,7 @@ fn test_notes_browser_ignores_stale_bookmark_excerpt_completion() {
         &json_store::data_dir(),
         &fast_path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("zzz fast preview".to_string()),
         )],
     )
@@ -19554,7 +19631,7 @@ fn test_notes_browser_rapid_selection_keeps_one_active_and_one_latest_preview() 
             &json_store::data_dir(),
             &path,
             &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-                1,
+                LineIndex::new(1),
                 Some(label.to_string()),
             )],
         )
@@ -19647,7 +19724,7 @@ fn test_notes_browser_close_cancels_active_and_pending_preview_work() {
             &json_store::data_dir(),
             &path,
             &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-                1,
+                LineIndex::new(1),
                 Some(label.to_string()),
             )],
         )
@@ -19705,7 +19782,7 @@ fn test_notes_browser_mode_switch_cancels_closed_file_preview_work() {
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("alpha mode switch".to_string()),
         )],
     )
@@ -19763,7 +19840,7 @@ fn test_notes_browser_search_ignores_bookmark_excerpt_text() {
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("metadata label".to_string()),
         )],
     )
@@ -19841,7 +19918,7 @@ fn test_browse_notes_prefers_open_editor_bookmarks_over_stale_sidecar() {
         &data_dir,
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            LineIndex::ZERO,
             Some("stale persisted".to_string()),
         )],
     )
@@ -19857,7 +19934,7 @@ fn test_browse_notes_prefers_open_editor_bookmarks_over_stale_sidecar() {
     });
 
     let live_bookmark = lushtext_model::persistence::bookmark::BookmarkRecord::new(
-        2,
+        LineIndex::new(2),
         Some("live current".to_string()),
     );
     active_editor(&window).load_bookmarks(&[live_bookmark]);
@@ -20007,7 +20084,7 @@ fn test_browse_notes_keeps_scope_rows_strict_and_lists_other_open_workspace_tab(
         &json_store::data_dir(),
         &left_path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            LineIndex::ZERO,
             Some("left scoped".to_string()),
         )],
     )
@@ -20024,7 +20101,7 @@ fn test_browse_notes_keeps_scope_rows_strict_and_lists_other_open_workspace_tab(
     });
     active_editor(&window).load_bookmarks(&[
         lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            LineIndex::ZERO,
             Some("right open".to_string()),
         ),
     ]);
@@ -20061,7 +20138,7 @@ fn test_notes_browser_uses_folder_order_for_overlapping_primary_context() {
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("overlap bookmark".to_string()),
         )],
     )
@@ -20190,7 +20267,7 @@ fn test_bookmark_browser_warns_and_keeps_valid_rows_with_corrupt_sidecar() {
         &data_dir,
         &valid_path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("valid bookmark".to_string()),
         )],
     )
@@ -20455,7 +20532,7 @@ fn test_browse_notes_filters_bookmarks_to_current_workspace_scope() {
         &data_dir,
         &left_path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            LineIndex::ZERO,
             Some("left only".to_string()),
         )],
     )
@@ -20464,7 +20541,7 @@ fn test_browse_notes_filters_bookmarks_to_current_workspace_scope() {
         &data_dir,
         &right_path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            LineIndex::ZERO,
             Some("right hidden".to_string()),
         )],
     )
@@ -20510,7 +20587,7 @@ fn test_notes_browser_uses_a_sectioned_list_and_filters_note_body() {
         &data_dir,
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            1,
+            LineIndex::new(1),
             Some("bookmark needle".to_string()),
         )],
     )
@@ -20693,7 +20770,7 @@ fn test_notes_browser_lists_every_match_without_a_refine_notice() {
     let bookmarks = (0..520)
         .map(|line| {
             lushtext_model::persistence::bookmark::BookmarkRecord::new(
-                line,
+                LineIndex::new(line),
                 Some(format!("bookmark {line}")),
             )
         })
@@ -20811,7 +20888,7 @@ fn test_notes_menu_cursor_specific_actions_follow_active_note_context() {
         &data_dir,
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            0,
+            LineIndex::ZERO,
             Some("bookmark".to_string()),
         )],
     )
@@ -21016,7 +21093,7 @@ fn test_session_restore_keeps_pinned_tabs_ahead_of_unpinned_tabs() {
             SessionTab {
                 path: Some(files[0].clone()),
                 draft_id: None,
-                cursor_line: 1,
+                cursor_line: LineIndex::new(1),
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: true,
@@ -21024,7 +21101,7 @@ fn test_session_restore_keeps_pinned_tabs_ahead_of_unpinned_tabs() {
             SessionTab {
                 path: Some(files[1].clone()),
                 draft_id: None,
-                cursor_line: 2,
+                cursor_line: LineIndex::new(2),
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: true,
@@ -21032,7 +21109,7 @@ fn test_session_restore_keeps_pinned_tabs_ahead_of_unpinned_tabs() {
             SessionTab {
                 path: Some(files[2].clone()),
                 draft_id: None,
-                cursor_line: 3,
+                cursor_line: LineIndex::new(3),
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -21358,12 +21435,12 @@ fn test_local_history_startup_restore_uses_restored_draft_as_baseline() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -21374,7 +21451,7 @@ fn test_local_history_startup_restore_uses_restored_draft_as_baseline() {
             tabs: vec![SessionTab {
                 path: Some(file_path.clone()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -21451,12 +21528,12 @@ fn test_startup_restore_applies_matching_file_backed_draft() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -21467,7 +21544,7 @@ fn test_startup_restore_applies_matching_file_backed_draft() {
             tabs: vec![SessionTab {
                 path: Some(file_path),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -21522,12 +21599,12 @@ fn test_restored_large_draft_marks_every_minimap_row_modified() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(current_mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -21538,7 +21615,7 @@ fn test_restored_large_draft_marks_every_minimap_row_modified() {
             tabs: vec![SessionTab {
                 path: Some(file_path),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -21675,18 +21752,21 @@ fn assert_draft_not_restored_survives_eviction_reload(disk_content: &str) {
     let draft_id = draft_service::draft_id_for_path(&stale_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, "stale draft").expect("seed draft");
     let current_mtime = editor_io::mtime_secs(&stale_path).expect("file mtime");
-    let stale_mtime = current_mtime
-        .checked_add(1)
-        .unwrap_or_else(|| current_mtime.saturating_sub(1));
+    let stale_mtime = UnixSecs::new(
+        current_mtime
+            .get()
+            .checked_add(1)
+            .unwrap_or_else(|| current_mtime.get().saturating_sub(1)),
+    );
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(stale_path.clone()),
-                original_mtime_secs: Some(stale_mtime),
-                saved_at_secs: 1,
-            }],
+                stale_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -21694,7 +21774,7 @@ fn assert_draft_not_restored_survives_eviction_reload(disk_content: &str) {
     let tab = |path: &Path| SessionTab {
         path: Some(path.to_path_buf()),
         draft_id: None,
-        cursor_line: 0,
+        cursor_line: LineIndex::ZERO,
         cursor_col: 0,
         scroll_line: 0,
         pinned: false,
@@ -22050,18 +22130,21 @@ fn test_startup_restore_skips_stale_file_backed_draft_once() {
     let draft_id = draft_service::draft_id_for_path(&file_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, "stale draft").expect("seed draft");
     let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
-    let stale_mtime = current_mtime
-        .checked_add(1)
-        .unwrap_or_else(|| current_mtime.saturating_sub(1));
+    let stale_mtime = UnixSecs::new(
+        current_mtime
+            .get()
+            .checked_add(1)
+            .unwrap_or_else(|| current_mtime.get().saturating_sub(1)),
+    );
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(stale_mtime),
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::file_backed(
+                draft_id.clone(),
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -22072,7 +22155,7 @@ fn test_startup_restore_skips_stale_file_backed_draft_once() {
             tabs: vec![SessionTab {
                 path: Some(file_path),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -22171,12 +22254,14 @@ fn test_lazily_opened_stale_draft_is_kept_in_local_history_before_retirement() {
     wait_for_startup_data_flow(&window);
     // Register the stale entry, then its body, the way a previous session
     // would have left them.
-    let stale_entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: Some(file_path.clone()),
-        original_mtime_secs: Some(current_mtime.saturating_sub(1)),
-        saved_at_secs: 1_700_000_030,
-    };
+    let stale_entry = DraftEntry::file_backed(
+        draft_id.clone(),
+        file_path.clone(),
+        lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(
+            current_mtime.get().saturating_sub(1),
+        )),
+        UnixSecs::new(1_700_000_030),
+    );
     draft_service::update_manifest(
         &data_dir,
         &SessionData::default(),
@@ -22221,7 +22306,10 @@ fn test_lazily_opened_stale_draft_is_kept_in_local_history_before_retirement() {
                 == lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin::Periodic
         })
         .expect("stale edits kept as a while-editing snapshot");
-    assert_eq!(preserved.captured_at_millis, 1_700_000_030_000);
+    assert_eq!(
+        preserved.captured_at_millis,
+        UnixMillis::new(1_700_000_030_000)
+    );
     assert!(
         draft_service::load_manifest(&data_dir)
             .expect("load manifest")
@@ -22241,12 +22329,7 @@ fn test_startup_restore_keeps_untitled_draft_behavior() {
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1))],
             cleanup_continuation: None,
         },
     )
@@ -22257,7 +22340,7 @@ fn test_startup_restore_keeps_untitled_draft_behavior() {
             tabs: vec![SessionTab {
                 path: None,
                 draft_id: Some(draft_id),
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -22302,12 +22385,7 @@ fn test_document_sized_preloaded_draft_publishes_only_after_bounded_install() {
     let gtk_thread = std::thread::current().id();
     let (drop_tx, drop_rx) = mpsc::channel();
     set_next_draft_body_disposal_probe_for_test(drop_tx);
-    let entry = DraftEntry {
-        draft_id: draft_id.clone(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    };
+    let entry = DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1));
     window.imp().drafts.manifest.borrow_mut().upsert(entry);
     window.imp().drafts.preloaded.borrow_mut().insert(
         draft_id.clone(),
@@ -22377,14 +22455,14 @@ fn test_preview_pane_toggle_uses_adwaita_side_by_side_shell() {
     activate_action(&window, "toggle-preview-pane");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
             && window.imp().preview_split_view.shows_sidebar()
             && preview_layout_name(&window).as_deref() == Some("editor")
             && window.imp().markdown_preview.property::<bool>("visible")
             && window.imp().editor_box.property::<bool>("visible")
             && !window.preview_transition_pending()
     });
-    assert!(!window.imp().preview_mode.get());
+    assert!(!window.imp().preview().is_preview_only());
     assert!(action_state_bool(&window, "toggle-preview-pane"));
     assert_eq!(
         window.imp().preview_split_view.sidebar_position(),
@@ -22406,14 +22484,14 @@ fn test_preview_mode_toggle_uses_full_content_layout() {
     activate_action(&window, "toggle-preview-mode");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
             && preview_layout_name(&window).as_deref() == Some("preview")
             && window.imp().markdown_preview.property::<bool>("visible")
             && !window.imp().editor_box.property::<bool>("visible")
             && !window.imp().preview_split_view.shows_sidebar()
             && !window.preview_transition_pending()
     });
-    assert!(!window.imp().preview_visible.get());
+    assert!(!window.imp().preview().is_pane_visible());
     assert!(action_state_bool(&window, "toggle-preview-mode"));
     assert!(!action_state_bool(&window, "toggle-preview-pane"));
     assert!(!accessible_hidden(&*window.imp().markdown_preview));
@@ -22471,15 +22549,15 @@ fn test_preview_target_actions_keep_adwaita_shell_modes_mutually_exclusive() {
 
     activate_boolean_action(&window, "set-preview-pane-visible", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
             && window.imp().preview_split_view.shows_sidebar()
             && preview_layout_name(&window).as_deref() == Some("editor")
     });
 
     activate_boolean_action(&window, "set-preview-mode", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get()
-            && !window.imp().preview_visible.get()
+        window.imp().preview().is_preview_only()
+            && !window.imp().preview().is_pane_visible()
             && preview_layout_name(&window).as_deref() == Some("preview")
             && !window.imp().preview_split_view.shows_sidebar()
             && !action_state_bool(&window, "toggle-preview-pane")
@@ -22488,7 +22566,7 @@ fn test_preview_target_actions_keep_adwaita_shell_modes_mutually_exclusive() {
 
     activate_boolean_action(&window, "set-preview-mode", false);
     wait_until(Duration::from_secs(2), || {
-        !window.imp().preview_mode.get()
+        !window.imp().preview().is_preview_only()
             && preview_layout_name(&window).as_deref() == Some("editor")
             && !window.imp().markdown_preview.property::<bool>("visible")
             && window.imp().editor_box.property::<bool>("visible")
@@ -22507,7 +22585,9 @@ fn open_never_shown_markdown(window: &LushtextWindow, first: &Path, rest: &[&Pat
         active_editor(window).load_state() == EditorLoadState::Loaded
     });
     activate_action(window, "toggle-preview-mode");
-    wait_until(Duration::from_secs(5), || window.imp().preview_mode.get());
+    wait_until(Duration::from_secs(5), || {
+        window.imp().preview().is_preview_only()
+    });
     for path in rest {
         window.open_document(path);
         wait_until(Duration::from_secs(10), || {
@@ -22518,7 +22598,10 @@ fn open_never_shown_markdown(window: &LushtextWindow, first: &Path, rest: &[&Pat
         });
     }
     flush_events();
-    assert!(window.imp().preview_mode.get(), "still preview-only");
+    assert!(
+        window.imp().preview().is_preview_only(),
+        "still preview-only"
+    );
 }
 
 /// Review M4: a never-shown tab's view lays out an empty placeholder, and a
@@ -22575,7 +22658,7 @@ fn test_a_bookmark_opens_in_a_never_shown_tab_in_preview_only_mode() {
         &json_store::data_dir(),
         &path,
         &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
-            300,
+            LineIndex::new(300),
             Some("deep line".to_string()),
         )],
     )

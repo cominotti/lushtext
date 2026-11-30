@@ -198,11 +198,11 @@ fn retained_cells(plan: &MarkdownRenderPlan) -> usize {
 }
 
 /// Sum every batch's retained bytes.
-fn retained_bytes(plan: &MarkdownRenderPlan) -> usize {
+fn retained_bytes(plan: &MarkdownRenderPlan) -> Bytes {
     plan.batches
         .iter()
         .map(MarkdownEventBatch::retained_bytes)
-        .sum()
+        .fold(Bytes::ZERO, Bytes::saturating_add)
 }
 
 /// Restore the test-only cancellation seam even if an assertion panics.
@@ -282,7 +282,8 @@ fn assert_plan_invariants(plan: &MarkdownRenderPlan) {
             batch.len()
         );
         assert!(
-            batch.retained_bytes() <= MARKDOWN_BYTES_PER_PROJECTION_SLICE,
+            batch.retained_bytes()
+                <= Bytes::from_usize_saturating(MARKDOWN_BYTES_PER_PROJECTION_SLICE),
             "batch of {} bytes exceeds the slice byte budget",
             batch.retained_bytes()
         );
@@ -553,11 +554,11 @@ fn an_indented_code_block_past_the_code_ceiling_crosses_on_the_code_track() {
         "a code block has no cells to charge"
     );
     assert!(
-        omission.unretained.source_bytes > 0,
+        !omission.unretained.source_bytes.is_zero(),
         "the unretained remainder must be carried forward for the projector"
     );
     assert!(
-        retained_bytes(&plan) <= MAX_MARKDOWN_CARRIED_EMBED_BYTES,
+        retained_bytes(&plan) <= Bytes::from_usize_saturating(MAX_MARKDOWN_CARRIED_EMBED_BYTES),
         "retention must stop at the code ceiling"
     );
     assert!(
@@ -915,7 +916,7 @@ fn a_large_byte_table_within_the_cell_ceiling_retains_every_cell() {
     assert_eq!(retained_cells(&plan), HUGE_BYTE_TABLE_CELLS);
     assert_eq!(retained_bytes(&plan), plan.metrics.retained_bytes);
     assert!(
-        retained_bytes(&plan) > MAX_MARKDOWN_CARRIED_EMBED_BYTES,
+        retained_bytes(&plan) > Bytes::from_usize_saturating(MAX_MARKDOWN_CARRIED_EMBED_BYTES),
         "the fixture must actually exceed the code-block byte ceiling"
     );
     assert!(projected_text(&plan).contains("TAIL-AFTER-WIDE"));
@@ -960,7 +961,7 @@ fn a_table_past_the_cell_ceiling_reports_its_unretained_counts() {
     assert!(retained_cells(&plan) <= MAX_MARKDOWN_CARRIED_TABLE_CELLS);
     assert!(omission.unretained.cells > 0);
     assert_eq!(
-        retained_bytes(&plan) + omission.unretained.source_bytes,
+        retained_bytes(&plan).saturating_add(omission.unretained.source_bytes),
         plan.metrics.retained_bytes,
         "every charged byte is retained or reported as unretained"
     );
@@ -1003,9 +1004,12 @@ fn carried_embed_crossing_reports_code_block_bytes() {
     let omission = single_omission(&plan);
     assert_eq!(omission.reason, MarkdownOmissionReason::CarriedEmbedBytes);
     assert_eq!(omission.unretained.cells, 0);
-    assert!(omission.unretained.source_bytes > MAX_MARKDOWN_CARRIED_EMBED_BYTES);
+    assert!(
+        omission.unretained.source_bytes
+            > Bytes::from_usize_saturating(MAX_MARKDOWN_CARRIED_EMBED_BYTES)
+    );
     assert_eq!(
-        retained_bytes(&plan) + omission.unretained.source_bytes,
+        retained_bytes(&plan).saturating_add(omission.unretained.source_bytes),
         plan.metrics.retained_bytes
     );
     assert!(projected_text(&plan).contains("TAIL-AFTER-BIG-CODE"));
@@ -1078,11 +1082,11 @@ fn a_code_block_crossing_inside_a_footnote_definition_stays_balanced() {
     assert_eq!(omission.unretained.cells, 0);
     assert_eq!(
         omission.unretained.source_bytes,
-        footnote_code_bytes(),
+        Bytes::from_usize_saturating(footnote_code_bytes()),
         "only the code block's own text may be charged as unretained"
     );
     assert_eq!(
-        retained_bytes(&plan) + omission.unretained.source_bytes,
+        retained_bytes(&plan).saturating_add(omission.unretained.source_bytes),
         plan.metrics.retained_bytes
     );
     let text = projected_text(&plan);
@@ -1113,11 +1117,11 @@ fn a_table_crossing_inside_a_footnote_definition_stays_balanced() {
     // leaking into this charge would break the equality.
     assert_eq!(
         omission.unretained.source_bytes,
-        past_ceiling_cells(),
+        Bytes::from_usize_saturating(past_ceiling_cells()),
         "no footnote-owned byte may be folded into the table's charge"
     );
     assert_eq!(
-        retained_bytes(&plan) + omission.unretained.source_bytes,
+        retained_bytes(&plan).saturating_add(omission.unretained.source_bytes),
         plan.metrics.retained_bytes
     );
     let text = projected_text(&plan);
@@ -1289,7 +1293,8 @@ fn two_blocks_exactly_filling_the_slice_byte_budget_share_one_batch() {
     );
     let plan = plan_markdown(&markdown);
     assert_eq!(
-        plan.metrics.retained_bytes, MARKDOWN_BYTES_PER_PROJECTION_SLICE,
+        plan.metrics.retained_bytes,
+        Bytes::from_usize_saturating(MARKDOWN_BYTES_PER_PROJECTION_SLICE),
         "the fixture must sit exactly on the byte budget"
     );
     assert!(plan.is_complete());
@@ -1374,7 +1379,8 @@ fn a_sub_sliced_block_retains_a_segment_exactly_at_the_byte_budget() {
     }
     let plan = plan_markdown(&markdown);
     assert!(
-        plan.metrics.retained_bytes > MARKDOWN_BYTES_PER_PROJECTION_SLICE,
+        plan.metrics.retained_bytes
+            > Bytes::from_usize_saturating(MARKDOWN_BYTES_PER_PROJECTION_SLICE),
         "the list must be large enough to sub-slice"
     );
     assert!(plan.batches.len() >= 2, "the list must actually sub-slice");
@@ -1435,9 +1441,12 @@ fn documented_planning_ceilings_keep_their_published_values() {
 fn plan_metrics_report_the_source_byte_count() {
     let markdown = "one paragraph\n";
     let plan = plan_markdown(markdown);
-    assert_eq!(plan.metrics.source_bytes, markdown.len());
+    assert_eq!(
+        plan.metrics.source_bytes,
+        Bytes::from_usize_saturating(markdown.len())
+    );
 
-    let oversized = MAX_MARKDOWN_SOURCE_BYTES + 1;
+    let oversized = Bytes::from_usize_saturating(MAX_MARKDOWN_SOURCE_BYTES + 1);
     let plan = source_limited_markdown_plan(oversized);
     assert_eq!(plan.metrics.source_bytes, oversized);
     assert_eq!(plan.limit, Some(MarkdownPlanLimit::SourceBytes));
@@ -1463,7 +1472,8 @@ fn a_block_exactly_at_the_slice_budgets_packs_as_one_batch() {
     let exact_bytes = "x".repeat(MARKDOWN_BYTES_PER_PROJECTION_SLICE);
     let plan = plan_markdown(&exact_bytes);
     assert_eq!(
-        plan.metrics.retained_bytes, MARKDOWN_BYTES_PER_PROJECTION_SLICE,
+        plan.metrics.retained_bytes,
+        Bytes::from_usize_saturating(MARKDOWN_BYTES_PER_PROJECTION_SLICE),
         "the fixture must sit exactly on the byte budget"
     );
     assert!(plan.is_complete());
@@ -1517,7 +1527,8 @@ fn omitted_units_still_charge_the_global_budgets() {
     );
     assert_eq!(plan.metrics.events, 3);
     assert!(
-        plan.metrics.retained_bytes > MARKDOWN_BYTES_PER_PROJECTION_SLICE,
+        plan.metrics.retained_bytes
+            > Bytes::from_usize_saturating(MARKDOWN_BYTES_PER_PROJECTION_SLICE),
         "the omitted block's bytes are still charged"
     );
 
@@ -1543,8 +1554,10 @@ fn retention_charge_arithmetic_is_pinned_for_a_retention_heavy_document() {
     // `limit == None`), and bytes are charged before any per-slice decision
     // so an omitted block cannot duck the ceiling on the way past.
     let plan = plan_markdown(&"w".repeat(MAX_MARKDOWN_SOURCE_BYTES));
-    assert!(plan.metrics.retained_bytes >= MAX_MARKDOWN_SOURCE_BYTES);
-    assert!(plan.metrics.retained_bytes <= MAX_MARKDOWN_RETAINED_BYTES);
+    assert!(plan.metrics.retained_bytes >= Bytes::from_usize_saturating(MAX_MARKDOWN_SOURCE_BYTES));
+    assert!(
+        plan.metrics.retained_bytes <= Bytes::from_usize_saturating(MAX_MARKDOWN_RETAINED_BYTES)
+    );
     assert_eq!(plan.limit, None);
     assert_eq!(plan.omissions(), 1);
 }
@@ -1934,20 +1947,20 @@ fn cancellation_invalidates_pending_generation() {
 fn image_admission_enforces_count_and_bytes_then_reuses_released_capacity() {
     let mut admission = MarkdownImageAdmission::default();
     for _ in 0..4 {
-        assert!(admission.try_admit(100, 4, 400));
+        assert!(admission.try_admit(Bytes::from_bytes(100), 4, Bytes::from_bytes(400)));
     }
-    assert!(!admission.try_admit(1, 4, 400));
+    assert!(!admission.try_admit(Bytes::from_bytes(1), 4, Bytes::from_bytes(400)));
     assert_eq!(
         admission.snapshot(),
         MarkdownImageAdmissionSnapshot {
             owned_count: 4,
-            owned_bytes: 400,
+            owned_bytes: Bytes::from_bytes(400),
             high_water_count: 4,
-            high_water_bytes: 400,
+            high_water_bytes: Bytes::from_bytes(400),
         }
     );
-    admission.release(100);
-    assert!(admission.try_admit(100, 4, 400));
-    admission.release(u64::MAX);
-    assert_eq!(admission.snapshot().owned_bytes, 0);
+    admission.release(Bytes::from_bytes(100));
+    assert!(admission.try_admit(Bytes::from_bytes(100), 4, Bytes::from_bytes(400)));
+    admission.release(Bytes::from_bytes(u64::MAX));
+    assert_eq!(admission.snapshot().owned_bytes, Bytes::ZERO);
 }

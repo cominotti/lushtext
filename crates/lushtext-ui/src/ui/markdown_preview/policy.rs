@@ -13,7 +13,7 @@
 #[cfg(kani)]
 mod kani_proofs;
 
-use lushtext_model::values::Sp;
+use lushtext_model::values::{Bytes, Sp};
 use lushtext_services::notes::markdown_render::{
     MarkdownPlanLimit, MarkdownPlanMetrics, MarkdownRenderPlan,
 };
@@ -24,7 +24,7 @@ use lushtext_services::notes::markdown_render::{
 /// `planning_execution.rs` once). It reports the *source* byte count alongside
 /// the `InlineFootnotes` limit so a reader of the published plan can tell a
 /// limited render from an empty one.
-pub(super) fn inline_footnote_limited_plan(source_bytes: usize) -> MarkdownRenderPlan {
+pub(super) fn inline_footnote_limited_plan(source_bytes: Bytes) -> MarkdownRenderPlan {
     MarkdownRenderPlan {
         batches: Vec::new(),
         metrics: MarkdownPlanMetrics {
@@ -108,15 +108,15 @@ mod tests {
         // limit, so a reader of the plan can distinguish "we refused 1.2 MB of
         // footnotes" from "there was nothing to render". Nothing asserted that
         // until mutation testing deleted the field and no test noticed.
-        let plan = inline_footnote_limited_plan(1_234_567);
-        assert_eq!(plan.metrics.source_bytes, 1_234_567);
+        let plan = inline_footnote_limited_plan(Bytes::from_bytes(1_234_567));
+        assert_eq!(plan.metrics.source_bytes, Bytes::from_bytes(1_234_567));
         assert_eq!(plan.limit, Some(MarkdownPlanLimit::InlineFootnotes));
         assert!(plan.batches.is_empty(), "a limited plan renders no batches");
 
         // Zero is a real input (an empty source can still trip the limit path),
         // and it must stay distinguishable from the limit being absent.
-        let empty = inline_footnote_limited_plan(0);
-        assert_eq!(empty.metrics.source_bytes, 0);
+        let empty = inline_footnote_limited_plan(Bytes::ZERO);
+        assert_eq!(empty.metrics.source_bytes, Bytes::ZERO);
         assert_eq!(empty.limit, Some(MarkdownPlanLimit::InlineFootnotes));
     }
 }

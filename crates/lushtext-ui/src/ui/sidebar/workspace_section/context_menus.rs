@@ -252,10 +252,23 @@ fn popover_action_button(popover: &gtk4::Popover, spec: &PopoverMenuActionSpec) 
 }
 
 fn popdown_context_popovers(section: &super::LushtextWorkspaceSection) {
-    if let Some(popover) = section.imp().context_menu.borrow().as_ref() {
+    let (context_menu, header_context_menu) = {
+        let tree = section.imp().tree_state.borrow();
+        (
+            tree.context_menus
+                .file_menu
+                .as_ref()
+                .map(|menu| menu.popover.clone()),
+            tree.context_menus
+                .header_menu
+                .as_ref()
+                .map(|menu| menu.popover.clone()),
+        )
+    };
+    if let Some(popover) = context_menu {
         popover.popdown();
     }
-    if let Some(popover) = section.imp().header_context_menu.borrow().as_ref() {
+    if let Some(popover) = header_context_menu {
         popover.popdown();
     }
 }
@@ -316,7 +329,15 @@ impl super::LushtextWorkspaceSection {
     /// This reuses the same menu wiring as pointer and keyboard handlers so
     /// automation-opened menus stay behaviorally identical to user-opened ones.
     pub(in crate::ui::sidebar) fn show_selected_file_context_menu(&self) -> bool {
-        let Some(wiring) = self.imp().context_menu_wiring.borrow().clone() else {
+        let Some(wiring) = self
+            .imp()
+            .tree_state
+            .borrow()
+            .context_menus
+            .file_menu
+            .as_ref()
+            .map(|menu| menu.wiring.clone())
+        else {
             return false;
         };
         show_file_context_menu_for_selection(self, &wiring)
@@ -328,7 +349,14 @@ impl super::LushtextWorkspaceSection {
     /// needs a direct menu-open path when synthetic key delivery is unavailable.
     pub(in crate::ui::sidebar) fn show_header_context_menu(&self) -> bool {
         let imp = self.imp();
-        let Some(popover) = imp.header_context_menu.borrow().clone() else {
+        let Some(popover) = imp
+            .tree_state
+            .borrow()
+            .context_menus
+            .header_menu
+            .as_ref()
+            .map(|menu| menu.popover.clone())
+        else {
             return false;
         };
         popover.set_pointing_to(Some(&gdk4::Rectangle::new(
@@ -386,12 +414,19 @@ fn show_file_context_menu_for_row(
 
     let imp = section.imp();
     let workspace_folder_id = file_item.workspace_folder_id();
-    *imp.context_target.borrow_mut() = Some(FileContextTarget {
-        path,
-        is_dir: file_item.is_dir(),
-        workspace_folder_id: workspace_folder_id.clone(),
-        expander: expander.clone(),
-    });
+    let (popover, menu_box) = {
+        let mut tree = imp.tree_state.borrow_mut();
+        tree.context_menus.target = Some(FileContextTarget {
+            path,
+            is_dir: file_item.is_dir(),
+            workspace_folder_id: workspace_folder_id.clone(),
+            expander: expander.clone(),
+        });
+        match tree.context_menus.file_menu.as_ref() {
+            Some(menu) => (Some(menu.popover.clone()), Some(menu.menu_box.clone())),
+            None => (None, None),
+        }
+    };
 
     let is_workspace_folder = workspace_folder_id.is_some();
     wiring
@@ -417,8 +452,6 @@ fn show_file_context_menu_for_row(
     wiring.move_folder_up_action.set_enabled(can_move_up);
     wiring.move_folder_down_action.set_enabled(can_move_down);
 
-    let popover = imp.context_menu.borrow().clone();
-    let menu_box = imp.context_menu_box.borrow().clone();
     if let (Some(popover), Some(menu_box)) = (popover, menu_box) {
         let item_kind = if is_workspace_folder {
             "Workspace folder"
@@ -478,8 +511,6 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
         "File tree context menu",
         "Actions for the selected file or folder row",
     );
-    *imp.context_menu_box.borrow_mut() = Some(menu_box);
-    *imp.context_menu.borrow_mut() = Some(popover);
 
     // Register actions under the "section" prefix. Context menu items
     // reference them as "section.new-file", "section.rename", etc.
@@ -492,12 +523,18 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
         let Some(section) = section_weak.upgrade() else {
             return;
         };
-        let target = section.imp().context_target.borrow().clone();
+        let target = section
+            .imp()
+            .tree_state
+            .borrow()
+            .context_menus
+            .target
+            .clone();
         if let Some(target) = target
             && target.is_dir
         {
             popdown_context_popovers(&section);
-            section.imp().context_target.borrow_mut().take();
+            section.imp().tree_state.borrow_mut().context_menus.target = None;
             section.focus_folder(&target.path);
         }
     });
@@ -507,7 +544,13 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
     let section_weak = obj.downgrade();
     local_history_action.connect_activate(move |_, _| {
         if let Some(section) = section_weak.upgrade()
-            && let Some(target) = section.imp().context_target.borrow().clone()
+            && let Some(target) = section
+                .imp()
+                .tree_state
+                .borrow()
+                .context_menus
+                .target
+                .clone()
             && !target.is_dir
         {
             popdown_context_popovers(&section);
@@ -520,7 +563,13 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
     let section_weak = obj.downgrade();
     document_note_action.connect_activate(move |_, _| {
         if let Some(section) = section_weak.upgrade()
-            && let Some(target) = section.imp().context_target.borrow().clone()
+            && let Some(target) = section
+                .imp()
+                .tree_state
+                .borrow()
+                .context_menus
+                .target
+                .clone()
             && !target.is_dir
         {
             popdown_context_popovers(&section);
@@ -533,7 +582,13 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
     let section_weak = obj.downgrade();
     folder_note_action.connect_activate(move |_, _| {
         if let Some(section) = section_weak.upgrade()
-            && let Some(target) = section.imp().context_target.borrow().clone()
+            && let Some(target) = section
+                .imp()
+                .tree_state
+                .borrow()
+                .context_menus
+                .target
+                .clone()
             && target.workspace_folder_id.is_some()
         {
             popdown_context_popovers(&section);
@@ -546,7 +601,13 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
     let section_weak = obj.downgrade();
     move_folder_up_action.connect_activate(move |_, _| {
         if let Some(section) = section_weak.upgrade()
-            && let Some(target) = section.imp().context_target.borrow().clone()
+            && let Some(target) = section
+                .imp()
+                .tree_state
+                .borrow()
+                .context_menus
+                .target
+                .clone()
             && let Some(folder_id) = target.workspace_folder_id
         {
             popdown_context_popovers(&section);
@@ -559,7 +620,13 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
     let section_weak = obj.downgrade();
     move_folder_down_action.connect_activate(move |_, _| {
         if let Some(section) = section_weak.upgrade()
-            && let Some(target) = section.imp().context_target.borrow().clone()
+            && let Some(target) = section
+                .imp()
+                .tree_state
+                .borrow()
+                .context_menus
+                .target
+                .clone()
             && let Some(folder_id) = target.workspace_folder_id
         {
             popdown_context_popovers(&section);
@@ -629,7 +696,11 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
         move_folder_down_action,
         remove_folder_action,
     };
-    *imp.context_menu_wiring.borrow_mut() = Some(context_menu_wiring.clone());
+    imp.tree_state.borrow_mut().context_menus.file_menu = Some(imp::FileContextMenuWidgets {
+        popover,
+        menu_box,
+        wiring: context_menu_wiring.clone(),
+    });
 
     // Attach the gesture to the stable list view; press-time picking
     // resolves the current recycled row before opening the menu.
@@ -713,8 +784,10 @@ pub(super) fn setup_header_context_menu(imp: &imp::LushtextWorkspaceSection) {
         "Workspace context menu",
         "Actions for this workspace section",
     );
-    *imp.header_context_menu_box.borrow_mut() = Some(menu_box);
-    *imp.header_context_menu.borrow_mut() = Some(popover.clone());
+    imp.tree_state.borrow_mut().context_menus.header_menu = Some(imp::HeaderContextMenuWidgets {
+        popover: popover.clone(),
+        menu_box,
+    });
 
     let action_group = gio::SimpleActionGroup::new();
 

@@ -721,9 +721,9 @@ once, by the identity's owner, not by every workflow that consumes it.*
 | `window.notes` | `NotesEvidence` | `browser.listed_rows` | `notes.browser_row_count` |
 | `window.notes` | `NotesEvidence` | `browser.rows_found` | `notes.browser_rows_found` |
 | `window.notes` | `NotesEvidence` | `browser.limited` | `notes.browser_limited` |
-| `window.workspace` | `WorkspaceTreeEvidence` | `scope_kind` | `workspace.scope_kind` |
-| `window.workspace` | `WorkspaceTreeEvidence` | `scope_workspace_id` | `workspace.scope_workspace_id` |
-| `window.workspace` | `WorkspaceTreeEvidence` | `scope_workspace_name` | `workspace.scope_workspace_name` |
+| `window.workspace` | `WorkspaceTreeEvidence` | `scope` | `workspace.scope_kind` |
+| `window.workspace` | `WorkspaceTreeEvidence` | `scope.workspace_id` | `workspace.scope_workspace_id` |
+| `window.workspace` | `WorkspaceTreeEvidence` | `scope.workspace_name` | `workspace.scope_workspace_name` |
 | `window.workspace` | `WorkspaceTreeEvidence` | `workspace_count` | `workspace.workspace_count` |
 | `window.workspace` | `WorkspaceTreeEvidence` | `folder_count` | `workspace.folder_count` |
 | `window.workspace` | `WorkspaceTreeEvidence` | `scoped_folder_count` | `workspace.scoped_folder_count` |

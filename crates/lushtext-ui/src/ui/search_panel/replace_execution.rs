@@ -43,7 +43,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk_lush_tasks::spawn_blocking_then;
@@ -61,75 +61,44 @@ use super::policy::{
     self, ReplacePreviewFacts, ReplacePreviewTicket, completed_preview_reservation_weight,
     preview_reservation_weight,
 };
-
-/// Phase of Replace All preview generation, active selection, and confirmation.
-#[derive(Default)]
-pub enum PreviewPhase {
-    #[default]
-    Idle,
-    Generating {
-        cancel_token: Option<Arc<AtomicBool>>,
-    },
-    Active {
-        outcome: Box<crate::ui::plain_disposal::DisposalOwned<ReplacePreviewOutcome>>,
-        checked_match_ids: HashSet<SearchMatchId>,
-    },
-    PreparingSelection,
-}
-
-/// Single-flight worker phase for Replace All preview and retirement.
-#[derive(Default)]
-pub(super) enum PreviewWorkerPhase {
-    #[default]
-    Idle,
-    Busy {
-        queued_request: Option<ReplacePreviewRequest>,
-    },
-}
-
-/// Phase of an in-flight durable Replace All run.
-#[derive(Default)]
-pub(super) enum ReplaceRunPhase {
-    #[default]
-    Idle,
-    InFlight {
-        control: ReplaceRunControl,
-        intent: Option<super::policy::ReplaceRunIntent>,
-    },
-}
-
-/// Captured request intent from the most recently accepted preview.
-#[derive(Default)]
-pub(super) enum AcceptedPreviewIntent {
-    #[default]
-    None,
-    Captured(super::policy::ReplaceRunIntent),
-}
-
-impl AcceptedPreviewIntent {
-    fn as_intent(&self) -> Option<&super::policy::ReplaceRunIntent> {
-        match self {
-            Self::None => None,
-            Self::Captured(intent) => Some(intent),
-        }
-    }
-}
+pub use super::replace_admission::PreviewPhase;
+pub(crate) use super::replace_admission::ReplaceRunControl;
+use super::replace_admission::{
+    AcceptedPreviewIntent, PreviewRetirementCounter, PreviewWorkerPhase, ReplacePreviewMetrics,
+    ReplacePreviewRequest, ReplaceRunPhase, ReplaceWorkerAndIntent,
+};
 
 /// State owned by `replace_execution` for Replace Preview, selection, and run control.
 #[derive(Default)]
 pub struct ReplaceExecutionState {
     pub(super) preview: RefCell<PreviewPhase>,
-    pub(super) worker: RefCell<PreviewWorkerPhase>,
+    pub(super) worker: RefCell<ReplaceWorkerAndIntent>,
     pub(super) run: RefCell<ReplaceRunPhase>,
-    pub(super) accepted_intent: RefCell<AcceptedPreviewIntent>,
-    pub(super) preview_generation: Cell<ReplacePreviewGeneration>,
+    pub(super) metrics: Cell<ReplacePreviewMetrics>,
     pub(super) preview_capacity_wakeup: crate::ui::plain_disposal::DisposalCapacityWakeup,
-    pub(super) preview_retirement_jobs: Cell<u64>,
-    pub(super) preview_retirement_pending: Arc<AtomicUsize>,
-    pub(super) preview_selection_jobs: Cell<u64>,
+    pub(super) preview_retirement_pending: Arc<PreviewRetirementCounter>,
+}
+
+/// Outcome of toggling one generated preview row's checkbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviewSelectionUpdate {
+    Inactive,
+    NoneChecked,
+    HasChecked,
 }
 
 impl ReplaceExecutionState {
+    pub(super) fn metrics(&self) -> ReplacePreviewMetrics {
+        self.metrics.get()
+    }
+
+    pub(super) fn update_metrics<R>(&self, f: impl FnOnce(&mut ReplacePreviewMetrics) -> R) -> R {
+        let mut metrics = self.metrics.get();
+        let out = f(&mut metrics);
+        self.metrics.set(metrics);
+        out
+    }
+
     /// Whether pure preview generation or confirmation partitioning is pending.
     #[must_use]
     pub fn is_preview_pending(&self) -> bool {
@@ -148,13 +117,13 @@ impl ReplaceExecutionState {
     /// Whether the single-flight preview/retirement worker lane is busy.
     #[must_use]
     pub fn is_preview_worker_running(&self) -> bool {
-        matches!(&*self.worker.borrow(), PreviewWorkerPhase::Busy { .. })
+        matches!(self.worker.borrow().worker, PreviewWorkerPhase::Busy { .. })
     }
 
     /// Whether a latest superseding preview request is queued behind the active worker.
     pub(super) fn has_queued_request(&self) -> bool {
         matches!(
-            &*self.worker.borrow(),
+            self.worker.borrow().worker,
             PreviewWorkerPhase::Busy {
                 queued_request: Some(_),
             }
@@ -162,22 +131,28 @@ impl ReplaceExecutionState {
     }
 
     /// Update the checked status of one generated preview row.
-    ///
-    /// Returns `Some(has_checked)` when an active preview owns the row.
-    pub(super) fn set_match_checked(&self, match_id: SearchMatchId, checked: bool) -> Option<bool> {
+    pub(super) fn set_match_checked(
+        &self,
+        match_id: SearchMatchId,
+        checked: bool,
+    ) -> PreviewSelectionUpdate {
         let mut phase = self.preview.borrow_mut();
         let PreviewPhase::Active {
             checked_match_ids, ..
         } = &mut *phase
         else {
-            return None;
+            return PreviewSelectionUpdate::Inactive;
         };
         if checked {
             checked_match_ids.insert(match_id);
         } else {
             checked_match_ids.remove(&match_id);
         }
-        Some(!checked_match_ids.is_empty())
+        if checked_match_ids.is_empty() {
+            PreviewSelectionUpdate::NoneChecked
+        } else {
+            PreviewSelectionUpdate::HasChecked
+        }
     }
 
     /// Set preview-pending phase directly for widget accessibility tests.
@@ -243,34 +218,13 @@ impl ReplaceExecutionState {
     }
 }
 
-/// The cancel flag and progress counters of one Replace All run, shared with
-/// its worker (design D8). The panel holds them from the run's start to its
-/// terminal; the window's progress poll reads the counters.
-#[derive(Clone)]
-pub(crate) struct ReplaceRunControl {
-    /// Set by Cancel Replace All; the worker checks it per chunk.
-    pub(crate) cancel: Arc<AtomicBool>,
-    /// Files, bytes and phase the worker has reached.
-    pub(crate) progress: Arc<ReplaceProgress>,
-}
-
-/// Latest plain-Rust preview request retained by the panel's single-flight worker.
-pub(super) struct ReplacePreviewRequest {
-    search_matches: std::sync::Arc<Vec<lushtext_model::workspace::content_search::SearchMatch>>,
-    replacement_text: String,
-    /// Identity of this attempt, validated as a unit when the worker resumes.
-    ticket: ReplacePreviewTicket,
-}
-
-/// The status line when a preview is asked for while a Replace All run is in
-/// flight, waiting for memory or writing.
 const PREVIEW_REFUSED_DURING_RUN: &str = "Replace All is running; preview again when it finishes";
 
-struct PreviewRetirementTerminal(Arc<AtomicUsize>);
+struct PreviewRetirementTerminal(Arc<PreviewRetirementCounter>);
 
 impl Drop for PreviewRetirementTerminal {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        self.0.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -406,7 +360,7 @@ impl LushtextSearchPanel {
         }
         if imp.replace_execution.is_preview_worker_running() {
             if let PreviewWorkerPhase::Busy { queued_request } =
-                &mut *imp.replace_execution.worker.borrow_mut()
+                &mut imp.replace_execution.worker.borrow_mut().worker
             {
                 if let Some(queued) = queued_request.as_mut() {
                     queued.search_matches = search_matches;
@@ -440,11 +394,9 @@ impl LushtextSearchPanel {
             self.arm_preview_capacity_retry(request, observed_epoch);
             return;
         };
-        imp.replace_execution
-            .worker
-            .replace(PreviewWorkerPhase::Busy {
-                queued_request: None,
-            });
+        imp.replace_execution.worker.borrow_mut().worker = PreviewWorkerPhase::Busy {
+            queued_request: None,
+        };
         let cancel = Arc::new(AtomicBool::new(false));
         if let PreviewPhase::Generating { cancel_token } =
             &mut *imp.replace_execution.preview.borrow_mut()
@@ -488,9 +440,8 @@ impl LushtextSearchPanel {
                         .map(|replacement| replacement.match_id)
                         .collect();
                     let total = outcome.replacements.len();
-                    imp.replace_execution
-                        .accepted_intent
-                        .replace(AcceptedPreviewIntent::Captured(intent));
+                    imp.replace_execution.worker.borrow_mut().accepted_intent =
+                        AcceptedPreviewIntent::Captured(intent);
                     imp.replace_execution.preview.replace(PreviewPhase::Active {
                         outcome: Box::new(outcome),
                         checked_match_ids: checked,
@@ -511,11 +462,9 @@ impl LushtextSearchPanel {
 
     fn arm_preview_capacity_retry(&self, request: ReplacePreviewRequest, observed_epoch: u64) {
         let imp = self.imp();
-        imp.replace_execution
-            .worker
-            .replace(PreviewWorkerPhase::Busy {
-                queued_request: Some(request),
-            });
+        imp.replace_execution.worker.borrow_mut().worker = PreviewWorkerPhase::Busy {
+            queued_request: Some(request),
+        };
         let panel_weak = self.downgrade();
         imp.replace_execution
             .preview_capacity_wakeup
@@ -523,7 +472,9 @@ impl LushtextSearchPanel {
                 let Some(panel) = panel_weak.upgrade() else {
                     return;
                 };
-                let request = match panel.imp().replace_execution.worker.take() {
+                let request = match std::mem::take(
+                    &mut panel.imp().replace_execution.worker.borrow_mut().worker,
+                ) {
                     PreviewWorkerPhase::Busy { queued_request } => queued_request,
                     PreviewWorkerPhase::Idle => None,
                 };
@@ -542,9 +493,6 @@ impl LushtextSearchPanel {
         outcome: Option<crate::ui::plain_disposal::DisposalOwned<ReplacePreviewOutcome>>,
         checked_match_ids: HashSet<SearchMatchId>,
     ) {
-        // The checked identities are plain `Copy` ids rather than a
-        // document-sized payload, so they are released here on GTK either way;
-        // only the outcome goes to the disposal lane.
         drop(checked_match_ids);
         if let Some(outcome) = outcome {
             self.mark_preview_worker_busy();
@@ -553,9 +501,9 @@ impl LushtextSearchPanel {
     }
 
     fn mark_preview_worker_busy(&self) {
-        let mut worker = self.imp().replace_execution.worker.borrow_mut();
-        if matches!(*worker, PreviewWorkerPhase::Idle) {
-            *worker = PreviewWorkerPhase::Busy {
+        let mut guard = self.imp().replace_execution.worker.borrow_mut();
+        if matches!(guard.worker, PreviewWorkerPhase::Idle) {
+            guard.worker = PreviewWorkerPhase::Busy {
                 queued_request: None,
             };
         }
@@ -594,10 +542,11 @@ impl LushtextSearchPanel {
         payload: crate::ui::plain_disposal::DisposalOwned<T>,
     ) {
         let exec = &self.imp().replace_execution;
-        exec.preview_retirement_jobs
-            .set(exec.preview_retirement_jobs.get().saturating_add(1));
+        exec.update_metrics(|m| {
+            m.preview_retirement_jobs = m.preview_retirement_jobs.saturating_add(1);
+        });
         let retirement_pending = exec.preview_retirement_pending.clone();
-        retirement_pending.fetch_add(1, Ordering::AcqRel);
+        retirement_pending.0.fetch_add(1, Ordering::AcqRel);
         let terminal = PreviewRetirementTerminal(retirement_pending);
         let panel_weak = glib::thread_guard::ThreadGuard::new(self.downgrade());
         drop(payload.with_disposal_terminal(move || {
@@ -611,10 +560,11 @@ impl LushtextSearchPanel {
     }
 
     fn finish_preview_worker(&self) {
-        let queued = match self.imp().replace_execution.worker.take() {
-            PreviewWorkerPhase::Busy { queued_request } => queued_request,
-            PreviewWorkerPhase::Idle => None,
-        };
+        let queued =
+            match std::mem::take(&mut self.imp().replace_execution.worker.borrow_mut().worker) {
+                PreviewWorkerPhase::Busy { queued_request } => queued_request,
+                PreviewWorkerPhase::Idle => None,
+            };
         if let Some(request) = queued {
             if request.ticket.may_dispatch(&self.preview_facts()) {
                 self.spawn_preview_request(request);
@@ -673,8 +623,9 @@ impl LushtextSearchPanel {
         let exec = &self.imp().replace_execution;
         debug_assert!(!exec.is_preview_worker_running());
         self.mark_preview_worker_busy();
-        exec.preview_selection_jobs
-            .set(exec.preview_selection_jobs.get().saturating_add(1));
+        exec.update_metrics(|m| {
+            m.preview_selection_jobs = m.preview_selection_jobs.saturating_add(1);
+        });
         spawn_blocking_then(
             self.clone(),
             move || {
@@ -723,8 +674,9 @@ impl LushtextSearchPanel {
         };
         let intent = imp
             .replace_execution
-            .accepted_intent
+            .worker
             .borrow()
+            .accepted_intent
             .as_intent()
             .cloned();
         imp.replace_execution
@@ -810,8 +762,9 @@ impl LushtextSearchPanel {
         // accepted preview's request in this same turn.
         let intent = run_intent.or_else(|| {
             imp.replace_execution
-                .accepted_intent
+                .worker
                 .borrow()
+                .accepted_intent
                 .as_intent()
                 .cloned()
         });
@@ -860,7 +813,7 @@ impl LushtextSearchPanel {
                 PreviewPhase::Active {
                     checked_match_ids, ..
                 } => !checked_match_ids.is_empty(),
-                _ => imp.runtime.total_matches.get() > 0,
+                _ => imp.runtime.counters().total_matches > 0,
             };
             // Empty replacement text is allowed (deletes matches).
             imp.replace_all_button.set_sensitive(sensitivity);
@@ -908,7 +861,7 @@ impl LushtextSearchPanel {
     pub(super) fn preview_facts(&self) -> ReplacePreviewFacts {
         let exec = &self.imp().replace_execution;
         ReplacePreviewFacts {
-            generation: exec.preview_generation.get(),
+            generation: exec.metrics().preview_generation,
             pending: exec.is_preview_pending(),
             query_spec: self.current_query_spec(),
         }
@@ -921,9 +874,10 @@ impl LushtextSearchPanel {
         {
             cancel.store(true, Ordering::Relaxed);
         }
-        let generation = exec.preview_generation.get().next();
-        exec.preview_generation.set(generation);
-        generation
+        exec.update_metrics(|m| {
+            m.preview_generation = m.preview_generation.next();
+            m.preview_generation
+        })
     }
 
     /// Refresh visible and accessible confirmation feedback from accepted state.
@@ -964,11 +918,11 @@ impl LushtextSearchPanel {
         } else {
             format!("{generated} previewed, {checked} checked")
         };
+        let counters = imp.runtime.counters();
         let summary = if imp.runtime.is_result_capped()
-            && let Some(clause) = policy::search_limit_clause(
-                imp.runtime.total_matches.get() as usize,
-                imp.runtime.matches_found.get(),
-            ) {
+            && let Some(clause) =
+                policy::search_limit_clause(counters.total_matches as usize, counters.matches_found)
+        {
             format!("{summary}; {clause}")
         } else {
             summary

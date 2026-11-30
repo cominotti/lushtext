@@ -273,36 +273,35 @@ pub(super) enum ReplacementSlot {
     },
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct BufferReplacementRuntimeMetrics {
+    pub projection_suspended: bool,
+    pub left_partial: bool,
+    pub slice_count: u64,
+    pub protected_install: crate::ui::protected_fold::FoldedInstallMetrics,
+    pub protected_clear_turns: u64,
+    #[cfg(feature = "test-utils")]
+    pub stale_after_slices: Option<u64>,
+}
+
 /// Editor-owned active/latest state for all whole-buffer replacement workflows.
 #[derive(Default)]
 pub struct BufferReplacementState {
     pub(super) slot: RefCell<ReplacementSlot>,
-    pub projection_suspended: std::cell::Cell<bool>,
-    /// Whether the newest session was cancelled after it started mutating, so
-    /// its bounded clear emptied the buffer and nothing published a whole
-    /// document since: the buffer holds neither the old text nor the new.
-    /// Cleared by a completed replacement or a published load. While it holds
-    /// and the user has not typed since, no save may write the buffer.
-    pub left_partial: std::cell::Cell<bool>,
-    pub(super) slice_count: std::cell::Cell<u64>,
-    /// The newest session's sliced protected install counts (C3).
-    pub(super) protected_install: std::cell::Cell<crate::ui::protected_fold::FoldedInstallMetrics>,
-    /// Ledger clear turns the newest session ran (C3).
-    pub(super) protected_clear_turns: std::cell::Cell<u64>,
-    #[cfg(feature = "test-utils")]
-    pub(super) stale_after_slices: std::cell::Cell<Option<u64>>,
+    pub metrics: std::cell::Cell<BufferReplacementRuntimeMetrics>,
     /// Last terminal reached, for the evidence surface to report.
     ///
-    /// Deliberately **not** `#[cfg(feature = "test-utils")]`, unlike its
-    /// `stale_after_slices` sibling above. That one is a test-only actuation
-    /// seam and must not compile into a release build; this one is read by
-    /// `evidence::BufferReplacementEvidence`, which is a production observation
-    /// surface that widget tests happen to be the main consumer of. Gating it
-    /// would make the evidence surface's shape depend on the feature set.
+    /// Deliberately **not** `#[cfg(feature = "test-utils")]`, unlike `stale_after_slices`.
     pub(super) last_terminal: RefCell<Option<BufferReplacementTerminalDiagnostic>>,
 }
 
 impl BufferReplacementState {
+    pub fn update_metrics(&self, f: impl FnOnce(&mut BufferReplacementRuntimeMetrics)) {
+        let mut metrics = self.metrics.get();
+        f(&mut metrics);
+        self.metrics.set(metrics);
+    }
+
     pub(super) fn active_session(&self) -> Option<Rc<RefCell<BufferReplacementSession>>> {
         match &*self.slot.borrow() {
             ReplacementSlot::Idle => None,

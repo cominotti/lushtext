@@ -153,8 +153,7 @@ impl LushtextWindow {
                         .imp()
                         .bookmarks
                         .persistence
-                        .sidecar_resolved
-                        .set(true);
+                        .update_flags(|f| f.sidecar_resolved = true);
                 }
                 // A write deferred by that guard has no other way back: nothing
                 // else consults `save_dirty` outside a live flight's completion,
@@ -167,15 +166,20 @@ impl LushtextWindow {
                 // nothing to persist and nothing to delete. Re-arming the debounce
                 // there would add a timer and a worker to **every** file load and
                 // every Save As, which is latency spent to write nothing.
-                let deferred_write_matters = editor.imp().bookmarks.persistence.save_dirty.get()
-                    && !(editor.bookmark_records().is_empty()
-                        && result.as_ref().is_ok_and(Vec::is_empty));
+                let deferred_write_matters =
+                    editor.imp().bookmarks.persistence.flags.get().save_dirty
+                        && !(editor.bookmark_records().is_empty()
+                            && result.as_ref().is_ok_and(Vec::is_empty));
                 if deferred_write_matters {
                     if let Some(window) = window_weak.upgrade() {
                         window.save_bookmarks_debounced(&editor);
                     }
                 } else {
-                    editor.imp().bookmarks.persistence.save_dirty.set(false);
+                    editor
+                        .imp()
+                        .bookmarks
+                        .persistence
+                        .update_flags(|f| f.save_dirty = false);
                 }
                 match result {
                     Ok(bookmarks) => {
@@ -242,8 +246,7 @@ impl LushtextWindow {
             .imp()
             .bookmarks
             .persistence
-            .sidecar_resolved
-            .set(false);
+            .update_flags(|f| f.sidecar_resolved = false);
         self.resolve_notes_for_editor(editor, path);
         self.refresh_command_palette_note_source_debounced();
     }
@@ -515,14 +518,19 @@ impl LushtextWindow {
         // flight. That is what lets `flush_bookmarks_for_editor` tell an
         // unpersisted editor from a clean one at close time, and it is why a
         // failed write can re-arm rather than silently dropping the change.
-        editor.imp().bookmarks.persistence.save_dirty.set(true);
+        editor
+            .imp()
+            .bookmarks
+            .persistence
+            .update_flags(|f| f.save_dirty = true);
         let window_weak = self.downgrade();
         editor.imp().bookmarks.persistence.save_debounce.schedule(
             editor,
             Duration::from_millis(super::policy::NOTES_SAVE_DEBOUNCE_MS),
             move |editor, _| {
-                if editor.imp().bookmarks.persistence.save_inflight.get() {
-                    editor.imp().bookmarks.persistence.save_dirty.set(true);
+                let persistence = &editor.imp().bookmarks.persistence;
+                if persistence.flags.get().save_inflight {
+                    persistence.update_flags(|f| f.save_dirty = true);
                     return;
                 }
 
@@ -551,56 +559,58 @@ impl LushtextWindow {
         // `save_for_path` deletes the sidecar when the set is empty, so this
         // would silently destroy every bookmark for a file whose sidecar has not
         // been read back yet. Keep the write outstanding instead.
-        if bookmarks.is_empty() && !editor.imp().bookmarks.persistence.sidecar_resolved.get() {
+        let persistence = &editor.imp().bookmarks.persistence;
+        if bookmarks.is_empty() && !persistence.flags.get().sidecar_resolved {
             tracing::debug!("Deferring bookmark write until the sidecar has been read back");
-            editor.imp().bookmarks.persistence.save_dirty.set(true);
+            persistence.update_flags(|f| f.save_dirty = true);
             return;
         }
         let data_dir = json_store::data_dir();
-        editor.imp().bookmarks.persistence.save_inflight.set(true);
-        editor.imp().bookmarks.persistence.save_dirty.set(false);
+        persistence.update_flags(|f| {
+            f.save_inflight = true;
+            f.save_dirty = false;
+        });
 
         // Captured at dispatch and re-checked on the worker: if the close-time
         // flush supersedes this write, its older snapshot must not land after the
         // flush's newer one.
-        let save_generation =
-            std::sync::Arc::clone(&editor.imp().bookmarks.persistence.save_generation);
-        let issued = save_generation.load(std::sync::atomic::Ordering::Acquire);
+        let save_generation = std::sync::Arc::clone(&persistence.save_generation);
+        let issued = save_generation.load();
         let window_weak = self.downgrade();
         spawn_blocking_then(
             editor.clone(),
             move || {
-                if save_generation.load(std::sync::atomic::Ordering::Acquire) != issued {
+                if save_generation.load() != issued {
                     tracing::debug!("Skipping superseded bookmark write");
                     return Ok(());
                 }
                 bookmark_service::save_for_path(&data_dir, &path, &bookmarks).map(|_| ())
             },
             move |editor, result| {
-                editor.imp().bookmarks.persistence.save_inflight.set(false);
-                let write_succeeded = result.is_ok();
-                if write_succeeded {
-                    // A successful write makes this editor the sidecar's author,
-                    // so a later empty set is a real removal rather than an
-                    // unloaded projection and may delete the sidecar.
-                    editor
-                        .imp()
-                        .bookmarks
-                        .persistence
-                        .sidecar_resolved
-                        .set(true);
-                }
                 let persistence = &editor.imp().bookmarks.persistence;
+                let write_succeeded = result.is_ok();
+                persistence.update_flags(|f| {
+                    f.save_inflight = false;
+                    if write_succeeded {
+                        // A successful write makes this editor the sidecar's author,
+                        // so a later empty set is a real removal rather than an
+                        // unloaded projection and may delete the sidecar.
+                        f.sidecar_resolved = true;
+                    }
+                });
                 // Read **before** the failure arm sets it: this distinguishes "a
                 // newer edit arrived while this write was in flight" from "this
                 // write failed and is still outstanding". Conflating the two is
                 // what made an earlier version of this retry unbounded — the
                 // failure arm set the flag, the immediate re-persist path then saw
                 // it, and the two fed each other forever.
-                let newer_edit_arrived = persistence.save_dirty.get();
+                let newer_edit_arrived = persistence.flags.get().save_dirty;
                 let retry_after_failure = if let Err(error) = result {
-                    let streak = persistence.save_failure_streak.get().saturating_add(1);
-                    persistence.save_failure_streak.set(streak);
+                    let streak = persistence
+                        .flags
+                        .get()
+                        .save_failure_streak
+                        .saturating_add(1);
                     tracing::error!("Failed to save bookmarks (attempt {streak}): {error}");
                     // Report once per streak, not once per retry: a persistently
                     // unwritable sidecar must not pulse the status bar.
@@ -612,14 +622,17 @@ impl LushtextWindow {
                     // The live set is still not on disk, so say so. This is what
                     // makes the close-time flush try once more after a failure
                     // streak instead of treating the editor as clean.
-                    persistence.save_dirty.set(true);
+                    persistence.update_flags(|f| {
+                        f.save_failure_streak = streak;
+                        f.save_dirty = true;
+                    });
                     // Bounded retry: past the cap nothing reschedules on its own,
                     // and the outstanding write waits for the user's next bookmark
                     // edit or for the close flush. Unbounded retry would churn the
                     // worker pool for as long as the sidecar stays unwritable.
                     streak < super::policy::MAX_BOOKMARK_SAVE_ATTEMPTS
                 } else {
-                    persistence.save_failure_streak.set(0);
+                    persistence.update_flags(|f| f.save_failure_streak = 0);
                     false
                 };
                 if let Some(window) = window_weak.upgrade() {
@@ -683,7 +696,8 @@ impl LushtextWindow {
         }
         let persistence = &editor.imp().bookmarks.persistence;
         let _ = persistence.save_debounce.invalidate();
-        if !persistence.save_dirty.get() {
+        let flags = persistence.flags.get();
+        if !flags.save_dirty {
             return;
         }
         // Supersede any in-flight worker write **before** writing. Both writes
@@ -691,9 +705,7 @@ impl LushtextWindow {
         // could land after this newer one and revert it — the flush would lose
         // exactly the bookmark it exists to save. The worker re-checks this token
         // inside the target write guard and skips when it is stale.
-        persistence
-            .save_generation
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let _ = persistence.save_generation.fetch_next();
         let Some(path) = editor.file_path() else {
             return;
         };
@@ -703,11 +715,11 @@ impl LushtextWindow {
         // sidecar the editor never read — and because `save_document` deletes on
         // empty, that is a deletion, not a stale write. The dirty flag is left
         // set so the state stays honest.
-        if bookmarks.is_empty() && !persistence.sidecar_resolved.get() {
+        if bookmarks.is_empty() && !flags.sidecar_resolved {
             tracing::debug!("Skipping bookmark flush until the sidecar has been read back");
             return;
         }
-        persistence.save_dirty.set(false);
+        persistence.update_flags(|f| f.save_dirty = false);
         // Synchronous on purpose: the editor page is about to be detached, so a
         // worker completion would arrive after its target is gone.
         if let Err(error) =
@@ -748,7 +760,7 @@ impl NotesBrowserState {
             bookmark_excerpt::BookmarkExcerptState::Loading { presentation },
         );
 
-        let start = state.preview_loads.borrow_mut().submit(
+        let start = state.source.borrow_mut().preview_loads.submit(
             bookmark_excerpt::BookmarkExcerptPreviewRequest {
                 path: path.clone(),
                 line: *line,
@@ -783,7 +795,11 @@ impl NotesBrowserState {
             move || {
                 #[cfg(feature = "test-utils")]
                 super::test_policy::delay_bookmark_excerpt_preview();
-                bookmark_excerpt::load_from_path_cancellable(&path_for_worker, line, &cancellation)
+                bookmark_excerpt::load_from_path_cancellable(
+                    &path_for_worker,
+                    lushtext_model::values::LineIndex::from(line),
+                    &cancellation,
+                )
             },
             move |(), outcome| {
                 let Some(state) = state_weak.upgrade() else {
@@ -810,15 +826,16 @@ impl NotesBrowserState {
         generation: lushtext_model::values::FlightGeneration,
         completion: Option<(SharedPath, u32, bookmark_excerpt::BookmarkExcerptState)>,
     ) {
-        let ticket = NotesBrowserTicket::<PreviewFlight>::new(generation, state.mode.get());
+        let meta = state.meta.get();
+        let ticket = NotesBrowserTicket::<PreviewFlight>::new(generation, meta.mode);
         let (accepted, next) = {
-            let mut loads = state.preview_loads.borrow_mut();
+            let loads = &mut state.source.borrow_mut().preview_loads;
             let accepted = ticket.may_publish(&NotesBrowserFacts::new(
                 super::seams::CoordinatorCurrency::from_is_current(
                     loads.is_current(ticket.generation()),
                 ),
-                state.mode.get(),
-                super::seams::BrowserDisposal::from_disposed(state.disposed.get()),
+                meta.mode,
+                super::seams::BrowserDisposal::from_disposed(meta.disposed),
             ));
             let next = loads.finish(ticket.generation());
             (accepted, next)
@@ -949,7 +966,7 @@ fn live_bookmark_excerpt_for_editor(
     bookmark_excerpt::extract_from_context_lines(
         presentation,
         first_line,
-        target_line,
+        lushtext_model::values::LineIndex::from(target_line),
         lines,
         bookmark_excerpt::BookmarkContextTruncation {
             before: first_line > 0,
@@ -1039,7 +1056,11 @@ pub(super) fn open_editor_at_line(window: &LushtextWindow, path: &Path, line: u3
     if evicted || editor.buffer().char_count() == 0 {
         // There is no installed text to place a cursor in yet, so the target
         // line goes to the restore path instead of the buffer.
-        editor.set_restore_position(line_zero_based, 0, line_zero_based.saturating_sub(3));
+        editor.set_restore_position(
+            lushtext_model::values::LineIndex::from(line_zero_based),
+            0,
+            lushtext_model::values::LineIndex::from(line_zero_based.saturating_sub(3)),
+        );
         if evicted {
             window.reload_if_evicted();
         }

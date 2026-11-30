@@ -39,6 +39,7 @@ use crate::persistence::recovery_metadata::{
     RecoveryMetadataClass, RecoveryMetadataError, RecoveryProblem,
 };
 use crate::persistence::session_service::{self, SessionServiceError};
+use lushtext_model::values::{DraftId, LineIndex, UnixSecs};
 
 /// Typed divergence or environment error returned by draft-service conformance checking.
 #[derive(Debug, thiserror::Error)]
@@ -71,17 +72,17 @@ pub enum DraftConformanceError {
     #[error("file-backed manifest entry {draft_id} missing original_mtime_secs")]
     MissingEntryMtime {
         /// Draft ID whose manifest entry omitted mtime.
-        draft_id: String,
+        draft_id: DraftId,
     },
     /// A manifest entry recorded an mtime not created by the conformance driver.
     #[error("unmapped entry mtime {mtime} for id {id} ({draft_id})")]
     UnmappedEntryMtime {
         /// Recorded mtime seconds.
-        mtime: u64,
+        mtime: UnixSecs,
         /// Draft slot index.
         id: usize,
-        /// Draft ID string.
-        draft_id: String,
+        /// Draft ID.
+        draft_id: DraftId,
     },
     /// An unexpected entry appeared inside the drafts directory.
     #[error("unknown file in drafts directory: {name}")]
@@ -124,7 +125,7 @@ pub enum DraftConformanceError {
     #[error("unmapped backing mtime {mtime} for id {id}")]
     UnmappedBackingMtime {
         /// Observed backing file mtime.
-        mtime: u64,
+        mtime: UnixSecs,
         /// Draft slot index.
         id: usize,
     },
@@ -187,9 +188,8 @@ pub enum DraftConformanceError {
 }
 
 use lushtext_model::persistence::draft::{
-    DraftEntry, DraftManifest, DraftManifestAuthority, FileDraftRestoreResolution,
+    BackingMtime, DraftEntry, DraftManifest, DraftManifestAuthority, FileDraftRestoreResolution,
     FileDraftRestoreSkip, PreloadedDraftRestore, PreloadedDraftSkip, StaleDraftPreservation,
-    UNPROVEN_BACKING_MTIME_SECS,
 };
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 
@@ -573,8 +573,8 @@ pub fn evaluate_model_reach(
 struct DriverEnv {
     data_dir: PathBuf,
     backing_paths: [Option<PathBuf>; DRAFT_IDS],
-    draft_ids: [String; DRAFT_IDS],
-    mtime_versions: [HashMap<u64, u8>; DRAFT_IDS],
+    draft_ids: [DraftId; DRAFT_IDS],
+    mtime_versions: [HashMap<UnixSecs, u8>; DRAFT_IDS],
     next_mtime_offset: [u64; DRAFT_IDS],
     saved_at_seq: u64,
     authority: DraftManifestAuthority,
@@ -610,21 +610,21 @@ impl DriverEnv {
         }
     }
 
-    fn next_saved_at_secs(&mut self) -> u64 {
+    fn next_saved_at_secs(&mut self) -> UnixSecs {
         self.saved_at_seq += 1;
-        self.saved_at_seq
+        UnixSecs::new(self.saved_at_seq)
     }
 
     fn seed_backing_version(&mut self, id: usize, version: u8, text: &str) {
         let Some(path) = self.backing_paths[id].as_deref() else {
             return;
         };
-        let mtime = BASE_MTIME_SECS + u64::from(version);
+        let mtime_raw = BASE_MTIME_SECS + u64::from(version);
+        let mtime = UnixSecs::new(mtime_raw);
         self.next_mtime_offset[id] = u64::from(version);
         self.mtime_versions[id].insert(mtime, version);
-        self.mtime_versions[id].insert(UNPROVEN_BACKING_MTIME_SECS, u8::MAX);
         fixture::write_text(path, text);
-        fixture::set_modified(path, UNIX_EPOCH + Duration::from_secs(mtime));
+        fixture::set_modified(path, UNIX_EPOCH + Duration::from_secs(mtime_raw));
     }
 
     fn advance_backing_mtime(&mut self, id: usize, new_version: u8, rewrite_bytes: bool) {
@@ -632,14 +632,15 @@ impl DriverEnv {
             return;
         };
         self.next_mtime_offset[id] += 1;
-        let mtime = BASE_MTIME_SECS + self.next_mtime_offset[id];
+        let mtime_raw = BASE_MTIME_SECS + self.next_mtime_offset[id];
+        let mtime = UnixSecs::new(mtime_raw);
         self.mtime_versions[id].insert(mtime, new_version);
         if rewrite_bytes {
             let body = format!("saved-v{new_version}-offset-{mtime}\n");
             fs_write::atomic_replace(path, WriteLabel::SAVE, body.as_bytes())
                 .expect("conformance Save durable write");
         }
-        fixture::set_modified(path, UNIX_EPOCH + Duration::from_secs(mtime));
+        fixture::set_modified(path, UNIX_EPOCH + Duration::from_secs(mtime_raw));
     }
 
     fn seed_previous_session(
@@ -650,9 +651,8 @@ impl DriverEnv {
         let mut tabs = Vec::new();
         for id in 0..DRAFT_IDS {
             if self.backing_paths[id].is_some() {
-                let mtime0 = BASE_MTIME_SECS;
+                let mtime0 = UnixSecs::new(BASE_MTIME_SECS);
                 self.mtime_versions[id].insert(mtime0, 0);
-                self.mtime_versions[id].insert(UNPROVEN_BACKING_MTIME_SECS, u8::MAX);
                 self.seed_backing_version(
                     id,
                     model.backing[id],
@@ -660,13 +660,17 @@ impl DriverEnv {
                 );
             }
             if model.entry[id].present {
-                let entry = DraftEntry {
-                    draft_id: self.draft_ids[id].clone(),
-                    original_path: self.backing_paths[id].clone(),
-                    original_mtime_secs: self.backing_paths[id]
-                        .as_ref()
-                        .map(|_| BASE_MTIME_SECS + u64::from(model.entry[id].backing)),
-                    saved_at_secs: self.next_saved_at_secs(),
+                let saved_at = self.next_saved_at_secs();
+                let entry = match &self.backing_paths[id] {
+                    Some(path) => DraftEntry::file_backed(
+                        self.draft_ids[id].clone(),
+                        path.clone(),
+                        BackingMtime::Known(UnixSecs::new(
+                            BASE_MTIME_SECS + u64::from(model.entry[id].backing),
+                        )),
+                        saved_at,
+                    ),
+                    None => DraftEntry::untitled(self.draft_ids[id].clone(), saved_at),
                 };
                 entries.push(entry);
                 tabs.push(SessionTab {
@@ -674,7 +678,7 @@ impl DriverEnv {
                     draft_id: self.backing_paths[id]
                         .is_none()
                         .then(|| self.draft_ids[id].clone()),
-                    cursor_line: 0,
+                    cursor_line: lushtext_model::values::LineIndex::new(0),
                     cursor_col: 0,
                     scroll_line: 0,
                     pinned: false,
@@ -722,7 +726,7 @@ impl DriverEnv {
                         draft_id: self.backing_paths[id]
                             .is_none()
                             .then(|| self.draft_ids[id].clone()),
-                        cursor_line: 0,
+                        cursor_line: LineIndex::new(0),
                         cursor_col: 0,
                         scroll_line: 0,
                         pinned: false,
@@ -742,14 +746,18 @@ impl DriverEnv {
     }
 
     fn make_entry(&mut self, id: usize) -> DraftEntry {
-        let original_mtime_secs = self.backing_paths[id]
-            .as_deref()
-            .map(|path| editor_io::mtime_secs(path).expect("backing file mtime"));
-        DraftEntry {
-            draft_id: self.draft_ids[id].clone(),
-            original_path: self.backing_paths[id].clone(),
-            original_mtime_secs,
-            saved_at_secs: self.next_saved_at_secs(),
+        let saved_at = self.next_saved_at_secs();
+        match &self.backing_paths[id] {
+            Some(path) => {
+                let mtime = editor_io::mtime_secs(path).expect("backing file mtime");
+                DraftEntry::file_backed(
+                    self.draft_ids[id].clone(),
+                    path.clone(),
+                    BackingMtime::Known(mtime),
+                    saved_at,
+                )
+            }
+            None => DraftEntry::untitled(self.draft_ids[id].clone(), saved_at),
         }
     }
 
@@ -831,18 +839,26 @@ impl DriverEnv {
         for (id, entry_slot) in entry.iter_mut().enumerate() {
             if let Some(found) = manifest.find_by_id(&self.draft_ids[id]) {
                 let backing = if self.backing_paths[id].is_some() {
-                    let mtime = found.original_mtime_secs.ok_or_else(|| {
+                    let backing_mtime = found.backing_mtime().ok_or_else(|| {
                         DraftConformanceError::MissingEntryMtime {
                             draft_id: self.draft_ids[id].clone(),
                         }
                     })?;
-                    *self.mtime_versions[id].get(&mtime).ok_or_else(|| {
-                        DraftConformanceError::UnmappedEntryMtime {
-                            mtime,
-                            id,
-                            draft_id: self.draft_ids[id].clone(),
+                    match backing_mtime {
+                        BackingMtime::UnprovenLeftover => u8::MAX,
+                        BackingMtime::UnknownAtSave => {
+                            return Err(DraftConformanceError::MissingEntryMtime {
+                                draft_id: self.draft_ids[id].clone(),
+                            });
                         }
-                    })?
+                        BackingMtime::Known(mtime) => *self.mtime_versions[id]
+                            .get(&mtime)
+                            .ok_or_else(|| DraftConformanceError::UnmappedEntryMtime {
+                                mtime,
+                                id,
+                                draft_id: self.draft_ids[id].clone(),
+                            })?,
+                    }
                 } else {
                     0
                 };
@@ -1041,7 +1057,7 @@ fn manifest_file_path(data_dir: &Path) -> PathBuf {
         .path(AppDataLocation::DraftManifest)
 }
 
-fn body_write_destination(data_dir: &Path, draft_id: &str) -> PathBuf {
+fn body_write_destination(data_dir: &Path, draft_id: &DraftId) -> PathBuf {
     let path = drafts_dir(data_dir).join(format!("{draft_id}.draft"));
     fs_write::resolve_target_identity(&path)
         .map_or(path, |identity| identity.as_path().to_path_buf())
@@ -1331,9 +1347,7 @@ pub fn check_draft_script(
                                 let unproven = restored
                                     .manifest
                                     .find_by_id(&env.draft_ids[slot])
-                                    .is_some_and(|e| {
-                                        e.original_mtime_secs == Some(UNPROVEN_BACKING_MTIME_SECS)
-                                    });
+                                    .is_some_and(DraftEntry::is_unproven_leftover);
                                 choices.queued_flags.push_back(unproven);
                             }
                         }
@@ -1362,7 +1376,7 @@ pub fn check_draft_script(
                                     Some(path) => {
                                         &draft_service::draft_id_for_path(path) == draft_id
                                     }
-                                    None => tab.draft_id.as_deref() == Some(draft_id.as_str()),
+                                    None => tab.draft_id.as_ref() == Some(draft_id),
                                 });
                             if !in_session {
                                 continue;

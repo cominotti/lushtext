@@ -118,9 +118,15 @@ mod tests {
         assert_eq!(icon_name, PLACEHOLDER_ICON_NAME);
     }
 
+    use super::super::super::file_tree_item::{DirectoryEmptiness, FileTreeItem};
+
     #[test]
     fn directory_rows_use_regular_folder_icon() {
-        let item = FileTreeItem::new(PathBuf::from("/tmp/project/src"), true, None);
+        let item = FileTreeItem::new(
+            PathBuf::from("/tmp/project/src"),
+            true,
+            DirectoryEmptiness::Unchecked,
+        );
 
         let FileTreeRowIcon::Named(icon_name) = icon_for_file_item(&item) else {
             panic!("directory should use a named regular icon");
@@ -131,7 +137,11 @@ mod tests {
 
     #[test]
     fn known_file_rows_use_regular_content_type_icon() {
-        let item = FileTreeItem::new(PathBuf::from("/tmp/project/image.png"), false, None);
+        let item = FileTreeItem::new(
+            PathBuf::from("/tmp/project/image.png"),
+            false,
+            DirectoryEmptiness::Unchecked,
+        );
 
         let FileTreeRowIcon::ContentType(icon) = icon_for_file_item(&item) else {
             panic!("known file types should use a content-type icon");
@@ -155,7 +165,7 @@ mod tests {
         let item = FileTreeItem::new(
             PathBuf::from("/tmp/project/blob.lushtext-unknown-extension"),
             false,
-            None,
+            DirectoryEmptiness::Unchecked,
         );
 
         let FileTreeRowIcon::Named(icon_name) = icon_for_file_item(&item) else {

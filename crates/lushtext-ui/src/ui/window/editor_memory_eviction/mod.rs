@@ -85,7 +85,7 @@ use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_model::document::editor_memory::{
     EditorMemoryBudgetOutcome, EditorResidency, evaluate_editor_memory_budget,
 };
-use lushtext_model::values::{Bytes, EditorId};
+use lushtext_model::values::Bytes;
 
 use super::LushtextWindow;
 use execution::EditorMemoryEvaluationPhase;
@@ -121,7 +121,7 @@ impl LushtextWindow {
 
     /// Remove one detached editor's scalar record without walking remaining tabs.
     pub(super) fn untrack_editor_memory(&self, editor: &LushtextEditorPage) {
-        let editor_id = EditorId::new(editor.as_ptr() as usize);
+        let editor_id = editor.editor_id();
         let state = &self.imp().editor_memory;
         let update = state.ledger.borrow_mut().remove(editor_id);
         if state
@@ -138,14 +138,14 @@ impl LushtextWindow {
             evaluation_running: state.evaluation_running(),
             applying_eviction: state.applying_eviction(),
             remaining_total_bytes: update.map(|update| update.total_bytes.as_bytes()),
-            accounting_uncertain: state.accounting_uncertain.get(),
+            accounting_uncertain: state.meta().accounting_uncertain,
         }) {
             UntrackDisposition::RearmRunningPass => state.set_rearm_after(),
             UntrackDisposition::IgnoreOwnEviction => {}
             UntrackDisposition::SchedulePass => self.schedule_editor_memory_evaluation(),
-            UntrackDisposition::RecordWithinBudget => state
-                .last_outcome
-                .set(EditorMemoryBudgetOutcome::WithinBudget),
+            UntrackDisposition::RecordWithinBudget => {
+                state.update_meta(|m| m.last_outcome = EditorMemoryBudgetOutcome::WithinBudget);
+            }
         }
     }
 
@@ -164,8 +164,11 @@ impl LushtextWindow {
         }
         let active_weak = editor.downgrade();
         state.active_editor.replace(Some(active_weak));
-        let generation = state.next_access_generation.get().next();
-        state.next_access_generation.set(generation);
+        let generation = state.update_meta(|m| {
+            let next = m.next_access_generation.next();
+            m.next_access_generation = next;
+            next
+        });
         editor.mark_memory_accessed(generation);
     }
 
@@ -185,8 +188,8 @@ impl LushtextWindow {
     /// Schedule the same coalesced evaluation used by live editor callbacks.
     pub(super) fn maybe_evict_background_tabs(&self) {
         let memory = &self.imp().editor_memory;
-        let total = memory.ledger.borrow().total_bytes().as_bytes();
-        if policy::aggregate_pass_is_warranted(total, memory.accounting_uncertain.get()) {
+        let total = memory.ledger.borrow().total_bytes();
+        if policy::aggregate_pass_is_warranted(total, memory.meta().accounting_uncertain) {
             self.schedule_editor_memory_evaluation();
         }
     }
@@ -194,7 +197,7 @@ impl LushtextWindow {
     /// Stages 1 and 2 — refresh one record and enforce only when needed.
     fn update_editor_memory_record(&self, editor: &LushtextEditorPage) {
         let state = &self.imp().editor_memory;
-        let editor_id = EditorId::new(editor.as_ptr() as usize);
+        let editor_id = editor.editor_id();
         if !editor.is_ancestor(&*self.imp().tab_view) {
             // A delayed callback from a detached page must not resurrect its
             // record after the trusted detach delta removed it.
@@ -214,14 +217,14 @@ impl LushtextWindow {
             evaluation_running: state.evaluation_running(),
             applying_eviction: state.applying_eviction(),
             remaining_total_bytes: Some(update.total_bytes.as_bytes()),
-            accounting_uncertain: state.accounting_uncertain.get(),
+            accounting_uncertain: state.meta().accounting_uncertain,
         }) {
             UntrackDisposition::RearmRunningPass => state.set_rearm_after(),
             UntrackDisposition::IgnoreOwnEviction => {}
             UntrackDisposition::SchedulePass => self.schedule_editor_memory_evaluation(),
-            UntrackDisposition::RecordWithinBudget => state
-                .last_outcome
-                .set(EditorMemoryBudgetOutcome::WithinBudget),
+            UntrackDisposition::RecordWithinBudget => {
+                state.update_meta(|m| m.last_outcome = EditorMemoryBudgetOutcome::WithinBudget);
+            }
         }
     }
 
@@ -233,7 +236,7 @@ impl LushtextWindow {
         // Remember transitions that happen between bounded eviction turns. A
         // signal emitted synchronously by `evict()` itself is already included
         // in the running pass and does not require a redundant scan.
-        match state.phase.get() {
+        match state.meta().phase {
             EditorMemoryEvaluationPhase::Running {
                 applying_eviction, ..
             } => {
@@ -244,7 +247,7 @@ impl LushtextWindow {
             }
             EditorMemoryEvaluationPhase::Scheduled => return,
             EditorMemoryEvaluationPhase::Idle => {
-                state.phase.set(EditorMemoryEvaluationPhase::Scheduled);
+                state.update_meta(|m| m.phase = EditorMemoryEvaluationPhase::Scheduled);
             }
         }
 
@@ -255,12 +258,9 @@ impl LushtextWindow {
             let Some(window) = window_weak.upgrade() else {
                 return;
             };
-            if window.imp().editor_memory.phase.get() == EditorMemoryEvaluationPhase::Scheduled {
-                window
-                    .imp()
-                    .editor_memory
-                    .phase
-                    .set(EditorMemoryEvaluationPhase::Idle);
+            let memory = &window.imp().editor_memory;
+            if memory.meta().phase == EditorMemoryEvaluationPhase::Scheduled {
+                memory.update_meta(|m| m.phase = EditorMemoryEvaluationPhase::Idle);
             }
             window.evaluate_editor_memory_budget();
         });
@@ -275,28 +275,28 @@ impl LushtextWindow {
         if memory.evaluation_running() {
             return;
         }
-        memory.phase.set(EditorMemoryEvaluationPhase::Running {
-            rearm_after: false,
-            applying_eviction: false,
+        memory.update_meta(|m| {
+            m.phase = EditorMemoryEvaluationPhase::Running {
+                rearm_after: false,
+                applying_eviction: false,
+            };
+            m.evaluation_count = m.evaluation_count.wrapping_add(1);
+            m.full_scan_count = m.full_scan_count.wrapping_add(1);
         });
-        memory
-            .evaluation_count
-            .set(memory.evaluation_count.get().wrapping_add(1));
-        memory
-            .full_scan_count
-            .set(memory.full_scan_count.get().wrapping_add(1));
 
         let snapshot = self.residency_snapshot();
         memory
             .ledger
             .borrow_mut()
             .reconcile(snapshot.iter().copied());
-        memory.accounting_uncertain.set(false);
 
         let decision = evaluate_editor_memory_budget(&snapshot);
-        memory.last_outcome.set(decision.outcome);
+        memory.update_meta(|m| {
+            m.accounting_uncertain = false;
+            m.last_outcome = decision.outcome;
+        });
         if decision.candidates.is_empty() {
-            memory.phase.set(EditorMemoryEvaluationPhase::Idle);
+            memory.update_meta(|m| m.phase = EditorMemoryEvaluationPhase::Idle);
             return;
         }
 
@@ -322,7 +322,7 @@ impl LushtextWindow {
             if let Some(editor) = page.child().downcast_ref::<LushtextEditorPage>() {
                 let active = selected.as_ref() == Some(&page);
                 snapshot.push(EditorResidency {
-                    editor_id: EditorId::new(editor.as_ptr() as usize),
+                    editor_id: editor.editor_id(),
                     estimated_bytes: Bytes::from_bytes(editor.estimated_live_buffer_bytes()),
                     access_generation: editor.memory_access_generation(),
                     policy_generation: editor.memory_policy_generation(),

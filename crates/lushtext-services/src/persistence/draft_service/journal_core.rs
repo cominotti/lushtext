@@ -1101,8 +1101,8 @@ mod tests {
         assert!(!commit_authority(DraftManifestCompleteness::Partial, true).is_trusted());
         assert!(!commit_authority(DraftManifestCompleteness::Failed, true).is_trusted());
         assert_eq!(
-            commit_authority(DraftManifestCompleteness::Partial, true).completeness,
-            DraftManifestCompleteness::Partial
+            commit_authority(DraftManifestCompleteness::Partial, true),
+            DraftManifestAuthority::Untrusted(DraftManifestCompleteness::Partial)
         );
     }
 }

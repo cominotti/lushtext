@@ -27,18 +27,18 @@ use super::{InlineAlertLifetime, LushtextEditorPage};
 pub struct MonitorState {
     pub file_monitor: RefCell<Option<gio::FileMonitor>>,
     pub monitor_debounce: Debounce,
-    pub last_known_mtime: Cell<Option<u64>>,
+    pub last_known_mtime: Cell<Option<lushtext_model::values::UnixSecs>>,
 }
 
 impl LushtextEditorPage {
     /// Start watching the file for external modifications.
     pub fn start_file_monitor(&self) {
         self.stop_file_monitor();
-        let Some(ref path) = *self.imp().file_path.borrow() else {
+        let Some(path) = self.file_path() else {
             return;
         };
 
-        let file = gio::File::for_path(path);
+        let file = gio::File::for_path(&path);
         let monitor = match file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
             Ok(monitor) => monitor,
             Err(error) => {
@@ -63,16 +63,15 @@ impl LushtextEditorPage {
                 &editor,
                 Duration::from_millis(500),
                 move |editor, token| {
-                    let Some(ref path) = *editor.imp().file_path.borrow() else {
+                    let Some(path) = editor.file_path() else {
                         return;
                     };
                     let last_known = editor.imp().monitor.last_known_mtime.get();
                     if last_known.is_none() {
                         return;
                     }
-                    let path = path.clone();
                     spawn_blocking_then(
-                        editor.clone(),
+                        editor,
                         move || editor_io::mtime_secs(&path),
                         move |editor, current_mtime| {
                             if !editor.imp().monitor.monitor_debounce.is_current(token) {

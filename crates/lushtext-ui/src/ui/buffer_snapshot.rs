@@ -55,6 +55,7 @@ use std::time::Duration;
 
 use gtk4::glib;
 use gtk4::prelude::*;
+use lushtext_model::values::Bytes;
 
 use crate::ui::plain_disposal::{
     DisposalCapacityWakeup, DisposalOwned, DisposalReservation, ProgressDisposalCapacityWakeup,
@@ -136,21 +137,19 @@ impl BufferSnapshotAdmission {
             slice_count: 1,
             chunk_count: 1,
             reserved_chunk_capacity: chunks.capacity(),
-            max_chunk_bytes: chunks.first().map_or(0, String::len),
-            captured_bytes: byte_len,
+            max_chunk_bytes: Bytes::from_usize_saturating(chunks.first().map_or(0, String::len)),
+            captured_bytes: Bytes::from_bytes(byte_len),
         };
         let retained_weight =
             byte_len.saturating_add(u64::try_from(size_of::<String>()).unwrap_or(u64::MAX));
         self.reservation.shrink_to(retained_weight);
-        let guarded = self.reservation.own(SnapshotChunks {
+        let storage = BufferSnapshotStorage::Chunked(self.reservation.own(SnapshotChunks {
             chunks,
             byte_len,
             #[cfg(feature = "test-utils")]
             metrics,
-        });
-        BufferSnapshotPayload {
-            storage: BufferSnapshotStorage::Chunked(guarded),
-        }
+        }));
+        BufferSnapshotPayload { storage }
     }
 }
 
@@ -162,8 +161,8 @@ pub struct BufferSnapshotCaptureMetrics {
     pub slice_count: usize,
     pub chunk_count: usize,
     pub reserved_chunk_capacity: usize,
-    pub max_chunk_bytes: usize,
-    pub captured_bytes: u64,
+    pub max_chunk_bytes: Bytes,
+    pub captured_bytes: Bytes,
 }
 
 struct SnapshotChunks {
@@ -266,8 +265,8 @@ impl BufferSnapshotPayload {
                 slice_count: 1,
                 chunk_count: 1,
                 reserved_chunk_capacity: 1,
-                max_chunk_bytes: text.len(),
-                captured_bytes: u64::try_from(text.len()).unwrap_or(u64::MAX),
+                max_chunk_bytes: Bytes::from_usize_saturating(text.len()),
+                captured_bytes: Bytes::from_usize_saturating(text.len()),
             },
             BufferSnapshotStorage::Chunked(chunks) => chunks.metrics,
         }
@@ -424,10 +423,12 @@ impl SnapshotPhase {
             slice_count,
             chunk_count: chunks.map_or(0, Vec::len),
             reserved_chunk_capacity: chunks.map_or(0, Vec::capacity),
-            max_chunk_bytes: chunks
-                .and_then(|c| c.iter().map(String::len).max())
-                .unwrap_or(0),
-            captured_bytes: observed_bytes,
+            max_chunk_bytes: Bytes::from_usize_saturating(
+                chunks
+                    .and_then(|c| c.iter().map(String::len).max())
+                    .unwrap_or(0),
+            ),
+            captured_bytes: Bytes::from_bytes(observed_bytes),
         }
     }
 
@@ -670,9 +671,9 @@ pub(crate) fn snapshot_buffer_text_direct(buffer: &impl IsA<gtk4::TextBuffer>) -
 #[must_use]
 pub(crate) fn snapshot_buffer_text_direct_budgeted(
     buffer: &impl IsA<gtk4::TextBuffer>,
-    max_bytes: u64,
+    max_bytes: Bytes,
 ) -> BufferSnapshotOutcome {
-    classify_snapshot_text(snapshot_buffer_text_direct(buffer), max_bytes)
+    classify_snapshot_text(snapshot_buffer_text_direct(buffer), max_bytes.as_bytes())
 }
 
 /// Convert a completed direct copy into an all-or-nothing budget outcome.
@@ -724,12 +725,12 @@ pub(crate) fn snapshot_buffer_text_async<F: FnOnce(BufferSnapshotOutcome) + 'sta
 /// The callback never receives partial text after cancellation or overflow.
 pub(crate) fn snapshot_buffer_text_async_budgeted<F: FnOnce(BufferSnapshotOutcome) + 'static>(
     buffer: impl IsA<gtk4::TextBuffer> + Clone + 'static,
-    max_bytes: u64,
+    max_bytes: Bytes,
     callback: F,
 ) -> BufferSnapshotHandle {
     start_chunked_snapshot(
         buffer.upcast(),
-        SnapshotBytePolicy::Limited(max_bytes),
+        SnapshotBytePolicy::Limited(max_bytes.as_bytes()),
         BufferSnapshotAdmissionLane::Ordinary,
         None,
         Box::new(callback),
@@ -741,11 +742,11 @@ pub(crate) fn snapshot_buffer_text_async_budgeted<F: FnOnce(BufferSnapshotOutcom
 /// Try to reserve progress-lane ownership without copying any buffer text.
 pub(crate) fn try_admit_progress_snapshot(
     buffer: &impl IsA<gtk4::TextBuffer>,
-    max_bytes: u64,
+    max_bytes: Bytes,
 ) -> Option<BufferSnapshotAdmission> {
     try_snapshot_admission(
         buffer.char_count(),
-        SnapshotBytePolicy::Limited(max_bytes),
+        SnapshotBytePolicy::Limited(max_bytes.as_bytes()),
         BufferSnapshotAdmissionLane::Progress,
     )
 }
@@ -755,13 +756,13 @@ pub(crate) fn snapshot_buffer_text_async_progress_budgeted_admitted<
     F: FnOnce(BufferSnapshotOutcome) + 'static,
 >(
     buffer: impl IsA<gtk4::TextBuffer> + Clone + 'static,
-    max_bytes: u64,
+    max_bytes: Bytes,
     admission: BufferSnapshotAdmission,
     callback: F,
 ) -> BufferSnapshotHandle {
     start_chunked_snapshot(
         buffer.upcast(),
-        SnapshotBytePolicy::Limited(max_bytes),
+        SnapshotBytePolicy::Limited(max_bytes.as_bytes()),
         BufferSnapshotAdmissionLane::Progress,
         Some(admission),
         Box::new(callback),
@@ -1215,14 +1216,13 @@ fn apply_test_mutation(session: &Rc<RefCell<ChunkedSnapshotSession>>, reached_en
             buffer.delete(&mut s, &mut e);
         }
     };
+    use BufferSnapshotTestEdit as E;
     match mutation.edit {
-        BufferSnapshotTestEdit::InsertBeforeMark => {
-            buffer.insert(&mut buffer.start_iter(), "before");
-        }
-        BufferSnapshotTestEdit::InsertAfterMark => buffer.insert(&mut buffer.end_iter(), "after"),
-        BufferSnapshotTestEdit::DeleteBeforeMark => delete_one(buffer.start_iter()),
-        BufferSnapshotTestEdit::DeleteAfterMark => delete_one(buffer.iter_at_mark(&mark)),
-        BufferSnapshotTestEdit::Dispose | BufferSnapshotTestEdit::Pause => unreachable!(),
+        E::InsertBeforeMark => buffer.insert(&mut buffer.start_iter(), "before"),
+        E::InsertAfterMark => buffer.insert(&mut buffer.end_iter(), "after"),
+        E::DeleteBeforeMark => delete_one(buffer.start_iter()),
+        E::DeleteAfterMark => delete_one(buffer.iter_at_mark(&mark)),
+        E::Dispose | E::Pause => panic!("dispose and pause are handled earlier"),
     }
     false
 }

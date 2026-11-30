@@ -130,7 +130,13 @@ fn present_single_folder(
 }
 
 fn tree_index_for_path(section: &LushtextWorkspaceSection, target: &Path) -> Option<u32> {
-    let tree_model = section.imp().tree_model.borrow().as_ref()?.clone();
+    let tree_model = section
+        .imp()
+        .tree_state
+        .borrow()
+        .tree_model
+        .as_ref()?
+        .clone();
     (0..tree_model.n_items()).find(|index| {
         tree_model
             .item(*index)
@@ -144,7 +150,13 @@ fn tree_index_for_path(section: &LushtextWorkspaceSection, target: &Path) -> Opt
 
 fn row_for_path(section: &LushtextWorkspaceSection, target: &Path) -> Option<gtk4::TreeListRow> {
     let index = tree_index_for_path(section, target)?;
-    let tree_model = section.imp().tree_model.borrow().as_ref()?.clone();
+    let tree_model = section
+        .imp()
+        .tree_state
+        .borrow()
+        .tree_model
+        .as_ref()?
+        .clone();
     tree_model.item(index).and_downcast::<gtk4::TreeListRow>()
 }
 
@@ -407,8 +419,9 @@ fn test_thousand_rows_keep_realized_widgets_bounded_and_range_exact() {
     let model_rows = tree
         .section
         .imp()
-        .tree_model
+        .tree_state
         .borrow()
+        .tree_model
         .as_ref()
         .map_or(0, gtk4::prelude::ListModelExt::n_items);
     let slice_height = tree.section.imp().file_tree_slice.height();
@@ -663,7 +676,13 @@ fn test_focus_folder_on_a_large_directory_keeps_the_last_entry_reachable() {
     expand_path(&tree.section, &tree.root, &nested);
     tree.section.focus_folder(&nested);
     wait_until(Duration::from_secs(10), || {
-        !tree.section.imp().drilldown_stack.borrow().is_empty()
+        !tree
+            .section
+            .imp()
+            .tree_state
+            .borrow()
+            .drilldown_stack
+            .is_empty()
             && !tree
                 .section
                 .workspace_section_evidence()
@@ -2718,10 +2737,12 @@ fn open_row_context_menu(section: &LushtextWorkspaceSection, path: &Path) {
     wait_until(Duration::from_secs(5), || {
         section
             .imp()
-            .context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .file_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
 }
 

@@ -27,25 +27,25 @@ fn bench_document_scale(c: &mut Criterion) {
         (
             "short_lines",
             ProfileSummary {
-                total_bytes: 500_000,
-                longest_paragraph_chars: 120,
-                worst_batch_chars: 20_000,
+                total_bytes: Bytes::from_bytes(500_000),
+                longest_paragraph_chars: CharCount::new(120),
+                worst_batch_chars: CharCount::new(20_000),
             },
         ),
         (
             "giant_paragraph",
             ProfileSummary {
-                total_bytes: 5_000_000,
-                longest_paragraph_chars: 1_900_000,
-                worst_batch_chars: 1_900_000,
+                total_bytes: Bytes::from_bytes(5_000_000),
+                longest_paragraph_chars: CharCount::new(1_900_000),
+                worst_batch_chars: CharCount::new(1_900_000),
             },
         ),
         (
             "too_large",
             ProfileSummary {
-                total_bytes: 1_000_000_000,
-                longest_paragraph_chars: 80,
-                worst_batch_chars: 18_000,
+                total_bytes: Bytes::from_bytes(1_000_000_000),
+                longest_paragraph_chars: CharCount::new(80),
+                worst_batch_chars: CharCount::new(18_000),
             },
         ),
     ];
@@ -184,7 +184,7 @@ fn bench_editor_memory_policy(c: &mut Criterion) {
 // Transient file-load admission and bounded installation planning
 // ---------------------------------------------------------------------------
 
-fn run_transient_load_policy(weights: &[u64], cancel_even: bool) -> (u64, usize) {
+fn run_transient_load_policy(weights: &[Bytes], cancel_even: bool) -> (u64, usize) {
     let mut policy = FileLoadAdmissionPolicy::default();
     for (index, weight) in weights.iter().copied().enumerate() {
         let request_id = u64::try_from(index + 1).expect("benchmark request id");
@@ -192,7 +192,7 @@ fn run_transient_load_policy(weights: &[u64], cancel_even: bool) -> (u64, usize)
             request_id,
             owner_id: request_id,
             sequence: request_id,
-            weight,
+            weight: weight.as_bytes(),
             priority: if index % 7 == 0 {
                 FileLoadPriority::Active
             } else {
@@ -221,7 +221,7 @@ fn run_transient_load_policy(weights: &[u64], cancel_even: bool) -> (u64, usize)
 }
 
 fn bench_transient_file_load(c: &mut Criterion) {
-    let evidence_weights = [transient_load_weight(8 * 1024 * 1024); 8];
+    let evidence_weights = [transient_load_weight(Bytes::from_bytes(8 * 1024 * 1024)); 8];
     let mut evidence_policy = FileLoadAdmissionPolicy::default();
     for (index, weight) in evidence_weights.iter().copied().enumerate() {
         let request_id = u64::try_from(index + 1).expect("evidence request id");
@@ -229,7 +229,7 @@ fn bench_transient_file_load(c: &mut Criterion) {
             request_id,
             owner_id: request_id,
             sequence: request_id,
-            weight,
+            weight: weight.as_bytes(),
             priority: FileLoadPriority::Normal,
         });
     }
@@ -244,24 +244,24 @@ fn bench_transient_file_load(c: &mut Criterion) {
     );
 
     let mut group = c.benchmark_group("transient_file_load");
-    let many_small = vec![transient_load_weight(64 * 1024); 512];
+    let many_small = vec![transient_load_weight(Bytes::from_bytes(64 * 1024)); 512];
     group.bench_function("admission/many_small_512", |b| {
         b.iter(|| black_box(run_transient_load_policy(&many_small, false)));
     });
 
-    let concurrent_large = vec![transient_load_weight(8 * 1024 * 1024); 8];
+    let concurrent_large = vec![transient_load_weight(Bytes::from_bytes(8 * 1024 * 1024)); 8];
     group.bench_function("admission/concurrent_large_8", |b| {
         b.iter(|| black_box(run_transient_load_policy(&concurrent_large, false)));
     });
 
-    let exclusive_near_limit = [transient_load_weight(
+    let exclusive_near_limit = [transient_load_weight(Bytes::from_bytes(
         lushtext_model::document::document_scale::REFUSE_TO_OPEN - 1,
-    )];
+    ))];
     group.bench_function("admission/exclusive_near_supported_limit", |b| {
         b.iter(|| black_box(run_transient_load_policy(&exclusive_near_limit, false)));
     });
 
-    let stale_queue = vec![transient_load_weight(256 * 1024); 1024];
+    let stale_queue = vec![transient_load_weight(Bytes::from_bytes(256 * 1024)); 1024];
     group.bench_function("admission/stale_queued_1024", |b| {
         b.iter(|| black_box(run_transient_load_policy(&stale_queue, true)));
     });

@@ -130,16 +130,21 @@ impl LushtextCommandPalette {
     pub(super) fn start_query_flight(&self, query: String) {
         let imp = self.imp();
         let _ = imp.search_debounce.advance();
-        let request = PaletteQueryRequest {
-            query: SharedStr::from(query),
-            mode: imp.mode.get(),
-            index: Arc::clone(&imp.file_index.borrow()),
-            open_tabs: Arc::clone(&imp.open_tabs.borrow()),
-            note_entries: Arc::clone(&imp.note_entries.borrow()),
-            workspace_group_label: SharedStr::from(imp.workspace_group_label.borrow().as_str()),
-            category: imp.category.get(),
+        let request = {
+            let sources = imp.sources.borrow();
+            let category = imp.category_state.borrow().category;
+            let mode = imp.search.borrow().mode;
+            PaletteQueryRequest {
+                query: SharedStr::from(query),
+                mode,
+                index: Arc::clone(&sources.file_index),
+                open_tabs: Arc::clone(&sources.open_tabs),
+                note_entries: Arc::clone(&sources.note_entries),
+                workspace_group_label: SharedStr::from(sources.workspace_group_label.as_str()),
+                category,
+            }
         };
-        let start = imp.search_flight.borrow_mut().submit(request);
+        let start = imp.search.borrow_mut().search_flight.submit(request);
         if let Some(start) = start {
             self.dispatch_query_worker(start);
         }
@@ -178,13 +183,13 @@ impl LushtextCommandPalette {
     ) {
         let imp = self.imp();
         let (is_current, next) = {
-            let mut flight = imp.search_flight.borrow_mut();
-            let is_current = flight.is_current(generation);
-            let next = flight.finish(generation);
+            let mut search = imp.search.borrow_mut();
+            let is_current = search.search_flight.is_current(generation);
+            let next = search.search_flight.finish(generation);
             (is_current, next)
         };
 
-        let is_current = is_current && request.category == imp.category.get();
+        let is_current = is_current && request.category == imp.category_state.borrow().category;
         match outcome {
             PaletteSearchOutcome::Complete {
                 value: PaletteQueryResult::Grouped(rows),
@@ -201,10 +206,10 @@ impl LushtextCommandPalette {
             PaletteSearchOutcome::Cancelled { metrics } => {
                 #[cfg(feature = "test-utils")]
                 {
-                    imp.observed_search_cancellations
-                        .set(imp.observed_search_cancellations.get().saturating_add(1));
-                    imp.last_cancelled_search_examined
-                        .set(metrics.candidates_examined);
+                    let mut search = imp.search.borrow_mut();
+                    search.observed_search_cancellations =
+                        search.observed_search_cancellations.saturating_add(1);
+                    search.last_cancelled_search_examined = metrics.candidates_examined;
                 }
                 #[cfg(not(feature = "test-utils"))]
                 let _ = metrics;
@@ -237,15 +242,18 @@ impl LushtextCommandPalette {
     pub(super) fn abandon_query_flight(&self) {
         let imp = self.imp();
         let _ = imp.search_debounce.advance();
-        imp.search_flight.borrow_mut().invalidate();
-        imp.searching.set(false);
+        let mut search = imp.search.borrow_mut();
+        search.search_flight.invalidate();
+        search.searching = false;
     }
 
     /// Recompute whether the visible palette still owns query work.
     pub(super) fn refresh_searching_state(&self) {
         let imp = self.imp();
-        let searching = imp.palette_open.get() && imp.search_flight.borrow().has_work();
-        imp.searching.set(searching);
+        {
+            let mut search = imp.search.borrow_mut();
+            search.searching = search.palette_open && search.search_flight.has_work();
+        }
         imp.refresh_accessibility_state();
     }
 }
@@ -262,7 +270,7 @@ impl super::imp::LushtextCommandPalette {
 
     /// Replace the open file-backed tab source and repaint if the palette is open.
     pub(super) fn install_open_tabs(&self, open_tabs: Vec<PaletteFileEntry>) {
-        *self.open_tabs.borrow_mut() = Arc::from(open_tabs);
+        self.sources.borrow_mut().open_tabs = Arc::from(open_tabs);
         self.restart_query_if_open();
     }
 
@@ -272,21 +280,29 @@ impl super::imp::LushtextCommandPalette {
         note_entries: DisposalOwned<Box<[PaletteNoteEntry]>>,
     ) {
         let note_entries = note_entries.into_retained_current();
-        let previous =
-            std::mem::replace(&mut *self.note_entries.borrow_mut(), Arc::new(note_entries));
+        let previous = std::mem::replace(
+            &mut self.sources.borrow_mut().note_entries,
+            Arc::new(note_entries),
+        );
         drop(previous);
-        if self.palette_open.get() && matches!(self.mode.get(), SearchMode::All | SearchMode::Notes)
-        {
+        let (palette_open, mode) = {
+            let search = self.search.borrow();
+            (search.palette_open, search.mode)
+        };
+        if palette_open && matches!(mode, SearchMode::All | SearchMode::Notes) {
             self.restart_query();
         }
     }
 
     /// Replace the workspace group label and repaint if it actually changed.
     pub(super) fn install_workspace_group_label(&self, label: String) {
-        if *self.workspace_group_label.borrow() == label {
-            return;
+        {
+            let mut sources = self.sources.borrow_mut();
+            if sources.workspace_group_label == label {
+                return;
+            }
+            sources.workspace_group_label = label;
         }
-        *self.workspace_group_label.borrow_mut() = label;
         self.restart_query_if_open();
     }
 
@@ -296,14 +312,17 @@ impl super::imp::LushtextCommandPalette {
         open_tabs: Vec<PaletteFileEntry>,
         workspace_group_label: &str,
     ) {
-        *self.open_tabs.borrow_mut() = Arc::from(open_tabs);
-        *self.workspace_group_label.borrow_mut() = workspace_group_label.to_string();
+        {
+            let mut sources = self.sources.borrow_mut();
+            sources.open_tabs = Arc::from(open_tabs);
+            sources.workspace_group_label = workspace_group_label.to_string();
+        }
         self.restart_query_if_open();
     }
 
     /// Restart the query only while the palette is showing results.
     pub(super) fn restart_query_if_open(&self) {
-        if self.palette_open.get() {
+        if self.search.borrow().palette_open {
             self.restart_query();
         }
     }

@@ -28,9 +28,7 @@ use gtk4::{self, glib};
 
 use crate::ui::accessibility;
 use lushtext_model::values::{SharedPath, SharedStr};
-use lushtext_services::workspace::file_peek::{
-    self, PeekPreviewState, PeekRequestToken, PeekSnapshot,
-};
+use lushtext_services::workspace::file_peek::{self, PeekBody, PeekRequestToken, PeekSnapshot};
 
 use super::super::file_tree_item::FileTreeItem;
 use super::LushtextWorkspaceSection;
@@ -38,26 +36,82 @@ use super::LushtextWorkspaceSection;
 /// Runtime widget references for the section-owned peek card.
 #[derive(Default)]
 pub struct PeekWidgets {
+    widgets: RefCell<Option<PeekCardWidgets>>,
+}
+
+struct PeekCardWidgets {
     /// Floating preview card anchored beside the selected file row.
-    pub popover: RefCell<Option<gtk4::Popover>>,
+    popover: gtk4::Popover,
     /// Preview title showing the file name.
-    pub title_label: RefCell<Option<gtk4::Label>>,
+    title_label: gtk4::Label,
     /// Subtitle showing the absolute file path.
-    pub path_label: RefCell<Option<gtk4::Label>>,
+    path_label: gtk4::Label,
     /// Secondary metadata line with file size and modified time.
-    pub meta_label: RefCell<Option<gtk4::Label>>,
+    meta_label: gtk4::Label,
     /// Stack switching between loading, text, and fallback states.
-    pub body_stack: RefCell<Option<gtk4::Stack>>,
+    body_stack: gtk4::Stack,
     /// Read-only buffer for the bounded text sample.
-    pub text_buffer: RefCell<Option<gtk4::TextBuffer>>,
-    /// Read-only text view for the bounded text sample.
-    pub text_view: RefCell<Option<gtk4::TextView>>,
+    text_buffer: gtk4::TextBuffer,
+    /// Read-only text view for the bounded text sample (held to preserve widget lifetime).
+    _text_view: gtk4::TextView,
     /// Fallback headline for unsupported and error states.
-    pub fallback_title_label: RefCell<Option<gtk4::Label>>,
+    fallback_title_label: gtk4::Label,
     /// Explanatory fallback body copy.
-    pub fallback_body_label: RefCell<Option<gtk4::Label>>,
+    fallback_body_label: gtk4::Label,
     /// Footer button that promotes the previewed file into a real tab.
-    pub open_button: RefCell<Option<gtk4::Button>>,
+    open_button: gtk4::Button,
+}
+
+impl PeekWidgets {
+    fn get<T>(&self, f: impl FnOnce(&PeekCardWidgets) -> T) -> Option<T> {
+        self.widgets.borrow().as_ref().map(f)
+    }
+
+    pub(super) fn take_popover(&self) -> Option<gtk4::Popover> {
+        self.widgets.borrow_mut().take().map(|w| w.popover)
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn popover(&self) -> Option<gtk4::Popover> {
+        self.get(|w| w.popover.clone())
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn text_buffer(&self) -> Option<gtk4::TextBuffer> {
+        self.get(|w| w.text_buffer.clone())
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn fallback_title_label(&self) -> Option<gtk4::Label> {
+        self.get(|w| w.fallback_title_label.clone())
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn fallback_body_label(&self) -> Option<gtk4::Label> {
+        self.get(|w| w.fallback_body_label.clone())
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn body_stack(&self) -> Option<gtk4::Stack> {
+        self.get(|w| w.body_stack.clone())
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn text_view(&self) -> Option<gtk4::TextView> {
+        self.get(|w| w._text_view.clone())
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn open_button(&self) -> Option<gtk4::Button> {
+        self.get(|w| w.open_button.clone())
+    }
 }
 
 /// Active peek preview phase.
@@ -378,16 +432,18 @@ impl LushtextWorkspaceSection {
             section.imp().peek_session.restore_focus_on_close.set(false);
         });
 
-        *self.imp().peek_widgets.popover.borrow_mut() = Some(popover);
-        *self.imp().peek_widgets.title_label.borrow_mut() = Some(title_label);
-        *self.imp().peek_widgets.path_label.borrow_mut() = Some(path_label);
-        *self.imp().peek_widgets.meta_label.borrow_mut() = Some(meta_label);
-        *self.imp().peek_widgets.body_stack.borrow_mut() = Some(body_stack);
-        *self.imp().peek_widgets.text_buffer.borrow_mut() = Some(text_buffer);
-        *self.imp().peek_widgets.text_view.borrow_mut() = Some(text_view);
-        *self.imp().peek_widgets.fallback_title_label.borrow_mut() = Some(fallback_title_label);
-        *self.imp().peek_widgets.fallback_body_label.borrow_mut() = Some(fallback_body_label);
-        *self.imp().peek_widgets.open_button.borrow_mut() = Some(open_button);
+        *self.imp().peek_widgets.widgets.borrow_mut() = Some(PeekCardWidgets {
+            popover,
+            title_label,
+            path_label,
+            meta_label,
+            body_stack,
+            text_buffer,
+            _text_view: text_view,
+            fallback_title_label,
+            fallback_body_label,
+            open_button,
+        });
     }
 
     /// Keep peek keyboard interactions local to the sidebar list.
@@ -501,8 +557,8 @@ impl LushtextWorkspaceSection {
             *open_allowed = snapshot.open_allowed;
         }
 
-        let loading = matches!(snapshot.preview_state, PeekPreviewState::Loading);
-        let invalid = matches!(snapshot.preview_state, PeekPreviewState::Unreadable);
+        let loading = matches!(snapshot.body, PeekBody::Loading);
+        let invalid = matches!(snapshot.body, PeekBody::Unreadable);
         if let Some(popover) = self.peek_popover() {
             accessibility::set_description(
                 &popover,
@@ -516,34 +572,33 @@ impl LushtextWorkspaceSection {
             accessibility::set_invalid(&stack, invalid);
         }
 
-        match snapshot.preview_state {
-            PeekPreviewState::Loading => {
+        match &snapshot.body {
+            PeekBody::Loading => {
                 if let Some(stack) = self.peek_body_stack() {
                     stack.set_visible_child_name("loading");
                 }
             }
-            PeekPreviewState::Text => {
+            PeekBody::Text { sample_text, .. } => {
                 if let Some(buffer) = self.peek_text_buffer() {
-                    let body = snapshot.sample_text.as_deref().unwrap_or_default();
-                    buffer.set_text(body);
+                    buffer.set_text(sample_text);
                 }
                 if let Some(stack) = self.peek_body_stack() {
                     stack.set_visible_child_name("text");
                 }
             }
-            PeekPreviewState::BinaryOrUnsupported => {
+            PeekBody::BinaryOrUnsupported => {
                 self.render_fallback_state(
                     "Inline preview unavailable",
                     "This file does not look like UTF-8 text, so LushText keeps peek read-only and does not offer a normal open action.",
                 );
             }
-            PeekPreviewState::Unreadable => {
+            PeekBody::Unreadable => {
                 self.render_fallback_state(
                     "Could not read this file",
                     "LushText could not read the selected path. It may have moved, been removed, or no longer be readable.",
                 );
             }
-            PeekPreviewState::TooLargeToOpen => {
+            PeekBody::TooLargeToOpen => {
                 self.render_fallback_state(
                     "Too large to open",
                     "This file exceeds LushText's existing open-size limit, so peek does not try to load it inline and the normal open action stays disabled.",
@@ -696,43 +751,43 @@ impl LushtextWorkspaceSection {
     }
 
     fn peek_popover(&self) -> Option<gtk4::Popover> {
-        self.imp().peek_widgets.popover.borrow().clone()
+        self.imp().peek_widgets.get(|w| w.popover.clone())
     }
 
     fn peek_title_label(&self) -> Option<gtk4::Label> {
-        self.imp().peek_widgets.title_label.borrow().clone()
+        self.imp().peek_widgets.get(|w| w.title_label.clone())
     }
 
     fn peek_path_label(&self) -> Option<gtk4::Label> {
-        self.imp().peek_widgets.path_label.borrow().clone()
+        self.imp().peek_widgets.get(|w| w.path_label.clone())
     }
 
     fn peek_meta_label(&self) -> Option<gtk4::Label> {
-        self.imp().peek_widgets.meta_label.borrow().clone()
+        self.imp().peek_widgets.get(|w| w.meta_label.clone())
     }
 
     fn peek_body_stack(&self) -> Option<gtk4::Stack> {
-        self.imp().peek_widgets.body_stack.borrow().clone()
+        self.imp().peek_widgets.get(|w| w.body_stack.clone())
     }
 
     fn peek_text_buffer(&self) -> Option<gtk4::TextBuffer> {
-        self.imp().peek_widgets.text_buffer.borrow().clone()
+        self.imp().peek_widgets.get(|w| w.text_buffer.clone())
     }
 
     fn peek_fallback_title_label(&self) -> Option<gtk4::Label> {
         self.imp()
             .peek_widgets
-            .fallback_title_label
-            .borrow()
-            .clone()
+            .get(|w| w.fallback_title_label.clone())
     }
 
     fn peek_fallback_body_label(&self) -> Option<gtk4::Label> {
-        self.imp().peek_widgets.fallback_body_label.borrow().clone()
+        self.imp()
+            .peek_widgets
+            .get(|w| w.fallback_body_label.clone())
     }
 
     fn peek_open_button(&self) -> Option<gtk4::Button> {
-        self.imp().peek_widgets.open_button.borrow().clone()
+        self.imp().peek_widgets.get(|w| w.open_button.clone())
     }
 }
 
@@ -741,15 +796,16 @@ fn format_metadata(snapshot: &PeekSnapshot) -> String {
     let size = format_file_size(snapshot.byte_size);
     let modified = snapshot
         .modified_at_secs
-        .and_then(format_modified_time)
+        .and_then(|secs| format_modified_time(secs.get()))
         .unwrap_or_else(|| UNKNOWN_MODIFIED_LABEL.to_string());
 
-    match snapshot.preview_state {
-        PeekPreviewState::Text if snapshot.truncated => {
-            format!(
-                "{size} • {modified} • Showing first {} lines",
-                snapshot.sample_line_count
-            )
+    match &snapshot.body {
+        PeekBody::Text {
+            sample_line_count,
+            truncated: true,
+            ..
+        } => {
+            format!("{size} • {modified} • Showing first {sample_line_count} lines")
         }
         _ => format!("{size} • {modified}"),
     }

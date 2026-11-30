@@ -153,9 +153,13 @@ fn split_view_restore_facts(window: &super::LushtextWindow) -> SplitViewRestoreF
     let settings = &window.imp().settings;
     SplitViewRestoreFacts {
         migrated: settings.boolean(keys::SPLIT_VIEW_LAYOUT_MIGRATED),
-        legacy_sidebar_visible: settings
-            .user_value(keys::SIDEBAR_VISIBLE)
-            .map(|_| settings.boolean(keys::SIDEBAR_VISIBLE)),
+        legacy_sidebar_visible: match settings.user_value(keys::SIDEBAR_VISIBLE) {
+            None => super::policy::LegacySidebarVisibility::Unset,
+            Some(_) if settings.boolean(keys::SIDEBAR_VISIBLE) => {
+                super::policy::LegacySidebarVisibility::Visible
+            }
+            Some(_) => super::policy::LegacySidebarVisibility::Hidden,
+        },
         current_width: Sp::new(current_window_width(window)),
         stored_workspace_visible: settings.boolean(keys::WORKSPACE_SIDEBAR_VISIBLE),
         stored_properties_visible: settings.boolean(keys::PROPERTIES_SIDEBAR_VISIBLE),
@@ -208,7 +212,9 @@ pub(in crate::ui::window) fn restore_workspace_split_view(
 ) {
     let width = current_window_width(window);
     sync_workspace_sidebar_width_constraints(window, width);
-    window.imp().split_width_synced_for_width.set(width);
+    window.imp().update_shell_flags(|flags| {
+        flags.split_width_synced_for_width = lushtext_model::values::Sp::new(width);
+    });
     window
         .imp()
         .workspace_split_view
@@ -593,7 +599,13 @@ pub(in crate::ui::window) fn sync_split_view_widths_for_allocation(
     window: &super::LushtextWindow,
     window_width: i32,
 ) {
-    if window.imp().split_width_synced_for_width.get() == window_width {
+    if window
+        .imp()
+        .shell_flags()
+        .split_width_synced_for_width
+        .as_sp()
+        == window_width
+    {
         return;
     }
     sync_split_view_widths(window, window_width);
@@ -629,7 +641,9 @@ pub(in crate::ui::window) fn sync_split_view_widths(
         sync_secondary_surfaces(window);
     }
 
-    window.imp().split_width_synced_for_width.set(window_width);
+    window.imp().update_shell_flags(|flags| {
+        flags.split_width_synced_for_width = lushtext_model::values::Sp::new(window_width);
+    });
     window.imp().split_layout.split_width_syncing.set(false);
 }
 

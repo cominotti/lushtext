@@ -613,7 +613,7 @@ fn shell_state(window: &LushtextWindow) -> ShellState {
         palette_revealed: imp.palette_revealer.reveals_child(),
         palette_visible: own_visible(&*imp.command_palette),
         open_popover_visible: imp.open_popover.is_visible(),
-        preview_mode: imp.preview_mode.get(),
+        preview_mode: imp.preview().is_preview_only(),
         tabs: imp.tab_view.n_pages(),
         editor_search_visible: imp
             .tab_view
@@ -842,7 +842,7 @@ fn session_with(path: &Path) -> SessionData {
         tabs: vec![SessionTab {
             path: Some(path.to_path_buf()),
             draft_id: None,
-            cursor_line: 0,
+            cursor_line: lushtext_model::values::LineIndex::ZERO,
             cursor_col: 0,
             scroll_line: 0,
             pinned: false,

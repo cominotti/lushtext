@@ -11,7 +11,6 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-utils"))]
 use std::sync::{Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::filesystem::metadata as fs_metadata;
 use crate::filesystem::read as fs_read;
@@ -22,6 +21,7 @@ use crate::persistence::json_store::{self, JsonStoreError};
 use lushtext_model::persistence::recent_document::{
     RecentDocumentEntry, RecentDocumentFile, RecentDocumentRow,
 };
+use lushtext_model::values::UnixSecs;
 
 /// Typed errors returned when persisting recent-document history.
 #[derive(Debug, thiserror::Error)]
@@ -141,10 +141,15 @@ pub fn load(data_dir: &Path) -> RecentDocumentsLoad {
 ///
 /// Returns an error if the JSON file cannot be serialized or written.
 pub fn save(data_dir: &Path, entries: &[RecentDocumentEntry]) -> Result<(), RecentDocumentsError> {
-    let file = RecentDocumentFile {
-        entries: entries.to_vec(),
-    };
-    json_store::save(data_dir, RECENT_DOCUMENTS_FILE, &file)?;
+    #[derive(serde::Serialize)]
+    struct RecentDocumentFileRef<'a> {
+        entries: &'a [RecentDocumentEntry],
+    }
+    json_store::save(
+        data_dir,
+        RECENT_DOCUMENTS_FILE,
+        &RecentDocumentFileRef { entries },
+    )?;
     Ok(())
 }
 
@@ -153,7 +158,7 @@ pub fn add_or_update(
     entries: &mut Vec<RecentDocumentEntry>,
     path: PathBuf,
     canonical_path: Option<PathBuf>,
-    last_opened_secs: u64,
+    last_opened_secs: UnixSecs,
 ) {
     let new_entry = RecentDocumentEntry::new(path, canonical_path, last_opened_secs);
     entries.retain(|entry| !entry.shares_identity_with(&new_entry));
@@ -172,7 +177,7 @@ pub fn remove(entries: &mut Vec<RecentDocumentEntry>, path: &Path) {
 pub fn visible_rows(
     entries: &[RecentDocumentEntry],
     open_identities: &[PathBuf],
-    now_secs: u64,
+    now_secs: UnixSecs,
 ) -> Vec<RecentDocumentRow> {
     let open_identities = open_identities.iter().cloned().collect::<HashSet<_>>();
     visible_rows_for_open_set(entries, &open_identities, now_secs)
@@ -183,7 +188,7 @@ pub fn visible_rows(
 pub fn visible_rows_for_open_set(
     entries: &[RecentDocumentEntry],
     open_identities: &HashSet<PathBuf>,
-    now_secs: u64,
+    now_secs: UnixSecs,
 ) -> Vec<RecentDocumentRow> {
     entries
         .iter()
@@ -256,15 +261,6 @@ pub fn local_path_from_target(target: RecentOpenTarget) -> Option<PathBuf> {
     }
 }
 
-/// Current wall-clock timestamp in seconds since the Unix epoch.
-#[must_use]
-pub fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-}
-
 fn load_recent_file(path: &Path, diagnostics: &mut Vec<String>) -> (RecentDocumentFile, bool) {
     match fs_metadata::path_status(path) {
         Ok(PathStatus::Missing) => return (RecentDocumentFile::default(), false),
@@ -327,6 +323,10 @@ fn load_recent_file(path: &Path, diagnostics: &mut Vec<String>) -> (RecentDocume
                 );
                 return (RecentDocumentFile::default(), true);
             }
+            #[expect(
+                clippy::unreachable,
+                reason = "ingestion calls non-cancelling read helper"
+            )]
             Err(fs_read::BoundedFileReadError::Cancelled) => {
                 unreachable!("recent metadata ingestion uses a non-cancelling bounded reader")
             }
@@ -542,7 +542,7 @@ mod tests {
     use tempfile::TempDir;
 
     fn entry(path: &str, secs: u64) -> RecentDocumentEntry {
-        RecentDocumentEntry::new(PathBuf::from(path), None, secs)
+        RecentDocumentEntry::new(PathBuf::from(path), None, UnixSecs::new(secs))
     }
 
     fn row(title: &str, subtitle: &str, path: &str, secs: u64) -> RecentDocumentRow {
@@ -552,7 +552,7 @@ mod tests {
             age_label: None,
             path: PathBuf::from(path),
             canonical_path: None,
-            last_opened_secs: secs,
+            last_opened_secs: UnixSecs::new(secs),
         }
     }
 
@@ -569,7 +569,12 @@ mod tests {
     fn add_update_deduplicates_and_orders_newest_first() {
         let mut entries = vec![entry("/tmp/old.txt", 10), entry("/tmp/new.txt", 20)];
 
-        add_or_update(&mut entries, PathBuf::from("/tmp/old.txt"), None, 30);
+        add_or_update(
+            &mut entries,
+            PathBuf::from("/tmp/old.txt"),
+            None,
+            UnixSecs::new(30),
+        );
 
         assert_eq!(
             entries
@@ -578,7 +583,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Path::new("/tmp/old.txt"), Path::new("/tmp/new.txt")]
         );
-        assert_eq!(entries[0].last_opened_secs, 30);
+        assert_eq!(entries[0].last_opened_secs, UnixSecs::new(30));
     }
 
     #[test]
@@ -586,14 +591,14 @@ mod tests {
         let mut entries = vec![RecentDocumentEntry::new(
             PathBuf::from("/tmp/link.txt"),
             Some(PathBuf::from("/real/file.txt")),
-            10,
+            UnixSecs::new(10),
         )];
 
         add_or_update(
             &mut entries,
             PathBuf::from("/other/spelling.txt"),
             Some(PathBuf::from("/real/file.txt")),
-            50,
+            UnixSecs::new(50),
         );
 
         assert_eq!(entries.len(), 1);
@@ -605,7 +610,7 @@ mod tests {
         let mut entries = vec![RecentDocumentEntry::new(
             PathBuf::from("/tmp/link.txt"),
             Some(PathBuf::from("/real/file.txt")),
-            1,
+            UnixSecs::new(1),
         )];
 
         remove(&mut entries, Path::new("/real/file.txt"));
@@ -618,7 +623,11 @@ mod tests {
         let dir = TempDir::new().expect("recent tempdir");
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "content");
-        let entries = vec![RecentDocumentEntry::new(path.clone(), Some(path), 123)];
+        let entries = vec![RecentDocumentEntry::new(
+            path.clone(),
+            Some(path),
+            UnixSecs::new(123),
+        )];
 
         save(dir.path(), &entries).expect("save recents");
         let loaded = load(dir.path());
@@ -671,8 +680,10 @@ mod tests {
                 RecentDocumentEntry::new(
                     dir.path().join(format!("missing-{idx}.txt")),
                     None,
-                    u64::try_from(MAX_RECENT_LOAD_CANDIDATES + 5 - idx)
-                        .expect("test timestamp fits u64"),
+                    UnixSecs::new(
+                        u64::try_from(MAX_RECENT_LOAD_CANDIDATES + 5 - idx)
+                            .expect("test timestamp fits u64"),
+                    ),
                 )
             })
             .collect::<Vec<_>>();
@@ -710,9 +721,9 @@ mod tests {
         fixture::create_dir(&folder);
         let entries = RecentDocumentFile {
             entries: vec![
-                RecentDocumentEntry::new(file.clone(), None, 30),
-                RecentDocumentEntry::new(missing, None, 20),
-                RecentDocumentEntry::new(folder, None, 10),
+                RecentDocumentEntry::new(file.clone(), None, UnixSecs::new(30)),
+                RecentDocumentEntry::new(missing, None, UnixSecs::new(20)),
+                RecentDocumentEntry::new(folder, None, UnixSecs::new(10)),
             ],
         };
         json_store::save(dir.path(), RECENT_DOCUMENTS_FILE, &entries).expect("seed recents");
@@ -732,8 +743,8 @@ mod tests {
         fixture::write_text(&path, "duplicate");
         let entries = RecentDocumentFile {
             entries: vec![
-                RecentDocumentEntry::new(path.clone(), None, 10),
-                RecentDocumentEntry::new(path.clone(), None, 30),
+                RecentDocumentEntry::new(path.clone(), None, UnixSecs::new(10)),
+                RecentDocumentEntry::new(path.clone(), None, UnixSecs::new(30)),
             ],
         };
         json_store::save(dir.path(), RECENT_DOCUMENTS_FILE, &entries)
@@ -743,26 +754,26 @@ mod tests {
 
         assert_eq!(loaded.entries.len(), 1);
         assert_eq!(loaded.entries[0].path, path);
-        assert_eq!(loaded.entries[0].last_opened_secs, 30);
+        assert_eq!(loaded.entries[0].last_opened_secs, UnixSecs::new(30));
         assert!(loaded.pruned);
     }
 
     #[test]
     fn visible_rows_excludes_open_tabs_by_display_or_canonical_identity() {
         let entries = vec![
-            RecentDocumentEntry::new(PathBuf::from("/tmp/a.txt"), None, 30),
+            RecentDocumentEntry::new(PathBuf::from("/tmp/a.txt"), None, UnixSecs::new(30)),
             RecentDocumentEntry::new(
                 PathBuf::from("/tmp/link.txt"),
                 Some(PathBuf::from("/real/b.txt")),
-                20,
+                UnixSecs::new(20),
             ),
-            RecentDocumentEntry::new(PathBuf::from("/tmp/c.txt"), None, 10),
+            RecentDocumentEntry::new(PathBuf::from("/tmp/c.txt"), None, UnixSecs::new(10)),
         ];
 
         let rows = visible_rows(
             &entries,
             &[PathBuf::from("/tmp/a.txt"), PathBuf::from("/real/b.txt")],
-            40,
+            UnixSecs::new(40),
         );
 
         assert_eq!(rows.len(), 1);
@@ -771,11 +782,16 @@ mod tests {
 
     #[test]
     fn visible_rows_reappears_after_live_identity_is_removed() {
-        let entry = RecentDocumentEntry::new(PathBuf::from("/tmp/reopened.txt"), None, 30);
+        let entry =
+            RecentDocumentEntry::new(PathBuf::from("/tmp/reopened.txt"), None, UnixSecs::new(30));
         let entries = vec![entry];
 
-        let open_rows = visible_rows(&entries, &[PathBuf::from("/tmp/reopened.txt")], 40);
-        let closed_rows = visible_rows(&entries, &[], 50);
+        let open_rows = visible_rows(
+            &entries,
+            &[PathBuf::from("/tmp/reopened.txt")],
+            UnixSecs::new(40),
+        );
+        let closed_rows = visible_rows(&entries, &[], UnixSecs::new(50));
 
         assert!(open_rows.is_empty());
         assert_eq!(closed_rows.len(), 1);
@@ -788,12 +804,12 @@ mod tests {
             RecentDocumentEntry::new(
                 PathBuf::from("/tmp/stale-display.txt"),
                 Some(PathBuf::from("/real/stale-display.txt")),
-                20,
+                UnixSecs::new(20),
             ),
-            RecentDocumentEntry::new(PathBuf::from("/tmp/plain.txt"), None, 10),
+            RecentDocumentEntry::new(PathBuf::from("/tmp/plain.txt"), None, UnixSecs::new(10)),
         ];
 
-        let rows = visible_rows(&entries, &[], 30);
+        let rows = visible_rows(&entries, &[], UnixSecs::new(30));
 
         assert_eq!(
             rows.iter()
@@ -809,18 +825,26 @@ mod tests {
     #[test]
     fn visible_rows_handles_mixed_open_and_closed_identity_sets() {
         let entries = vec![
-            RecentDocumentEntry::new(PathBuf::from("/tmp/open-display.txt"), None, 40),
+            RecentDocumentEntry::new(
+                PathBuf::from("/tmp/open-display.txt"),
+                None,
+                UnixSecs::new(40),
+            ),
             RecentDocumentEntry::new(
                 PathBuf::from("/tmp/open-link.txt"),
                 Some(PathBuf::from("/real/open-target.txt")),
-                30,
+                UnixSecs::new(30),
             ),
             RecentDocumentEntry::new(
                 PathBuf::from("/tmp/closed-link.txt"),
                 Some(PathBuf::from("/real/closed-target.txt")),
-                20,
+                UnixSecs::new(20),
             ),
-            RecentDocumentEntry::new(PathBuf::from("/tmp/closed-display.txt"), None, 10),
+            RecentDocumentEntry::new(
+                PathBuf::from("/tmp/closed-display.txt"),
+                None,
+                UnixSecs::new(10),
+            ),
         ];
 
         let rows = visible_rows(
@@ -829,7 +853,7 @@ mod tests {
                 PathBuf::from("/tmp/open-display.txt"),
                 PathBuf::from("/real/open-target.txt"),
             ],
-            50,
+            UnixSecs::new(50),
         );
 
         assert_eq!(
@@ -848,13 +872,13 @@ mod tests {
         let mut current = vec![RecentDocumentEntry::new(
             PathBuf::from("/tmp/current-spelling.txt"),
             Some(PathBuf::from("/real/shared.txt")),
-            50,
+            UnixSecs::new(50),
         )];
         let loaded = vec![
             RecentDocumentEntry::new(
                 PathBuf::from("/tmp/loaded-spelling.txt"),
                 Some(PathBuf::from("/real/shared.txt")),
-                10,
+                UnixSecs::new(10),
             ),
             entry("/tmp/other.txt", 30),
         ];
@@ -871,12 +895,12 @@ mod tests {
         let mut current = vec![RecentDocumentEntry::new(
             PathBuf::from("/real/shared.txt"),
             None,
-            50,
+            UnixSecs::new(50),
         )];
         let loaded = vec![RecentDocumentEntry::new(
             PathBuf::from("/tmp/link.txt"),
             Some(PathBuf::from("/real/shared.txt")),
-            10,
+            UnixSecs::new(10),
         )];
 
         assert!(!merge_loaded_entries(&mut current, loaded));
@@ -905,7 +929,7 @@ mod tests {
             local_path_from_target(RecentOpenTarget::local(path.clone())),
             Some(path)
         );
-        assert!(now_secs() > 1);
+        assert!(UnixSecs::now().get() > 1);
     }
 
     #[test]
@@ -962,7 +986,7 @@ mod tests {
             .map(|idx| {
                 let path = dir.path().join(format!("exact-{idx}.txt"));
                 fixture::write_text(&path, "recent");
-                RecentDocumentEntry::new(path, None, idx as u64)
+                RecentDocumentEntry::new(path, None, UnixSecs::new(idx as u64))
             })
             .collect::<Vec<_>>();
         let mut diagnostics = Vec::new();
@@ -977,7 +1001,7 @@ mod tests {
             .map(|idx| {
                 let path = dir.path().join(format!("overflow-{idx}.txt"));
                 fixture::write_text(&path, "recent");
-                RecentDocumentEntry::new(path, None, idx as u64)
+                RecentDocumentEntry::new(path, None, UnixSecs::new(idx as u64))
             })
             .collect::<Vec<_>>();
         let (retained, pruned) = dedupe_sort_prune_existing(overflow_entries, &mut diagnostics);
@@ -993,7 +1017,7 @@ mod tests {
             .map(|idx| {
                 let path = dir.path().join(format!("candidate-{idx}.txt"));
                 fixture::write_text(&path, "recent");
-                RecentDocumentEntry::new(path, None, idx as u64)
+                RecentDocumentEntry::new(path, None, UnixSecs::new(idx as u64))
             })
             .collect::<Vec<_>>();
         let mut diagnostics = Vec::new();
@@ -1199,7 +1223,7 @@ mod tests {
             .map(|entry| entry.path.clone())
             .collect::<Vec<_>>();
 
-        let rows = visible_rows(&entries, &open, 30);
+        let rows = visible_rows(&entries, &open, UnixSecs::new(30));
 
         assert!(rows.is_empty());
         assert!(search_rows(&rows, "open").is_empty());
@@ -1232,7 +1256,7 @@ mod tests {
                 let path = deep.join(name);
                 fixture::write_text(&path, "recent");
                 let canonical = PathBuf::from(format!("/{index:03}{}", "c".repeat(4_092)));
-                RecentDocumentEntry::new(path, Some(canonical), index as u64)
+                RecentDocumentEntry::new(path, Some(canonical), UnixSecs::new(index as u64))
             })
             .collect::<Vec<_>>();
         assert!(
@@ -1256,12 +1280,16 @@ mod tests {
             .map(|index| {
                 let path = dir.path().join(format!("stored-{index}.txt"));
                 fixture::write_text(&path, "recent");
-                RecentDocumentEntry::new(path, None, u64::try_from(index).expect("index"))
+                RecentDocumentEntry::new(
+                    path,
+                    None,
+                    UnixSecs::new(u64::try_from(index).expect("index")),
+                )
             })
             .collect::<Vec<_>>();
         let opened = dir.path().join("opened.txt");
         fixture::write_text(&opened, "recent");
-        add_or_update(&mut entries, opened, None, 1_000);
+        add_or_update(&mut entries, opened, None, UnixSecs::new(1_000));
         assert_eq!(entries.len(), 201);
     }
 }

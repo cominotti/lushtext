@@ -232,6 +232,9 @@ jobs:
       - name: Two-Zone Arc safety and cold generic-Fn ceilings
         run: invowk cmd check arc-safety
 
+      - name: Rust AST policy
+        run: invowk cmd check rust-ast-policy
+
       - name: Agent guidance and skill policy
         run: invowk cmd check agent-skills
 

@@ -47,6 +47,7 @@
 #![forbid(clippy::float_arithmetic)]
 
 use super::responsiveness_budget::B_INTERACT_US;
+use crate::values::Micros;
 
 #[cfg(kani)]
 mod kani_proofs;
@@ -135,11 +136,11 @@ impl RetainedBudget {
 /// Whether a list turn may start one more unit of work.
 ///
 /// True for the first unit (`units_done == 0`, so every turn makes progress,
-/// T1) and while `elapsed_us < LIST_TURN_SLICE_US`; false from the first unit
+/// T1) and while `elapsed < LIST_TURN_SLICE_US`; false from the first unit
 /// at or after the slice (T2).
 #[must_use]
-pub const fn turn_continues(elapsed_us: u64, units_done: usize) -> bool {
-    units_done == 0 || elapsed_us < LIST_TURN_SLICE_US
+pub const fn turn_continues(elapsed: Micros, units_done: usize) -> bool {
+    units_done == 0 || elapsed.as_us() < LIST_TURN_SLICE_US
 }
 
 /// Rows one unit of a sliced realized-row retirement removes
@@ -373,15 +374,15 @@ mod tests {
 
     #[test]
     fn every_turn_takes_its_first_unit() {
-        assert!(turn_continues(u64::MAX, 0));
-        assert!(turn_continues(0, 0));
+        assert!(turn_continues(Micros::from_us(u64::MAX), 0));
+        assert!(turn_continues(Micros::ZERO, 0));
     }
 
     #[test]
     fn a_turn_stops_at_the_first_unit_at_or_after_the_slice() {
-        assert!(turn_continues(LIST_TURN_SLICE_US - 1, 1));
-        assert!(!turn_continues(LIST_TURN_SLICE_US, 1));
-        assert!(!turn_continues(LIST_TURN_SLICE_US + 1, 7));
+        assert!(turn_continues(Micros::from_us(LIST_TURN_SLICE_US - 1), 1));
+        assert!(!turn_continues(Micros::from_us(LIST_TURN_SLICE_US), 1));
+        assert!(!turn_continues(Micros::from_us(LIST_TURN_SLICE_US + 1), 7));
     }
 
     #[test]
@@ -542,7 +543,7 @@ mod tests {
         ) {
             let mut elapsed = 0u64;
             let mut done = 0usize;
-            while done < costs.len() && turn_continues(elapsed, done) {
+            while done < costs.len() && turn_continues(Micros::from_us(elapsed), done) {
                 elapsed += costs[done];
                 done += 1;
             }

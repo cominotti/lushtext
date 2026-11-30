@@ -305,10 +305,16 @@ impl LushtextSearchPanel {
             .as_ref()
             .map(SkippedFilesModel::item_requests);
         let skipped_files_listed = skipped_files_model.as_ref().map(SkippedFilesModel::listed);
+        let counters = imp.runtime.counters();
+        let retirement_metrics = imp.retirement.metrics();
+        let exec_metrics = exec.metrics();
+        let journal_meta = journal.meta();
+        let pending_search_requests = imp.runtime.control.borrow().flight.snapshot().pending;
+
         // The identity clone is a separate short borrow for the same reason.
         #[cfg(feature = "test-utils")]
         let undo_backup = journal.undo_backup();
-        let replace_transaction_generation = match journal.transaction.get() {
+        let replace_transaction_generation = match journal_meta.transaction {
             super::journal::ReplaceTransactionPhase::Idle => None,
             super::journal::ReplaceTransactionPhase::Claimed {
                 reserved_generation,
@@ -318,7 +324,7 @@ impl LushtextSearchPanel {
         #[cfg(feature = "test-utils")]
         let undo_capacity_retry_pending = journal.undo_capacity_wakeup.is_armed()
             || matches!(
-                journal.transaction.get(),
+                journal_meta.transaction,
                 super::journal::ReplaceTransactionPhase::Claimed {
                     resume_persisted_load: true,
                     ..
@@ -339,25 +345,21 @@ impl LushtextSearchPanel {
             file_count: self.total_files(),
             result_capped: self.result_capped(),
             retained_matches: self.total_matches(),
-            matches_found: imp
-                .runtime
-                .matches_found
-                .get()
-                .max(self.total_matches() as usize),
-            reveal_turn_events: imp.runtime.reveal_turn_events.get(),
-            last_match_batch: imp.runtime.last_match_batch.get(),
-            active_worker_groups: imp.runtime.active_worker_groups.get(),
-            active_worker_groups_high_water: imp.runtime.active_worker_groups_high_water.get(),
-            pending_search_requests: imp.runtime.flight.borrow().snapshot().pending,
+            matches_found: counters.matches_found.max(self.total_matches() as usize),
+            reveal_turn_events: counters.reveal_turn_events,
+            last_match_batch: counters.last_match_batch,
+            active_worker_groups: counters.active_worker_groups,
+            active_worker_groups_high_water: counters.active_worker_groups_high_water,
+            pending_search_requests,
 
             retirement_pending: self.result_retirement_pending(),
             retirement_backlog: self.result_retirement_backlog(),
             retirement_backlog_limit: super::retirement::MAX_SEARCH_RETIREMENT_GENERATIONS + 1,
-            retirement_generations_high_water: imp.retirement.generations_high_water.get(),
-            retirement_rows_per_slice_high_water: imp.retirement.rows_per_slice_high_water.get(),
+            retirement_generations_high_water: retirement_metrics.generations_high_water,
+            retirement_rows_per_slice_high_water: retirement_metrics.rows_per_slice_high_water,
             deferred_search_pending: self.deferred_search_pending(),
-            shared_snapshot_handoffs: imp.runtime.shared_snapshot_handoffs.get(),
-            whole_result_clones: imp.runtime.whole_result_clones.get(),
+            shared_snapshot_handoffs: counters.shared_snapshot_handoffs,
+            whole_result_clones: counters.whole_result_clones,
             #[cfg(feature = "test-utils")]
             retirement_observations: imp.retirement.observations.borrow().clone(),
             #[cfg(feature = "test-utils")]
@@ -371,18 +373,16 @@ impl LushtextSearchPanel {
             skipped_replacement_count: self.skipped_replacement_count(),
             preview_worker_running: exec.is_preview_worker_running(),
             queued_preview_requests: usize::from(exec.has_queued_request()),
-            preview_retirement_jobs: exec.preview_retirement_jobs.get(),
-            preview_selection_jobs: exec.preview_selection_jobs.get(),
-            preview_retirement_pending: exec
-                .preview_retirement_pending
-                .load(std::sync::atomic::Ordering::Acquire),
-            preview_generation: exec.preview_generation.get(),
+            preview_retirement_jobs: exec_metrics.preview_retirement_jobs,
+            preview_selection_jobs: exec_metrics.preview_selection_jobs,
+            preview_retirement_pending: exec.preview_retirement_pending.pending(),
+            preview_generation: exec_metrics.preview_generation,
             #[cfg(feature = "test-utils")]
             preview_capacity_retry_pending: exec.preview_capacity_wakeup.is_armed(),
 
             replace_transaction_pending: self.replace_transaction_claimed(),
             replace_transaction_generation,
-            last_apply_counts: journal.last_apply_counts.get().into_option(),
+            last_apply_counts: journal_meta.last_apply_counts.into_option(),
             replace_in_flight: self.replace_run_in_flight(),
             replace_admission_deferred: self.replace_admission_deferred(),
             replace_cancel_requested: self.replace_cancel_requested(),
@@ -404,8 +404,8 @@ impl LushtextSearchPanel {
             ),
             undo_backup_entry_count,
             undo_backup_retained_bytes,
-            journal_disk_jobs: journal.disk_jobs.get(),
-            journal_disk_jobs_in_flight: journal.disk_jobs_in_flight.get(),
+            journal_disk_jobs: journal_meta.disk_jobs,
+            journal_disk_jobs_in_flight: journal_meta.disk_jobs_in_flight,
             #[cfg(feature = "test-utils")]
             undo_capacity_retry_pending,
             #[cfg(feature = "test-utils")]
@@ -447,13 +447,13 @@ impl LushtextSearchPanel {
     /// Return total matches accumulated for the current workspace search.
     #[must_use]
     pub fn total_matches(&self) -> u32 {
-        self.imp().runtime.total_matches.get()
+        self.imp().runtime.counters().total_matches
     }
 
     /// Return the number of files with matches for the current workspace search.
     #[must_use]
     pub fn total_files(&self) -> u32 {
-        self.imp().runtime.total_files.get()
+        self.imp().runtime.counters().total_files
     }
 
     /// Return whether the current workspace search hit its result cap.
@@ -536,10 +536,7 @@ impl LushtextSearchPanel {
         exec.is_preview_pending()
             || self.replace_transaction_claimed()
             || exec.is_preview_worker_running()
-            || exec
-                .preview_retirement_pending
-                .load(std::sync::atomic::Ordering::Acquire)
-                > 0
+            || exec.preview_retirement_pending.pending() > 0
     }
 
     /// Return the number of replacement preview rows currently held in memory.
@@ -611,13 +608,13 @@ impl LushtextSearchPanel {
     /// Return the number of flat match targets available for keyboard navigation.
     #[must_use]
     pub fn navigation_match_count(&self) -> u32 {
-        u32::try_from(self.imp().navigation.match_positions.borrow().len()).unwrap_or(u32::MAX)
+        u32::try_from(self.imp().navigation.maps.borrow().match_positions.len()).unwrap_or(u32::MAX)
     }
 
     /// Return the number of file groups currently represented in search results.
     #[must_use]
     pub fn result_file_count(&self) -> u32 {
-        self.imp().runtime.total_files.get()
+        self.imp().runtime.counters().total_files
     }
 
     /// Return the current flat navigation index, if a match has been selected.

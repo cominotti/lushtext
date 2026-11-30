@@ -23,6 +23,7 @@ use glib::Object;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::glib;
 use gtk4::prelude::*;
+use std::rc::Rc;
 
 glib::wrapper! {
     // glib::wrapper! exposes the private ObjectSubclass as the public GTK
@@ -180,43 +181,18 @@ impl LushtextInfoBar {
     /// hiding this bar first. The window forwards clicks on its preview copy
     /// here, to the selected editor's own bar.
     pub(crate) fn activate(&self, action: InlineAlertAction) {
-        let imp = self.imp();
-        let callback = match action {
-            InlineAlertAction::Retry => &imp.retry_callback,
-            InlineAlertAction::Primary => &imp.discard_callback,
-            InlineAlertAction::Secondary => &imp.save_callback,
-            InlineAlertAction::Dismiss => {
-                self.render_notification(None);
-                &imp.dismissed_callback
-            }
-        };
-        if let Some(ref callback) = *callback.borrow() {
-            callback();
+        if matches!(action, InlineAlertAction::Dismiss) {
+            self.render_notification(None);
+        }
+        let callback = self.imp().action_callback.borrow().clone();
+        if let Some(callback) = callback {
+            callback(action);
         }
     }
 
-    /// Set the callback invoked when the retry action is clicked.
-    pub fn connect_retry<F: Fn() + 'static>(&self, f: F) {
-        *self.imp().retry_callback.borrow_mut() = Some(Box::new(f));
-    }
-
-    /// Set the callback invoked when the save action is clicked.
-    pub fn connect_save<F: Fn() + 'static>(&self, f: F) {
-        *self.imp().save_callback.borrow_mut() = Some(Box::new(f));
-    }
-
-    /// Set the callback invoked by the warning primary action.
-    ///
-    /// Depending on the active warning, this button can discard restored
-    /// drafts, reload external file changes, normalize line endings, or undo a
-    /// local-history restore.
-    pub fn connect_discard<F: Fn() + 'static>(&self, f: F) {
-        *self.imp().discard_callback.borrow_mut() = Some(Box::new(f));
-    }
-
-    /// Set the callback invoked when the user explicitly dismisses the alert.
-    pub fn connect_dismissed<F: Fn() + 'static>(&self, f: F) {
-        *self.imp().dismissed_callback.borrow_mut() = Some(Box::new(f));
+    /// Set the callback invoked when any inline-alert button is clicked.
+    pub fn connect_action<F: Fn(InlineAlertAction) + 'static>(&self, f: F) {
+        *self.imp().action_callback.borrow_mut() = Some(Rc::new(f));
     }
 }
 

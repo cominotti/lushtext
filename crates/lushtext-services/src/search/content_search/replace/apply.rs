@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::ReplaceApplyError;
 use super::admission::{MainAdmissionLedger, MainCharge, ReplacePass, disk_admits};
-use super::protocol::{FileAction, FileEnd, FileOutcome, ReplaceFileProtocol, RunJournalState};
+use super::protocol::{
+    FileAction, FileEnd, FileOutcome, ProducerVerdict, ReplaceFileProtocol, RunJournalState,
+};
 use super::stream::{
     ReplaceStream, ReplacementTextOutcome, Sha256Sink, StreamEdit, StreamStop,
     effective_stream_chunk_bytes, plan_edits,
@@ -41,6 +43,7 @@ use crate::filesystem::{WriteLabel, metadata as fs_metadata, write as fs_write};
 use crate::instrumentation::kill_point::{self, KillWindow};
 use crate::search::search_backup::{self, StreamEntryRecord, TargetIdentity};
 use lushtext_model::budgets::size_units::iec_size;
+use lushtext_model::values::Bytes;
 use lushtext_model::workspace::content_search::{
     BoundedDiagnosticSample, MAX_REPLACE_PREVIEW_ROWS, ReplacePreviewIneligibleFile, ReplaceResult,
     ReplaceSkipReason, ReplaceSkipReport, Replacement,
@@ -226,10 +229,7 @@ pub(super) fn apply_replacements_inner(
         request,
         file_limit: effective_max_replace_file_bytes(),
         ledger: MainAdmissionLedger::new(effective_main_replace_undo_bytes()),
-        journal: RunJournalState {
-            prepared: false,
-            armed: false,
-        },
+        journal: RunJournalState::Unprepared,
         launch: LaunchId::current(),
         metrics: ReplaceConstructionMetrics::default(),
         errors: BoundedDiagnosticSample::default(),
@@ -253,7 +253,7 @@ pub(super) fn apply_replacements_inner(
                 cancelled = true;
                 break 'passes;
             }
-            let first_line = file_replacements.iter().map(|r| r.line_number).min();
+            let first_line = file_replacements.iter().map(|r| r.line_number.get()).min();
             if run.request.skip_paths.contains(&path) {
                 skipped_sample.record_path(&path);
                 report.record_skipped(&path, ReplaceSkipReason::UnsavedChanges, first_line);
@@ -292,7 +292,10 @@ pub(super) fn apply_replacements_inner(
                     replaced_count += count;
                     files_affected += 1;
                     run.live_body_bytes = run.live_body_bytes.saturating_add(body_len);
-                    run.metrics.undo_bytes = run.metrics.undo_bytes.max(run.live_body_bytes);
+                    run.metrics.undo_bytes = run
+                        .metrics
+                        .undo_bytes
+                        .max(Bytes::from_bytes(run.live_body_bytes));
                     if let Some(file) = ineligible.get(path.as_path()) {
                         report.record_partly_replaced(
                             &path,
@@ -334,7 +337,8 @@ pub(super) fn apply_replacements_inner(
             error_sample: rollback.errors,
             affected_open_paths: Vec::new(),
         };
-        run.metrics.undo_descriptor_bytes = replace_undo_retained_byte_weight(&rollback.remaining);
+        run.metrics.undo_descriptor_bytes =
+            Bytes::from_bytes(replace_undo_retained_byte_weight(&rollback.remaining));
         return Ok(Some(ApplyReplacementsOutcome {
             result,
             undo_backup: rollback.remaining,
@@ -377,8 +381,9 @@ pub(super) fn apply_replacements_inner(
         });
     }
 
-    run.metrics.undo_live_bytes = run.live_body_bytes;
-    run.metrics.undo_descriptor_bytes = replace_undo_retained_byte_weight(&backup);
+    run.metrics.undo_live_bytes = Bytes::from_bytes(run.live_body_bytes);
+    run.metrics.undo_descriptor_bytes =
+        Bytes::from_bytes(replace_undo_retained_byte_weight(&backup));
     let result = ReplaceResult {
         replaced_count,
         files_affected,
@@ -407,36 +412,19 @@ fn finish_progress(run: &Run<'_>, path: &Path) {
 fn facts_unchanged(before: &FileFacts, path: &Path) -> bool {
     fs_metadata::file_stat(path).is_ok_and(|now| {
         now.byte_size == before.byte_size
-            && now.modified_at_nanos == before.modified_at_nanos
-            && now.identity == before.identity
+            && now.modified_at() == before.modified_at()
+            && now.identity() == before.identity()
     })
 }
 
 fn target_identity(facts: &FileFacts) -> TargetIdentity {
     TargetIdentity {
-        dev: facts.identity.map_or(0, |identity| identity.device),
-        ino: facts.identity.map_or(0, |identity| identity.inode),
+        dev: facts.identity().map_or(0, |identity| identity.device),
+        ino: facts.identity().map_or(0, |identity| identity.inode),
         size: facts.byte_size,
-        mtime_ns: facts
-            .modified_at_nanos
-            .map_or(0, |nanos| u64::try_from(nanos).unwrap_or(u64::MAX)),
-    }
-}
-
-/// What a producer saw that made it fail; read after the durable write returns.
-#[derive(Default)]
-struct ProducerVerdict {
-    stop: Option<ReplaceSkipReason>,
-    line: Option<u64>,
-    defer: bool,
-    cancelled: bool,
-    unchanged: bool,
-}
-
-impl ProducerVerdict {
-    fn fail(&mut self, reason: ReplaceSkipReason) -> std::io::Error {
-        self.stop = Some(reason);
-        std::io::Error::other(format!("{reason:?}"))
+        mtime_ns: facts.modified_at().map_or(0, |ts| {
+            u64::try_from(ts.as_unix_nanos()).unwrap_or(u64::MAX)
+        }),
     }
 }
 
@@ -488,11 +476,14 @@ fn process_file(
             }
         };
     run.metrics.retained_edit_records = run.metrics.retained_edit_records.max(edits.len());
-    run.metrics.retained_edit_bytes = run.metrics.retained_edit_bytes.max(
-        edits
-            .capacity()
-            .saturating_mul(std::mem::size_of::<StreamEdit<'static>>()),
-    );
+    run.metrics.retained_edit_bytes =
+        run.metrics
+            .retained_edit_bytes
+            .max(Bytes::from_usize_saturating(
+                edits
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<StreamEdit<'static>>()),
+            ));
 
     let data_dir = run.request.journal_data_dir;
     let body_path = search_backup::body_path(data_dir, path);
@@ -595,7 +586,7 @@ fn process_file(
                     let streamed = stream_bounded(
                         path,
                         file_limit,
-                        effective_stream_chunk_bytes(),
+                        Bytes::from_usize_saturating(effective_stream_chunk_bytes()),
                         || cancel.load(Ordering::Relaxed),
                         |chunk| {
                             body.write_all(chunk).map_err(StreamStop::Io)?;
@@ -605,14 +596,14 @@ fn process_file(
                     let stopped = match streamed {
                         Ok(_) => None,
                         Err(BoundedStreamError::Cancelled) => {
-                            verdict.cancelled = true;
+                            verdict = ProducerVerdict::Cancelled;
                             return Err(std::io::Error::other("cancelled"));
                         }
                         Err(BoundedStreamError::LimitExceeded { .. }) => {
                             return Err(verdict.fail(ReplaceSkipReason::LargerThanOpenTier));
                         }
                         Err(BoundedStreamError::Io(e)) => {
-                            verdict.stop = Some(ReplaceSkipReason::Unreadable);
+                            let _ = verdict.fail(ReplaceSkipReason::Unreadable);
                             return Err(e);
                         }
                         Err(BoundedStreamError::Consumer(StreamStop::Io(e))) => {
@@ -629,7 +620,7 @@ fn process_file(
                         ReplacementTextOutcome::OutputLimitExceeded
                             if pass == ReplacePass::First =>
                         {
-                            verdict.defer = true;
+                            verdict = ProducerVerdict::Defer;
                             return Err(std::io::Error::other("deferred"));
                         }
                         ReplacementTextOutcome::OutputLimitExceeded => {
@@ -639,18 +630,20 @@ fn process_file(
                             return Err(verdict.fail(ReplaceSkipReason::NotUtf8));
                         }
                         ReplacementTextOutcome::StaleLine { line_number } => {
-                            verdict.line = Some(line_number);
-                            return Err(verdict.fail(ReplaceSkipReason::ChangedSinceSearch));
+                            return Err(verdict.fail_at(
+                                ReplaceSkipReason::ChangedSinceSearch,
+                                line_number.get(),
+                            ));
                         }
                         ReplacementTextOutcome::Unchanged => {
-                            verdict.unchanged = true;
+                            verdict = ProducerVerdict::Unchanged;
                             return Err(std::io::Error::other("unchanged"));
                         }
                         ReplacementTextOutcome::InvalidPreview { .. } => {
                             return Err(verdict.fail(ReplaceSkipReason::InvalidPreview));
                         }
                         ReplacementTextOutcome::Cancelled => {
-                            verdict.cancelled = true;
+                            verdict = ProducerVerdict::Cancelled;
                             return Err(std::io::Error::other("cancelled"));
                         }
                     }
@@ -693,20 +686,19 @@ fn process_file(
                     reason = ReplaceSkipReason::UndoJournalFailed;
                     FileOutcome::BodyUnconfirmed
                 }
-                Err(fs_write::DurableWriteError::BeforeRename(e)) => {
-                    if verdict.cancelled
-                        || (cancel.load(Ordering::Relaxed)
-                            && verdict.stop.is_none()
-                            && !verdict.defer)
-                    {
+                Err(fs_write::DurableWriteError::BeforeRename(e)) => match verdict {
+                    ProducerVerdict::Cancelled => FileOutcome::Cancelled,
+                    ProducerVerdict::Unset if cancel.load(Ordering::Relaxed) => {
                         FileOutcome::Cancelled
-                    } else if verdict.unchanged {
-                        FileOutcome::NoChange
-                    } else if verdict.defer {
-                        FileOutcome::Defer
-                    } else {
-                        reason = verdict.stop.unwrap_or(ReplaceSkipReason::UndoJournalFailed);
-                        line = verdict.line;
+                    }
+                    ProducerVerdict::Unchanged => FileOutcome::NoChange,
+                    ProducerVerdict::Defer => FileOutcome::Defer,
+                    ProducerVerdict::Skip {
+                        reason: skip_reason,
+                        line: skip_line,
+                    } => {
+                        reason = skip_reason;
+                        line = skip_line;
                         run.errors.push(format!(
                             "Skipped {}: {}",
                             path.display(),
@@ -714,7 +706,17 @@ fn process_file(
                         ));
                         FileOutcome::Failed
                     }
-                }
+                    ProducerVerdict::Unset => {
+                        reason = ReplaceSkipReason::UndoJournalFailed;
+                        line = None;
+                        run.errors.push(format!(
+                            "Skipped {}: {}",
+                            path.display(),
+                            skip_detail(reason, &e)
+                        ));
+                        FileOutcome::Failed
+                    }
+                },
             }
         }
         FileAction::AdmitOutput => {
@@ -802,16 +804,24 @@ fn process_file(
                     ));
                     FileOutcome::RenamedUnconfirmed
                 }
-                Err(fs_write::DurableWriteError::BeforeRename(e)) => {
-                    if verdict.cancelled {
-                        FileOutcome::Cancelled
-                    } else {
-                        reason = verdict.stop.unwrap_or(ReplaceSkipReason::WriteFailed);
+                Err(fs_write::DurableWriteError::BeforeRename(e)) => match verdict {
+                    ProducerVerdict::Cancelled => FileOutcome::Cancelled,
+                    ProducerVerdict::Skip {
+                        reason: skip_reason,
+                        ..
+                    } => {
+                        reason = skip_reason;
                         run.errors
                             .push(format!("Failed to write {}: {e}", path.display()));
                         FileOutcome::Failed
                     }
-                }
+                    _ => {
+                        reason = ReplaceSkipReason::WriteFailed;
+                        run.errors
+                            .push(format!("Failed to write {}: {e}", path.display()));
+                        FileOutcome::Failed
+                    }
+                },
             }
         }
         FileAction::RemoveEntry => match remove_own_entry(data_dir, path) {
@@ -834,6 +844,10 @@ fn process_file(
                 FileOutcome::Failed
             }
         },
+        #[expect(
+            clippy::unreachable,
+            reason = "drive stops on terminal and never passes Finish to executor"
+        )]
         FileAction::Finish(_) => unreachable!("`drive` never executes the terminal action"),
     });
     run.journal = protocol.journal();
@@ -956,7 +970,7 @@ fn write_target_from_body(
         let streamed = stream_bounded(
             body_path,
             original.len,
-            effective_stream_chunk_bytes(),
+            Bytes::from_usize_saturating(effective_stream_chunk_bytes()),
             || cancel.load(Ordering::Relaxed),
             |chunk| {
                 if let Some(progress) = progress {
@@ -968,7 +982,7 @@ fn write_target_from_body(
         match streamed {
             Ok(_) => {}
             Err(BoundedStreamError::Cancelled) => {
-                verdict.cancelled = true;
+                *verdict = ProducerVerdict::Cancelled;
                 return Err(std::io::Error::other("cancelled"));
             }
             Err(BoundedStreamError::Consumer(StreamStop::Io(e)) | BoundedStreamError::Io(e)) => {
@@ -1015,7 +1029,7 @@ pub(super) fn digest_file(
     let len = stream_bounded(
         path,
         limit,
-        effective_stream_chunk_bytes(),
+        Bytes::from_usize_saturating(effective_stream_chunk_bytes()),
         || false,
         |chunk| {
             super::stream::DigestSink::update(&mut sink, chunk);

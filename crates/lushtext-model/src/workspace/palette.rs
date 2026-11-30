@@ -573,23 +573,32 @@ pub struct PaletteOpenEditorNoteSnapshot {
 
 /// Source metadata for a saved open tab outside the current workspace scope.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PaletteOpenTabSource {
-    /// Restored workspace that owns this path, when it is merely outside the active scope.
-    pub workspace_name: Option<String>,
-    /// Real restored workspace folder for Markdown context, never synthesized.
-    pub workspace_folder: Option<PathBuf>,
+pub enum PaletteOpenTabSource {
+    /// Restored workspace that owns this path, when it is outside the active scope.
+    InWorkspace {
+        /// Owning workspace name.
+        workspace_name: String,
+        /// Real restored workspace folder for Markdown context, never synthesized.
+        workspace_folder: Option<PathBuf>,
+    },
+    /// Saved open tab not belonging to any restored workspace.
+    OutsideWorkspace,
 }
 
 impl PaletteOpenTabSource {
     /// User-facing source label for rows that come from a saved open tab.
     #[must_use]
     pub fn row_label(&self) -> String {
-        match (&self.workspace_name, &self.workspace_folder) {
-            (Some(workspace_name), Some(folder)) => {
-                format!("Open tab · {workspace_name} · {}", folder.display())
-            }
-            (Some(workspace_name), None) => format!("Open tab · {workspace_name}"),
-            (None, _) => "Open tab · Outside workspace".to_string(),
+        match self {
+            Self::InWorkspace {
+                workspace_name,
+                workspace_folder: Some(folder),
+            } => format!("Open tab · {workspace_name} · {}", folder.display()),
+            Self::InWorkspace {
+                workspace_name,
+                workspace_folder: None,
+            } => format!("Open tab · {workspace_name}"),
+            Self::OutsideWorkspace => "Open tab · Outside workspace".to_string(),
         }
     }
 }

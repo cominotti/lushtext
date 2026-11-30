@@ -373,59 +373,68 @@ impl LushtextMarkdownPreview {
     /// column automatically, so code-block containers need an explicit width
     /// request based on the current visible text column.
     fn refresh_code_block_widths(&self) {
-        let Some(column_width) = preview_text_column_width(&self.imp().text_view.get()) else {
+        let imp = self.imp();
+        let Some(column_width) = preview_text_column_width(&imp.text_view.get()) else {
             return;
         };
-        let embed_generation = self.imp().rendered_embed_generation.get();
-        if self.imp().last_code_block_layout.get() == Some((column_width, embed_generation)) {
-            return;
-        }
-
-        #[cfg(feature = "test-utils")]
-        self.imp().code_block_width_traversal_count.set(
-            self.imp()
-                .code_block_width_traversal_count
-                .get()
-                .wrapping_add(1),
-        );
-
-        let mut changed = false;
-        for embed in self.imp().rendered_embeds.borrow().iter() {
-            if embed.widget.has_css_class("markdown-code-block") {
-                let width = embed.layout.code_block_width(column_width);
-                if embed.widget.width_request() != width {
-                    embed.widget.set_width_request(width);
-                    embed.widget.queue_resize();
-                    changed = true;
+        let (embed_generation, changed) = {
+            let mut layout = imp.layout_ui.borrow_mut();
+            let embed_generation = layout.rendered_embed_generation;
+            if layout.code_block_refresh.last_layout == Some((column_width, embed_generation)) {
+                return;
+            }
+            #[cfg(feature = "test-utils")]
+            {
+                layout.code_block_refresh.width_traversal_count = layout
+                    .code_block_refresh
+                    .width_traversal_count
+                    .wrapping_add(1);
+            }
+            let mut changed = false;
+            for embed in &layout.rendered_embeds {
+                if embed.widget.has_css_class("markdown-code-block") {
+                    let width = embed.layout.code_block_width(column_width);
+                    if embed.widget.width_request() != width {
+                        embed.widget.set_width_request(width);
+                        embed.widget.queue_resize();
+                        changed = true;
+                    }
                 }
             }
-        }
-
+            layout.code_block_refresh.last_layout = Some((column_width, embed_generation));
+            (embed_generation, changed)
+        };
+        let _ = embed_generation;
         if changed {
-            self.imp().text_view.queue_resize();
+            imp.text_view.queue_resize();
             self.queue_resize();
         }
-        self.imp()
-            .last_code_block_layout
-            .set(Some((column_width, embed_generation)));
     }
 
     /// Reset only the performance counter without changing layout cache state.
     #[cfg(feature = "test-utils")]
     pub fn reset_code_block_width_traversal_count_for_test(&self) {
-        self.imp().code_block_width_traversal_count.set(0);
+        self.imp()
+            .layout_ui
+            .borrow_mut()
+            .code_block_refresh
+            .width_traversal_count = 0;
     }
 
     /// Queue the production deferred repair sequence for widget assertions.
     #[cfg(feature = "test-utils")]
-    pub fn queue_code_block_width_refresh_for_test<F: Fn() + 'static>(&self, callback: F) {
-        self.queue_code_block_width_refresh_after(callback);
+    pub fn queue_code_block_width_refresh_for_test(&self, callback: impl Fn() + 'static) {
+        self.queue_code_block_width_refresh_after_boxed(Box::new(callback));
     }
 
     /// Refresh code-block widths across the current GTK layout turn.
     pub(super) fn queue_code_block_width_refresh(&self) {
-        let generation = self.imp().code_block_refresh_generation.get().next();
-        self.imp().code_block_refresh_generation.set(generation);
+        let generation = {
+            let mut layout = self.imp().layout_ui.borrow_mut();
+            let generation = layout.code_block_refresh.generation.next();
+            layout.code_block_refresh.generation = generation;
+            generation
+        };
         self.refresh_code_block_widths();
         self.replace_deferred_code_block_width_refresh(generation);
     }
@@ -436,26 +445,41 @@ impl LushtextMarkdownPreview {
     /// run: a width request changed from inside an allocation is not
     /// reliably laid out again (ledger A13).
     pub(super) fn queue_code_block_width_refresh_after_allocation(&self) {
-        let generation = self.imp().code_block_refresh_generation.get().next();
-        self.imp().code_block_refresh_generation.set(generation);
+        let generation = {
+            let mut layout = self.imp().layout_ui.borrow_mut();
+            let generation = layout.code_block_refresh.generation.next();
+            layout.code_block_refresh.generation = generation;
+            generation
+        };
         self.replace_deferred_code_block_width_refresh(generation);
     }
 
     /// Refresh code-block widths and run `callback` after the final deferred pass.
-    pub(crate) fn queue_code_block_width_refresh_after<F: Fn() + 'static>(&self, callback: F) {
+    pub(crate) fn queue_code_block_width_refresh_after(&self, callback: impl Fn() + 'static) {
+        self.queue_code_block_width_refresh_after_boxed(Box::new(callback));
+    }
+
+    fn queue_code_block_width_refresh_after_boxed(&self, callback: Box<dyn Fn()>) {
         self.imp()
-            .code_block_refresh_completion_callbacks
+            .layout_ui
             .borrow_mut()
-            .push(Box::new(callback));
+            .code_block_refresh
+            .completion_callbacks
+            .push(callback);
         self.queue_code_block_width_refresh();
     }
 
     /// Replace any queued deferred refresh with the latest layout generation.
     fn replace_deferred_code_block_width_refresh(&self, generation: CodeBlockRefreshGeneration) {
-        if let Some(source_id) = self.imp().code_block_idle_source_id.take() {
+        let (old_idle, old_timeout) = {
+            let mut layout = self.imp().layout_ui.borrow_mut();
+            let timers = &mut layout.code_block_refresh.timers;
+            (timers.idle.take(), timers.timeout.take())
+        };
+        if let Some(source_id) = old_idle {
             source_id.remove();
         }
-        if let Some(source_id) = self.imp().code_block_timeout_source_id.take() {
+        if let Some(source_id) = old_timeout {
             source_id.remove();
         }
 
@@ -465,15 +489,21 @@ impl LushtextMarkdownPreview {
                 return;
             };
 
-            let _ = preview.imp().code_block_idle_source_id.take();
-            if preview.imp().code_block_refresh_generation.get() == generation {
+            let current_generation = {
+                let mut layout = preview.imp().layout_ui.borrow_mut();
+                let _ = layout.code_block_refresh.timers.idle.take();
+                layout.code_block_refresh.generation
+            };
+            if current_generation == generation {
                 preview.refresh_code_block_widths();
             }
         });
-        let _ = self
-            .imp()
-            .code_block_idle_source_id
-            .replace(Some(idle_source_id));
+        self.imp()
+            .layout_ui
+            .borrow_mut()
+            .code_block_refresh
+            .timers
+            .idle = Some(idle_source_id);
 
         // `GtkPaned` and `GtkTextView` can settle their final child-anchor
         // column one frame after the idle pass in Fedora's headless CI stack.
@@ -486,19 +516,32 @@ impl LushtextMarkdownPreview {
                     return;
                 };
 
-                let _ = preview.imp().code_block_timeout_source_id.take();
-                if preview.imp().code_block_refresh_generation.get() == generation {
+                let current_generation = {
+                    let mut layout = preview.imp().layout_ui.borrow_mut();
+                    let _ = layout.code_block_refresh.timers.timeout.take();
+                    layout.code_block_refresh.generation
+                };
+                if current_generation == generation {
                     preview.refresh_code_block_widths();
-                    let callbacks = preview.imp().code_block_refresh_completion_callbacks.take();
+                    let callbacks = std::mem::take(
+                        &mut preview
+                            .imp()
+                            .layout_ui
+                            .borrow_mut()
+                            .code_block_refresh
+                            .completion_callbacks,
+                    );
                     for callback in callbacks {
                         callback();
                     }
                 }
             });
-        let _ = self
-            .imp()
-            .code_block_timeout_source_id
-            .replace(Some(timeout_source_id));
+        self.imp()
+            .layout_ui
+            .borrow_mut()
+            .code_block_refresh
+            .timers
+            .timeout = Some(timeout_source_id);
     }
 
     /// Recheck embedded code-block widths after an outer preview-shell transition.

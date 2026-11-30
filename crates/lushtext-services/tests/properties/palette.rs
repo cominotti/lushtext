@@ -289,8 +289,9 @@ proptest! {
             &cancellation,
         );
         let PaletteSearchOutcome::Complete { value: rows, metrics } = outcome else {
-            prop_assert!(false, "fresh grouped search must complete");
-            unreachable!();
+            return Err(proptest::test_runner::TestCaseError::fail(
+                "fresh grouped search must complete",
+            ));
         };
 
         prop_assert!(metrics.peak_retained_per_source <= max);
@@ -736,8 +737,8 @@ mod index_parity {
             FileIndexBuildOutcome::Complete { index, metrics } => (
                 index,
                 metrics.truncation,
-                metrics.peak_build_bytes,
-                metrics.retained_index_bytes,
+                metrics.peak_build_bytes.as_bytes(),
+                metrics.retained_index_bytes.as_bytes(),
             ),
             FileIndexBuildOutcome::Cancelled { .. } => panic!("a fresh token cannot cancel"),
         }

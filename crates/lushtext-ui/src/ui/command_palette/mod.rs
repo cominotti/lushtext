@@ -179,7 +179,7 @@ impl LushtextCommandPalette {
     /// Query stage 1 for the empty query, which bypasses the input debounce.
     pub fn open(&self) {
         let imp = self.imp();
-        imp.palette_open.set(true);
+        imp.search.borrow_mut().palette_open = true;
         imp.set_mode(SearchMode::All);
         imp.search_entry.set_text("");
         self.start_query_flight(String::new());
@@ -194,10 +194,10 @@ impl LushtextCommandPalette {
     /// current.
     pub fn close(&self) {
         let imp = self.imp();
-        imp.palette_open.set(false);
+        imp.search.borrow_mut().palette_open = false;
         self.abandon_query_flight();
         let _ = imp.leave_category_view();
-        imp.leaving_category.set(None);
+        imp.category_state.borrow_mut().leaving_category = None;
         imp.search_entry.set_text("");
         imp.results_store.remove_all();
         imp.no_results_label.set_visible(false);
@@ -294,12 +294,17 @@ impl LushtextCommandPalette {
 
     /// Register a callback for when an item is activated (Enter or click).
     pub fn connect_item_activated<F: Fn(&PaletteItem) + 'static>(&self, f: F) {
-        *self.imp().activate_callback.borrow_mut() = Some(std::rc::Rc::new(f));
+        self.imp().search.borrow_mut().activate_callback = Some(std::rc::Rc::new(f));
     }
 
     /// Index stage 1: add a newly created file to the search index.
     pub fn update_index_file_created(&self, path: &Path) {
-        let folder = self.imp().file_index.borrow().workspace_folder_for(path);
+        let folder = self
+            .imp()
+            .sources
+            .borrow()
+            .file_index
+            .workspace_folder_for(path);
         if let Some(workspace_folder) = folder {
             self.admit_index_update(FileIndexUpdate::Create {
                 path: path.to_path_buf(),
@@ -319,6 +324,12 @@ impl LushtextCommandPalette {
             old_path: old_path.to_path_buf(),
             new_path: new_path.to_path_buf(),
         });
+    }
+
+    /// Test seam for setting the searching flag before forcing accessibility projection.
+    #[cfg(feature = "test-utils")]
+    pub fn set_searching_for_test(&self, searching: bool) {
+        self.imp().search.borrow_mut().searching = searching;
     }
 
     /// Test seam for forcing accessibility projection after mutating adapter state.

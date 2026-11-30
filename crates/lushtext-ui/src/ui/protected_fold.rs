@@ -60,8 +60,8 @@ use lushtext_model::document::buffer_replacement::{PacedSlice, ParagraphLength, 
 use lushtext_model::document::paragraph_boundary::next_paragraph_break;
 use lushtext_model::document::protected_fold::{FoldPlan, fold_byte_offset};
 use lushtext_model::document::protected_install::{
-    PRODUCTION_LIMITS, PROTECTED_TAIL_SCAN_BYTES, ProtectedInstallCursor, SliceKind,
-    clear_ranges_for_turn, paragraph_content_end, plan_protected_install,
+    PRODUCTION_LIMITS, PROTECTED_TAIL_SCAN_BYTES, ParagraphContentEnd, ProtectedInstallCursor,
+    SliceKind, TailSliceEnd, clear_ranges_for_turn, paragraph_content_end, plan_protected_install,
 };
 use lushtext_model::values::Bytes;
 
@@ -239,12 +239,12 @@ pub(crate) fn insert_folded(
             if split < content_end {
                 // The hidden tail goes in in one call (the declared envelope
                 // C3's gate measures); the measurement build records it.
-                let started_us = glib::monotonic_time();
+                let started_us = crate::ui::construction_spans::now_us();
                 buffer.insert_with_tags(iter, &text[split..content_end], &[&tag]);
                 crate::ui::responsiveness_probe::record_span(
                     "protected_tail_insert",
                     started_us,
-                    glib::monotonic_time(),
+                    crate::ui::construction_spans::now_us(),
                 );
                 note_tail_inserted();
             }
@@ -294,7 +294,7 @@ pub(crate) struct BoundaryLedger {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LedgerClearTurn {
     /// Recorded bytes deleted (head and tail bytes; 0 when only marks went).
-    pub(crate) deleted_bytes: u64,
+    pub(crate) deleted_bytes: Bytes,
 }
 
 impl BoundaryLedger {
@@ -365,7 +365,9 @@ impl BoundaryLedger {
                 }
             }
             tails.remove(0);
-            return Some(LedgerClearTurn { deleted_bytes: 0 });
+            return Some(LedgerClearTurn {
+                deleted_bytes: Bytes::ZERO,
+            });
         }
         let byte_ranges: Vec<Bytes> = tail.bytes[1..]
             .iter()
@@ -375,7 +377,7 @@ impl BoundaryLedger {
         let count = clear_ranges_for_turn(&byte_ranges, PRODUCTION_LIMITS);
         let start_mark = tail.marks[0].clone();
         let end_mark = tail.marks[count].clone();
-        let deleted_bytes = tail.bytes[1..=count].iter().sum();
+        let deleted_bytes = Bytes::from_bytes(tail.bytes[1..=count].iter().sum());
         // The range end becomes the paragraph's new first mark; once no range
         // is left, it goes in this turn too.
         let removed: Vec<gtk4::TextMark> = if tail.marks.len() == count + 1 {
@@ -433,7 +435,7 @@ pub struct FoldedInstallMetrics {
     /// Hidden-tail slices inserted.
     pub tail_slices: u64,
     /// The largest hidden-tail slice, in bytes.
-    pub largest_tail_slice_bytes: u64,
+    pub largest_tail_slice_bytes: Bytes,
 }
 
 /// The bytes and visible characters of `run`, as a turn's budget counts them
@@ -452,7 +454,7 @@ pub struct ProtectedSliceEvidence {
     /// Hidden-tail slices the newest install inserted.
     pub tail_slices: u64,
     /// The largest of them, in bytes.
-    pub largest_tail_slice_bytes: u64,
+    pub largest_tail_slice_bytes: Bytes,
     /// Boundary marks now in the buffer.
     pub boundaries_live: u64,
     /// Recorded ranges a clear has still to delete.
@@ -594,8 +596,9 @@ impl FoldedInstall {
                         scan_from: slice.end,
                     });
                 }
-                SliceKind::HiddenTail => {
-                    let one_slice_tail = slice.last_of_tail
+                SliceKind::HiddenTail(tail_end_kind) => {
+                    let is_last = tail_end_kind == TailSliceEnd::Last;
+                    let one_slice_tail = is_last
                         && self
                             .pending_head
                             .as_ref()
@@ -650,8 +653,8 @@ impl FoldedInstall {
                             usize::try_from(PROTECTED_TAIL_SCAN_BYTES.as_bytes())
                                 .unwrap_or(usize::MAX),
                         ) {
-                            Ok(end) => end,
-                            Err(resume) => {
+                            ParagraphContentEnd::Found(end) => end,
+                            ParagraphContentEnd::ContinueFrom(resume) => {
                                 head.scan_from = resume;
                                 self.cursor = before;
                                 return Ok(start);
@@ -685,7 +688,7 @@ impl FoldedInstall {
                     self.insert_tail(&buffer, &mut at, &text[start..slice.end]);
                     let boundary = buffer.create_mark(None, &at, true);
                     ledger.record_slice(boundary, (slice.end - start) as u64);
-                    if slice.last_of_tail {
+                    if is_last {
                         self.drop_tail_mark();
                         self.insert_pending_head(append, text, ledger)?;
                     }
@@ -707,17 +710,22 @@ impl FoldedInstall {
     /// Insert one tail slice hidden at `at`, which then points after it.
     fn insert_tail(&mut self, buffer: &gtk4::TextBuffer, at: &mut gtk4::TextIter, tail: &str) {
         let tag = fold_tag(buffer);
-        let started_us = glib::monotonic_time();
+        let started_us = crate::ui::construction_spans::now_us();
         buffer.insert_with_tags(at, tail, &[&tag]);
         crate::ui::responsiveness_probe::record_span(
             "protected_tail_slice",
             started_us,
-            glib::monotonic_time(),
+            crate::ui::construction_spans::now_us(),
         );
         note_tail_inserted();
-        let bytes = tail.len() as u64;
+        let bytes = Bytes::from_bytes(tail.len() as u64);
         self.metrics.tail_slices = self.metrics.tail_slices.saturating_add(1);
-        self.metrics.largest_tail_slice_bytes = self.metrics.largest_tail_slice_bytes.max(bytes);
+        self.metrics.largest_tail_slice_bytes = Bytes::from_bytes(
+            self.metrics
+                .largest_tail_slice_bytes
+                .as_bytes()
+                .max(bytes.as_bytes()),
+        );
     }
 
     /// Insert the head waiting for its tail, untagged: at its paragraph-start

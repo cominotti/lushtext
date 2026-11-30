@@ -35,7 +35,7 @@ use lushtext_model::values::LineInspectorGeneration;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ShownWindow {
     paragraph: u64,
-    paragraph_chars: u64,
+    paragraph_chars: lushtext_model::values::CharCount,
     start: u64,
     end: u64,
 }
@@ -44,17 +44,31 @@ struct ShownWindow {
 #[derive(Debug, Default)]
 pub(crate) struct LineInspectorState {
     dialog: RefCell<Option<LushtextLineInspector>>,
-    generation: Cell<LineInspectorGeneration>,
-    read_pending: Cell<bool>,
-    shown: Cell<Option<ShownWindow>>,
-    lines: Cell<u64>,
+    meta: Cell<LineInspectorMeta>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct LineInspectorMeta {
+    generation: LineInspectorGeneration,
+    read_pending: bool,
+    shown: Option<ShownWindow>,
+    lines: u64,
     /// A find match to select once its window is shown: (paragraph, column,
     /// length).
-    highlight: Cell<Option<(u64, u64, u64)>>,
+    highlight: Option<(u64, u64, u64)>,
     /// Window reads published (evidence).
-    windows_published: Cell<u64>,
+    windows_published: u64,
     /// Whole-line copies installed on the clipboard (evidence).
-    whole_line_copies: Cell<u64>,
+    whole_line_copies: u64,
+}
+
+impl LineInspectorState {
+    fn update_meta<R>(&self, f: impl FnOnce(&mut LineInspectorMeta) -> R) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
 }
 
 impl LushtextEditorPage {
@@ -89,8 +103,7 @@ impl LushtextEditorPage {
     /// match inside the window.
     pub(crate) fn open_line_inspector_on_match(&self, paragraph: u64, column: u64, chars: u64) {
         self.line_inspector_state()
-            .highlight
-            .set(Some((paragraph, column, chars)));
+            .update_meta(|meta| meta.highlight = Some((paragraph, column, chars)));
         self.open_line_inspector(paragraph, column);
     }
 
@@ -137,7 +150,8 @@ impl LushtextEditorPage {
 
     fn answer_inspector_request(&self, request: InspectorRequest) {
         let state = self.line_inspector_state();
-        let Some(shown) = state.shown.get() else {
+        let meta = state.meta.get();
+        let Some(shown) = meta.shown else {
             return;
         };
         match request {
@@ -147,14 +161,12 @@ impl LushtextEditorPage {
                 }
             }
             InspectorRequest::NextWindow => {
-                if shown.end < shown.paragraph_chars {
+                if shown.end < shown.paragraph_chars.as_chars() {
                     self.read_inspector_window(shown.paragraph, shown.end, true);
                 }
             }
             InspectorRequest::GoTo { line, column } => {
-                let paragraph = line
-                    .saturating_sub(1)
-                    .min(state.lines.get().saturating_sub(1));
+                let paragraph = line.saturating_sub(1).min(meta.lines.saturating_sub(1));
                 self.read_inspector_window(paragraph, column.saturating_sub(1), true);
             }
             InspectorRequest::CopyWindow => {
@@ -181,12 +193,14 @@ impl LushtextEditorPage {
         let Some(source) = self.protected_source() else {
             // An edit-growth entry still capturing its source: the capture's
             // terminal re-reads (`refresh_line_inspector_for_new_source`).
-            state.shown.set(Some(ShownWindow {
-                paragraph,
-                paragraph_chars: 0,
-                start: column,
-                end: column,
-            }));
+            state.update_meta(|meta| {
+                meta.shown = Some(ShownWindow {
+                    paragraph,
+                    paragraph_chars: lushtext_model::values::CharCount::ZERO,
+                    start: column,
+                    end: column,
+                });
+            });
             return;
         };
         let Some(ticket) = self.protected_view_ticket() else {
@@ -195,27 +209,30 @@ impl LushtextEditorPage {
         // The first read builds the source's paragraph index on the worker;
         // its completion re-charges the live-editor estimate (task 1.1).
         let index_was_built = source.has_index();
-        let generation = state.generation.get().next();
-        state.generation.set(generation);
-        state.read_pending.set(true);
-        // Within the shown paragraph the window is known now: navigation that
-        // follows before the worker answers (two quick Previous presses)
-        // starts from it, not from the window still on screen.
-        if let Some(shown) = state.shown.get()
-            && shown.paragraph == paragraph
-            && shown.paragraph_chars > 0
-            && let Some((_, window)) = inspector_window_containing(
-                shown.paragraph_chars,
-                N_INSPECT_WIDTH,
-                column.min(shown.paragraph_chars - 1),
-            )
-        {
-            state.shown.set(Some(ShownWindow {
-                start: window.start,
-                end: window.end,
-                ..shown
-            }));
-        }
+        let generation = state.update_meta(|meta| {
+            let generation = meta.generation.next();
+            meta.generation = generation;
+            meta.read_pending = true;
+            // Within the shown paragraph the window is known now: navigation that
+            // follows before the worker answers (two quick Previous presses)
+            // starts from it, not from the window still on screen.
+            if let Some(shown) = meta.shown
+                && shown.paragraph == paragraph
+                && !shown.paragraph_chars.is_zero()
+                && let Some((_, window)) = inspector_window_containing(
+                    shown.paragraph_chars,
+                    N_INSPECT_WIDTH,
+                    column.min(shown.paragraph_chars.as_chars() - 1),
+                )
+            {
+                meta.shown = Some(ShownWindow {
+                    start: window.start,
+                    end: window.end,
+                    ..shown
+                });
+            }
+            generation
+        });
         gtk_lush_tasks::spawn_blocking_then(
             self.clone(),
             move || {
@@ -227,10 +244,16 @@ impl LushtextEditorPage {
             },
             move |page, read| {
                 let state = page.line_inspector_state();
-                if state.generation.get() != generation {
+                let current = state.update_meta(|meta| {
+                    if meta.generation != generation {
+                        return false;
+                    }
+                    meta.read_pending = false;
+                    true
+                });
+                if !current {
                     return;
                 }
-                state.read_pending.set(false);
                 if !page.protected_view_current(&ticket) {
                     return;
                 }
@@ -249,20 +272,22 @@ impl LushtextEditorPage {
         let Some(dialog) = state.dialog.borrow().clone() else {
             return;
         };
-        state.lines.set(lines);
-        state.shown.set(Some(ShownWindow {
-            paragraph: read.paragraph,
-            paragraph_chars: read.paragraph_chars,
-            start: read.window.start,
-            end: read.window.end,
-        }));
-        state
-            .windows_published
-            .set(state.windows_published.get().saturating_add(1));
+        state.update_meta(|meta| {
+            meta.lines = lines;
+            meta.shown = Some(ShownWindow {
+                paragraph: read.paragraph,
+                paragraph_chars: read.paragraph_chars,
+                start: read.window.start,
+                end: read.window.end,
+            });
+            meta.windows_published = meta.windows_published.saturating_add(1);
+        });
         let hidden_chars = self
             .protected_fold_plan()
             .and_then(|plan| plan.range_of(read.paragraph))
-            .map_or(0, |range| range.tail_chars.as_chars());
+            .map_or(lushtext_model::values::CharCount::ZERO, |range| {
+                range.tail_chars
+            });
         let presentation = InspectorPresentation {
             line: read.paragraph + 1,
             lines,
@@ -270,7 +295,7 @@ impl LushtextEditorPage {
             end: read.window.end,
             paragraph_chars: read.paragraph_chars,
             has_previous: read.window.start > 0,
-            has_next: read.window.end < read.paragraph_chars,
+            has_next: read.window.end < read.paragraph_chars.as_chars(),
             hidden_chars,
             has_previous_folded: self
                 .neighbouring_folded_paragraph(read.paragraph, false)
@@ -280,7 +305,7 @@ impl LushtextEditorPage {
                 .is_some(),
         };
         dialog.present_window(&presentation, &read.text, announce);
-        if let Some((paragraph, column, chars)) = state.highlight.take()
+        if let Some((paragraph, column, chars)) = state.update_meta(|meta| meta.highlight.take())
             && paragraph == read.paragraph
             && read.window.contains(column)
         {
@@ -309,9 +334,11 @@ impl LushtextEditorPage {
     fn forget_line_inspector(&self) {
         let state = self.line_inspector_state();
         state.dialog.replace(None);
-        state.shown.set(None);
-        state.generation.set(state.generation.get().next());
-        state.read_pending.set(false);
+        state.update_meta(|meta| {
+            meta.shown = None;
+            meta.generation = meta.generation.next();
+            meta.read_pending = false;
+        });
     }
 
     /// Close the inspector (the session left Protected View or the editor is
@@ -331,7 +358,7 @@ impl LushtextEditorPage {
         if state.dialog.borrow().is_none() {
             return;
         }
-        if let Some(shown) = state.shown.get() {
+        if let Some(shown) = state.meta.get().shown {
             self.read_inspector_window(shown.paragraph, shown.start, false);
         }
     }
@@ -370,9 +397,9 @@ impl LushtextEditorPage {
                     .is_ok()
                 {
                     let state = page.line_inspector_state();
-                    state
-                        .whole_line_copies
-                        .set(state.whole_line_copies.get().saturating_add(1));
+                    state.update_meta(|meta| {
+                        meta.whole_line_copies = meta.whole_line_copies.saturating_add(1);
+                    });
                     page.announce_whole_line_copied(paragraph, chars);
                 }
             },
@@ -404,7 +431,7 @@ impl LushtextEditorPage {
 
     /// Whether a window read is running (the `line-inspector` blocker).
     pub(crate) fn line_inspector_read_pending(&self) -> bool {
-        self.line_inspector_state().read_pending.get()
+        self.line_inspector_state().meta.get().read_pending
     }
 
     /// The inspector dialog, while open.
@@ -415,16 +442,17 @@ impl LushtextEditorPage {
 
     /// `(windows published, whole-line copies installed)`, for the evidence.
     pub(crate) fn line_inspector_counts(&self) -> (u64, u64) {
-        let state = self.line_inspector_state();
-        (state.windows_published.get(), state.whole_line_copies.get())
+        let meta = self.line_inspector_state().meta.get();
+        (meta.windows_published, meta.whole_line_copies)
     }
 
     /// The shown window as (paragraph, start column, end column), for the
     /// evidence.
     pub(crate) fn line_inspector_window(&self) -> Option<(u64, u64, u64)> {
         self.line_inspector_state()
-            .shown
+            .meta
             .get()
+            .shown
             .map(|shown| (shown.paragraph, shown.start, shown.end))
     }
 

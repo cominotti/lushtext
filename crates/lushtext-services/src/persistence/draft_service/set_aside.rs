@@ -34,11 +34,13 @@ use crate::filesystem::{
     read as fs_read, tree as fs_tree, write as fs_write,
 };
 use crate::persistence::app_data_layout::{AppDataLayout, AppDataLocation};
+use lushtext_model::values::{DraftId, UnixSecs};
 
 use super::draft_error::DraftSetAsideError;
 use super::journal_core::{SetAsideNameStep, SetAsideSlot, set_aside_name_step};
 use super::set_aside_retention::{SetAsideFingerprint, SetAsideTotals, UserDecision, may_delete};
 use super::{MAX_AUTOMATIC_DRAFT_BYTES, draft_body_path, read_draft_path_bounded};
+use lushtext_model::values::Bytes;
 
 /// Largest number of set-aside names probed for one body before giving up.
 ///
@@ -76,6 +78,45 @@ pub fn dir(data_dir: &Path) -> PathBuf {
     AppDataLayout::new(data_dir).path(AppDataLocation::SetAside)
 }
 
+/// Source metadata for one preserved set-aside body.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SetAsideOrigin {
+    /// The body came from an untitled tab.
+    Untitled,
+    /// The body came from a known backing file path.
+    File(PathBuf),
+    /// The body had a file-backed draft ID whose backing path is no longer known.
+    UnknownFile,
+}
+
+/// One preserved set-aside body, with what LushText still knows about the file
+/// it was preserved from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideDraft {
+    /// The preserved body.
+    pub body: SetAsideBody,
+    /// Origin resolved from the manifest, session, or draft ID prefix.
+    pub origin: SetAsideOrigin,
+}
+
+/// The preserved set-aside drafts one listing shows, and what the whole area
+/// holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetAsideDraftListing {
+    /// At most [`MAX_LISTED_SET_ASIDE_BODIES`] drafts, newest first.
+    pub drafts: Vec<SetAsideDraft>,
+    /// What the whole area holds.
+    pub totals: SetAsideTotals,
+}
+
+impl SetAsideDraftListing {
+    /// Whether some bodies in the area are not among [`Self::drafts`].
+    #[must_use]
+    pub fn is_truncated(&self) -> bool {
+        self.totals.is_truncated(self.drafts.len())
+    }
+}
+
 /// How a draft body enters the set-aside area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Transfer {
@@ -93,11 +134,13 @@ enum Transfer {
 /// body write and its manifest commit leaves a newer body under an unchanged
 /// entry stamp, so only a byte-identical file counts as already kept (see
 /// [`keep_copy`]).
-fn candidate_path(area: &Path, draft_id: &str, stamp_secs: u64, attempt: u32) -> PathBuf {
+fn candidate_path(area: &Path, draft_id: &DraftId, stamp_secs: UnixSecs, attempt: u32) -> PathBuf {
+    let id = draft_id.as_str();
+    let stamp = stamp_secs.get();
     if attempt == 0 {
-        area.join(format!("{draft_id}.{stamp_secs}.draft"))
+        area.join(format!("{id}.{stamp}.draft"))
     } else {
-        area.join(format!("{draft_id}.{stamp_secs}-{attempt}.draft"))
+        area.join(format!("{id}.{stamp}-{attempt}.draft"))
     }
 }
 
@@ -117,8 +160,8 @@ fn candidate_path(area: &Path, draft_id: &str, stamp_secs: u64, attempt: u32) ->
 /// placed; the caller must then keep the journal body.
 pub fn keep_copy(
     data_dir: &Path,
-    draft_id: &str,
-    stamp_secs: u64,
+    draft_id: &DraftId,
+    stamp_secs: UnixSecs,
 ) -> Result<PathBuf, DraftSetAsideError> {
     place(data_dir, draft_id, stamp_secs, Transfer::Copy)
 }
@@ -131,8 +174,8 @@ pub fn keep_copy(
 /// stays where it was.
 pub fn move_in(
     data_dir: &Path,
-    draft_id: &str,
-    stamp_secs: u64,
+    draft_id: &DraftId,
+    stamp_secs: UnixSecs,
 ) -> Result<PathBuf, DraftSetAsideError> {
     place(data_dir, draft_id, stamp_secs, Transfer::Move)
 }
@@ -155,8 +198,8 @@ pub fn move_in(
 /// (`verify-shell-conformance-against-proven-cores` D6).
 fn place(
     data_dir: &Path,
-    draft_id: &str,
-    stamp_secs: u64,
+    draft_id: &DraftId,
+    stamp_secs: UnixSecs,
     transfer: Transfer,
 ) -> Result<PathBuf, DraftSetAsideError> {
     let source = draft_body_path(data_dir, draft_id);
@@ -256,7 +299,7 @@ fn place(
         }
     }
     Err(DraftSetAsideError::NameAttemptsExhausted {
-        draft_id: draft_id.to_string(),
+        draft_id: draft_id.clone(),
         attempts: MAX_SET_ASIDE_NAME_ATTEMPTS,
     })
 }
@@ -281,10 +324,10 @@ pub struct SetAsideBody {
     /// The set-aside file itself.
     pub path: PathBuf,
     /// The draft id the body was preserved from.
-    pub draft_id: String,
+    pub draft_id: DraftId,
     /// When the preserved edits were last saved (seconds since the epoch), as
     /// recorded in the name.
-    pub stamp_secs: u64,
+    pub stamp_secs: UnixSecs,
     /// What identifies this body as listed, including its size: a deletion
     /// confirmed over it removes it only while its file still matches.
     pub fingerprint: SetAsideFingerprint,
@@ -300,14 +343,14 @@ impl SetAsideBody {
 
 /// Parse a set-aside file name, `{id}.{stamp}.draft` or `{id}.{stamp}-{n}.draft`.
 #[must_use]
-pub fn parse_name(file_name: &str) -> Option<(String, u64)> {
+pub fn parse_name(file_name: &str) -> Option<(DraftId, UnixSecs)> {
     let stem = file_name.strip_suffix(".draft")?;
     let (draft_id, stamp) = stem.rsplit_once('.')?;
     let stamp = stamp.split_once('-').map_or(stamp, |(stamp, _)| stamp);
     if draft_id.is_empty() || stamp.is_empty() || !stamp.bytes().all(|byte| byte.is_ascii_digit()) {
         return None;
     }
-    Some((draft_id.to_string(), stamp.parse().ok()?))
+    Some((DraftId::new(draft_id), UnixSecs::new(stamp.parse().ok()?)))
 }
 
 /// One scan of the set-aside area: the newest bodies, and what the whole area
@@ -324,7 +367,7 @@ pub struct SetAsideListing {
 
 /// A body's place in the newest-first order: a later stamp, then the smaller
 /// path, ranks higher.
-fn recency(stamp_secs: u64, path: &Path) -> (u64, Reverse<&Path>) {
+fn recency(stamp_secs: UnixSecs, path: &Path) -> (UnixSecs, Reverse<&Path>) {
     (stamp_secs, Reverse(path))
 }
 
@@ -350,8 +393,8 @@ fn fingerprint_of(path: &Path, file_name: &str) -> std::io::Result<Option<SetAsi
         Ok(facts) if facts.kind == FileKind::File => Ok(Some(SetAsideFingerprint {
             file_name: file_name.to_string(),
             byte_size: facts.byte_size,
-            identity: facts.identity,
-            modified_at_nanos: facts.modified_at_nanos,
+            identity: facts.identity(),
+            modified_at: facts.modified_at(),
         })),
         Ok(_) => Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -443,7 +486,7 @@ fn scan(data_dir: &Path, max_rows: usize) -> Result<SetAsideListing, DraftSetAsi
                     newest.pop();
                 }
             }
-            true
+            std::ops::ControlFlow::Continue(())
         },
     )
     .map_err(|source| DraftSetAsideError::ListDir {
@@ -456,7 +499,7 @@ fn scan(data_dir: &Path, max_rows: usize) -> Result<SetAsideListing, DraftSetAsi
         .into_iter()
         .map(|Reverse(Newest(body))| body)
         .collect();
-    totals.complete = !metrics.stopped_by_limit;
+    totals.complete = !metrics.stopped_by_limit();
     Ok(SetAsideListing { rows, totals })
 }
 
@@ -469,7 +512,7 @@ fn scan(data_dir: &Path, max_rows: usize) -> Result<SetAsideListing, DraftSetAsi
 /// larger than the automatic-draft limit, or it is not UTF-8.
 pub fn read(data_dir: &Path, path: &Path) -> Result<String, DraftSetAsideError> {
     ensure_inside(data_dir, path)?;
-    read_draft_path_bounded(path, MAX_AUTOMATIC_DRAFT_BYTES)?.ok_or_else(|| {
+    read_draft_path_bounded(path, Bytes::from_bytes(MAX_AUTOMATIC_DRAFT_BYTES))?.ok_or_else(|| {
         DraftSetAsideError::Missing {
             path: path.to_path_buf(),
         }
@@ -596,13 +639,18 @@ mod tests {
         let area = dir(data.path());
         // Pre-create the area so its own creation consumes no injected sync.
         fixture::create_dir_all(&area);
-        let source = draft_body_path(data.path(), "a8-draft");
+        let draft_id = DraftId::new("a8-draft");
+        let source = draft_body_path(data.path(), &draft_id);
         fixture::write_text(&source, "unsaved edits");
         crate::filesystem::write::fail_next_parent_sync_for_test(std::io::ErrorKind::Unsupported);
 
-        let placed = move_in(data.path(), "a8-draft", 42).expect("the body was placed");
+        let placed =
+            move_in(data.path(), &draft_id, UnixSecs::new(42)).expect("the body was placed");
 
-        assert_eq!(placed, candidate_path(&area, "a8-draft", 42, 0));
+        assert_eq!(
+            placed,
+            candidate_path(&area, &draft_id, UnixSecs::new(42), 0)
+        );
         fixture::assert_text(&placed, "unsaved edits");
         assert!(!fixture::exists(&source), "the body was moved");
     }
@@ -618,11 +666,12 @@ mod tests {
         let data = tempfile::tempdir().expect("tempdir");
         let area = dir(data.path());
         fixture::create_dir_all(&area);
-        let source = draft_body_path(data.path(), "d6-draft");
+        let draft_id = DraftId::new("d6-draft");
+        let source = draft_body_path(data.path(), &draft_id);
         fixture::write_text(&source, "unsaved edits");
         crate::filesystem::write::fail_next_parent_sync_for_test(std::io::ErrorKind::Other);
 
-        let unconfirmed = keep_copy(data.path(), "d6-draft", 7);
+        let unconfirmed = keep_copy(data.path(), &draft_id, UnixSecs::new(7));
         assert!(
             matches!(unconfirmed, Err(DraftSetAsideError::UnconfirmedCopy { .. })),
             "an unconfirmed copy must not count as kept: {unconfirmed:?}"
@@ -631,12 +680,13 @@ mod tests {
 
         crate::filesystem::write::fail_next_parent_sync_for_test(std::io::ErrorKind::Other);
         assert!(
-            keep_copy(data.path(), "d6-draft", 7).is_err(),
+            keep_copy(data.path(), &draft_id, UnixSecs::new(7)).is_err(),
             "the same bytes are kept only once the area is synced"
         );
 
-        let kept = keep_copy(data.path(), "d6-draft", 7).expect("the retry syncs and keeps it");
-        assert_eq!(kept, candidate_path(&area, "d6-draft", 7, 0));
+        let kept = keep_copy(data.path(), &draft_id, UnixSecs::new(7))
+            .expect("the retry syncs and keeps it");
+        assert_eq!(kept, candidate_path(&area, &draft_id, UnixSecs::new(7), 0));
         fixture::assert_text(&kept, "unsaved edits");
         fixture::assert_text(&source, "unsaved edits");
         assert_eq!(fixture::entry_names(&area).len(), 1, "no second copy");
@@ -666,11 +716,14 @@ mod tests {
     fn set_aside_names_parse_with_and_without_a_collision_suffix() {
         assert_eq!(
             parse_name("abcdef0123456789.1700000000.draft"),
-            Some(("abcdef0123456789".to_string(), 1_700_000_000))
+            Some((
+                DraftId::new("abcdef0123456789"),
+                UnixSecs::new(1_700_000_000)
+            ))
         );
         assert_eq!(
             parse_name("untitled-0000000000000001.7-3.draft"),
-            Some(("untitled-0000000000000001".to_string(), 7))
+            Some((DraftId::new("untitled-0000000000000001"), UnixSecs::new(7)))
         );
         assert_eq!(parse_name("abc.draft"), None);
         assert_eq!(parse_name("abc.12x.draft"), None);
@@ -699,8 +752,8 @@ mod tests {
 
         let listing = list(data.path()).expect("list");
 
-        let stamps: Vec<u64> = listing.rows.iter().map(|body| body.stamp_secs).collect();
-        let newest: Vec<u64> = (45..=300).rev().collect();
+        let stamps: Vec<UnixSecs> = listing.rows.iter().map(|body| body.stamp_secs).collect();
+        let newest: Vec<UnixSecs> = (45..=300).rev().map(UnixSecs::new).collect();
         assert_eq!(stamps, newest, "the newest 256 bodies, newest first");
         assert_eq!((listing.totals.count, listing.totals.bytes), (300, 300));
         assert!(listing.totals.complete, "300 entries fit the scan budget");
@@ -760,7 +813,7 @@ mod tests {
             file_name: "../manifest.json".to_string(),
             byte_size: 0,
             identity: None,
-            modified_at_nanos: None,
+            modified_at: None,
         };
 
         let outcome = delete_confirmed(data.path(), &[stale, outside]);
@@ -787,7 +840,11 @@ mod tests {
         assert_eq!(
             listed
                 .iter()
-                .map(|body| (body.draft_id.as_str(), body.stamp_secs, body.byte_size()))
+                .map(|body| (
+                    body.draft_id.as_str(),
+                    body.stamp_secs.get(),
+                    body.byte_size()
+                ))
                 .collect::<Vec<_>>(),
             vec![("bbbb", 20, 5), ("aaaa", 10, 5)]
         );
@@ -821,7 +878,7 @@ mod tests {
             Err(DraftSetAsideError::ListDir { .. })
         ));
         assert!(matches!(
-            keep_copy(data.path(), "blocked", 1),
+            keep_copy(data.path(), &DraftId::new("blocked"), UnixSecs::new(1)),
             Err(DraftSetAsideError::CreateDir { .. })
         ));
     }

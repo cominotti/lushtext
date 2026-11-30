@@ -263,6 +263,10 @@ run_one() {
             echo "Testing release helper..."
             ./scripts/test-release.sh
             ;;
+        rust-ast-policy)
+            echo "Checking Rust AST policy..."
+            cargo run -p lushtext-lint --locked -- --self-test --config scripts/rust-ast-policy.toml
+            ;;
         invowkfile)
             echo "Checking invowkfile.cue schema, security audit, and driver shellcheck..."
             invowk validate ./invowkfile.cue
@@ -294,7 +298,7 @@ case "$mode" in
         run_suite \
             invowkfile \
             filesystem-boundary hexagonal-boundaries domain-value-types error-contracts \
-            idiomatic-state arc-safety temp-scope rustc-frontend-threads \
+            idiomatic-state arc-safety rust-ast-policy temp-scope rustc-frontend-threads \
             flatpak-install-origin flatpak-source-tree agent-helpers build-cache-helpers \
             precommit-scope python-hygiene hakari session-hygiene \
             cargo-public-api-install settings-writes font-zoom-registration \

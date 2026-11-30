@@ -78,7 +78,18 @@ pub struct LoadEvidence {
     /// `test_new_load_cancels_previous_token_without_reusing_identity` asserts.
     /// It replaced a test seam that returned the live `Arc`, which could observe
     /// the retired token directly; this observes the ordering that retired it.
-    pub previous_request_cancelled: Option<bool>,
+    /// Whether the previous load request's cancellation token was cancelled
+    /// at rotation (`RetiredRequestCancellation::Unrecorded` until a second
+    /// request rotates into its slot).
+    ///
+    /// Notice the writer assigns this right after cancelling the previous
+    /// writer, so on every reachable path this reads `Cancelled` once a second
+    /// request has started. That is what makes it useful: swap those two steps
+    /// and it reads `Uncancelled`, which is exactly what
+    /// `test_new_load_cancels_previous_token_without_reusing_identity` asserts.
+    /// It replaced a test seam that returned the live `Arc`, which could observe
+    /// the retired token directly; this observes the ordering that retired it.
+    pub previous_request_cancelled: super::watch::RetiredRequestCancellation,
 
     // --- shared byte admission ---
     /// Planned load requests waiting for shared transient capacity.
@@ -182,7 +193,8 @@ impl LushtextEditorPage {
         let admission_snapshot = admission::admission_snapshot();
 
         let settle_stage = self.settle_stage_now(installation_phase.is_some());
-        let metrics = imp.load.metrics.get();
+        let facts = imp.load.facts();
+        let metrics = facts.metrics;
         LoadEvidence {
             generation: imp.load_tracking.generation.get(),
             cancel_token_identity,
@@ -191,7 +203,7 @@ impl LushtextEditorPage {
                 *imp.load.pending_load.borrow(),
                 super::watch::PendingReloadSlot::Parked(_)
             ),
-            previous_request_cancelled: imp.load.previous_request_cancelled.get().into_option(),
+            previous_request_cancelled: facts.previous_request_cancelled,
             queued_count: admission_snapshot.queued_count,
             active_count: admission_snapshot.active_count,
             active_weight: admission_snapshot.active_weight,
@@ -205,16 +217,16 @@ impl LushtextEditorPage {
             installation_slice_count: metrics.slice_count,
             installation_chunked: metrics.chunked,
             installation_highlight_chunked: metrics.highlight_chunked,
-            installation_incomplete: imp.load.buffer_status.get().is_incomplete(),
+            installation_incomplete: facts.buffer_status.is_incomplete(),
             finalizing: imp.load.is_finalizing(),
             protected: crate::ui::protected_fold::ProtectedSliceEvidence::read(
                 metrics.protected_install,
                 metrics.protected_clear_turns,
                 &imp.protected_boundaries,
             ),
-            projection_suspended: imp.load.projection_suspended.get(),
-            load_state: imp.load_state.get(),
-            outcome: imp.load.outcome.get(),
+            projection_suspended: facts.projection_suspended,
+            load_state: self.load_state(),
+            outcome: facts.outcome,
             settle_stage,
             language_attach: self.language_attach_evidence(),
             formatting_applied_before_insert: metrics.formatting_applied_before_insert,
@@ -233,32 +245,48 @@ impl LushtextEditorPage {
     fn settle_stage_now(&self, installing: bool) -> SettleStage {
         let imp = self.imp();
         let facts = SettleFacts {
-            open_complete: imp.load_state.get() != EditorLoadState::Loading,
+            open_complete: self.load_state() != EditorLoadState::Loading,
             language_attached: !self.language_attach_pending(),
             post_open_work_pending: installing || imp.load.is_finalizing(),
-            last_mark_us: imp.load.settle.last_mark_us.get(),
-            last_sentinel_us: imp.load.settle.last_sentinel_us.get(),
+            last_mark_us: imp
+                .load
+                .settle
+                .last_mark_us
+                .get()
+                .map(lushtext_model::values::MonotonicMicros::new),
+            last_sentinel_us: imp
+                .load
+                .settle
+                .last_sentinel_us
+                .get()
+                .map(lushtext_model::values::MonotonicMicros::new),
         };
-        policy::settle_stage(facts, glib::monotonic_time())
+        policy::settle_stage(
+            facts,
+            lushtext_model::values::MonotonicMicros::new(glib::monotonic_time()),
+        )
     }
 }
 
 /// Record that a new load request has taken ownership of this editor.
 pub(super) fn record_load_started(editor: &LushtextEditorPage) {
-    editor.imp().load.outcome.set(LoadOutcome::InFlight);
+    editor
+        .imp()
+        .load
+        .update_facts(|facts| facts.outcome = LoadOutcome::InFlight);
 }
 
 /// Record whether the request this rotation replaced had been cancelled.
 pub(super) fn record_retired_request_cancellation(editor: &LushtextEditorPage, cancelled: bool) {
+    let status = if cancelled {
+        super::watch::RetiredRequestCancellation::Cancelled
+    } else {
+        super::watch::RetiredRequestCancellation::Uncancelled
+    };
     editor
         .imp()
         .load
-        .previous_request_cancelled
-        .set(if cancelled {
-            super::watch::RetiredRequestCancellation::Cancelled
-        } else {
-            super::watch::RetiredRequestCancellation::Uncancelled
-        });
+        .update_facts(|facts| facts.previous_request_cancelled = status);
 }
 
 /// Which installation slicing path an accepted payload took.
@@ -305,5 +333,8 @@ pub(super) fn record_protected_clear_turn(editor: &LushtextEditorPage) {
 
 /// Record how the newest load for this editor ended.
 pub(super) fn record_outcome(editor: &LushtextEditorPage, outcome: LoadOutcome) {
-    editor.imp().load.outcome.set(outcome);
+    editor
+        .imp()
+        .load
+        .update_facts(|facts| facts.outcome = outcome);
 }

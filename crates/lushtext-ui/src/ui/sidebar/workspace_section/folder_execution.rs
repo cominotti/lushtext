@@ -28,10 +28,10 @@ use gtk4::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::{gio, glib};
 
 use crate::ui::accessibility;
-use crate::ui::sidebar::file_tree_item::FileTreeItem;
+use crate::ui::sidebar::file_tree_item::{DirectoryEmptiness, FileTreeItem};
 use crate::ui::sidebar::policy::{
-    WorkspaceScanFinish as ChildScanFinish, WorkspaceScanSubmission as ChildScanSubmission,
-    WorkspaceScanTicket as ChildScanTicket,
+    WorkspaceScanFinish as ChildScanFinish, WorkspaceScanFlight,
+    WorkspaceScanSubmission as ChildScanSubmission, WorkspaceScanTicket as ChildScanTicket,
 };
 use lushtext_model::values::SharedPath;
 use lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility;
@@ -62,9 +62,12 @@ pub(super) struct PendingFolderEmptyProbe {
 impl LushtextWorkspaceSection {
     /// Load workspace folder paths into the file tree.
     pub fn load_folders(&self, folders: &[FolderTreeEntry]) {
-        *self.imp().original_folders.borrow_mut() = folders.to_vec();
-        self.imp().workspace_folder_ids.borrow_mut().clear();
-        self.imp().drilldown_stack.borrow_mut().clear();
+        {
+            let mut tree = self.imp().tree_state.borrow_mut();
+            tree.original_folders = folders.to_vec();
+            tree.workspace_folder_ids.clear();
+            tree.drilldown_stack.clear();
+        }
         self.imp().drilldown_header_box.set_visible(false);
         self.load_folder_model(folders, false);
     }
@@ -77,12 +80,15 @@ impl LushtextWorkspaceSection {
                 path: folder.path.clone(),
             })
             .collect::<Vec<_>>();
-        *self.imp().workspace_folder_ids.borrow_mut() = folders
-            .iter()
-            .map(|folder| (folder.path.clone(), folder.id.clone()))
-            .collect();
-        *self.imp().original_folders.borrow_mut() = entries.clone();
-        self.imp().drilldown_stack.borrow_mut().clear();
+        {
+            let mut tree = self.imp().tree_state.borrow_mut();
+            tree.workspace_folder_ids = folders
+                .iter()
+                .map(|folder| (folder.path.clone(), folder.id.clone()))
+                .collect();
+            tree.original_folders = entries.clone();
+            tree.drilldown_stack.clear();
+        }
         self.imp().drilldown_header_box.set_visible(false);
         self.load_folder_model(&entries, false);
         self.sync_workspace_folder_reorder_handles();
@@ -124,7 +130,7 @@ impl LushtextWorkspaceSection {
             gtk4::TreeListModel::new(top_level_store.clone(), false, false, move |item| {
                 let section = section_weak.upgrade()?;
                 let file_item = item.downcast_ref::<FileTreeItem>()?;
-                if !file_item.is_dir() || file_item.is_empty() == Some(true) {
+                if !file_item.is_dir() || file_item.emptiness().is_empty() {
                     return None;
                 }
                 file_item.path().map(|path| {
@@ -137,8 +143,15 @@ impl LushtextWorkspaceSection {
         self.install_peek_selection_model(&selection);
         let imp = self.imp();
         imp.file_tree_view.set_model(Some(&selection));
-        *imp.top_level_store.borrow_mut() = Some(top_level_store);
-        *imp.tree_model.borrow_mut() = Some(tree_model.clone());
+        let (old_store, old_model) = {
+            let mut tree = imp.tree_state.borrow_mut();
+            (
+                tree.top_level_store.replace(top_level_store),
+                tree.tree_model.replace(tree_model.clone()),
+            )
+        };
+        drop(old_model);
+        drop(old_store);
         self.install_workspace_watch_model(&tree_model);
         self.sync_section_body_visibility();
         self.update_button_state();
@@ -167,44 +180,49 @@ impl LushtextWorkspaceSection {
                 path: path.to_path_buf(),
             }
         };
-        let has_store = !self.imp().original_folders.borrow().is_empty();
-        if let Some(folder_id) = folder_id {
-            self.imp()
-                .workspace_folder_ids
-                .borrow_mut()
-                .insert(path.to_path_buf(), folder_id.clone());
-        }
+        let (has_store, already_exists, top_level_store) = {
+            let mut tree = self.imp().tree_state.borrow_mut();
+            let has_store = !tree.original_folders.is_empty();
+            if let Some(folder_id) = folder_id {
+                tree.workspace_folder_ids
+                    .insert(path.to_path_buf(), folder_id.clone());
+            }
+            let already_exists = has_store
+                && tree
+                    .original_folders
+                    .iter()
+                    .any(|entry| entry.path() == path);
+            if has_store && !already_exists {
+                tree.original_folders.push(new_entry.clone());
+            } else if !has_store {
+                tree.original_folders = vec![new_entry.clone()];
+            }
+            let top_level_store = if has_store && !already_exists && tree.drilldown_stack.is_empty()
+            {
+                tree.top_level_store.clone()
+            } else {
+                None
+            };
+            (has_store, already_exists, top_level_store)
+        };
         if has_store {
-            let already_exists = self
-                .imp()
-                .original_folders
-                .borrow()
-                .iter()
-                .any(|entry| entry.path() == path);
-            if !already_exists {
-                self.imp().original_folders.borrow_mut().push(new_entry);
-                if self.imp().drilldown_stack.borrow().is_empty() {
-                    let store_ref = self.imp().top_level_store.borrow();
-                    if let Some(top_level_store) = store_ref.as_ref() {
-                        let item = self.file_item_for_folder_entry(path, is_dir);
-                        let index = top_level_store.n_items();
-                        top_level_store.append(&item);
-                        self.cache_top_level_item(path.to_path_buf(), index as usize);
-                        if is_dir {
-                            schedule_folder_empty_check(
-                                self,
-                                top_level_store,
-                                &item,
-                                SharedPath::from(path),
-                                index,
-                                current_entry_visibility(),
-                            );
-                        }
-                    }
+            if !already_exists && let Some(top_level_store) = top_level_store {
+                let item = self.file_item_for_folder_entry(path, is_dir);
+                let index = top_level_store.n_items();
+                top_level_store.append(&item);
+                self.cache_top_level_item(path.to_path_buf(), index as usize);
+                if is_dir {
+                    schedule_folder_empty_check(
+                        self,
+                        &top_level_store,
+                        &item,
+                        SharedPath::from(path),
+                        index,
+                        current_entry_visibility(),
+                    );
                 }
             }
         } else {
-            *self.imp().original_folders.borrow_mut() = vec![new_entry.clone()];
             self.load_folder_model(&[new_entry], false);
         }
         self.update_button_state();
@@ -214,18 +232,17 @@ impl LushtextWorkspaceSection {
 
     /// Remove one persisted workspace folder from the top-level section model.
     pub fn remove_workspace_folder(&self, folder_id: &WorkspaceFolderId, path: &Path) {
-        self.imp()
-            .workspace_folder_ids
-            .borrow_mut()
-            .retain(|folder_path, cached_folder_id| {
-                cached_folder_id != folder_id && folder_path.as_path() != path
-            });
-        self.imp()
-            .original_folders
-            .borrow_mut()
-            .retain(|entry| entry.path() != path);
+        let in_root = {
+            let mut tree = self.imp().tree_state.borrow_mut();
+            tree.workspace_folder_ids
+                .retain(|folder_path, cached_folder_id| {
+                    cached_folder_id != folder_id && folder_path.as_path() != path
+                });
+            tree.original_folders.retain(|entry| entry.path() != path);
+            tree.drilldown_stack.is_empty()
+        };
 
-        if self.imp().drilldown_stack.borrow().is_empty() {
+        if in_root {
             let _ = self.remove_from_model(path);
             self.sync_section_body_visibility();
         }
@@ -240,41 +257,46 @@ impl LushtextWorkspaceSection {
         &self,
         folder_id: &WorkspaceFolderId,
     ) -> (bool, bool) {
-        let folders = self.imp().original_folders.borrow();
-        let folder_ids = self.imp().workspace_folder_ids.borrow();
-        let Some(index) = folders.iter().position(|entry| {
-            folder_ids
+        let tree = self.imp().tree_state.borrow();
+        let Some(index) = tree.original_folders.iter().position(|entry| {
+            tree.workspace_folder_ids
                 .get(entry.path())
                 .is_some_and(|candidate_id| candidate_id == folder_id)
         }) else {
             return (false, false);
         };
 
-        (index > 0, index + 1 < folders.len())
+        (index > 0, index + 1 < tree.original_folders.len())
     }
 
     /// Returns true if this section has at least one folder loaded.
     #[must_use]
     pub fn has_folders(&self) -> bool {
-        !self.imp().original_folders.borrow().is_empty()
+        !self.imp().tree_state.borrow().original_folders.is_empty()
     }
 
     fn file_item_for_folder_entry(&self, path: &Path, is_dir: bool) -> FileTreeItem {
+        let tree = self.imp().tree_state.borrow();
         if is_dir
-            && self.imp().drilldown_stack.borrow().is_empty()
-            && let Some(folder_id) = self.imp().workspace_folder_ids.borrow().get(path).cloned()
+            && tree.drilldown_stack.is_empty()
+            && let Some(folder_id) = tree.workspace_folder_ids.get(path).cloned()
         {
-            FileTreeItem::new_workspace_folder(path.to_path_buf(), folder_id, None)
+            FileTreeItem::new_workspace_folder(
+                path.to_path_buf(),
+                folder_id,
+                DirectoryEmptiness::Unchecked,
+            )
         } else {
-            FileTreeItem::new(path.to_path_buf(), is_dir, None)
+            FileTreeItem::new(path.to_path_buf(), is_dir, DirectoryEmptiness::Unchecked)
         }
     }
 
     /// Focus the workspace panel on a specific deep directory.
     pub fn focus_folder(&self, dir_path: &Path) {
         self.imp()
-            .drilldown_stack
+            .tree_state
             .borrow_mut()
+            .drilldown_stack
             .push(dir_path.to_path_buf());
 
         let path_str = dir_path.to_string_lossy();
@@ -294,38 +316,48 @@ impl LushtextWorkspaceSection {
 
     /// Navigate one level up the drill-down stack.
     pub fn navigate_back(&self) {
-        let mut stack = self.imp().drilldown_stack.borrow_mut();
-        let popped_path = stack.pop();
-        if let Some(parent_path) = stack.last().cloned() {
-            let path_str = parent_path.to_string_lossy();
-            self.imp().drilldown_path_label.set_label(&path_str);
-            self.imp()
-                .drilldown_path_label
-                .set_tooltip_text(Some(&path_str));
+        enum BackTarget {
+            Parent(PathBuf),
+            Original(Vec<FolderTreeEntry>),
+        }
+        let target = {
+            let mut tree = self.imp().tree_state.borrow_mut();
+            let popped_path = tree.drilldown_stack.pop();
             if let Some(target) = popped_path {
-                *self.imp().pending_selection.borrow_mut() = Some(target);
+                tree.pending_selection = Some(target);
             }
-            drop(stack);
-            self.load_folder_model(&[FolderTreeEntry::Directory { path: parent_path }], true);
-        } else {
-            if let Some(target) = popped_path {
-                *self.imp().pending_selection.borrow_mut() = Some(target);
+            if let Some(parent_path) = tree.drilldown_stack.last().cloned() {
+                BackTarget::Parent(parent_path)
+            } else {
+                BackTarget::Original(tree.original_folders.clone())
             }
-            drop(stack);
-            let original = self.imp().original_folders.borrow().clone();
-            self.load_folder_model(&original, true);
+        };
+        match target {
+            BackTarget::Parent(parent_path) => {
+                let path_str = parent_path.to_string_lossy();
+                self.imp().drilldown_path_label.set_label(&path_str);
+                self.imp()
+                    .drilldown_path_label
+                    .set_tooltip_text(Some(&path_str));
+                self.load_folder_model(&[FolderTreeEntry::Directory { path: parent_path }], true);
+            }
+            BackTarget::Original(original) => {
+                self.load_folder_model(&original, true);
+            }
         }
     }
 
     /// Return whether the workspace header has hidden this section's folder body.
     #[must_use]
     pub fn is_section_body_collapsed(&self) -> bool {
-        self.imp().section_body_collapsed.get()
+        self.imp().flags().section_body_collapsed
     }
 
     /// Hide or reveal the section body without changing folder-row expansion state.
     pub fn set_section_body_collapsed(&self, collapsed: bool) {
-        let changed = self.imp().section_body_collapsed.replace(collapsed) != collapsed;
+        let changed = self.imp().update_flags(|f| {
+            std::mem::replace(&mut f.section_body_collapsed, collapsed) != collapsed
+        });
         if changed && collapsed {
             self.dismiss_peek_for_rebuild();
         }
@@ -339,13 +371,16 @@ impl LushtextWorkspaceSection {
 
     fn sync_section_body_visibility(&self) {
         let imp = self.imp();
-        let collapsed = imp.section_body_collapsed.get();
-        let has_tree_rows = imp
-            .top_level_store
-            .borrow()
-            .as_ref()
-            .is_some_and(|store| store.n_items() > 0);
-        let in_drilldown = !imp.drilldown_stack.borrow().is_empty();
+        let collapsed = imp.flags().section_body_collapsed;
+        let (has_tree_rows, in_drilldown) = {
+            let tree = imp.tree_state.borrow();
+            (
+                tree.top_level_store
+                    .as_ref()
+                    .is_some_and(|store| store.n_items() > 0),
+                !tree.drilldown_stack.is_empty(),
+            )
+        };
         let show_body = !collapsed;
 
         imp.drilldown_header_box
@@ -461,7 +496,7 @@ impl LushtextWorkspaceSection {
             .and_downcast::<gtk4::SingleSelection>()
             .is_some_and(|selection| selection.selected() == position)
         {
-            self.imp().pending_selection.borrow_mut().take();
+            self.imp().tree_state.borrow_mut().pending_selection = None;
             return;
         }
         let list_widget: &gtk4::Widget = list.upcast_ref();
@@ -478,7 +513,7 @@ impl LushtextWorkspaceSection {
                 selection.set_selected(position);
                 list.scroll_to(position, gtk4::ListScrollFlags::NONE, None);
             }
-            self.imp().pending_selection.borrow_mut().take();
+            self.imp().tree_state.borrow_mut().pending_selection = None;
         } else {
             self.select_and_scroll_to_position(position);
         }
@@ -499,7 +534,7 @@ impl LushtextWorkspaceSection {
                 .file_tree_view
                 .scroll_to(position, gtk4::ListScrollFlags::FOCUS, None);
         }
-        self.imp().pending_selection.borrow_mut().take();
+        self.imp().tree_state.borrow_mut().pending_selection = None;
     }
 
     /// The flattened tree row currently showing `path`, with its position, if it
@@ -512,7 +547,7 @@ impl LushtextWorkspaceSection {
         &self,
         path: &Path,
     ) -> Option<(u32, gtk4::TreeListRow)> {
-        let tree_model = self.imp().tree_model.borrow().as_ref()?.clone();
+        let tree_model = self.imp().tree_state.borrow().tree_model.as_ref()?.clone();
         (0..tree_model.n_items()).find_map(|index| {
             let row = tree_model.item(index).and_downcast::<gtk4::TreeListRow>()?;
             let item = row.item().and_downcast::<FileTreeItem>()?;
@@ -601,7 +636,12 @@ impl LushtextWorkspaceSection {
 
     /// The root of the focused-folder drilldown, when one is active.
     pub(in crate::ui::sidebar) fn focused_root(&self) -> Option<PathBuf> {
-        self.imp().drilldown_stack.borrow().last().cloned()
+        self.imp()
+            .tree_state
+            .borrow()
+            .drilldown_stack
+            .last()
+            .cloned()
     }
 
     /// The slice bin hosting the file tree, read for its forwarded-request evidence.
@@ -634,7 +674,7 @@ impl LushtextWorkspaceSection {
     }
 
     fn folder_rows(&self) -> Vec<gtk4::TreeListRow> {
-        let Some(tree_model) = self.imp().tree_model.borrow().as_ref().cloned() else {
+        let Some(tree_model) = self.imp().tree_state.borrow().tree_model.as_ref().cloned() else {
             return Vec::new();
         };
         let mut rows = Vec::new();
@@ -662,7 +702,7 @@ impl LushtextWorkspaceSection {
             .filter(|row| {
                 row.item()
                     .and_downcast::<FileTreeItem>()
-                    .is_some_and(|item| item.is_empty() != Some(true))
+                    .is_some_and(|item| !item.emptiness().is_empty())
             })
             .collect()
     }
@@ -674,7 +714,7 @@ impl LushtextWorkspaceSection {
                 row.item()
                     .and_downcast::<FileTreeItem>()
                     .is_some_and(|item| {
-                        item.is_dir() && !item.is_placeholder() && item.is_empty() != Some(true)
+                        item.is_dir() && !item.is_placeholder() && !item.emptiness().is_empty()
                     })
             })
             .collect()
@@ -693,13 +733,20 @@ impl LushtextWorkspaceSection {
                         .item()
                         .and_downcast::<FileTreeItem>()
                         .and_then(|item| item.path())
-                        .is_some_and(|path| section.imp().expanded_paths.borrow().contains(&path));
+                        .is_some_and(|path| {
+                            section
+                                .imp()
+                                .tree_state
+                                .borrow()
+                                .expanded_paths
+                                .contains(&path)
+                        });
                 if should_expand {
                     section.set_row_expanded_and_record(&row, true);
                 }
             }
 
-            let pending_selection = section.imp().pending_selection.borrow().clone();
+            let pending_selection = section.imp().tree_state.borrow().pending_selection.clone();
             if let Some(target_path) = pending_selection {
                 section.select_and_scroll_to(&target_path);
             }
@@ -726,26 +773,22 @@ pub(super) fn schedule_folder_empty_check(
         || FolderEmptyProbeKey::Path(folder_path.clone()),
         FolderEmptyProbeKey::Stable,
     );
-    let lifetime = section.imp().child_scan_lifetime.get();
+    let lifetime = section.imp().flags().child_scan_lifetime.raw();
     let (submission, metrics) = {
-        let mut flights = section.imp().folder_empty_flights.borrow_mut();
-        let flight = flights.entry(key.clone()).or_default();
+        let mut probes = section.imp().folder_probes.borrow_mut();
+        let slot = probes.slots.entry(key.clone()).or_default();
+        let flight = slot.flight.get_or_insert_with(WorkspaceScanFlight::default);
         let submission = flight.submit(lifetime);
         (submission, flight.metrics())
     };
-    let refresh = &section.imp().refresh_runtime;
-    refresh.empty_probe_active_per_folder_high_water.set(
-        refresh
+    section.imp().refresh_runtime.update_metrics(|m| {
+        m.empty_probe_active_per_folder_high_water = m
             .empty_probe_active_per_folder_high_water
-            .get()
-            .max(metrics.active_high_water),
-    );
-    refresh.empty_probe_pending_per_folder_high_water.set(
-        refresh
+            .max(metrics.active_high_water);
+        m.empty_probe_pending_per_folder_high_water = m
             .empty_probe_pending_per_folder_high_water
-            .get()
-            .max(metrics.pending_high_water),
-    );
+            .max(metrics.pending_high_water);
+    });
     let ticket = match submission {
         ChildScanSubmission::Start(ticket) | ChildScanSubmission::QueueLatest { ticket, .. } => {
             ticket
@@ -763,17 +806,18 @@ pub(super) fn schedule_folder_empty_check(
     match submission {
         ChildScanSubmission::Start(_) => start_folder_empty_probe(section, key, request),
         ChildScanSubmission::QueueLatest { cancel_active, .. } => {
-            section
-                .imp()
-                .folder_empty_pending
-                .borrow_mut()
-                .insert(key.clone(), request);
-            let cancelled_before_admission = section
-                .imp()
-                .folder_empty_admission
-                .borrow_mut()
-                .remove(&key)
-                .is_some_and(|waiting| waiting.ticket == cancel_active);
+            let cancelled_before_admission = {
+                let mut probes = section.imp().folder_probes.borrow_mut();
+                let slot = probes.slots.entry(key.clone()).or_default();
+                slot.pending = Some(request);
+                slot.admission.take().is_some_and(|waiting| {
+                    let matches = waiting.ticket == cancel_active;
+                    if !matches {
+                        slot.admission = Some(waiting);
+                    }
+                    matches
+                })
+            };
             if cancelled_before_admission {
                 finish_folder_empty_probe(section, key, cancel_active);
             } else {
@@ -788,13 +832,14 @@ fn start_folder_empty_probe(
     key: FolderEmptyProbeKey,
     request: PendingFolderEmptyProbe,
 ) {
-    let lifetime = section.imp().child_scan_lifetime.get();
-    let is_active = section
-        .imp()
-        .folder_empty_flights
-        .borrow()
+    let lifetime = section.imp().flags().child_scan_lifetime.raw();
+    let probes = section.imp().folder_probes.borrow();
+    let is_active = probes
+        .slots
         .get(&key)
+        .and_then(|slot| slot.flight.as_ref())
         .is_some_and(|flight| flight.active() == Some(request.ticket));
+    drop(probes);
     if !is_active || request.ticket.lifetime != lifetime {
         finish_folder_empty_probe(section, key, request.ticket);
         return;
@@ -802,18 +847,21 @@ fn start_folder_empty_probe(
     let Some(permit) = super::scan_admission::try_acquire_workspace_scan_permit() else {
         section
             .imp()
-            .folder_empty_admission
+            .folder_probes
             .borrow_mut()
-            .insert(key, request);
+            .slots
+            .entry(key)
+            .or_default()
+            .admission = Some(request);
         super::scan_admission::arm_workspace_scan_admission_retry(section);
         super::scan_execution::sync_child_scan_busy_state(section);
         return;
     };
-    section
-        .imp()
-        .folder_empty_admission
-        .borrow_mut()
-        .remove(&key);
+    let mut probes = section.imp().folder_probes.borrow_mut();
+    if let Some(slot) = probes.slots.get_mut(&key) {
+        slot.admission = None;
+    }
+    drop(probes);
     let Some(top_level_store) = request.store.upgrade() else {
         drop(permit);
         finish_folder_empty_probe(section, key, request.ticket);
@@ -824,13 +872,17 @@ fn start_folder_empty_probe(
         finish_folder_empty_probe(section, key, request.ticket);
         return;
     };
-    section.imp().folder_empty_active.borrow_mut().insert(
-        key.clone(),
-        ActiveFolderEmptyProbe {
-            ticket: request.ticket,
-            folder_path: request.folder_path.clone(),
-        },
-    );
+    section
+        .imp()
+        .folder_probes
+        .borrow_mut()
+        .slots
+        .entry(key.clone())
+        .or_default()
+        .active = Some(ActiveFolderEmptyProbe {
+        ticket: request.ticket,
+        folder_path: request.folder_path.clone(),
+    });
     super::scan_execution::sync_child_scan_busy_state(section);
 
     let section_weak = section.downgrade();
@@ -839,7 +891,7 @@ fn start_folder_empty_probe(
     let initial_index = request.initial_index;
     let visibility = request.visibility;
     #[cfg(feature = "test-utils")]
-    let scan_delay = section.imp().refresh_runtime.test_scan_delay.get();
+    let scan_delay = section.imp().refresh_runtime.metrics().test_scan_delay;
     #[cfg(feature = "test-utils")]
     let empty_probe_reads = section.imp().refresh_runtime.test_empty_probe_reads.clone();
     gtk_lush_tasks::spawn_blocking_then(
@@ -849,7 +901,7 @@ fn start_folder_empty_probe(
                 lushtext_services::workspace::file_tree::is_dir_empty(&path_for_check, &visibility);
             #[cfg(feature = "test-utils")]
             {
-                empty_probe_reads.fetch_add(1, std::sync::atomic::Ordering::Release);
+                empty_probe_reads.increment();
                 if !scan_delay.is_zero() {
                     std::thread::sleep(scan_delay);
                 }
@@ -860,30 +912,31 @@ fn start_folder_empty_probe(
             let Some(section) = section_weak.upgrade() else {
                 return;
             };
-            let current = section
-                .imp()
-                .folder_empty_flights
-                .borrow()
-                .get(&key)
-                .is_some_and(|flight| {
-                    flight.is_current(ticket, section.imp().child_scan_lifetime.get())
-                });
-            let owns_active = section
-                .imp()
-                .folder_empty_active
-                .borrow()
-                .get(&key)
-                .is_some_and(|active| active.ticket == ticket && active.folder_path == folder_path);
-            let owns_store = section
-                .imp()
-                .top_level_store
-                .borrow()
-                .as_ref()
-                .is_some_and(|owned| owned.as_ptr() == top_level_store.as_ptr());
+            let lifetime = section.imp().flags().child_scan_lifetime.raw();
+            let (current, owns_active) = {
+                let probes = section.imp().folder_probes.borrow();
+                let slot = probes.slots.get(&key);
+                (
+                    slot.and_then(|s| s.flight.as_ref())
+                        .is_some_and(|flight| flight.is_current(ticket, lifetime)),
+                    slot.and_then(|s| s.active.as_ref()).is_some_and(|active| {
+                        active.ticket == ticket && active.folder_path == folder_path
+                    }),
+                )
+            };
+            let (owns_store, in_root) = {
+                let tree = section.imp().tree_state.borrow();
+                (
+                    tree.top_level_store
+                        .as_ref()
+                        .is_some_and(|owned| owned.as_ptr() == top_level_store.as_ptr()),
+                    tree.drilldown_stack.is_empty(),
+                )
+            };
             if !current
                 || !owns_active
                 || !owns_store
-                || !section.imp().drilldown_stack.borrow().is_empty()
+                || !in_root
                 || item.path().as_deref() != Some(folder_path.as_path())
             {
                 reject_stale_folder_empty_probe(&section, key, ticket);
@@ -927,15 +980,14 @@ fn start_folder_empty_probe(
                 return;
             }
 
-            item.set_is_empty(Some(is_empty));
-            top_level_store.splice(current_index, 1, &[item]);
-            let refresh = &section.imp().refresh_runtime;
-            refresh.empty_probe_terminal_publications.set(
-                refresh
-                    .empty_probe_terminal_publications
-                    .get()
-                    .saturating_add(1),
+            item.set_emptiness(
+                lushtext_services::workspace::file_tree::DirectoryEmptiness::from_checked(is_empty),
             );
+            top_level_store.splice(current_index, 1, &[item]);
+            section.imp().refresh_runtime.update_metrics(|m| {
+                m.empty_probe_terminal_publications =
+                    m.empty_probe_terminal_publications.saturating_add(1);
+            });
             finish_folder_empty_probe(&section, key, ticket);
         },
     );
@@ -951,8 +1003,9 @@ pub(super) fn top_level_folder_row_is_expanded(
 ) -> bool {
     section
         .imp()
-        .tree_model
+        .tree_state
         .borrow()
+        .tree_model
         .as_ref()
         .and_then(|model| model.child_row(top_level_index))
         .is_some_and(|row| row.is_expanded())
@@ -963,30 +1016,24 @@ fn reject_stale_folder_empty_probe(
     key: FolderEmptyProbeKey,
     ticket: ChildScanTicket,
 ) {
-    let refresh = &section.imp().refresh_runtime;
-    refresh
-        .empty_probe_stale_rejections
-        .set(refresh.empty_probe_stale_rejections.get().saturating_add(1));
+    section.imp().refresh_runtime.update_metrics(|m| {
+        m.empty_probe_stale_rejections = m.empty_probe_stale_rejections.saturating_add(1);
+    });
     finish_folder_empty_probe(section, key, ticket);
 }
 
 pub(super) fn retry_one_folder_empty_admission(section: &LushtextWorkspaceSection) -> bool {
-    let key = section
-        .imp()
-        .folder_empty_admission
-        .borrow()
-        .keys()
-        .next()
-        .cloned();
-    let Some(key) = key else {
-        return false;
+    let request = {
+        let mut probes = section.imp().folder_probes.borrow_mut();
+        probes.next_admission_key().and_then(|key| {
+            probes
+                .slots
+                .get_mut(&key)
+                .and_then(|slot| slot.admission.take())
+                .map(|req| (key, req))
+        })
     };
-    let Some(request) = section
-        .imp()
-        .folder_empty_admission
-        .borrow_mut()
-        .remove(&key)
-    else {
+    let Some((key, request)) = request else {
         return false;
     };
     start_folder_empty_probe(section, key, request);
@@ -998,41 +1045,37 @@ fn finish_folder_empty_probe(
     key: FolderEmptyProbeKey,
     ticket: ChildScanTicket,
 ) {
-    let active_matches = section
-        .imp()
-        .folder_empty_active
-        .borrow()
-        .get(&key)
-        .is_some_and(|active| active.ticket == ticket);
-    if active_matches {
-        section.imp().folder_empty_active.borrow_mut().remove(&key);
-    }
-    let finish = section
-        .imp()
-        .folder_empty_flights
-        .borrow_mut()
-        .get_mut(&key)
-        .map_or(ChildScanFinish::Stale, |flight| flight.finish(ticket));
-    let latest = match finish {
-        ChildScanFinish::StartLatest(latest) => {
-            let request = section
-                .imp()
-                .folder_empty_pending
-                .borrow_mut()
-                .remove(&key)
-                .filter(|request| request.ticket == latest);
-            if request.is_none()
-                && let Some(flight) = section
-                    .imp()
-                    .folder_empty_flights
-                    .borrow_mut()
-                    .get_mut(&key)
-            {
-                flight.cancel_all();
-            }
-            request
+    let latest = {
+        let mut probes = section.imp().folder_probes.borrow_mut();
+        let Some(slot) = probes.slots.get_mut(&key) else {
+            return;
+        };
+        if slot
+            .active
+            .as_ref()
+            .is_some_and(|active| active.ticket == ticket)
+        {
+            slot.active = None;
         }
-        ChildScanFinish::Stale | ChildScanFinish::Terminal => None,
+        let finish = slot
+            .flight
+            .as_mut()
+            .map_or(ChildScanFinish::Stale, |flight| flight.finish(ticket));
+        match finish {
+            ChildScanFinish::StartLatest(latest) => {
+                let request = slot
+                    .pending
+                    .take()
+                    .filter(|request| request.ticket == latest);
+                if request.is_none()
+                    && let Some(flight) = slot.flight.as_mut()
+                {
+                    flight.cancel_all();
+                }
+                request
+            }
+            ChildScanFinish::Stale | ChildScanFinish::Terminal => None,
+        }
     };
     super::scan_execution::sync_child_scan_busy_state(section);
     if let Some(request) = latest {
@@ -1046,42 +1089,28 @@ pub(super) fn cancel_folder_empty_probes_under_roots(
 ) {
     let under_removed_root =
         |path: &Path| path.ancestors().any(|ancestor| roots.contains(ancestor));
-    let keys = section
-        .imp()
-        .folder_empty_active
-        .borrow()
-        .iter()
-        .filter_map(|(key, active)| under_removed_root(&active.folder_path).then_some(key.clone()))
-        .chain(
-            section
-                .imp()
-                .folder_empty_pending
-                .borrow()
-                .iter()
-                .filter_map(|(key, pending)| {
-                    under_removed_root(&pending.folder_path).then_some(key.clone())
-                }),
-        )
-        .chain(
-            section
-                .imp()
-                .folder_empty_admission
-                .borrow()
-                .iter()
-                .filter_map(|(key, pending)| {
-                    under_removed_root(&pending.folder_path).then_some(key.clone())
-                }),
-        )
-        .collect::<HashSet<_>>();
-    for key in keys {
-        section.imp().folder_empty_active.borrow_mut().remove(&key);
-        section.imp().folder_empty_pending.borrow_mut().remove(&key);
-        section
-            .imp()
-            .folder_empty_admission
-            .borrow_mut()
-            .remove(&key);
-        if let Some(mut flight) = section.imp().folder_empty_flights.borrow_mut().remove(&key) {
+    let removed = {
+        let mut probes = section.imp().folder_probes.borrow_mut();
+        probes
+            .slots
+            .extract_if(|_, slot| {
+                slot.active
+                    .as_ref()
+                    .is_some_and(|a| under_removed_root(&a.folder_path))
+                    || slot
+                        .pending
+                        .as_ref()
+                        .is_some_and(|p| under_removed_root(&p.folder_path))
+                    || slot
+                        .admission
+                        .as_ref()
+                        .is_some_and(|p| under_removed_root(&p.folder_path))
+            })
+            .map(|(_, slot)| slot)
+            .collect::<Vec<_>>()
+    };
+    for mut slot in removed {
+        if let Some(mut flight) = slot.flight.take() {
             flight.cancel_all();
         }
     }

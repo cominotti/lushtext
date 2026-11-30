@@ -8,6 +8,83 @@
 
 use std::path::PathBuf;
 
+use lushtext_model::values::UnixSecs;
+
+/// Subsecond modification timestamp captured from a single filesystem metadata read.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    serde::Deserialize,
+    serde::Serialize,
+)]
+pub struct FileTimestamp {
+    /// Whole seconds since the Unix epoch.
+    pub secs: UnixSecs,
+    /// Subsecond nanoseconds in `0..1_000_000_000`.
+    pub nanos: u32,
+}
+
+impl FileTimestamp {
+    /// Unix epoch timestamp (`0s, 0ns`).
+    pub const ZERO: Self = Self {
+        secs: UnixSecs::ZERO,
+        nanos: 0,
+    };
+
+    /// Construct a timestamp from Unix seconds and subsecond nanoseconds.
+    #[must_use]
+    pub const fn new(secs: UnixSecs, nanos: u32) -> Self {
+        Self { secs, nanos }
+    }
+
+    /// Convert a [`std::time::SystemTime`] when it is at or after the Unix epoch.
+    #[must_use]
+    pub fn from_system_time(time: std::time::SystemTime) -> Option<Self> {
+        let duration = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(Self {
+            secs: UnixSecs::new(duration.as_secs()),
+            nanos: duration.subsec_nanos(),
+        })
+    }
+
+    /// Construct from total nanoseconds since the Unix epoch when representable.
+    #[must_use]
+    pub const fn from_unix_nanos(nanos: u128) -> Option<Self> {
+        let whole_secs = nanos / 1_000_000_000;
+        if whole_secs > u64::MAX as u128 {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "whole_secs is bounded above by u64::MAX"
+        )]
+        let secs = whole_secs as u64;
+        Some(Self {
+            secs: UnixSecs::new(secs),
+            nanos: (nanos % 1_000_000_000) as u32,
+        })
+    }
+
+    /// Total nanoseconds since the Unix epoch.
+    #[must_use]
+    pub const fn as_unix_nanos(self) -> u128 {
+        (self.secs.get() as u128) * 1_000_000_000 + (self.nanos as u128)
+    }
+
+    /// Whole seconds since the Unix epoch.
+    #[must_use]
+    pub const fn secs(self) -> UnixSecs {
+        self.secs
+    }
+}
+
 /// Coarse filesystem kind used by callers that should not inspect raw metadata.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileKind {
@@ -56,23 +133,42 @@ impl From<FileKind> for PathStatus {
     }
 }
 
+/// Platform stat attributes captured alongside [`FileFacts`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct FilePlatformStat {
+    /// Last modification timestamp captured from metadata, if available.
+    pub modified_at: Option<FileTimestamp>,
+    /// Stable platform identity when the backend can provide one.
+    pub identity: Option<FileIdentity>,
+}
+
 /// Metadata facts most LushText workflows need before reading or writing a file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FileFacts {
     /// Original path requested by the caller.
     pub path: PathBuf,
-    /// Canonical path when the target can be resolved.
+    /// Canonical path when the target was canonicalized and resolved.
     pub canonical_path: Option<PathBuf>,
     /// File kind derived from metadata.
     pub kind: FileKind,
     /// File length in bytes.
     pub byte_size: u64,
-    /// Last modification time as seconds since the Unix epoch, if available.
-    pub modified_at_secs: Option<u64>,
-    /// Full modification timestamp used by freshness-sensitive workflows.
-    pub modified_at_nanos: Option<u128>,
-    /// Stable platform identity when the backend can provide one.
-    pub identity: Option<FileIdentity>,
+    /// Platform modification timestamp and stable identity from stat.
+    pub stat: FilePlatformStat,
+}
+
+impl FileFacts {
+    /// Last modification timestamp captured from metadata, if available.
+    #[must_use]
+    pub const fn modified_at(&self) -> Option<FileTimestamp> {
+        self.stat.modified_at
+    }
+
+    /// Stable platform identity when the backend provided one.
+    #[must_use]
+    pub const fn identity(&self) -> Option<FileIdentity> {
+        self.stat.identity
+    }
 }
 
 /// Stable identity for one concrete filesystem object.
@@ -117,6 +213,18 @@ pub struct DirectoryPage {
     pub wrapped: bool,
 }
 
+/// Reason a bounded one-pass directory pagination traversal stopped.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DirectoryVisitStopReason {
+    /// Traversal reached the directory's natural terminal entry.
+    #[default]
+    ReachedTerminal,
+    /// Raw or filtered entry ceiling stopped traversal.
+    EntryLimit,
+    /// Caller's page visitor callback requested stop.
+    VisitorStopped,
+}
+
 /// Bounded one-pass directory pagination evidence.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DirectoryPageVisitMetrics {
@@ -126,12 +234,28 @@ pub struct DirectoryPageVisitMetrics {
     pub entries_delivered: usize,
     /// Non-empty pages delivered to the caller.
     pub pages_delivered: usize,
+    /// Why this bounded traversal stopped.
+    pub stop_reason: DirectoryVisitStopReason,
+}
+
+impl DirectoryPageVisitMetrics {
     /// Whether traversal reached the directory's natural terminal entry.
-    pub reached_terminal: bool,
+    #[must_use]
+    pub const fn reached_terminal(&self) -> bool {
+        matches!(self.stop_reason, DirectoryVisitStopReason::ReachedTerminal)
+    }
+
     /// Whether the raw or filtered entry ceiling stopped traversal.
-    pub stopped_by_limit: bool,
+    #[must_use]
+    pub const fn stopped_by_limit(&self) -> bool {
+        matches!(self.stop_reason, DirectoryVisitStopReason::EntryLimit)
+    }
+
     /// Whether the caller stopped after a delivered page.
-    pub stopped_by_visitor: bool,
+    #[must_use]
+    pub const fn stopped_by_visitor(&self) -> bool {
+        matches!(self.stop_reason, DirectoryVisitStopReason::VisitorStopped)
+    }
 }
 
 /// Readability-first policy for directory scans.

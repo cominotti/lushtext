@@ -129,10 +129,10 @@ impl LushtextEditorPage {
             }
         };
         let admission = admission::admission_snapshot();
-        let mirror = imp.save.mirror.get();
+        let meta = imp.save.meta.get();
         SaveEvidence {
             inflight: imp.save.is_inflight(),
-            generation: imp.save.generation.get(),
+            generation: meta.generation,
             admitted_path: admitted.map(|ticket| ticket.path.clone()),
             admitted_explicit_destination: admitted.map(|ticket| ticket.explicit_destination),
             admitted_required_modified: admitted.map(|ticket| ticket.required_modified),
@@ -147,9 +147,9 @@ impl LushtextEditorPage {
             drain_pending: admission::drain_pending(),
             capture_mode: execution::capture_mode(self),
             capture_in_flight: execution::capture_in_flight(self),
-            write_classification: imp.save.write_classification.get(),
-            formatting_rewrote_buffer: mirror.rewrote_buffer(),
-            mirror_back_completed: mirror.mirror_back_completed(),
+            write_classification: meta.write_classification,
+            formatting_rewrote_buffer: meta.mirror.rewrote_buffer(),
+            mirror_back_completed: meta.mirror.mirror_back_completed(),
         }
     }
 }
@@ -160,8 +160,7 @@ pub(super) fn record_admitted_ticket(editor: &LushtextEditorPage, ticket: Queued
     editor
         .imp()
         .save
-        .mirror
-        .set(super::admission::SaveMirrorStatus::Unrewritten);
+        .update_meta(|m| m.mirror = super::admission::SaveMirrorStatus::Unrewritten);
 }
 
 /// Record that the admitted request reached a terminal and released the editor.
@@ -171,23 +170,22 @@ pub(super) fn clear_admitted_ticket(editor: &LushtextEditorPage) {
 
 /// Record whether save formatting rewrote the text that was written.
 pub(super) fn record_formatting_rewrite(editor: &LushtextEditorPage, rewrote: bool) {
-    editor.imp().save.mirror.set(if rewrote {
-        super::admission::SaveMirrorStatus::RewrotePendingMirror
-    } else {
-        super::admission::SaveMirrorStatus::Unrewritten
+    editor.imp().save.update_meta(|m| {
+        m.mirror = if rewrote {
+            super::admission::SaveMirrorStatus::RewrotePendingMirror
+        } else {
+            super::admission::SaveMirrorStatus::Unrewritten
+        };
     });
 }
 
 /// Record that the formatted text finished installing back into the buffer.
 pub(super) fn record_mirror_back_completed(editor: &LushtextEditorPage) {
-    let current = editor.imp().save.mirror.get();
-    editor
-        .imp()
-        .save
-        .mirror
-        .set(super::admission::SaveMirrorStatus::Mirrored {
-            rewrote: current.rewrote_buffer(),
-        });
+    editor.imp().save.update_meta(|m| {
+        m.mirror = super::admission::SaveMirrorStatus::Mirrored {
+            rewrote: m.mirror.rewrote_buffer(),
+        };
+    });
 }
 
 /// Record how the durable write ended, against the durable-write contract.
@@ -195,5 +193,8 @@ pub(super) fn record_write_classification(
     editor: &LushtextEditorPage,
     classification: SaveWriteClassification,
 ) {
-    editor.imp().save.write_classification.set(classification);
+    editor
+        .imp()
+        .save
+        .update_meta(|m| m.write_classification = classification);
 }

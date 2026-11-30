@@ -175,13 +175,14 @@ fn a_move_removes_its_source_only_after_the_copy_is_durable() {
             "a move lost its only durable copy"
         );
         let succeeded: bool = kani::any();
-        if let MoveAction::Finish(done) = action {
-            kani::cover!(done, "a move completes");
+        if let MoveAction::Finish(outcome) = action {
+            let completed = outcome.is_completed();
+            kani::cover!(completed, "a move completes");
             assert_eq!(
-                done, every_step_succeeded,
+                completed, every_step_succeeded,
                 "a move reported the wrong completion"
             );
-            if !done && !disk.destination_durable {
+            if !completed && !disk.destination_durable {
                 assert!(disk.source_present, "a failed move removed its source");
             }
             return;

@@ -100,17 +100,17 @@ fn check(text: &str, ranges: &[FoldRange], budget: SliceBudget, limits: Protecte
             .iter()
             .find(|(tail_start, tail_end)| *start >= *tail_start && *start < *tail_end);
         match slice.kind {
-            SliceKind::HiddenTail => {
+            SliceKind::HiddenTail(tail_end_kind) => {
                 // K4: wholly inside one tail, which it may end.
                 let (_, tail_end) = inside_tail.expect("a hidden slice lies in a tail");
                 assert!(end <= *tail_end);
-                assert_eq!(slice.last_of_tail, end == *tail_end);
+                assert_eq!(tail_end_kind.is_last(), end == *tail_end);
                 // K5.
                 assert!(
                     end - start
                         <= usize::try_from(limits.tail_slice_bytes().as_bytes()).expect("fits")
                 );
-                if !slice.last_of_tail {
+                if !tail_end_kind.is_last() {
                     assert!(
                         end - start + 3
                             >= usize::try_from(limits.tail_slice_bytes().as_bytes()).expect("fits")
@@ -146,8 +146,8 @@ fn check(text: &str, ranges: &[FoldRange], budget: SliceBudget, limits: Protecte
         }
         // K6 (the executor's marks): a tail slice that is not its tail's last
         // is followed by another tail slice of the same tail.
-        if slice.kind == SliceKind::HiddenTail && !slice.last_of_tail {
-            assert_eq!(slices[index + 1].1.kind, SliceKind::HiddenTail);
+        if slice.kind == SliceKind::HiddenTail(TailSliceEnd::Continuing) {
+            assert!(slices[index + 1].1.kind.is_hidden_tail());
         }
     }
     assert_eq!(rebuilt, text);
@@ -237,10 +237,7 @@ fn a_giant_paragraph_has_one_head_and_bounded_tail_slices() {
     let kinds: Vec<SliceKind> = slices.iter().map(|(_, slice)| slice.kind).collect();
     assert_eq!(kinds[0], SliceKind::Head);
     assert_eq!(slices[0].1.end, 500);
-    let tail_slices = kinds
-        .iter()
-        .filter(|kind| **kind == SliceKind::HiddenTail)
-        .count();
+    let tail_slices = kinds.iter().filter(|kind| kind.is_hidden_tail()).count();
     // ⌈39,500 / 4,096⌉ = 10, and the delimiter starts the visible remainder.
     assert_eq!(tail_slices, 10);
     assert_eq!(kinds.last(), Some(&SliceKind::Visible));
@@ -281,11 +278,11 @@ fn edges_hold_every_property() {
                 SliceBudget::BYTES_ONLY,
                 SliceBudget {
                     bytes: 7,
-                    chars: u64::MAX,
+                    chars: None,
                 },
                 SliceBudget {
                     bytes: 50,
-                    chars: 3,
+                    chars: Some(crate::values::CharCount::new(3)),
                 },
             ] {
                 check(text, &ranges, budget, limits(tail));
@@ -303,7 +300,7 @@ fn the_slice_count_bound_uses_the_rounded_step() {
     let slices = plan_all(&text, &ranges, SliceBudget::BYTES_ONLY, limits(5));
     let tail = slices
         .iter()
-        .filter(|(_, slice)| slice.kind == SliceKind::HiddenTail)
+        .filter(|(_, slice)| slice.kind.is_hidden_tail())
         .count();
     assert_eq!(tail, 9);
     let len = text.len() - 4;
@@ -344,38 +341,80 @@ fn clear_turns_take_ranges_from_the_start_within_the_budget() {
 #[test]
 fn the_content_end_scan_finds_the_first_delimiter_within_its_window() {
     // Every delimiter ends the content where it starts.
-    assert_eq!(paragraph_content_end("ab\ncd", 0, 64), Ok(2));
-    assert_eq!(paragraph_content_end("ab\r\ncd", 0, 64), Ok(2));
-    assert_eq!(paragraph_content_end("ab\rcd", 0, 64), Ok(2));
-    assert_eq!(paragraph_content_end("ab\u{2029}cd", 0, 64), Ok(2));
+    assert_eq!(
+        paragraph_content_end("ab\ncd", 0, 64),
+        ParagraphContentEnd::Found(2)
+    );
+    assert_eq!(
+        paragraph_content_end("ab\r\ncd", 0, 64),
+        ParagraphContentEnd::Found(2)
+    );
+    assert_eq!(
+        paragraph_content_end("ab\rcd", 0, 64),
+        ParagraphContentEnd::Found(2)
+    );
+    assert_eq!(
+        paragraph_content_end("ab\u{2029}cd", 0, 64),
+        ParagraphContentEnd::Found(2)
+    );
     // From inside the content, and at a delimiter.
-    assert_eq!(paragraph_content_end("abc\nd\ne", 1, 64), Ok(3));
-    assert_eq!(paragraph_content_end("abc\nd\ne", 3, 64), Ok(3));
-    assert_eq!(paragraph_content_end("abc\nd\ne", 4, 64), Ok(5));
+    assert_eq!(
+        paragraph_content_end("abc\nd\ne", 1, 64),
+        ParagraphContentEnd::Found(3)
+    );
+    assert_eq!(
+        paragraph_content_end("abc\nd\ne", 3, 64),
+        ParagraphContentEnd::Found(3)
+    );
+    assert_eq!(
+        paragraph_content_end("abc\nd\ne", 4, 64),
+        ParagraphContentEnd::Found(5)
+    );
     // An undelimited last paragraph ends at the text's end, also when the
     // window reaches it exactly.
-    assert_eq!(paragraph_content_end("abcdef", 0, 64), Ok(6));
-    assert_eq!(paragraph_content_end("abcdef", 2, 4), Ok(6));
+    assert_eq!(
+        paragraph_content_end("abcdef", 0, 64),
+        ParagraphContentEnd::Found(6)
+    );
+    assert_eq!(
+        paragraph_content_end("abcdef", 2, 4),
+        ParagraphContentEnd::Found(6)
+    );
     // A delimiter that starts on the window's last byte is found.
-    assert_eq!(paragraph_content_end("abc\ndef", 0, 4), Ok(3));
+    assert_eq!(
+        paragraph_content_end("abc\ndef", 0, 4),
+        ParagraphContentEnd::Found(3)
+    );
 }
 
 #[test]
 fn the_content_end_scan_resumes_without_losing_a_straddling_separator() {
     // No end within the window: resume two bytes before its end, so a U+2029
     // whose lead byte is past the window is found by the next scan.
-    assert_eq!(paragraph_content_end("abcdefgh\n", 0, 4), Err(2));
-    assert_eq!(paragraph_content_end("abcdefgh\n", 2, 4), Err(4));
+    assert_eq!(
+        paragraph_content_end("abcdefgh\n", 0, 4),
+        ParagraphContentEnd::ContinueFrom(2)
+    );
+    assert_eq!(
+        paragraph_content_end("abcdefgh\n", 2, 4),
+        ParagraphContentEnd::ContinueFrom(4)
+    );
     // Never before `from + 1`, so a scan always advances.
-    assert_eq!(paragraph_content_end("abcdefgh\n", 2, 1), Err(3));
-    assert_eq!(paragraph_content_end("abcdefgh\n", 5, 0), Err(6));
+    assert_eq!(
+        paragraph_content_end("abcdefgh\n", 2, 1),
+        ParagraphContentEnd::ContinueFrom(3)
+    );
+    assert_eq!(
+        paragraph_content_end("abcdefgh\n", 5, 0),
+        ParagraphContentEnd::ContinueFrom(6)
+    );
     // A separator straddling the window's end is found by the resumed scan.
     let text = "abcd\u{2029}ef";
     let mut from = 0;
     let end = loop {
         match paragraph_content_end(text, from, 5) {
-            Ok(end) => break end,
-            Err(resume) => {
+            ParagraphContentEnd::Found(end) => break end,
+            ParagraphContentEnd::ContinueFrom(resume) => {
                 assert!(resume > from);
                 from = resume;
             }
@@ -389,8 +428,8 @@ fn the_content_end_scan_resumes_without_losing_a_straddling_separator() {
     let end = loop {
         scans += 1;
         match paragraph_content_end(&long, from, 16) {
-            Ok(end) => break end,
-            Err(resume) => from = resume,
+            ParagraphContentEnd::Found(end) => break end,
+            ParagraphContentEnd::ContinueFrom(resume) => from = resume,
         }
     };
     assert_eq!((end, scans), (100, 8));
@@ -440,8 +479,8 @@ fn the_cursor_reports_its_offset_and_whether_it_is_inside_a_tail() {
         [
             (SliceKind::Visible, 3, false),
             (SliceKind::Head, 4, true),
-            (SliceKind::HiddenTail, 8, true),
-            (SliceKind::HiddenTail, 10, false),
+            (SliceKind::HiddenTail(TailSliceEnd::Continuing), 8, true),
+            (SliceKind::HiddenTail(TailSliceEnd::Last), 10, false),
         ]
     );
 }

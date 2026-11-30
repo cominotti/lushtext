@@ -169,7 +169,7 @@ proptest! {
             );
             let normalized = text_scans::normalize_line_endings(&text, ending);
             let expected = reference::normalize_line_endings(&text, ending);
-            prop_assert_eq!(normalized.as_deref(), expected.as_deref());
+            prop_assert_eq!(normalized.as_ref(), expected.as_ref());
         }
     }
 
@@ -183,8 +183,12 @@ proptest! {
         collect_markers in any::<bool>(),
     ) {
         let policy = MinimapAnalysisPolicy {
-            warning_line_chars,
-            wrapped_line_chars,
+            warning_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+                warning_line_chars,
+            ),
+            wrapped_line_chars: lushtext_model::values::CharCount::from_usize_saturating(
+                wrapped_line_chars,
+            ),
             marker_limit,
         };
         let mut per_character = MinimapAnalysisAccumulator::new(policy, collect_markers);

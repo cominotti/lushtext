@@ -158,7 +158,8 @@ pub struct LushtextSearchPanel {
     pub results_announcement_throttler: AnnouncementThrottler,
     /// The result rows the list currently has bound, keyed by list item, so a
     /// mode switch re-projects only them (`list_factory::rebind_bound_result_rows`).
-    pub bound_result_items: RefCell<HashMap<usize, glib::WeakRef<gtk4::ListItem>>>,
+    pub bound_result_items:
+        RefCell<HashMap<lushtext_model::values::WidgetPtrKey, glib::WeakRef<gtk4::ListItem>>>,
 }
 
 impl Default for LushtextSearchPanel {
@@ -269,7 +270,9 @@ impl ObjectImpl for LushtextSearchPanel {
     fn dispose(&self) {
         // Cancel any in-flight search thread so it stops promptly after
         // the window closes, instead of running until the walker finishes.
-        if let SearchExecutionPhase::Running { cancel_token, .. } = self.runtime.phase.take() {
+        if let SearchExecutionPhase::Running { cancel_token, .. } =
+            std::mem::take(&mut self.runtime.control.borrow_mut().phase)
+        {
             cancel_token.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.replace_execution.preview_capacity_wakeup.cancel();

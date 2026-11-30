@@ -70,17 +70,31 @@ const REVEAL_POLL_INTERVAL: Duration = Duration::from_millis(16);
 /// run out).
 const REVEAL_SETTLE_WALL_BUDGET: Duration = Duration::from_secs(10);
 
+#[derive(Clone, Copy, Default)]
+struct RevealMeta {
+    generation: RevealGeneration,
+    status: WorkspaceRevealStatus,
+    depth: Option<u32>,
+    superseded_count: u64,
+}
+
 /// The window's reveal bookkeeping: the latest status for evidence, and the one
 /// active reveal.
 #[derive(Default)]
 pub(crate) struct RevealState {
-    generation: Cell<RevealGeneration>,
-    status: Cell<WorkspaceRevealStatus>,
-    depth: Cell<Option<u32>>,
-    superseded_count: Cell<u64>,
+    meta: Cell<RevealMeta>,
     active: RefCell<Option<ActiveReveal>>,
     /// The section and target of the latest `revealed` reveal, for geometry.
     revealed: RefCell<Option<(glib::WeakRef<WorkspaceSection>, SharedPath)>>,
+}
+
+impl RevealState {
+    fn update_meta<R>(&self, f: impl FnOnce(&mut RevealMeta) -> R) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
 }
 
 struct ActiveReveal {
@@ -159,45 +173,51 @@ impl LushtextSidebar {
     pub(super) fn begin_workspace_path_reveal(&self, target: &Path) {
         let state = &self.imp().reveal;
         self.supersede_active_reveal();
-        let generation = state.generation.get().next();
-        state.generation.set(generation);
-        state.depth.set(None);
+        let generation = state.update_meta(|meta| {
+            meta.generation = meta.generation.next();
+            meta.depth = None;
+            meta.generation
+        });
         state.revealed.borrow_mut().take();
 
         let resolved = {
-            let file = self.imp().workspaces_file.borrow();
-            let scope = self.imp().current_scope.borrow();
+            let ws = self.imp().workspace_state.borrow();
             let visibility =
                 crate::ui::workspace_visibility::workspace_entry_visibility(&self.imp().settings);
-            policy::resolve_workspace_reveal(&file, &scope, &visibility, target)
+            policy::resolve_workspace_reveal(
+                &ws.workspaces_file,
+                &ws.current_scope,
+                &visibility,
+                target,
+            )
         };
         let mut plan = match resolved {
             Ok(plan) => plan,
             Err(refusal) => {
-                state.status.set(refusal.into());
+                state.update_meta(|meta| meta.status = refusal.into());
                 return;
             }
         };
         let Some(section) = self.section_for_workspace(&plan.workspace_id) else {
             // The workspace is configured but its section is not built yet (a
             // reveal issued while the sidebar rebuilds): nothing can come to rest.
-            state.status.set(WorkspaceRevealStatus::Unsettled);
+            state.update_meta(|meta| meta.status = WorkspaceRevealStatus::Unsettled);
             return;
         };
         if let Some(root) = section.focused_root() {
             // A focused-folder drilldown shows only `root` as a top-level row.
             if !target.starts_with(&root) {
-                state
-                    .status
-                    .set(WorkspaceRevealRefusal::OutsideScope.into());
+                state.update_meta(|meta| meta.status = WorkspaceRevealRefusal::OutsideScope.into());
                 return;
             }
             plan.ancestors
                 .retain(|ancestor| ancestor.starts_with(&root));
         }
 
-        state.status.set(WorkspaceRevealStatus::Pending);
-        state.depth.set(Some(plan.depth()));
+        state.update_meta(|meta| {
+            meta.status = WorkspaceRevealStatus::Pending;
+            meta.depth = Some(plan.depth());
+        });
         let sidebar_weak = self.downgrade();
         let source = glib::timeout_add_local(REVEAL_POLL_INTERVAL, move || {
             let Some(sidebar) = sidebar_weak.upgrade() else {
@@ -231,11 +251,12 @@ impl LushtextSidebar {
     /// The latest reveal's status, generation, depth, and supersession count.
     pub(crate) fn workspace_reveal_observation(&self) -> RevealObservation {
         let state = &self.imp().reveal;
+        let meta = state.meta.get();
         RevealObservation {
-            status: state.status.get(),
-            generation: state.generation.get(),
-            depth: state.depth.get(),
-            superseded_count: state.superseded_count.get(),
+            status: meta.status,
+            generation: meta.generation,
+            depth: meta.depth,
+            superseded_count: meta.superseded_count,
             pending: self.workspace_path_reveal_pending(),
         }
     }
@@ -243,7 +264,7 @@ impl LushtextSidebar {
     /// The widgets of the latest `revealed` row, or why there are none.
     pub(crate) fn workspace_reveal_geometry(&self) -> Result<RevealGeometry, &'static str> {
         let state = &self.imp().reveal;
-        if state.status.get() != WorkspaceRevealStatus::Revealed {
+        if state.meta.get().status != WorkspaceRevealStatus::Revealed {
             return Err("no-reveal");
         }
         let (section, target) = {
@@ -486,12 +507,12 @@ impl LushtextSidebar {
             source.remove();
         }
         let state = &self.imp().reveal;
-        state.status.set(status);
-        if status == WorkspaceRevealStatus::Superseded {
-            state
-                .superseded_count
-                .set(state.superseded_count.get().saturating_add(1));
-        }
+        state.update_meta(|meta| {
+            meta.status = status;
+            if status == WorkspaceRevealStatus::Superseded {
+                meta.superseded_count = meta.superseded_count.saturating_add(1);
+            }
+        });
         let section = active.section.upgrade();
         match (status, section) {
             (WorkspaceRevealStatus::Revealed, Some(section)) => {

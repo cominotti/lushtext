@@ -7,6 +7,7 @@ use lushtext_model::persistence::draft::{
     DraftEntry, DraftManifest, PreloadedDraftRestore, PreloadedDraftSkip, StaleDraftPreservation,
 };
 use lushtext_model::persistence::session::{SessionData, SessionTab};
+use lushtext_model::values::{DraftId, LineIndex, UnixSecs};
 use lushtext_services::filesystem::fixture;
 use lushtext_services::persistence::recovery_metadata::{RecoveryMetadataClass, RecoveryProblem};
 use lushtext_services::persistence::session_service;
@@ -17,7 +18,7 @@ fn tab(path: impl Into<std::path::PathBuf>, cursor_line: u32) -> SessionTab {
     SessionTab {
         path: Some(path.into()),
         draft_id: None,
-        cursor_line,
+        cursor_line: LineIndex::new(cursor_line),
         cursor_col: 0,
         scroll_line: 0,
         pinned: false,
@@ -34,7 +35,7 @@ fn tab_with_position(
     SessionTab {
         path: Some(path.into()),
         draft_id: None,
-        cursor_line,
+        cursor_line: LineIndex::new(cursor_line),
         cursor_col,
         scroll_line,
         pinned: false,
@@ -45,8 +46,8 @@ fn tab_with_position(
 fn untitled(draft_id: &str) -> SessionTab {
     SessionTab {
         path: None,
-        draft_id: Some(draft_id.to_string()),
-        cursor_line: 0,
+        draft_id: Some(DraftId::from(draft_id)),
+        cursor_line: LineIndex::ZERO,
         cursor_col: 0,
         scroll_line: 0,
         pinned: false,
@@ -74,7 +75,7 @@ fn test_session_save_restore_roundtrip() {
     let loaded = session_service::load(ctx.data_dir()).expect("expected operation to succeed");
 
     assert_eq!(loaded.tabs.len(), 2);
-    assert_eq!(loaded.tabs[1].cursor_line, 15);
+    assert_eq!(loaded.tabs[1].cursor_line, LineIndex::new(15));
     assert_eq!(loaded.tabs[1].cursor_col, 8);
     assert_eq!(loaded.tabs[1].scroll_line, 10);
     assert_eq!(loaded.active_tab_index, Some(1));
@@ -170,10 +171,10 @@ fn test_cursor_and_scroll_positions_persist() {
     session_service::save(ctx.data_dir(), &session).expect("expected operation to succeed");
     let loaded = session_service::load(ctx.data_dir()).expect("expected operation to succeed");
 
-    assert_eq!(loaded.tabs[0].cursor_line, 42);
+    assert_eq!(loaded.tabs[0].cursor_line, LineIndex::new(42));
     assert_eq!(loaded.tabs[0].cursor_col, 15);
     assert_eq!(loaded.tabs[0].scroll_line, 30);
-    assert_eq!(loaded.tabs[1].cursor_line, 100);
+    assert_eq!(loaded.tabs[1].cursor_line, LineIndex::new(100));
     assert_eq!(loaded.tabs[1].cursor_col, 0);
     assert_eq!(loaded.tabs[1].scroll_line, 90);
 }
@@ -201,7 +202,7 @@ fn test_many_tabs_roundtrip() {
 
     assert_eq!(loaded.tabs.len(), 50);
     assert_eq!(loaded.active_tab_index, Some(25));
-    assert_eq!(loaded.tabs[25].cursor_line, 25);
+    assert_eq!(loaded.tabs[25].cursor_line, LineIndex::new(25));
     assert_eq!(loaded.tabs[25].cursor_col, 50);
     assert_eq!(loaded.tabs[25].scroll_line, 75);
 }
@@ -218,7 +219,7 @@ fn test_session_roundtrip_preserves_pinned_segment_state() {
             SessionTab {
                 path: Some(pinned_file.clone()),
                 draft_id: None,
-                cursor_line: 1,
+                cursor_line: LineIndex::new(1),
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: true,
@@ -226,7 +227,7 @@ fn test_session_roundtrip_preserves_pinned_segment_state() {
             SessionTab {
                 path: Some(regular_file.clone()),
                 draft_id: None,
-                cursor_line: 2,
+                cursor_line: LineIndex::new(2),
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -273,12 +274,12 @@ fn test_startup_restore_load_preserves_temporarily_unavailable_file_tabs() {
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: real_draft_id.clone(),
-                original_path: Some(real_file.clone()),
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::file_backed(
+                real_draft_id.clone(),
+                real_file.clone(),
+                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -311,19 +312,22 @@ fn test_startup_restore_load_marks_stale_file_backed_drafts_and_removes_them() {
     draft_service::fixture::write_body(ctx.data_dir(), &draft_id, "stale draft content")
         .expect("expected operation to succeed");
     let current_mtime = editor_io::mtime_secs(&file_path).expect("expected file mtime");
-    let stale_mtime = current_mtime
-        .checked_add(1)
-        .unwrap_or_else(|| current_mtime.saturating_sub(1));
+    let stale_mtime = UnixSecs::new(
+        current_mtime
+            .get()
+            .checked_add(1)
+            .unwrap_or_else(|| current_mtime.get().saturating_sub(1)),
+    );
 
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.clone(),
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(stale_mtime),
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::file_backed(
+                draft_id.clone(),
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -356,18 +360,13 @@ fn test_startup_restore_load_marks_stale_file_backed_drafts_and_removes_them() {
 #[test]
 fn test_startup_restore_reports_corrupt_session_json_without_deleting_drafts() {
     let ctx = TestContext::new();
-    let draft_id = "untitled-0000000000000099";
-    draft_service::fixture::write_body(ctx.data_dir(), draft_id, "valid draft")
+    let draft_id = DraftId::from("untitled-0000000000000099");
+    draft_service::fixture::write_body(ctx.data_dir(), &draft_id, "valid draft")
         .expect("write draft");
     draft_service::save_manifest(
         ctx.data_dir(),
         &DraftManifest {
-            drafts: vec![DraftEntry {
-                draft_id: draft_id.to_string(),
-                original_path: None,
-                original_mtime_secs: None,
-                saved_at_secs: 1,
-            }],
+            drafts: vec![DraftEntry::untitled(draft_id.clone(), UnixSecs::new(1))],
             cleanup_continuation: None,
         },
     )
@@ -378,11 +377,11 @@ fn test_startup_restore_reports_corrupt_session_json_without_deleting_drafts() {
 
     assert!(restore.session.tabs.is_empty());
     assert!(
-        restore.manifest.find_by_id(draft_id).is_some(),
+        restore.manifest.find_by_id(&draft_id).is_some(),
         "valid manifest state should survive corrupt session metadata"
     );
     assert_eq!(
-        draft_service::read_draft(ctx.data_dir(), draft_id).expect("read draft"),
+        draft_service::read_draft(ctx.data_dir(), &draft_id).expect("read draft"),
         Some("valid draft".to_string())
     );
     assert!(restore.diagnostics.iter().any(|diagnostic| {
@@ -394,8 +393,8 @@ fn test_startup_restore_reports_corrupt_session_json_without_deleting_drafts() {
 #[test]
 fn test_startup_restore_repairs_corrupt_manifest_for_untitled_draft() {
     let ctx = TestContext::new();
-    let draft_id = "untitled-0000000000000100";
-    draft_service::fixture::write_body(ctx.data_dir(), draft_id, "restored text")
+    let draft_id = DraftId::from("untitled-0000000000000100");
+    draft_service::fixture::write_body(ctx.data_dir(), &draft_id, "restored text")
         .expect("write draft");
     fixture::write_text(
         &draft_service::drafts_dir(ctx.data_dir()).join("manifest.json"),
@@ -404,7 +403,7 @@ fn test_startup_restore_repairs_corrupt_manifest_for_untitled_draft() {
     session_service::save(
         ctx.data_dir(),
         &SessionData {
-            tabs: vec![untitled(draft_id)],
+            tabs: vec![untitled(draft_id.as_str())],
             active_tab_index: Some(0),
         },
     )
@@ -414,11 +413,11 @@ fn test_startup_restore_repairs_corrupt_manifest_for_untitled_draft() {
 
     assert_eq!(restore.session.tabs.len(), 1);
     assert_eq!(
-        restore.preloaded_drafts.get(draft_id),
+        restore.preloaded_drafts.get(&draft_id),
         Some(&PreloadedDraftRestore::content("restored text".to_string()))
     );
     assert!(
-        restore.manifest.find_by_id(draft_id).is_some(),
+        restore.manifest.find_by_id(&draft_id).is_some(),
         "safe untitled draft should be rebuilt into the manifest"
     );
     assert!(restore.diagnostics.iter().any(|diagnostic| {
@@ -432,7 +431,7 @@ fn test_startup_restore_repairs_corrupt_manifest_for_untitled_draft() {
     assert!(
         draft_service::load_manifest(ctx.data_dir())
             .expect("load repaired manifest")
-            .find_by_id(draft_id)
+            .find_by_id(&draft_id)
             .is_some()
     );
 }

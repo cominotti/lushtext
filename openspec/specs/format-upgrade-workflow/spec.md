@@ -151,3 +151,10 @@ The project SHALL cover the format-upgrade workflow with deterministic tests at 
 - **WHEN** bounded generated JSON values or malformed bytes are passed to format inventory classification
 - **THEN** the classifier returns a current, upgradeable, future-version, unsupported, damaged, or unsafe result
 - **AND** it does not panic or write app data
+
+### Requirement: Format-upgrade test fault-injection seams never compile into production builds
+`FormatApplyOptions`, `FormatApplyFailureSeams`, and their `"test seam"` fault-injection branches in `format_upgrade/apply.rs` SHALL be gated behind `#[cfg(test)]` so production binaries execute zero fault-injection branches.
+
+#### Scenario: Release and production service builds exclude test fault seams
+- **WHEN** `lushtext-services` builds without `#[cfg(test)]`
+- **THEN** `FormatApplyFailureSeams` and `"test seam"` strings are absent from the compiled production module

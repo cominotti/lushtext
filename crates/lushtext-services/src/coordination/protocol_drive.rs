@@ -134,7 +134,7 @@ mod tests {
         assert_eq!(executed.len(), 3);
 
         let mut none = Counting::new(0);
-        let end = drive(&mut none, TERMINAL, |_| unreachable!("nothing to execute"));
+        let end = drive(&mut none, TERMINAL, |_| panic!("nothing to execute"));
         assert_eq!(end, 0);
         assert!(none.fed.is_empty());
     }

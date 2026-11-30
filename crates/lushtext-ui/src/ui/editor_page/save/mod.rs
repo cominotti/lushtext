@@ -155,7 +155,7 @@ impl LushtextEditorPage {
         close_session_identity: Option<u64>,
         callback: Box<dyn FnOnce(Result<(), EditorSaveError>) + 'static>,
     ) {
-        let Some(path) = self.imp().file_path.borrow().clone() else {
+        let Some(path) = self.file_path() else {
             callback(Err(EditorSaveError::NoPath));
             return;
         };

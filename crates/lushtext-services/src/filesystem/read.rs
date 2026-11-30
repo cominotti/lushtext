@@ -54,7 +54,7 @@ pub enum BoundedStreamError<E> {
 pub fn stream_bounded<F, C, E>(
     path: &Path,
     byte_limit: u64,
-    chunk_bytes: usize,
+    chunk_bytes: lushtext_model::values::Bytes,
     cancelled: F,
     consume: C,
 ) -> Result<u64, BoundedStreamError<E>>

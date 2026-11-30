@@ -9,8 +9,9 @@
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+use lushtext_model::persistence::sidecar_identity::stable_path_hash;
+use lushtext_model::values::UnixSecs;
 use serde::{Deserialize, Serialize};
 
 use crate::filesystem::{
@@ -19,7 +20,6 @@ use crate::filesystem::{
 };
 use crate::persistence::app_data_layout::AppDataLocation;
 use crate::persistence::json_format::{JsonEnvelopeRef, KIND_FORMAT_UPGRADE_BACKUP_MANIFEST};
-use lushtext_model::persistence::sidecar_identity::stable_path_hash;
 
 use super::diagnostics::FormatClassification;
 use super::inventory::FormatInventoryItem;
@@ -148,30 +148,236 @@ pub struct FormatBackupManifest {
     /// LushText version that created this backup.
     pub lushtext_version: String,
     /// Unix timestamp in seconds when the backup attempt started.
-    pub created_at_unix_secs: u64,
+    pub created_at_unix_secs: UnixSecs,
     /// User action that required preservation.
     pub action: String,
     /// Per-item preservation records.
     pub records: Vec<FormatBackupRecord>,
 }
 
+/// Classification summary stored in a [`FormatBackupRecord`] (with its version
+/// carried only by variants that have one).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BackupRecordClassification {
+    Missing,
+    Current { version: Option<u64> },
+    Upgradeable { from_version: u64 },
+    FutureVersion { version: u64 },
+    UnsupportedOld { version: Option<u64> },
+    Damaged,
+    UnsafeToReplace,
+}
+
+impl BackupRecordClassification {
+    /// Classify a [`FormatClassification`] for backup manifest recording.
+    #[must_use]
+    pub fn from_classification(classification: &FormatClassification) -> Self {
+        match classification {
+            FormatClassification::Missing => Self::Missing,
+            FormatClassification::Current { version } => Self::Current {
+                version: version.map(u64::from),
+            },
+            FormatClassification::Upgradeable { from_version, .. } => Self::Upgradeable {
+                from_version: u64::from(*from_version),
+            },
+            FormatClassification::FutureVersion { version, .. } => {
+                Self::FutureVersion { version: *version }
+            }
+            FormatClassification::UnsupportedOld { version, .. } => Self::UnsupportedOld {
+                version: version.map(u64::from),
+            },
+            FormatClassification::Damaged { .. } => Self::Damaged,
+            FormatClassification::UnsafeToReplace { .. } => Self::UnsafeToReplace,
+        }
+    }
+
+    /// Stable wire label matching the backup manifest JSON schema.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Missing => "missing",
+            Self::Current { .. } => "current",
+            Self::Upgradeable { .. } => "upgradeable",
+            Self::FutureVersion { .. } => "future-version",
+            Self::UnsupportedOld { .. } => "unsupported-old",
+            Self::Damaged => "damaged",
+            Self::UnsafeToReplace => "unsafe-to-replace",
+        }
+    }
+
+    /// Version captured in the original envelope when the classification has one.
+    #[must_use]
+    pub const fn original_version(&self) -> Option<u64> {
+        match self {
+            Self::Current { version } | Self::UnsupportedOld { version } => *version,
+            Self::Upgradeable { from_version } => Some(*from_version),
+            Self::FutureVersion { version } => Some(*version),
+            Self::Missing | Self::Damaged | Self::UnsafeToReplace => None,
+        }
+    }
+}
+
+/// Disposition of preserving one item inside a backup manifest.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BackupRecordOutcome {
+    /// Original item bytes were copied durably to `backup_relative_path`.
+    CopiedToBackup { backup_relative_path: String },
+    /// Preservation failed with `detail`.
+    Failed { detail: String },
+}
+
+impl BackupRecordOutcome {
+    /// Wire result string matching the backup manifest JSON schema.
+    #[must_use]
+    pub const fn result_str(&self) -> &'static str {
+        match self {
+            Self::CopiedToBackup { .. } => "copied-to-backup",
+            Self::Failed { .. } => "failed",
+        }
+    }
+
+    /// Relative path to the preserved backup file, when copied.
+    #[must_use]
+    pub fn backup_relative_path(&self) -> Option<&str> {
+        match self {
+            Self::CopiedToBackup {
+                backup_relative_path,
+            } => Some(backup_relative_path.as_str()),
+            Self::Failed { .. } => None,
+        }
+    }
+
+    /// Failure detail when preservation did not complete.
+    #[must_use]
+    pub fn detail(&self) -> Option<&str> {
+        match self {
+            Self::Failed { detail } => Some(detail.as_str()),
+            Self::CopiedToBackup { .. } => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct BackupOutcomeWire {
+    backup_relative_path: Option<String>,
+    result: String,
+    detail: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct FormatBackupRecordWire {
+    original_relative_path: String,
+    metadata_kind: String,
+    original_classification: String,
+    original_version: Option<u64>,
+    #[serde(flatten)]
+    outcome: BackupOutcomeWire,
+}
+
 /// Backup record for one affected app-data item.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(into = "FormatBackupRecordWire", from = "FormatBackupRecordWire")]
 pub struct FormatBackupRecord {
     /// App-data-relative path of the original item.
     pub original_relative_path: String,
     /// Human-readable metadata kind.
     pub metadata_kind: String,
-    /// Classification that made the item actionable.
-    pub original_classification: String,
+    /// Classification (and optional envelope version) that made the item actionable.
+    pub original_classification: BackupRecordClassification,
+    /// Preservation outcome (either the backup path or the failure detail).
+    pub outcome: BackupRecordOutcome,
+}
+
+impl FormatBackupRecord {
+    /// App-data-relative path of the preserved backup copy when copied.
+    #[must_use]
+    pub fn backup_relative_path(&self) -> Option<&str> {
+        self.outcome.backup_relative_path()
+    }
+
+    /// Wire result string (`copied-to-backup` or `failed`).
+    #[must_use]
+    pub const fn result_label(&self) -> &'static str {
+        self.outcome.result_str()
+    }
+
+    /// Failure detail when preservation failed.
+    #[must_use]
+    pub fn failure_detail(&self) -> Option<&str> {
+        self.outcome.detail()
+    }
+
     /// Version found in the original envelope when known.
-    pub original_version: Option<u32>,
-    /// App-data-relative backup path containing the original bytes.
-    pub backup_relative_path: Option<String>,
-    /// Preservation result for this item.
-    pub result: String,
-    /// Failure detail when preservation did not complete.
-    pub detail: Option<String>,
+    #[must_use]
+    pub const fn original_version(&self) -> Option<u64> {
+        self.original_classification.original_version()
+    }
+}
+
+impl From<FormatBackupRecord> for FormatBackupRecordWire {
+    fn from(record: FormatBackupRecord) -> Self {
+        let original_classification = record.original_classification.as_str().to_string();
+        let original_version = record.original_classification.original_version();
+        let (backup_relative_path, result, detail) = match record.outcome {
+            BackupRecordOutcome::CopiedToBackup {
+                backup_relative_path,
+            } => (
+                Some(backup_relative_path),
+                "copied-to-backup".to_string(),
+                None,
+            ),
+            BackupRecordOutcome::Failed { detail } => (None, "failed".to_string(), Some(detail)),
+        };
+        Self {
+            original_relative_path: record.original_relative_path,
+            metadata_kind: record.metadata_kind,
+            original_classification,
+            original_version,
+            outcome: BackupOutcomeWire {
+                backup_relative_path,
+                result,
+                detail,
+            },
+        }
+    }
+}
+
+impl From<FormatBackupRecordWire> for FormatBackupRecord {
+    fn from(wire: FormatBackupRecordWire) -> Self {
+        let original_classification = match wire.original_classification.as_str() {
+            "missing" => BackupRecordClassification::Missing,
+            "current" => BackupRecordClassification::Current {
+                version: wire.original_version,
+            },
+            "upgradeable" => BackupRecordClassification::Upgradeable {
+                from_version: wire.original_version.unwrap_or(0),
+            },
+            "future-version" => BackupRecordClassification::FutureVersion {
+                version: wire.original_version.unwrap_or(0),
+            },
+            "unsupported-old" => BackupRecordClassification::UnsupportedOld {
+                version: wire.original_version,
+            },
+            "damaged" => BackupRecordClassification::Damaged,
+            _ => BackupRecordClassification::UnsafeToReplace,
+        };
+        let outcome =
+            if wire.outcome.result == "failed" || wire.outcome.backup_relative_path.is_none() {
+                BackupRecordOutcome::Failed {
+                    detail: wire.outcome.detail.unwrap_or_default(),
+                }
+            } else {
+                BackupRecordOutcome::CopiedToBackup {
+                    backup_relative_path: wire.outcome.backup_relative_path.unwrap_or_default(),
+                }
+            };
+        Self {
+            original_relative_path: wire.original_relative_path,
+            metadata_kind: wire.metadata_kind,
+            original_classification,
+            outcome,
+        }
+    }
 }
 
 /// Filesystem location for one in-progress backup run.
@@ -179,7 +385,7 @@ pub struct FormatBackupRecord {
 pub(crate) struct BackupSession {
     root: PathBuf,
     items_dir: PathBuf,
-    created_at_unix_secs: u64,
+    created_at_unix_secs: UnixSecs,
     action: &'static str,
     records: Vec<FormatBackupRecord>,
 }
@@ -193,7 +399,7 @@ impl BackupSession {
     /// no unique attempt directory can be reserved within the bounded retry
     /// count.
     pub(crate) fn create(data_dir: &Path, action: &'static str) -> Result<Self, FormatBackupError> {
-        let created_at_unix_secs = current_unix_secs();
+        let created_at_unix_secs = UnixSecs::now();
         let base = data_dir.join(FORMAT_UPGRADE_BACKUP_DIR);
         fs_write::create_dir_all_durable(&base).map_err(|source| FormatBackupError::CreateDir {
             path: base.clone(),
@@ -201,7 +407,7 @@ impl BackupSession {
         })?;
 
         for attempt in 0..MAX_BACKUP_DIR_ATTEMPTS {
-            let name = format!("{created_at_unix_secs}-{action}-{attempt:02}");
+            let name = format!("{}-{action}-{attempt:02}", created_at_unix_secs.get());
             let root = base.join(name);
             match fs_write::create_dir_durable(&root) {
                 Ok(()) => {
@@ -251,12 +457,8 @@ impl BackupSession {
                 path: item.absolute_path.clone(),
                 source,
             })?;
-        self.records.push(success_record(
-            data_dir,
-            item,
-            &backup_path,
-            "copied-to-backup",
-        ));
+        self.records
+            .push(copied_record(data_dir, item, &backup_path));
         Ok(())
     }
 
@@ -265,11 +467,10 @@ impl BackupSession {
         self.records.push(FormatBackupRecord {
             original_relative_path: item.path.display(),
             metadata_kind: item.kind.label().to_string(),
-            original_classification: classification_label(&item.classification).to_string(),
-            original_version: classification_version(&item.classification),
-            backup_relative_path: None,
-            result: "failed".to_string(),
-            detail: Some(detail),
+            original_classification: BackupRecordClassification::from_classification(
+                &item.classification,
+            ),
+            outcome: BackupRecordOutcome::Failed { detail },
         });
     }
 
@@ -349,12 +550,6 @@ pub(crate) fn remove_original_after_manifest(
     Ok(())
 }
 
-fn current_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
-}
-
 fn read_preservable_file(item: &FormatInventoryItem) -> Result<Vec<u8>, FormatBackupError> {
     let byte_size = ensure_regular_file_unchanged(item)?;
     if byte_size > MAX_BACKUP_ITEM_BYTES {
@@ -395,8 +590,7 @@ fn ensure_regular_file_unchanged(item: &FormatInventoryItem) -> Result<u64, Form
         source,
     })?;
     if let Some(scanned) = item.file_facts
-        && (current.byte_size != scanned.byte_size
-            || current.modified_at_secs != scanned.modified_at_secs)
+        && (current.byte_size != scanned.byte_size || current.modified_at() != scanned.modified_at)
     {
         return Err(FormatBackupError::ChangedAfterScan {
             relative_path: item.path.display(),
@@ -406,11 +600,10 @@ fn ensure_regular_file_unchanged(item: &FormatInventoryItem) -> Result<u64, Form
     Ok(current.byte_size)
 }
 
-fn success_record(
+fn copied_record(
     data_dir: &Path,
     item: &FormatInventoryItem,
     backup_path: &Path,
-    result: &'static str,
 ) -> FormatBackupRecord {
     let backup_relative_path = backup_path.strip_prefix(data_dir).map_or_else(
         |_| backup_path.display().to_string(),
@@ -419,36 +612,23 @@ fn success_record(
     FormatBackupRecord {
         original_relative_path: item.path.display(),
         metadata_kind: item.kind.label().to_string(),
-        original_classification: classification_label(&item.classification).to_string(),
-        original_version: classification_version(&item.classification),
-        backup_relative_path: Some(backup_relative_path),
-        result: result.to_string(),
-        detail: None,
+        original_classification: BackupRecordClassification::from_classification(
+            &item.classification,
+        ),
+        outcome: BackupRecordOutcome::CopiedToBackup {
+            backup_relative_path,
+        },
     }
 }
 
+#[cfg(test)]
 fn classification_label(classification: &FormatClassification) -> &'static str {
-    match classification {
-        FormatClassification::Missing => "missing",
-        FormatClassification::Current { .. } => "current",
-        FormatClassification::Upgradeable { .. } => "upgradeable",
-        FormatClassification::FutureVersion { .. } => "future-version",
-        FormatClassification::UnsupportedOld { .. } => "unsupported-old",
-        FormatClassification::Damaged { .. } => "damaged",
-        FormatClassification::UnsafeToReplace { .. } => "unsafe-to-replace",
-    }
+    BackupRecordClassification::from_classification(classification).as_str()
 }
 
-fn classification_version(classification: &FormatClassification) -> Option<u32> {
-    match classification {
-        FormatClassification::Current { version }
-        | FormatClassification::UnsupportedOld { version, .. } => *version,
-        FormatClassification::Upgradeable { from_version, .. } => Some(*from_version),
-        FormatClassification::FutureVersion { version, .. } => Some(*version),
-        FormatClassification::Missing
-        | FormatClassification::Damaged { .. }
-        | FormatClassification::UnsafeToReplace { .. } => None,
-    }
+#[cfg(test)]
+fn classification_version(classification: &FormatClassification) -> Option<u64> {
+    BackupRecordClassification::from_classification(classification).original_version()
 }
 
 #[cfg(test)]
@@ -472,7 +652,7 @@ mod tests {
             absolute_path,
             file_facts: Some(FormatItemFileFacts {
                 byte_size: facts.byte_size,
-                modified_at_secs: facts.modified_at_secs,
+                modified_at: facts.modified_at(),
             }),
             classification,
         }
@@ -483,18 +663,18 @@ mod tests {
         let dir = TempDir::new().expect("temp dir");
         let base = dir.path().join(FORMAT_UPGRADE_BACKUP_DIR);
         fixture::create_dir_all(&base);
-        let now = current_unix_secs();
+        let now = UnixSecs::now().get();
         for timestamp in now..=now.saturating_add(3) {
             fixture::create_dir_all(&base.join(format!("{timestamp}-convert-00")));
         }
 
         let session = BackupSession::create(dir.path(), "convert").expect("create backup session");
 
-        assert!(session.created_at_unix_secs > 1);
+        assert!(session.created_at_unix_secs.get() > 1);
         assert!(
             session
                 .root
-                .ends_with(format!("{}-convert-01", session.created_at_unix_secs)),
+                .ends_with(format!("{}-convert-01", session.created_at_unix_secs.get())),
             "expected attempt 01 after prefilled attempt 00, got {}",
             session.root.display()
         );
@@ -554,15 +734,15 @@ mod tests {
         let record = &manifest.records[0];
         assert_eq!(record.original_relative_path, "session.json");
         assert_eq!(record.metadata_kind, "session");
-        assert_eq!(record.original_classification, "upgradeable");
-        assert_eq!(record.original_version, Some(0));
-        assert_eq!(record.result, "copied-to-backup");
-        let backup_path = dir.path().join(
-            record
-                .backup_relative_path
-                .as_ref()
-                .expect("backup path recorded"),
+        assert_eq!(
+            record.original_classification,
+            BackupRecordClassification::Upgradeable { from_version: 0 }
         );
+        assert_eq!(record.original_version(), Some(0));
+        assert_eq!(record.result_label(), "copied-to-backup");
+        let backup_path = dir
+            .path()
+            .join(record.backup_relative_path().expect("backup path recorded"));
         fixture::assert_text(&backup_path, "session bytes");
     }
 
@@ -585,11 +765,14 @@ mod tests {
 
         assert_eq!(manifest.records.len(), 1);
         let record = &manifest.records[0];
-        assert_eq!(record.original_classification, "future-version");
-        assert_eq!(record.original_version, Some(99));
-        assert_eq!(record.result, "failed");
-        assert_eq!(record.detail.as_deref(), Some("permission denied"));
-        assert!(record.backup_relative_path.is_none());
+        assert_eq!(
+            record.original_classification,
+            BackupRecordClassification::FutureVersion { version: 99 }
+        );
+        assert_eq!(record.original_version(), Some(99));
+        assert_eq!(record.result_label(), "failed");
+        assert_eq!(record.failure_detail(), Some("permission denied"));
+        assert!(record.backup_relative_path().is_none());
     }
 
     #[test]
@@ -722,5 +905,44 @@ mod tests {
             assert_eq!(classification_label(&classification), expected_label);
             assert_eq!(classification_version(&classification), expected_version);
         }
+    }
+
+    #[test]
+    fn format_backup_record_json_wire_fixture_parity() {
+        let copied = FormatBackupRecord {
+            original_relative_path: "session.json".to_string(),
+            metadata_kind: "session".to_string(),
+            original_classification: BackupRecordClassification::Upgradeable { from_version: 0 },
+            outcome: BackupRecordOutcome::CopiedToBackup {
+                backup_relative_path: "format-upgrade-backups/run/items/abc.json".to_string(),
+            },
+        };
+        let copied_json = serde_json::to_string(&copied).expect("serialize copied");
+        assert_eq!(
+            copied_json,
+            r#"{"original_relative_path":"session.json","metadata_kind":"session","original_classification":"upgradeable","original_version":0,"backup_relative_path":"format-upgrade-backups/run/items/abc.json","result":"copied-to-backup","detail":null}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<FormatBackupRecord>(&copied_json).expect("roundtrip copied"),
+            copied
+        );
+
+        let failed = FormatBackupRecord {
+            original_relative_path: "session.json".to_string(),
+            metadata_kind: "session".to_string(),
+            original_classification: BackupRecordClassification::FutureVersion { version: 99 },
+            outcome: BackupRecordOutcome::Failed {
+                detail: "permission denied".to_string(),
+            },
+        };
+        let failed_json = serde_json::to_string(&failed).expect("serialize failed");
+        assert_eq!(
+            failed_json,
+            r#"{"original_relative_path":"session.json","metadata_kind":"session","original_classification":"future-version","original_version":99,"backup_relative_path":null,"result":"failed","detail":"permission denied"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<FormatBackupRecord>(&failed_json).expect("roundtrip failed"),
+            failed
+        );
     }
 }

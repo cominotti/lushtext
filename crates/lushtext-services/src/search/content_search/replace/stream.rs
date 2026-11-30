@@ -27,6 +27,7 @@ use std::io::Write;
 
 use self::utf8::Utf8Carry;
 use super::ReplaceConstructionMetrics;
+use lushtext_model::values::{Bytes, LineNumber};
 use lushtext_model::workspace::content_search::{MAX_REPLACE_PREVIEW_ROWS, Replacement};
 
 /// Bytes read from a file per chunk by both Replace All passes and by Undo.
@@ -128,7 +129,7 @@ pub(super) enum ReplacementTextOutcome {
     /// The line text no longer matches the preview captured during search.
     StaleLine {
         /// Original 1-based line number reported by the stale search result.
-        line_number: u64,
+        line_number: LineNumber,
     },
     /// Preview metadata violated an invariant guaranteed by preview generation.
     InvalidPreview {
@@ -148,7 +149,7 @@ pub(super) enum ReplacementTextOutcome {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct StreamEdit<'a> {
     /// One-based line number the edit targets.
-    pub(super) line_number: u64,
+    pub(super) line_number: LineNumber,
     /// The whole line the search recorded; the edit applies only to it.
     pub(super) original_line: &'a str,
     /// Byte range within `original_line` the edit replaces.
@@ -192,11 +193,7 @@ pub(super) fn plan_edits<'a>(
         if index.is_multiple_of(1_024) && is_cancelled() {
             return Err(ReplacementTextOutcome::Cancelled);
         }
-        if replacement.line_number == 0 {
-            return Err(ReplacementTextOutcome::InvalidPreview {
-                reason: "line numbers must be one-based",
-            });
-        }
+        let line_number = replacement.line_number;
         if replacement.match_range.start > replacement.match_range.end {
             return Err(ReplacementTextOutcome::InvalidPreview {
                 reason: "replacement range endpoints are reversed",
@@ -205,15 +202,15 @@ pub(super) fn plan_edits<'a>(
         let line = replacement.original_line.as_ref();
         let start = line.floor_char_boundary(replacement.match_range.start.min(line.len()));
         let end = line.ceil_char_boundary(replacement.match_range.end.min(line.len()));
-        if previous_line == Some(replacement.line_number) && start < previous_end {
+        if previous_line == Some(line_number) && start < previous_end {
             return Err(ReplacementTextOutcome::InvalidPreview {
                 reason: "replacement ranges overlap",
             });
         }
-        previous_line = Some(replacement.line_number);
+        previous_line = Some(line_number);
         previous_end = end;
         edits.push(StreamEdit {
-            line_number: replacement.line_number,
+            line_number,
             original_line: line,
             start,
             end,
@@ -286,7 +283,7 @@ pub(super) struct ReplaceStream<'e, W, S, O> {
     edits: &'e [StreamEdit<'e>],
     next_edit: usize,
     /// One-based number of the line the cursor is in.
-    line_number: u64,
+    line_number: LineNumber,
     /// The cursor is at the first byte of `line_number`.
     at_line_start: bool,
     /// The current line is targeted and its bytes go to `line`.
@@ -322,13 +319,13 @@ impl<'e, W: Write, S: DigestSink, O: DigestSink> ReplaceStream<'e, W, S, O> {
     ) -> Self {
         let metrics = ReplaceConstructionMetrics {
             retained_edit_records: edits.len(),
-            retained_edit_bytes: std::mem::size_of_val(edits),
+            retained_edit_bytes: Bytes::from_usize_saturating(std::mem::size_of_val(edits)),
             ..ReplaceConstructionMetrics::default()
         };
         let mut stream = Self {
             edits,
             next_edit: 0,
-            line_number: 1,
+            line_number: LineNumber::ONE,
             at_line_start: true,
             collecting: false,
             line: Vec::new(),
@@ -416,7 +413,7 @@ impl<'e, W: Write, S: DigestSink, O: DigestSink> ReplaceStream<'e, W, S, O> {
             Err(StreamStop::Io(error)) => return Err(StreamStop::Io(error)),
         };
         self.metrics.accepted_replacements = self.applied;
-        self.metrics.output_bytes = self.output_len;
+        self.metrics.output_bytes = Bytes::from_bytes(self.output_len);
         Ok((
             StreamSummary {
                 outcome,
@@ -454,7 +451,8 @@ impl<'e, W: Write, S: DigestSink, O: DigestSink> ReplaceStream<'e, W, S, O> {
 
     /// Move to the line after a `\n` the cursor just passed.
     fn advance_line(&mut self) {
-        self.line_number = self.line_number.saturating_add(1);
+        self.line_number = LineNumber::try_new(self.line_number.get().saturating_add(1))
+            .unwrap_or(LineNumber::ONE);
         self.metrics.source_lines = self.metrics.source_lines.saturating_add(1);
         self.at_line_start = true;
         self.enter_line();
@@ -489,8 +487,10 @@ impl<'e, W: Write, S: DigestSink, O: DigestSink> ReplaceStream<'e, W, S, O> {
             return Err(self.stale());
         }
         self.line.extend_from_slice(bytes);
-        self.metrics.retained_line_bytes =
-            self.metrics.retained_line_bytes.max(self.line.capacity());
+        self.metrics.retained_line_bytes = self
+            .metrics
+            .retained_line_bytes
+            .max(Bytes::from_usize_saturating(self.line.capacity()));
         Ok(())
     }
 
@@ -591,10 +591,7 @@ pub(super) fn stream_whole<S: DigestSink, O: DigestSink>(
             break;
         }
     }
-    match stream.finish() {
-        Ok(done) => done,
-        Err(_) => unreachable!("a Vec sink cannot fail"),
-    }
+    stream.finish().expect("a Vec sink cannot fail")
 }
 
 /// Reference-only whole-file line index retained for equivalence tests.
@@ -640,26 +637,21 @@ pub(super) fn build_replaced_text_reference(
     let line_spans = line_spans_reference(original_text);
     let mut edits: Vec<(usize, usize, &str)> = Vec::with_capacity(file_replacements.len());
     for replacement in file_replacements.iter() {
-        let Some(line_index) = replacement.line_number.checked_sub(1) else {
+        let line_number = replacement.line_number;
+        let Some(line_index) = line_number.get().checked_sub(1) else {
             return Err(ReplacementTextOutcome::InvalidPreview {
                 reason: "line numbers must be one-based",
             });
         };
         let Ok(line_index) = usize::try_from(line_index) else {
-            return Err(ReplacementTextOutcome::StaleLine {
-                line_number: replacement.line_number,
-            });
+            return Err(ReplacementTextOutcome::StaleLine { line_number });
         };
         let Some(line_span) = line_spans.get(line_index).cloned() else {
-            return Err(ReplacementTextOutcome::StaleLine {
-                line_number: replacement.line_number,
-            });
+            return Err(ReplacementTextOutcome::StaleLine { line_number });
         };
         let line = &original_text[line_span.clone()];
         if line != replacement.original_line.as_ref() {
-            return Err(ReplacementTextOutcome::StaleLine {
-                line_number: replacement.line_number,
-            });
+            return Err(ReplacementTextOutcome::StaleLine { line_number });
         }
         let start = line.floor_char_boundary(replacement.match_range.start.min(line.len()));
         let end = line.ceil_char_boundary(replacement.match_range.end.min(line.len()));
@@ -697,7 +689,7 @@ pub enum ReplaceStreamPropertyError {
     #[error("stale line {line_number}")]
     StaleLine {
         /// One-based line number that failed validation.
-        line_number: u64,
+        line_number: LineNumber,
     },
     /// Preview metadata violated an expected invariant.
     #[error("invalid preview: {reason}")]
@@ -836,10 +828,10 @@ mod property_error_tests {
         ReplaceStreamPropertyError, apply_replacements_to_text_in_chunks_for_property_test,
         apply_replacements_to_text_reference_outcome_for_property_test,
     };
-    use lushtext_model::values::SharedStr;
+    use lushtext_model::values::{LineNumber, SharedStr};
     use lushtext_model::workspace::content_search::{Replacement, SearchMatchId};
 
-    fn replacement(line_number: u64, original_line: &str) -> Replacement {
+    fn replacement(line_number: LineNumber, original_line: &str) -> Replacement {
         Replacement {
             match_id: SearchMatchId::from_index(0),
             path: PathBuf::from("/tmp/sample.txt"),
@@ -862,19 +854,24 @@ mod property_error_tests {
             Err(ReplaceStreamPropertyError::Unchanged)
         );
 
-        let stale = [replacement(1, "other")];
+        let stale = [replacement(LineNumber::ONE, "other")];
         assert_eq!(
             apply_replacements_to_text_in_chunks_for_property_test("hello\n", &stale, 4),
-            Err(ReplaceStreamPropertyError::StaleLine { line_number: 1 })
+            Err(ReplaceStreamPropertyError::StaleLine {
+                line_number: LineNumber::ONE,
+            })
         );
         assert_eq!(
             apply_replacements_to_text_reference_outcome_for_property_test("hello\n", &stale),
-            Err(ReplaceStreamPropertyError::StaleLine { line_number: 1 })
+            Err(ReplaceStreamPropertyError::StaleLine {
+                line_number: LineNumber::ONE,
+            })
         );
 
-        let zero_line = [replacement(0, "hello")];
+        let mut reversed = replacement(LineNumber::ONE, "hello");
+        reversed.match_range = std::ops::Range { start: 3, end: 1 };
         assert!(matches!(
-            apply_replacements_to_text_in_chunks_for_property_test("hello\n", &zero_line, 4),
+            apply_replacements_to_text_in_chunks_for_property_test("hello\n", &[reversed], 4),
             Err(ReplaceStreamPropertyError::InvalidPreview { .. })
         ));
     }

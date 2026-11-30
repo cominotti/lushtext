@@ -778,20 +778,22 @@ Declared as:
 - externally reachable `\*_for_test` declaration ceiling: <integer>
 ```
 
-- externally reachable `\*_for_test` declaration ceiling: 179
+- externally reachable `\*_for_test` declaration ceiling: 183
 
 Predicate, identical to the one
 [`docs/next/workflow-readability.md`](next/workflow-readability.md) records this
 figure against: `pub fn` and `pub(crate) fn` whose name ends `_for_test`, under
 `crates/lushtext-ui/src`, `crates/lushtext-model/src`, and
 `crates/lushtext-services/src`, counted over comment- and string-stripped code so
-a doc comment naming a retired getter cannot inflate it. A further 18 declarations
+a doc comment naming a retired getter cannot inflate it. A further 20 declarations
 are `pub(super)` and are outside the predicate by design. Against the census's
 **300**, and **188** at `69f78b09`.
 
 Raising the ceiling is permitted and is a **reviewed decision**: do it in the same
 change, with a stated reason, after establishing that the fact the test needs
 genuinely cannot go on the owning workflow's evidence surface.
+
+**Raised 179 → 183 by `eliminate-remaining-state-bags-tagged-unions-and-c-isms` (2026-11-29).** Zero inspection getters were added; every observation remains on the owning workflow's evidence surface. Encapsulating `DocumentBacking`, `PaletteQueryLifecycle`, and `DraftAdmissionCoordinator` state machines required four `#[cfg(feature = "test-utils")]` actuation setters so widget tests inject synthetic preconditions without accessing raw `imp()` fields directly: `ui::command_palette::LushtextCommandPalette::set_searching_for_test`, `ui::editor_page::LushtextEditorPage::{set_file_path_for_test, set_file_size_for_test}`, and `ui::window::drafts::DraftCoordinator::insert_close_discard_id_for_test`.
 
 **Raised 174 → 179 by `extract-lushtext-services` (2026-11-26).** Zero new test
 seams were added. Extracting `services/` into its own crate required rewriting

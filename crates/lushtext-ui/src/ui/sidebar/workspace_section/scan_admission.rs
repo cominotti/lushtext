@@ -61,8 +61,9 @@ pub(super) fn try_acquire_workspace_scan_permit() -> Option<WorkspaceScanPermit>
 pub(super) fn arm_workspace_scan_admission_retry(section: &LushtextWorkspaceSection) {
     if section
         .imp()
-        .workspace_scan_admission_source
+        .folder_probes
         .borrow()
+        .admission_source
         .is_some()
     {
         return;
@@ -74,29 +75,21 @@ pub(super) fn arm_workspace_scan_admission_retry(section: &LushtextWorkspaceSect
         };
         retry_workspace_scan_admission(&section)
     });
-    section
-        .imp()
-        .workspace_scan_admission_source
-        .replace(Some(source));
+    section.imp().folder_probes.borrow_mut().admission_source = Some(source);
 }
 
 fn retry_workspace_scan_admission(section: &LushtextWorkspaceSection) -> glib::ControlFlow {
     for _ in 0..WORKSPACE_SCAN_TASK_LIMIT {
-        let child_key = section
-            .imp()
-            .child_admission_scans
-            .borrow()
-            .keys()
-            .next()
-            .copied();
-        let child = child_key.and_then(|key| {
-            section
-                .imp()
-                .child_admission_scans
-                .borrow_mut()
-                .remove(&key)
-                .map(|request| (key, request))
-        });
+        let child = {
+            let mut stores = section.imp().child_stores.borrow_mut();
+            stores.next_admission_key().and_then(|key| {
+                stores
+                    .slots
+                    .get_mut(&key)
+                    .and_then(|slot| slot.admission_scan.take())
+                    .map(|request| (key, request))
+            })
+        };
         if let Some((store_key, request)) = child {
             scan_execution::start_child_scan(section, store_key, request);
         } else if !super::folder_execution::retry_one_folder_empty_admission(section) {
@@ -107,12 +100,17 @@ fn retry_workspace_scan_admission(section: &LushtextWorkspaceSection) -> glib::C
         }
     }
 
-    let waiting = !section.imp().child_admission_scans.borrow().is_empty()
-        || !section.imp().folder_empty_admission.borrow().is_empty();
+    let waiting = section.imp().child_stores.borrow().admission_scan_count() > 0
+        || section.imp().folder_probes.borrow().has_waiting_admission();
     if waiting {
         glib::ControlFlow::Continue
     } else {
-        section.imp().workspace_scan_admission_source.take();
+        section
+            .imp()
+            .folder_probes
+            .borrow_mut()
+            .admission_source
+            .take();
         glib::ControlFlow::Break
     }
 }

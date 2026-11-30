@@ -15,17 +15,20 @@ use super::LushtextWindow;
 impl LushtextWindow {
     /// Store a new shared workspace scope and refresh workspace-aware consumers.
     pub(super) fn set_workspace_scope(&self, scope: WorkspaceScope) {
-        if *self.imp().workspace_scope.borrow() == scope {
-            return;
+        {
+            let mut runtime = self.imp().shell_runtime.borrow_mut();
+            if runtime.workspace_scope == scope {
+                return;
+            }
+            runtime.workspace_scope = scope;
         }
-        *self.imp().workspace_scope.borrow_mut() = scope;
         self.refresh_workspace_scope_consumers();
     }
 
     /// Return the current shared workspace scope.
     #[must_use]
     pub(super) fn current_workspace_scope(&self) -> WorkspaceScope {
-        self.imp().workspace_scope.borrow().clone()
+        self.imp().shell_runtime.borrow().workspace_scope.clone()
     }
 
     /// Return the folder paths covered by the current shared scope.
@@ -37,7 +40,7 @@ impl LushtextWindow {
 
     /// Refresh every window-level consumer that depends on the shared workspace scope.
     pub(super) fn refresh_workspace_scope_consumers(&self) {
-        *self.imp().workspace_scope.borrow_mut() = self.imp().sidebar.current_scope();
+        self.imp().shell_runtime.borrow_mut().workspace_scope = self.imp().sidebar.current_scope();
         let folders = self.current_workspace_folder_paths();
         self.imp().search_panel.set_workspace_folders(folders);
         self.refresh_command_palette_sources();

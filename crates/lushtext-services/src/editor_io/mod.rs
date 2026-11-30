@@ -14,14 +14,17 @@ use encoding_rs::EncoderResult;
 use lushtext_model::budgets::size_units::iec_size;
 use lushtext_model::document::document_scale::{DocumentScale, REFUSE_TO_OPEN};
 use lushtext_model::document::encoding::{
-    DecodeConfidence, DocumentEncoding, DocumentEncodingState, FileHealthFinding,
-    FileHealthFindingKind, FileHealthSeverity, LineEnding,
+    DecodeConfidence, DetectedLineEnding, DocumentEncoding, DocumentEncodingState,
+    FileHealthFinding, FileHealthFindingKind, FileHealthSeverity, SaveLineEnding,
 };
 use lushtext_model::document::file_load::transient_load_weight;
-use lushtext_model::document::formatting_overrides::FormattingOverrides;
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, FormattingOverrides, TrailingWhitespacePolicy,
+};
 use lushtext_model::document::paragraph_boundary::{
     DocumentProfile, ParagraphProfileAccumulator, ProfileConfig, ProfileSummary,
 };
+use lushtext_model::values::{Bytes, UnixSecs};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -197,6 +200,22 @@ pub struct LoadResult {
     pub content: String,
 }
 
+/// Whether saving decoded text in its opened encoding and BOM state gives back
+/// the loaded bytes byte-for-byte.
+///
+/// Computed only for protected profiles (`Checked` variants); ordinary opens
+/// leave this [`Self::NotChecked`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DecodeRoundTripStatus {
+    /// Ordinary document where protected round-trip verification was skipped.
+    #[default]
+    NotChecked,
+    /// Saving in the opened encoding and BOM state preserves all loaded bytes.
+    Exact,
+    /// Lossless decode still re-encodes differently (Shift_JIS duplicate or BOM mismatch).
+    Inexact,
+}
+
 /// Compact per-load facts that cross ownership boundaries without the body.
 ///
 /// Guarded GTK-side results hold this value beside separately owned content so
@@ -211,7 +230,7 @@ pub struct LoadMetadata {
     pub canonical_path: Option<PathBuf>,
     /// File mtime (epoch seconds), extracted from the metadata already
     /// read for size classification — no extra stat() needed by callers.
-    pub mtime: Option<u64>,
+    pub mtime: Option<UnixSecs>,
     /// Encoding and line-ending facts that now define this editor tab.
     pub encoding_state: DocumentEncodingState,
     /// Whether the loaded bytes carried a leading byte-order mark.
@@ -220,11 +239,9 @@ pub struct LoadMetadata {
     pub file_health: Vec<FileHealthFinding>,
     /// Whether saving the decoded text in its opened encoding and BOM state
     /// gives back exactly the loaded bytes (`protected-view-inspector-and-
-    /// surfaces` task 3.6): `Some(false)` for an error-free decode that is not
-    /// injective (Shift_JIS duplicates) and for a BOM the save would add or
-    /// drop. Computed only for a protected profile, whose edited Save As is
-    /// refused when it is false; `None` for every other document.
-    pub decode_round_trips: Option<bool>,
+    /// surfaces` task 3.6): computed only for a protected profile, whose edited
+    /// Save As is refused when [`DecodeRoundTripStatus::Inexact`].
+    pub decode_round_trip: DecodeRoundTripStatus,
 }
 
 impl LoadMetadata {
@@ -235,7 +252,7 @@ impl LoadMetadata {
     #[must_use]
     pub fn summary(&self) -> ProfileSummary {
         ProfileSummary {
-            total_bytes: self.size,
+            total_bytes: Bytes::from_bytes(self.size),
             ..self.profile.summary()
         }
     }
@@ -352,21 +369,23 @@ pub enum EditorLoadError {
     #[error("{path} changed while it was being opened. Retry to load the current file.")]
     Changed { path: PathBuf },
     #[error(
-        "{path} grew while it was being opened (planned {planned_bytes} bytes, observed at least {observed_min_bytes} bytes). Retry to load the current file."
+        "{path} grew while it was being opened (planned {planned} bytes, observed at least {observed} bytes). Retry to load the current file.",
+        planned = planned_bytes.as_bytes(),
+        observed = observed_min_bytes.as_bytes()
     )]
     Grew {
         path: PathBuf,
-        planned_bytes: u64,
-        observed_min_bytes: u64,
+        planned_bytes: Bytes,
+        observed_min_bytes: Bytes,
     },
     #[error(
         "{path} grew beyond the supported limit while it was being opened (at least {observed}, above the {limit} open limit).",
-        observed = iec_size(*.observed_min_bytes),
+        observed = iec_size(observed_min_bytes.as_bytes()),
         limit = iec_size(REFUSE_TO_OPEN)
     )]
     GrownTooLarge {
         path: PathBuf,
-        observed_min_bytes: u64,
+        observed_min_bytes: Bytes,
     },
     #[error("Failed to decode {path} as {encoding}")]
     Decode {
@@ -375,10 +394,10 @@ pub enum EditorLoadError {
     },
     #[error(
         "{path} is too large to edit ({size}, above the {limit} open limit). Consider a pager like `less`.",
-        size = iec_size(*.size_bytes),
+        size = iec_size(size_bytes.as_bytes()),
         limit = iec_size(REFUSE_TO_OPEN)
     )]
-    TooLarge { path: PathBuf, size_bytes: u64 },
+    TooLarge { path: PathBuf, size_bytes: Bytes },
 }
 
 /// Editor-facing save failures that drive distinct recovery paths.
@@ -409,8 +428,6 @@ pub enum EditorSaveError {
         issue_count: usize,
         preview: LossyEncodingPreview,
     },
-    #[error("Mixed line endings must be normalized before save")]
-    MixedLineEndings,
     #[error("Failed to write {path}: {source}")]
     WriteTemp {
         path: PathBuf,
@@ -479,12 +496,12 @@ pub fn plan_text_file(path: &Path, cancel: &AtomicBool) -> Result<FileLoadPlan, 
         path: path.to_path_buf(),
         source,
     })?;
-    let scale = DocumentScale::for_total_bytes(facts.byte_size);
+    let scale = DocumentScale::for_total_bytes(Bytes::from_bytes(facts.byte_size));
 
     if !scale.open_allowed {
         return Err(EditorLoadError::TooLarge {
             path: path.to_path_buf(),
-            size_bytes: facts.byte_size,
+            size_bytes: Bytes::from_bytes(facts.byte_size),
         });
     }
 
@@ -544,8 +561,8 @@ fn load_planned_text_file_with_limit(
         fs_read::BoundedFileReadError::Cancelled => EditorLoadError::Cancelled,
         fs_read::BoundedFileReadError::LimitExceeded { byte_limit } => EditorLoadError::Grew {
             path: path.clone(),
-            planned_bytes: plan.facts.byte_size,
-            observed_min_bytes: byte_limit.saturating_add(1),
+            planned_bytes: Bytes::from_bytes(plan.facts.byte_size),
+            observed_min_bytes: Bytes::from_bytes(byte_limit.saturating_add(1)),
         },
         fs_read::BoundedFileReadError::Io(source) => EditorLoadError::Read {
             path: path.clone(),
@@ -592,25 +609,31 @@ fn load_planned_text_file_with_limit(
     // Only a protected document needs the answer (its unmodified Save As is
     // a byte-exact copy, its edited one is refused when this is false), so
     // only a protected profile pays the pass (review S2).
-    let decode_round_trips = analysis.profile.fold_plan.is_some().then(|| {
-        decode_round_trips(
+    let decode_round_trip = if analysis.profile.fold_plan.is_some() {
+        if decode_round_trips(
             &decoded.content,
             decoded.encoding_state.opened_encoding,
             decoded.has_bom,
             &bytes,
-        )
-    });
+        ) {
+            DecodeRoundTripStatus::Exact
+        } else {
+            DecodeRoundTripStatus::Inexact
+        }
+    } else {
+        DecodeRoundTripStatus::NotChecked
+    };
 
     Ok(LoadResult {
         metadata: LoadMetadata {
             size: plan.facts.byte_size,
             profile: analysis.profile,
+            mtime: plan.facts.modified_at().map(|ts| ts.secs),
             canonical_path: plan.facts.canonical_path,
-            mtime: plan.facts.modified_at_secs,
             encoding_state: decoded.encoding_state,
             has_bom: decoded.has_bom,
             file_health,
-            decode_round_trips,
+            decode_round_trip,
         },
         content: decoded.content,
     })
@@ -691,7 +714,7 @@ fn planned_transient_weight(source_bytes: u64) -> u64 {
             return override_bytes;
         }
     }
-    transient_load_weight(source_bytes)
+    transient_load_weight(Bytes::from_bytes(source_bytes)).as_bytes()
 }
 
 #[cfg(feature = "test-utils")]
@@ -714,21 +737,21 @@ fn revalidate_load_plan(plan: &FileLoadPlan, supported_limit: u64) -> Result<(),
     if current.byte_size > supported_limit {
         return Err(EditorLoadError::GrownTooLarge {
             path: path.clone(),
-            observed_min_bytes: current.byte_size,
+            observed_min_bytes: Bytes::from_bytes(current.byte_size),
         });
     }
     if current.byte_size > plan.facts.byte_size {
         return Err(EditorLoadError::Grew {
             path: path.clone(),
-            planned_bytes: plan.facts.byte_size,
-            observed_min_bytes: current.byte_size,
+            planned_bytes: Bytes::from_bytes(plan.facts.byte_size),
+            observed_min_bytes: Bytes::from_bytes(current.byte_size),
         });
     }
     if current.canonical_path != plan.facts.canonical_path
         || current.kind != plan.facts.kind
-        || current.identity != plan.facts.identity
+        || current.identity() != plan.facts.identity()
         || current.byte_size != plan.facts.byte_size
-        || current.modified_at_nanos != plan.facts.modified_at_nanos
+        || current.modified_at() != plan.facts.modified_at()
     {
         return Err(EditorLoadError::Changed { path: path.clone() });
     }
@@ -759,10 +782,22 @@ pub fn classify_bytes_for_fuzzing(
     reopen_as: Option<DocumentEncoding>,
 ) -> FuzzedEditorBytes {
     let never = AtomicBool::new(false);
+    #[expect(
+        clippy::unreachable,
+        reason = "never is permanently false so cancellation cannot occur"
+    )]
     let payload = decode_payload_cancellable(bytes, reopen_as, &never)
         .unwrap_or_else(|_| unreachable!("an uncancelled decode has no failure terminal"));
+    #[expect(
+        clippy::unreachable,
+        reason = "never is permanently false so cancellation cannot occur"
+    )]
     let analysis = analyze_decoded_content_cancellable(&payload.content, &never)
         .unwrap_or_else(|_| unreachable!("an uncancelled analysis has no failure terminal"));
+    #[expect(
+        clippy::unreachable,
+        reason = "never is permanently false so cancellation cannot occur"
+    )]
     let nul_evidence = contains_nul_cancellable(bytes, &never)
         .unwrap_or_else(|_| unreachable!("an uncancelled scan has no failure terminal"));
     let decoded = assemble_decoded_document(payload, &analysis);
@@ -776,6 +811,8 @@ pub fn classify_bytes_for_fuzzing(
     }
 }
 
+pub use lushtext_model::document::encoding::LossyEncodingPolicy;
+
 /// Atomically write a UTF-8/LF snapshot to a file using temp-file-then-rename.
 ///
 /// This compatibility wrapper keeps older call sites simple while the editor
@@ -788,7 +825,13 @@ pub fn write_snapshot_to_path(
     path: &Path,
     text: &str,
 ) -> Result<EditorWriteResult, EditorSaveError> {
-    write_document_to_path(path, text, DocumentEncoding::Utf8, LineEnding::Lf, false)
+    write_document_to_path(
+        path,
+        text,
+        DocumentEncoding::Utf8,
+        SaveLineEnding::Lf,
+        LossyEncodingPolicy::Reject,
+    )
 }
 
 /// Outcome of a successful editor document write.
@@ -797,31 +840,31 @@ pub struct EditorWriteResult {
     /// Number of bytes written after line-ending normalization and transcoding.
     pub bytes_written: u64,
     /// File modification timestamp observed after the durable write, when available.
-    pub modified_at_secs: Option<u64>,
+    pub modified_at_secs: Option<UnixSecs>,
 }
 
 /// Atomically write a document using the chosen save encoding and line endings.
 ///
 /// The text snapshot is normalized and transcoded before the temp-file write.
-/// If that transcoding would lose characters and `allow_lossy` is `false`, the
-/// function returns a bounded preview instead of writing anything.
+/// If that transcoding would lose characters under [`LossyEncodingPolicy::Reject`],
+/// the function returns a bounded preview instead of writing anything.
 ///
 /// **Threading:** Performs blocking I/O — call from a background thread.
 ///
 /// # Errors
 ///
-/// Returns an error if the conversion is lossy without confirmation, if the
-/// requested line-ending policy is still mixed, or if the temp-file write fails.
+/// Returns an error if the conversion is lossy without confirmation or if the
+/// temp-file write fails.
 pub fn write_document_to_path(
     path: &Path,
     text: &str,
     encoding: DocumentEncoding,
-    line_ending: LineEnding,
-    allow_lossy: bool,
+    line_ending: SaveLineEnding,
+    lossy_policy: LossyEncodingPolicy,
 ) -> Result<EditorWriteResult, EditorSaveError> {
     delay_save_write_for_test();
-    let normalized = normalize_line_endings(text, line_ending)?;
-    write_encoded_document(path, normalized.as_ref(), encoding, allow_lossy)
+    let normalized = normalize_line_endings(text, line_ending);
+    write_encoded_document(path, normalized.as_ref(), encoding, lossy_policy)
 }
 
 /// Write `text` exactly as it is, in `encoding`: no line-ending
@@ -837,24 +880,24 @@ pub fn write_document_verbatim_to_path(
     path: &Path,
     text: &str,
     encoding: DocumentEncoding,
-    allow_lossy: bool,
+    lossy_policy: LossyEncodingPolicy,
 ) -> Result<EditorWriteResult, EditorSaveError> {
     delay_save_write_for_test();
-    write_encoded_document(path, text, encoding, allow_lossy)
+    write_encoded_document(path, text, encoding, lossy_policy)
 }
 
 fn write_encoded_document(
     path: &Path,
     text: &str,
     encoding: DocumentEncoding,
-    allow_lossy: bool,
+    lossy_policy: LossyEncodingPolicy,
 ) -> Result<EditorWriteResult, EditorSaveError> {
-    let bytes = encode_text(text, encoding, allow_lossy)?;
+    let bytes = encode_text(text, encoding, lossy_policy)?;
     let bytes_written = bytes.len() as u64;
     write_bytes_to_path(path, &bytes)?;
     let mtime = fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at_secs);
+        .and_then(|facts| facts.modified_at().map(|ts| ts.secs));
     Ok(EditorWriteResult {
         bytes_written,
         modified_at_secs: mtime,
@@ -870,7 +913,7 @@ pub struct LoadedFileIdentity {
     /// Its size when loaded.
     pub byte_size: u64,
     /// Its modification time (seconds) when loaded.
-    pub modified_at_secs: Option<u64>,
+    pub modified_at_secs: Option<UnixSecs>,
 }
 
 /// Save an **unmodified** document to `path` as a byte-exact copy of the file
@@ -895,7 +938,8 @@ pub fn copy_loaded_file_to_path(
 ) -> Result<Option<EditorWriteResult>, EditorSaveError> {
     delay_save_write_for_test();
     let unchanged = |facts: &FileFacts| {
-        facts.byte_size == loaded.byte_size && facts.modified_at_secs == loaded.modified_at_secs
+        facts.byte_size == loaded.byte_size
+            && facts.modified_at().map(|ts| ts.secs) == loaded.modified_at_secs
     };
     let Ok(before) = fs_metadata::file_facts(&loaded.path) else {
         return Ok(None);
@@ -924,7 +968,7 @@ pub fn copy_loaded_file_to_path(
     write_bytes_to_path(path, &bytes)?;
     let mtime = fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at_secs);
+        .and_then(|facts| facts.modified_at().map(|ts| ts.secs));
     Ok(Some(EditorWriteResult {
         bytes_written: loaded.byte_size,
         modified_at_secs: mtime,
@@ -970,17 +1014,20 @@ pub fn apply_save_formatting_overrides_borrowed(
     text: &str,
     overrides: FormattingOverrides,
 ) -> Cow<'_, str> {
-    let mut formatted = if overrides.trim_trailing_whitespace == Some(true) {
-        text_scans::trim_trailing_space_and_tabs(text)
-    } else {
-        Cow::Borrowed(text)
-    };
+    let mut formatted =
+        if overrides.trim_trailing_whitespace == Some(TrailingWhitespacePolicy::Trim) {
+            text_scans::trim_trailing_space_and_tabs(text)
+        } else {
+            Cow::Borrowed(text)
+        };
 
     match overrides.insert_final_newline {
-        Some(true) if !formatted.is_empty() && !formatted.ends_with(['\n', '\r']) => {
+        Some(FinalNewlinePolicy::Ensure)
+            if !formatted.is_empty() && !formatted.ends_with(['\n', '\r']) =>
+        {
             formatted.to_mut().push('\n');
         }
-        Some(false) => {
+        Some(FinalNewlinePolicy::Strip) => {
             let keep = formatted.trim_end_matches(['\n', '\r']).len();
             if keep != formatted.len() {
                 formatted.to_mut().truncate(keep);
@@ -1076,18 +1123,10 @@ fn advance_source_position(fragment: &str, line: &mut usize, column: &mut usize)
 ///
 /// **Threading:** Performs a blocking stat syscall.
 #[must_use]
-pub fn mtime_secs(path: &Path) -> Option<u64> {
+pub fn mtime_secs(path: &Path) -> Option<UnixSecs> {
     fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at_secs)
-}
-
-/// Current wall-clock time as seconds since the UNIX epoch.
-#[must_use]
-pub fn now_epoch_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
+        .and_then(|facts| facts.modified_at().map(|ts| ts.secs))
 }
 
 /// One decoded document snapshot before it becomes an editor tab.
@@ -1108,8 +1147,8 @@ struct DecodedPayload {
 
 /// Line-ending and character evidence from one bounded pass over decoded text.
 struct DecodedContentAnalysis {
-    detected_line_ending: LineEnding,
-    suggested_line_ending: LineEnding,
+    detected_line_ending: DetectedLineEnding,
+    suggested_line_ending: SaveLineEnding,
     nbsp_count: usize,
     zero_width_count: usize,
     /// GTK paragraph profile of the decoded text, from the same pass.
@@ -1454,21 +1493,17 @@ impl LineEndingTally {
                 paired_lf = None;
                 continue;
             }
-            match bytes[index] {
-                b'\r' if index + 1 == bytes.len() => {
+            if bytes[index] == b'\r' {
+                if index + 1 == bytes.len() {
                     self.pending_cr = true;
-                }
-                b'\r' if bytes.get(index + 1) == Some(&b'\n') => {
+                } else if bytes.get(index + 1) == Some(&b'\n') {
                     self.crlf_count += 1;
                     paired_lf = Some(index + 1);
-                }
-                b'\r' => {
+                } else {
                     self.cr_count += 1;
                 }
-                b'\n' => {
-                    self.lf_count += 1;
-                }
-                _ => unreachable!("memchr2_iter yields only CR or LF candidates"),
+            } else {
+                self.lf_count += 1;
             }
         }
     }
@@ -1487,7 +1522,7 @@ impl LineEndingTally {
 /// established byte-search dependency, while every candidate remains an ASCII
 /// byte and therefore cannot split a UTF-8 scalar.
 #[must_use]
-pub fn detect_line_endings(text: &str) -> (LineEnding, LineEnding) {
+pub fn detect_line_endings(text: &str) -> (DetectedLineEnding, SaveLineEnding) {
     let mut tally = LineEndingTally::default();
     tally.scan_slice(text.as_bytes());
     let (crlf_count, lf_count, cr_count) = tally.finish();
@@ -1499,23 +1534,23 @@ fn classify_line_ending_counts(
     crlf_count: usize,
     lf_count: usize,
     cr_count: usize,
-) -> (LineEnding, LineEnding) {
+) -> (DetectedLineEnding, SaveLineEnding) {
     let distinct_styles =
         usize::from(crlf_count > 0) + usize::from(lf_count > 0) + usize::from(cr_count > 0);
 
     let detected = match distinct_styles {
-        1 if crlf_count > 0 => LineEnding::Crlf,
-        1 if cr_count > 0 => LineEnding::Cr,
-        0 | 1 => LineEnding::Lf,
-        _ => LineEnding::Mixed,
+        1 if crlf_count > 0 => DetectedLineEnding::Uniform(SaveLineEnding::Crlf),
+        1 if cr_count > 0 => DetectedLineEnding::Uniform(SaveLineEnding::Cr),
+        0 | 1 => DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+        _ => DetectedLineEnding::Mixed,
     };
 
     let suggested = if crlf_count >= lf_count && crlf_count >= cr_count {
-        LineEnding::Crlf
+        SaveLineEnding::Crlf
     } else if cr_count >= lf_count {
-        LineEnding::Cr
+        SaveLineEnding::Cr
     } else {
-        LineEnding::Lf
+        SaveLineEnding::Lf
     };
 
     (detected, suggested)
@@ -1613,25 +1648,23 @@ pub fn bench_health_scan_fallback(content: &str) -> (usize, usize) {
 )]
 pub fn bench_trim(text: &str) -> usize {
     let mut overrides = FormattingOverrides::default();
-    overrides.trim_trailing_whitespace = Some(true);
+    overrides.trim_trailing_whitespace = Some(TrailingWhitespacePolicy::Trim);
     apply_save_formatting_overrides_borrowed(text, overrides).len()
 }
 
 /// Benchmark hook: the save-time line-ending normalization, returning the
-/// normalized length (`None` for the refused `Mixed` policy).
+/// normalized length.
 #[cfg(feature = "test-utils")]
 #[must_use]
-pub fn bench_normalize(text: &str, line_ending: LineEnding) -> Option<usize> {
-    normalize_line_endings(text, line_ending)
-        .ok()
-        .map(|normalized| normalized.len())
+pub fn bench_normalize(text: &str, line_ending: SaveLineEnding) -> usize {
+    normalize_line_endings(text, line_ending).len()
 }
 
 /// Benchmark hook: whether the text is already in CRLF form.
 #[cfg(feature = "test-utils")]
 #[must_use]
 pub fn bench_crlf_check(text: &str) -> bool {
-    text_scans::line_endings_already_normalized(text, LineEnding::Crlf)
+    text_scans::line_endings_already_normalized(text, SaveLineEnding::Crlf)
 }
 
 /// Build surfaced file-health findings from the decoded document snapshot.
@@ -1655,7 +1688,7 @@ fn build_file_health(
         });
     }
 
-    if decoded.encoding_state.detected_line_ending == LineEnding::Mixed {
+    if decoded.encoding_state.detected_line_ending.is_mixed() {
         findings.push(FileHealthFinding {
             kind: FileHealthFindingKind::MixedLineEndings,
             severity: FileHealthSeverity::Warning,
@@ -1719,20 +1752,19 @@ fn build_file_health(
 }
 
 /// Normalize text to the selected save-time line ending.
-fn normalize_line_endings(
-    text: &str,
-    line_ending: LineEnding,
-) -> Result<Cow<'_, str>, EditorSaveError> {
-    text_scans::normalize_line_endings(text, line_ending).ok_or(EditorSaveError::MixedLineEndings)
+fn normalize_line_endings(text: &str, line_ending: SaveLineEnding) -> Cow<'_, str> {
+    text_scans::normalize_line_endings(text, line_ending)
 }
 
 /// Encode normalized text bytes for the requested save encoding.
 fn encode_text(
     text: &str,
     encoding: DocumentEncoding,
-    allow_lossy: bool,
+    lossy_policy: LossyEncodingPolicy,
 ) -> Result<Cow<'_, [u8]>, EditorSaveError> {
-    if !allow_lossy && let Some(preview) = analyze_lossy_encoding(text, encoding) {
+    if !lossy_policy.allows_lossy()
+        && let Some(preview) = analyze_lossy_encoding(text, encoding)
+    {
         return Err(EditorSaveError::LossyEncoding {
             encoding,
             issue_count: preview.total_issue_count,
@@ -1994,7 +2026,10 @@ mod tests {
         let plan = plan_text_file(file.path(), &cancel).expect("load plan");
 
         assert_eq!(plan.facts.byte_size, 5);
-        assert_eq!(plan.transient_weight, transient_load_weight(5));
+        assert_eq!(
+            plan.transient_weight,
+            transient_load_weight(Bytes::from_bytes(5)).as_bytes()
+        );
         assert!(std::mem::size_of_val(&plan) < 512);
     }
 
@@ -2025,10 +2060,10 @@ mod tests {
         assert_matches!(
             error,
             EditorLoadError::Grew {
-                planned_bytes: 4,
-                observed_min_bytes: 5,
+                planned_bytes,
+                observed_min_bytes,
                 ..
-            }
+            } if planned_bytes == Bytes::from_bytes(4) && observed_min_bytes == Bytes::from_bytes(5)
         );
     }
 
@@ -2133,14 +2168,16 @@ mod tests {
 
         assert_eq!(result.content, "hello\nworld");
         assert_eq!(result.metadata.size, 11);
-        assert!(DocumentScale::for_total_bytes(result.metadata.size).syntax_enabled);
+        assert!(
+            DocumentScale::for_total_bytes(Bytes::from_bytes(result.metadata.size)).syntax_enabled
+        );
         assert_eq!(
             result.metadata.encoding_state.opened_encoding,
             DocumentEncoding::Utf8
         );
         assert_eq!(
             result.metadata.encoding_state.detected_line_ending,
-            LineEnding::Lf
+            DetectedLineEnding::Uniform(SaveLineEnding::Lf)
         );
         assert!(
             result.metadata.mtime.is_some(),
@@ -2163,7 +2200,7 @@ mod tests {
         );
         assert_eq!(
             result.metadata.encoding_state.detected_line_ending,
-            LineEnding::Crlf
+            DetectedLineEnding::Uniform(SaveLineEnding::Crlf)
         );
         assert!(result.metadata.has_bom);
         assert!(
@@ -2331,7 +2368,7 @@ mod tests {
 
         assert_eq!(
             result.metadata.encoding_state.detected_line_ending,
-            LineEnding::Mixed
+            DetectedLineEnding::Mixed
         );
         assert!(
             result
@@ -2344,34 +2381,49 @@ mod tests {
 
     #[test]
     fn detect_line_endings_classifies_single_styles_and_suggests_majority() {
-        assert_eq!(detect_line_endings(""), (LineEnding::Lf, LineEnding::Crlf));
+        assert_eq!(
+            detect_line_endings(""),
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+                SaveLineEnding::Crlf
+            )
+        );
         assert_eq!(
             detect_line_endings("a\nb\n"),
-            (LineEnding::Lf, LineEnding::Lf)
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+                SaveLineEnding::Lf
+            )
         );
         assert_eq!(
             detect_line_endings("a\r\nb\r\n"),
-            (LineEnding::Crlf, LineEnding::Crlf)
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Crlf),
+                SaveLineEnding::Crlf
+            )
         );
         assert_eq!(
             detect_line_endings("a\rb\r"),
-            (LineEnding::Cr, LineEnding::Cr)
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Cr),
+                SaveLineEnding::Cr
+            )
         );
         assert_eq!(
             detect_line_endings("a\r\nb\r\nc\n"),
-            (LineEnding::Mixed, LineEnding::Crlf)
+            (DetectedLineEnding::Mixed, SaveLineEnding::Crlf)
         );
         assert_eq!(
             detect_line_endings("a\rb\rc\n"),
-            (LineEnding::Mixed, LineEnding::Cr)
+            (DetectedLineEnding::Mixed, SaveLineEnding::Cr)
         );
         assert_eq!(
             detect_line_endings("\r\nstart\nend\r\n"),
-            (LineEnding::Mixed, LineEnding::Crlf)
+            (DetectedLineEnding::Mixed, SaveLineEnding::Crlf)
         );
     }
 
-    fn detect_line_endings_scalar(text: &str) -> (LineEnding, LineEnding) {
+    fn detect_line_endings_scalar(text: &str) -> (DetectedLineEnding, SaveLineEnding) {
         let bytes = text.as_bytes();
         let mut index = 0usize;
         let mut crlf_count = 0usize;
@@ -2397,17 +2449,17 @@ mod tests {
         let distinct_styles =
             usize::from(crlf_count > 0) + usize::from(lf_count > 0) + usize::from(cr_count > 0);
         let detected = match distinct_styles {
-            1 if crlf_count > 0 => LineEnding::Crlf,
-            1 if cr_count > 0 => LineEnding::Cr,
-            0 | 1 => LineEnding::Lf,
-            _ => LineEnding::Mixed,
+            1 if crlf_count > 0 => DetectedLineEnding::Uniform(SaveLineEnding::Crlf),
+            1 if cr_count > 0 => DetectedLineEnding::Uniform(SaveLineEnding::Cr),
+            0 | 1 => DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+            _ => DetectedLineEnding::Mixed,
         };
         let suggested = if crlf_count >= lf_count && crlf_count >= cr_count {
-            LineEnding::Crlf
+            SaveLineEnding::Crlf
         } else if cr_count >= lf_count {
-            LineEnding::Cr
+            SaveLineEnding::Cr
         } else {
-            LineEnding::Lf
+            SaveLineEnding::Lf
         };
         (detected, suggested)
     }
@@ -2717,7 +2769,7 @@ mod tests {
         let mixed = large_body("one\r\ntwo\nthree\rfour\n");
         let result = loaded(mixed.as_bytes());
         let (reference_detected, reference_suggested) = detect_line_endings(&mixed);
-        assert_eq!(reference_detected, LineEnding::Mixed);
+        assert_eq!(reference_detected, DetectedLineEnding::Mixed);
         assert_eq!(
             result.metadata.encoding_state.detected_line_ending,
             reference_detected
@@ -2938,7 +2990,13 @@ mod tests {
         let result = load_text_file(file.path(), &cancel);
 
         let size_bytes = REFUSE_TO_OPEN + 1;
-        assert_matches!(result, Err(EditorLoadError::TooLarge { size_bytes: bytes, .. }) if bytes == size_bytes);
+        assert_matches!(
+            result,
+            Err(EditorLoadError::TooLarge {
+                size_bytes: bytes,
+                ..
+            }) if bytes == Bytes::from_bytes(size_bytes)
+        );
         let message = load_text_file(file.path(), &cancel)
             .expect_err("above the open tier")
             .to_string();
@@ -2959,7 +3017,7 @@ mod tests {
     fn grown_too_large_names_its_sizes_in_iec_units() {
         let message = EditorLoadError::GrownTooLarge {
             path: PathBuf::from("/tmp/grown.txt"),
-            observed_min_bytes: 600 * 1024 * 1024,
+            observed_min_bytes: Bytes::from_bytes(600 * 1024 * 1024),
         }
         .to_string();
         let expected = format!(
@@ -3132,8 +3190,8 @@ mod tests {
             &path,
             "saved\ntext",
             DocumentEncoding::Utf8,
-            LineEnding::Crlf,
-            false,
+            SaveLineEnding::Crlf,
+            LossyEncodingPolicy::Reject,
         )
         .expect("expected operation to succeed");
 
@@ -3191,8 +3249,8 @@ mod tests {
             &link,
             "new target",
             DocumentEncoding::Utf8,
-            LineEnding::Lf,
-            false,
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
         )
         .expect("save through symlink");
 
@@ -3215,8 +3273,8 @@ mod tests {
             &link,
             "new target",
             DocumentEncoding::Utf8,
-            LineEnding::Lf,
-            false,
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
         );
 
         assert_matches!(result, Err(EditorSaveError::WriteTemp { .. }));
@@ -3237,24 +3295,24 @@ mod tests {
             &utf8_path,
             "A",
             DocumentEncoding::Utf8Bom,
-            LineEnding::Lf,
-            false,
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
         )
         .expect("expected operation to succeed");
         write_document_to_path(
             &utf16le_path,
             "A",
             DocumentEncoding::Utf16Le,
-            LineEnding::Lf,
-            false,
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
         )
         .expect("expected operation to succeed");
         write_document_to_path(
             &utf16be_path,
             "A",
             DocumentEncoding::Utf16Be,
-            LineEnding::Lf,
-            false,
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
         )
         .expect("expected operation to succeed");
 
@@ -3283,26 +3341,32 @@ mod tests {
             ),
         ] {
             let path = dir.path().join(format!("{}.txt", encoding.label()));
-            write_document_verbatim_to_path(&path, "A\u{e9}\u{1f600}", encoding, false)
-                .expect("utf16 save");
+            write_document_verbatim_to_path(
+                &path,
+                "A\u{e9}\u{1f600}",
+                encoding,
+                LossyEncodingPolicy::Reject,
+            )
+            .expect("utf16 save");
             assert_eq!(fixture::read_bytes(&path), expected, "{encoding:?}");
         }
     }
 
     #[test]
-    fn write_document_to_path_blocks_mixed_line_endings_policy() {
+    fn write_document_to_path_normalizes_mixed_input_under_save_style() {
         let dir = tempfile::tempdir().expect("expected operation to succeed");
         let path = dir.path().join("file.txt");
 
-        let result = write_document_to_path(
+        write_document_to_path(
             &path,
-            "saved",
+            "a\r\nb\nc\rd",
             DocumentEncoding::Utf8,
-            LineEnding::Mixed,
-            false,
-        );
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
+        )
+        .expect("mixed input must normalize cleanly for any SaveLineEnding");
 
-        assert_matches!(result, Err(EditorSaveError::MixedLineEndings));
+        assert_eq!(fixture::read_text(&path), "a\nb\nc\nd");
     }
 
     #[test]
@@ -3313,23 +3377,23 @@ mod tests {
             Cow::Borrowed(_)
         ));
         assert!(matches!(
-            normalize_line_endings(text, LineEnding::Lf),
-            Ok(Cow::Borrowed(_))
+            normalize_line_endings(text, SaveLineEnding::Lf),
+            Cow::Borrowed(_)
         ));
         assert!(matches!(
-            encode_text(text, DocumentEncoding::Utf8, false),
+            encode_text(text, DocumentEncoding::Utf8, LossyEncodingPolicy::Reject),
             Ok(Cow::Borrowed(_))
         ));
 
         assert!(matches!(
-            normalize_line_endings(text, LineEnding::Crlf),
-            Ok(Cow::Owned(_))
+            normalize_line_endings(text, SaveLineEnding::Crlf),
+            Cow::Owned(_)
         ));
         assert!(matches!(
             apply_save_formatting_overrides_borrowed(
                 "text",
                 FormattingOverrides {
-                    insert_final_newline: Some(true),
+                    insert_final_newline: Some(FinalNewlinePolicy::Ensure),
                     ..FormattingOverrides::default()
                 }
             ),
@@ -3342,7 +3406,7 @@ mod tests {
         let formatted = apply_save_formatting_overrides(
             "keep  middle\t \ntrim\t\r\nend\t ",
             FormattingOverrides {
-                trim_trailing_whitespace: Some(true),
+                trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
                 ..Default::default()
             },
         );
@@ -3359,14 +3423,14 @@ mod tests {
         let formatted = apply_save_formatting_overrides_borrowed(
             text,
             FormattingOverrides {
-                trim_trailing_whitespace: Some(true),
-                insert_final_newline: Some(true),
+                trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
+                insert_final_newline: Some(FinalNewlinePolicy::Ensure),
                 ..Default::default()
             },
         );
         assert!(matches!(formatted, Cow::Borrowed(_)));
         assert!(std::ptr::eq(formatted.as_ref(), text));
-        let normalized = normalize_line_endings(&formatted, LineEnding::Crlf).expect("CRLF");
+        let normalized = normalize_line_endings(&formatted, SaveLineEnding::Crlf);
         assert!(std::ptr::eq(normalized.as_ref(), text));
     }
 
@@ -3375,7 +3439,7 @@ mod tests {
         let inserted = apply_save_formatting_overrides(
             "text",
             FormattingOverrides {
-                insert_final_newline: Some(true),
+                insert_final_newline: Some(FinalNewlinePolicy::Ensure),
                 ..Default::default()
             },
         );
@@ -3384,7 +3448,7 @@ mod tests {
         let removed = apply_save_formatting_overrides(
             "text\r\n\n",
             FormattingOverrides {
-                insert_final_newline: Some(false),
+                insert_final_newline: Some(FinalNewlinePolicy::Strip),
                 ..Default::default()
             },
         );
@@ -3394,7 +3458,7 @@ mod tests {
     #[test]
     fn apply_save_formatting_overrides_does_not_add_redundant_final_newline() {
         let overrides = FormattingOverrides {
-            insert_final_newline: Some(true),
+            insert_final_newline: Some(FinalNewlinePolicy::Ensure),
             ..Default::default()
         };
 
@@ -3414,8 +3478,8 @@ mod tests {
         let file = NamedTempFile::new().expect("expected operation to succeed");
         fixture::write_bytes(file.path(), "mtime");
 
-        assert!(now_epoch_secs() > 1_700_000_000);
-        assert!(mtime_secs(file.path()).expect("mtime should exist") > 1_700_000_000);
+        assert!(UnixSecs::now().get() > 1_700_000_000);
+        assert!(mtime_secs(file.path()).expect("mtime should exist").get() > 1_700_000_000);
     }
 
     #[test]
@@ -3427,8 +3491,8 @@ mod tests {
             &path,
             "emoji 😀",
             DocumentEncoding::Windows1252,
-            LineEnding::Lf,
-            false,
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
         );
 
         assert_matches!(result, Err(EditorSaveError::LossyEncoding { .. }));
@@ -3467,8 +3531,8 @@ mod tests {
             &private,
             "new",
             DocumentEncoding::Utf8,
-            LineEnding::Lf,
-            false,
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
         )
         .expect("save private file");
         let private_mode = fixture::mode(&private) & 0o777;
@@ -3484,8 +3548,8 @@ mod tests {
             &script,
             "#!/bin/sh\necho new\n",
             DocumentEncoding::Utf8,
-            LineEnding::Lf,
-            false,
+            SaveLineEnding::Lf,
+            LossyEncodingPolicy::Reject,
         )
         .expect("save script");
         let script_mode = fixture::mode(&script);

@@ -330,6 +330,10 @@ where
     let cancellation = PaletteSearchCancellation::default();
     match search_command_subset_cancellable(query, max, predicate, &cancellation) {
         PaletteSearchOutcome::Complete { value, .. } => value,
+        #[expect(
+            clippy::unreachable,
+            reason = "local default cancellation token is never cancelled"
+        )]
         PaletteSearchOutcome::Cancelled { .. } => unreachable!("fresh token cannot cancel"),
     }
 }
@@ -418,6 +422,10 @@ pub fn open_file_selection_equivalence_for_property_test(
     let cancellation = PaletteSearchCancellation::default();
     let bounded = search_open_files_cancellable(files, query, max, &cancellation);
     let metrics = bounded.metrics();
+    #[expect(
+        clippy::unreachable,
+        reason = "local default cancellation token is never cancelled"
+    )]
     let PaletteSearchOutcome::Complete { value: bounded, .. } = bounded else {
         unreachable!("fresh token cannot cancel");
     };

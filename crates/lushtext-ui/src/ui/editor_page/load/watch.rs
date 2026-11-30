@@ -30,7 +30,36 @@ use lushtext_model::values::LoadGeneration;
 
 use super::admission::PendingFileLoad;
 use super::execution::ChunkedLoadInstall;
-use super::policy::LoadOutcome;
+use super::policy::{LoadInstallPhase, LoadOutcome};
+
+/// Exclusive lifecycle of a chunked load installation.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum InstallLifecycle {
+    Active(LoadInstallPhase),
+    Terminal(LoadInstallPhase),
+}
+
+impl InstallLifecycle {
+    pub(super) const fn phase(self) -> LoadInstallPhase {
+        match self {
+            Self::Active(phase) | Self::Terminal(phase) => phase,
+        }
+    }
+
+    pub(super) const fn is_terminal(self) -> bool {
+        matches!(self, Self::Terminal(_))
+    }
+
+    pub(super) fn advance(&mut self, next: LoadInstallPhase) {
+        if matches!(self, Self::Active(_)) {
+            *self = Self::Active(next);
+        }
+    }
+
+    pub(super) fn terminate(&mut self) {
+        *self = Self::Terminal(self.phase());
+    }
+}
 
 pub(in crate::ui::editor_page) type EditorCallback = Box<dyn Fn()>;
 pub(super) type LoadCompletedCallback = Box<dyn FnOnce()>;
@@ -74,14 +103,26 @@ pub struct LoadTrackingState {
     pub cancel_token: RefCell<Arc<AtomicBool>>,
 }
 
+/// One-shot lifecycle callbacks attached to a load request.
+#[derive(Default)]
+pub(crate) struct OneShotLoadCallbacks {
+    pub(crate) planning_terminal: Option<LoadPlanningTerminalCallback>,
+    pub(crate) completed: Option<LoadCompletedCallback>,
+    pub(crate) failed: Option<LoadFailedCallback>,
+}
+
+/// Fan-out callback listeners registered for file-load and content-republish events.
+#[derive(Default)]
+pub(crate) struct LoadListeners {
+    pub(crate) file_loaded: Vec<EditorCallback>,
+    pub(crate) content_republished: Vec<EditorCallback>,
+}
+
 /// File-load lifecycle callbacks attached to one editor tab.
 #[derive(Default)]
 pub(crate) struct LoadCallbacks {
-    pub(crate) planning_terminal: RefCell<Option<LoadPlanningTerminalCallback>>,
-    pub(crate) completed: RefCell<Option<LoadCompletedCallback>>,
-    pub(crate) failed: RefCell<Option<LoadFailedCallback>>,
-    pub(crate) file_loaded: RefCell<Vec<EditorCallback>>,
-    pub(crate) content_republished: RefCell<Vec<EditorCallback>>,
+    pub(crate) one_shot: RefCell<OneShotLoadCallbacks>,
+    pub(crate) listeners: RefCell<LoadListeners>,
 }
 
 /// Exclusive phase of the editor's active installation and finalization.
@@ -155,41 +196,48 @@ pub(crate) enum UserCancelPending {
 }
 
 /// Whether the token carried by the previous request was cancelled at rotation.
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-pub(crate) enum RetiredRequestCancellation {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum RetiredRequestCancellation {
     #[default]
     Unrecorded,
     Uncancelled,
     Cancelled,
 }
 
-impl RetiredRequestCancellation {
-    pub(crate) fn into_option(self) -> Option<bool> {
-        match self {
-            Self::Unrecorded => None,
-            Self::Uncancelled => Some(false),
-            Self::Cancelled => Some(true),
-        }
-    }
+/// Scalar runtime facts for the document-load workflow on one editor tab.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct LoadRuntimeFacts {
+    pub(crate) projection_suspended: bool,
+    pub(crate) buffer_status: LoadBufferStatus,
+    pub(crate) user_cancel_pending: UserCancelPending,
+    pub(crate) metrics: LoadInstallMetrics,
+    pub(crate) pending_formatting: PendingEditorConfig,
+    pub(crate) outcome: LoadOutcome,
+    pub(crate) previous_request_cancelled: RetiredRequestCancellation,
 }
 
 /// Document-load workflow state owned by one editor tab.
 #[derive(Default)]
 pub struct LoadState {
     pub(crate) callbacks: LoadCallbacks,
-    pub(crate) projection_suspended: Cell<bool>,
     pub(crate) install_activity: RefCell<LoadInstallActivity>,
     pub(crate) pending_load: RefCell<PendingReloadSlot>,
-    pub(crate) buffer_status: Cell<LoadBufferStatus>,
-    pub(crate) user_cancel_pending: Cell<UserCancelPending>,
-    pub(crate) metrics: Cell<LoadInstallMetrics>,
-    pub(crate) pending_formatting: Cell<PendingEditorConfig>,
+    pub(crate) facts: Cell<LoadRuntimeFacts>,
     pub settle: SettleWatchState,
-    pub(crate) outcome: Cell<LoadOutcome>,
-    pub(crate) previous_request_cancelled: Cell<RetiredRequestCancellation>,
 }
 
 impl LoadState {
+    pub(crate) fn facts(&self) -> LoadRuntimeFacts {
+        self.facts.get()
+    }
+
+    pub(crate) fn update_facts<R>(&self, f: impl FnOnce(&mut LoadRuntimeFacts) -> R) -> R {
+        let mut facts = self.facts.get();
+        let out = f(&mut facts);
+        self.facts.set(facts);
+        out
+    }
+
     pub(crate) fn installation(&self) -> Option<Rc<RefCell<ChunkedLoadInstall>>> {
         match &*self.install_activity.borrow() {
             LoadInstallActivity::Idle => None,
@@ -291,37 +339,58 @@ impl LoadState {
     }
 
     pub(crate) fn mark_install_owns_changes(&self) {
-        let previous_incomplete = self.buffer_status.get().is_incomplete();
-        self.buffer_status
-            .set(LoadBufferStatus::InstallOwnsChanges {
+        self.update_facts(|facts| {
+            let previous_incomplete = facts.buffer_status.is_incomplete();
+            facts.buffer_status = LoadBufferStatus::InstallOwnsChanges {
                 previous_incomplete,
-            });
+            };
+        });
     }
 
     pub(crate) fn mark_installation_incomplete(&self) {
-        let next = match self.buffer_status.get() {
-            LoadBufferStatus::Whole | LoadBufferStatus::Incomplete => LoadBufferStatus::Incomplete,
-            LoadBufferStatus::InstallOwnsChanges { .. } => LoadBufferStatus::InstallOwnsChanges {
-                previous_incomplete: true,
-            },
-        };
-        self.buffer_status.set(next);
+        self.update_facts(|facts| {
+            facts.buffer_status = match facts.buffer_status {
+                LoadBufferStatus::Whole | LoadBufferStatus::Incomplete => {
+                    LoadBufferStatus::Incomplete
+                }
+                LoadBufferStatus::InstallOwnsChanges { .. } => {
+                    LoadBufferStatus::InstallOwnsChanges {
+                        previous_incomplete: true,
+                    }
+                }
+            };
+        });
     }
 
     pub(crate) fn clear_install_owns_changes_keeping_incomplete(&self) {
-        let next = if self.buffer_status.get().is_incomplete() {
-            LoadBufferStatus::Incomplete
-        } else {
-            LoadBufferStatus::Whole
-        };
-        self.buffer_status.set(next);
+        self.update_facts(|facts| {
+            facts.buffer_status = if facts.buffer_status.is_incomplete() {
+                LoadBufferStatus::Incomplete
+            } else {
+                LoadBufferStatus::Whole
+            };
+        });
     }
 
     pub(crate) fn update_metrics(&self, f: impl FnOnce(&mut LoadInstallMetrics)) {
-        let mut m = self.metrics.get();
-        f(&mut m);
-        self.metrics.set(m);
+        self.update_facts(|facts| f(&mut facts.metrics));
     }
+}
+
+/// Invoke every listener selected from `slot`, tolerating re-entrant registration,
+/// dropping the borrow before invoking so a listener may call `connect_*`.
+pub(super) fn invoke_reentrant_listeners(
+    slot: &RefCell<LoadListeners>,
+    select: fn(&mut LoadListeners) -> &mut Vec<EditorCallback>,
+) {
+    let callbacks = std::mem::take(select(&mut slot.borrow_mut()));
+    for callback in &callbacks {
+        callback();
+    }
+    let mut guard = slot.borrow_mut();
+    let target = select(&mut guard);
+    let newly_registered = std::mem::replace(target, callbacks);
+    target.extend(newly_registered);
 }
 
 impl LushtextEditorPage {

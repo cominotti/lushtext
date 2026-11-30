@@ -92,7 +92,7 @@ pub struct BufferReplacementEvidence {
     /// Characters cleared by the active session.
     pub cleared_characters: u64,
     /// High-water installed byte offset reached by the active session.
-    pub inserted_bytes: usize,
+    pub inserted_bytes: lushtext_model::values::Bytes,
     /// Peak complete bodies the active session has held at once.
     pub peak_retained_bodies: usize,
 
@@ -147,8 +147,9 @@ impl LushtextEditorPage {
 
         let pending_request = imp.replacement.has_pending();
         let last_terminal = *imp.replacement.last_terminal.borrow();
-        let projection_suspended = imp.replacement.projection_suspended.get();
-        let published_slice_count = imp.replacement.slice_count.get();
+        let rep_metrics = imp.replacement.metrics.get();
+        let projection_suspended = rep_metrics.projection_suspended;
+        let published_slice_count = rep_metrics.slice_count;
         // A disposed page has no source view, so this is the honest `None`
         // rather than the panicking `source_view()` accessor.
         let buffer_char_count = self
@@ -173,8 +174,8 @@ impl LushtextEditorPage {
             peak_retained_bodies: metrics.peak_retained_bodies,
             buffer_char_count,
             protected: crate::ui::protected_fold::ProtectedSliceEvidence::read(
-                imp.replacement.protected_install.get(),
-                imp.replacement.protected_clear_turns.get(),
+                rep_metrics.protected_install,
+                rep_metrics.protected_clear_turns,
                 &imp.protected_boundaries,
             ),
             last_terminal,

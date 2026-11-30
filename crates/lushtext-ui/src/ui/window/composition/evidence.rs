@@ -28,7 +28,8 @@ use super::policy::{
     CompositionPlan, CompositionReadinessFacts, CompositionStage, StageSet,
     composition_blocks_readiness,
 };
-use lushtext_model::budgets::construction_spans::span_duration_us;
+use lushtext_model::budgets::construction_spans::span_duration;
+use lushtext_model::values::{Micros, MonotonicMicros};
 
 /// Everything a test, the readiness poll, or the snapshot may observe about
 /// one window's composition.
@@ -95,7 +96,8 @@ impl LushtextWindow {
         let content_visible = own_visible(imp.content_stack.try_get().map(Cast::upcast));
         let workspace_visible = own_visible(imp.sidebar.try_get().map(Cast::upcast));
         let properties_visible = own_visible(imp.properties_panel.try_get().map(Cast::upcast));
-        let since_origin = |at: Option<i64>| at.map(|at| span_duration_us(facts.origin_us, at));
+        let since_origin =
+            |at: Option<MonotonicMicros>| at.map(|at| span_duration(facts.origin_us, at).as_us());
         let plan = facts.plan;
         CompositionEvidence {
             begun: plan.is_some(),
@@ -110,7 +112,7 @@ impl LushtextWindow {
             shell_first_frame_us: since_origin(facts.first_frame_us),
             composition_complete_us: since_origin(facts.complete_us),
             activation_shown_us: since_origin(facts.activation_shown_us),
-            largest_composition_dispatch_us: facts.largest_dispatch_us,
+            largest_composition_dispatch_us: facts.largest_dispatch_us.map(Micros::as_us),
             activation_opens_queued: facts.activation_queued,
             dispatch_queued: facts.dispatch_queued,
             content_visible,

@@ -6,20 +6,16 @@
 //! Keeping it in the property lane exercises mixed line endings and awkward
 //! trailing whitespace without involving GTK buffers or filesystem writes.
 
-use lushtext_model::document::encoding::{DocumentEncoding, LineEnding};
-use lushtext_model::document::formatting_overrides::{FormattingOverrides, IndentWidthSetting};
+use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, FormattingOverrides, IndentStyleSetting, IndentWidthSetting,
+    TrailingWhitespacePolicy,
+};
+use lushtext_model::values::TabWidth;
 use lushtext_services::editor_io::apply_save_formatting_overrides;
 use proptest::prelude::*;
 
 use crate::support;
-
-/// Line-ending values that can appear in EditorConfig-derived overrides.
-const LINE_ENDINGS: [LineEnding; 4] = [
-    LineEnding::Lf,
-    LineEnding::Crlf,
-    LineEnding::Cr,
-    LineEnding::Mixed,
-];
 
 proptest! {
     #![proptest_config(support::property_config())]
@@ -39,13 +35,22 @@ proptest! {
 /// Generate all EditorConfig override fields, including ones the save-formatting helper ignores.
 fn formatting_overrides() -> impl Strategy<Value = FormattingOverrides> {
     (
-        prop::option::of(1u32..=12),
-        prop::option::of(any::<bool>()),
+        prop::option::of((1u8..=12).prop_map(TabWidth::from_u8_clamped)),
+        prop::option::of(prop_oneof![
+            Just(IndentStyleSetting::Spaces),
+            Just(IndentStyleSetting::Tabs),
+        ]),
         prop::option::of(indent_width()),
-        prop::option::of(prop::sample::select(&LINE_ENDINGS)),
+        prop::option::of(prop::sample::select(&SaveLineEnding::ALL)),
         prop::option::of(prop::sample::select(&DocumentEncoding::COMMON)),
-        prop::option::of(any::<bool>()),
-        prop::option::of(any::<bool>()),
+        prop::option::of(prop_oneof![
+            Just(TrailingWhitespacePolicy::Trim),
+            Just(TrailingWhitespacePolicy::Preserve),
+        ]),
+        prop::option::of(prop_oneof![
+            Just(FinalNewlinePolicy::Ensure),
+            Just(FinalNewlinePolicy::Strip),
+        ]),
     )
         .prop_map(
             |(
@@ -72,6 +77,6 @@ fn formatting_overrides() -> impl Strategy<Value = FormattingOverrides> {
 fn indent_width() -> impl Strategy<Value = IndentWidthSetting> {
     prop_oneof![
         Just(IndentWidthSetting::InheritTabWidth),
-        (1u8..=12).prop_map(IndentWidthSetting::Spaces),
+        (1u8..=12).prop_map(|w| IndentWidthSetting::Spaces(TabWidth::from_u8_clamped(w))),
     ]
 }

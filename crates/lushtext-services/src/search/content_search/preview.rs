@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use lushtext_model::values::SharedStr;
+use lushtext_model::values::{Bytes, SharedStr};
 use lushtext_model::workspace::content_search::{
     ContentSearchOptions, ReplacePreviewBudget, ReplacePreviewIneligibleFile, ReplacePreviewLimit,
     ReplacePreviewOutcome, ReplacePreviewSkipCounts, ReplacePreviewSkipReason, ReplaceSkipReason,
@@ -95,7 +95,7 @@ fn record_ineligible<'m>(
     if let Some(&slot) = index.get(path) {
         let file = &mut outcome.ineligible_files[slot];
         file.matches = file.matches.saturating_add(1);
-        file.first_line = file.first_line.min(search_match.line_number);
+        file.first_line = file.first_line.min(search_match.line_number.get());
         file.reason = file.reason.min(skip_reason);
     } else {
         index.insert(path, outcome.ineligible_files.len());
@@ -103,7 +103,7 @@ fn record_ineligible<'m>(
             path: search_match.path.to_path_buf(),
             reason: skip_reason,
             matches: 1,
-            first_line: search_match.line_number,
+            first_line: search_match.line_number.get(),
         });
     }
 }
@@ -133,7 +133,7 @@ fn generate_replacement_preview_impl(
         match_to_preview: vec![None; matches.len()],
         omitted_eligible: 0,
         skipped: ReplacePreviewSkipCounts::default(),
-        charged_bytes: 0,
+        charged_bytes: Bytes::ZERO,
         limiting_reason: None,
         ineligible_files: Vec::new(),
     };
@@ -289,8 +289,12 @@ fn regex_expansion_upper_bound(template: &str, matched_bytes: usize) -> usize {
         .saturating_add(capture_markers.saturating_mul(matched_bytes))
 }
 
-fn saturating_preview_bytes(current: usize, components: impl IntoIterator<Item = usize>) -> usize {
-    components.into_iter().fold(current, usize::saturating_add)
+fn saturating_preview_bytes(current: Bytes, components: impl IntoIterator<Item = usize>) -> Bytes {
+    Bytes::from_bytes(
+        components
+            .into_iter()
+            .fold(current.as_bytes(), |acc, x| acc.saturating_add(x as u64)),
+    )
 }
 
 #[cfg(test)]
@@ -357,7 +361,12 @@ mod tests {
     }
 
     fn match_in_line(line: &str, range: Range<usize>) -> SearchMatch {
-        SearchMatch::new(PathBuf::from("/tmp/file.rs"), 7, line, range)
+        SearchMatch::new(
+            PathBuf::from("/tmp/file.rs"),
+            lushtext_model::values::LineNumber::from_usize_clamped(7),
+            line,
+            range,
+        )
     }
 
     #[test]
@@ -426,7 +435,7 @@ mod tests {
 
         assert_eq!(previews.len(), 1);
         assert_eq!(previews[0].path, PathBuf::from("/tmp/file.rs"));
-        assert_eq!(previews[0].line_number, 7);
+        assert_eq!(previews[0].line_number.get(), 7);
         assert_eq!(previews[0].original_line.as_ref(), "hello world");
         assert_eq!(previews[0].replaced_line, "hello Rust");
         assert_eq!(previews[0].replacement.as_ref(), "Rust");
@@ -460,7 +469,7 @@ mod tests {
             &ContentSearchOptions::default(),
             ReplacePreviewBudget {
                 max_rows: 0,
-                max_bytes: 0,
+                max_bytes: Bytes::ZERO,
             },
         );
 
@@ -483,7 +492,7 @@ mod tests {
             &ContentSearchOptions::default(),
             ReplacePreviewBudget {
                 max_rows: 2,
-                max_bytes: usize::MAX,
+                max_bytes: Bytes::MAX,
             },
         );
 
@@ -505,7 +514,7 @@ mod tests {
             &ContentSearchOptions::default(),
             ReplacePreviewBudget {
                 max_rows: 1,
-                max_bytes: usize::MAX,
+                max_bytes: Bytes::MAX,
             },
         );
         let exact = generate_replacement_preview_with_budget(
@@ -525,7 +534,9 @@ mod tests {
             &ContentSearchOptions::default(),
             ReplacePreviewBudget {
                 max_rows: 1,
-                max_bytes: unrestricted.charged_bytes - 1,
+                max_bytes: unrestricted
+                    .charged_bytes
+                    .saturating_sub(Bytes::from_bytes(1)),
             },
         );
 
@@ -601,7 +612,7 @@ mod tests {
             ),
             ReplacePreviewBudget {
                 max_rows: 10,
-                max_bytes: 128,
+                max_bytes: Bytes::from_bytes(128),
             },
         );
 
@@ -671,8 +682,11 @@ mod tests {
     #[test]
     fn replacement_preview_accounting_saturates() {
         assert_eq!(
-            saturating_preview_bytes(usize::MAX - 1, [1, 1, usize::MAX]),
-            usize::MAX
+            saturating_preview_bytes(
+                Bytes::MAX.saturating_sub(Bytes::from_bytes(1)),
+                [1, 1, usize::MAX]
+            ),
+            Bytes::MAX
         );
     }
 
@@ -698,7 +712,7 @@ mod tests {
 
         assert!(outcome.is_empty());
         assert_eq!(outcome.omitted_eligible, 1);
-        assert_eq!(outcome.charged_bytes, 0);
+        assert_eq!(outcome.charged_bytes, Bytes::ZERO);
         assert_eq!(outcome.limiting_reason, Some(ReplacePreviewLimit::Bytes));
     }
 
@@ -713,13 +727,13 @@ mod tests {
             &ContentSearchOptions::default(),
             ReplacePreviewBudget {
                 max_rows: 1,
-                max_bytes: replacement.len() - 1,
+                max_bytes: Bytes::from_usize_saturating(replacement.len() - 1),
             },
         );
 
         assert!(outcome.is_empty());
         assert_eq!(outcome.omitted_eligible, 1);
-        assert_eq!(outcome.charged_bytes, 0);
+        assert_eq!(outcome.charged_bytes, Bytes::ZERO);
         assert_eq!(outcome.limiting_reason, Some(ReplacePreviewLimit::Bytes));
     }
 
@@ -764,7 +778,7 @@ mod tests {
         );
 
         assert_eq!(outcome.len(), MAX_REPLACE_PREVIEW_ROWS);
-        assert!(outcome.charged_bytes <= MAX_REPLACE_PREVIEW_BYTES);
+        assert!(outcome.charged_bytes.as_bytes() <= MAX_REPLACE_PREVIEW_BYTES as u64);
         assert_eq!(outcome.match_to_preview.len(), MAX_REPLACE_PREVIEW_ROWS);
         for index in 0..MAX_REPLACE_PREVIEW_ROWS {
             assert_eq!(

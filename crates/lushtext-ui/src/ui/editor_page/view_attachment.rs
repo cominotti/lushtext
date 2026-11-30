@@ -80,6 +80,30 @@ enum HiddenWatchPhase {
     },
 }
 
+#[derive(Default)]
+struct ViewAttachmentRuntime {
+    /// The line the view showed at its top when it was detached, or the
+    /// scroll target a restore asked for while detached: a mark in the
+    /// document buffer, applied on the next attach.
+    kept_top: Option<gtk4::TextMark>,
+    /// The hidden-validation watch on the view's adjustments, while unmapped
+    /// and attached.
+    hidden_watch: HiddenWatchPhase,
+    /// The kept top line a reattached view is being held at while it lays
+    /// the document out again (A83).
+    restoring: Option<TopLineRestore>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ViewAttachmentMetrics {
+    /// How many times the view was detached and attached (evidence).
+    detaches: u64,
+    attaches: u64,
+    /// The detach holds one reference on the document's primary-selection
+    /// registration, so GTK's removal does not clear the user's PRIMARY.
+    primary_hold: bool,
+}
+
 /// What the editor's view currently shows.
 #[derive(Default)]
 pub(crate) struct ViewAttachmentState {
@@ -87,22 +111,17 @@ pub(crate) struct ViewAttachmentState {
     pub(super) document: std::cell::OnceCell<sourceview5::Buffer>,
     /// The empty buffer the view shows while detached.
     pub(super) placeholder: std::cell::OnceCell<sourceview5::Buffer>,
-    /// The line the view showed at its top when it was detached, or the
-    /// scroll target a restore asked for while detached: a mark in the
-    /// document buffer, applied on the next attach.
-    kept_top: std::cell::RefCell<Option<gtk4::TextMark>>,
-    /// The hidden-validation watch on the view's adjustments, while unmapped
-    /// and attached.
-    hidden_watch: std::cell::RefCell<HiddenWatchPhase>,
-    /// The kept top line a reattached view is being held at while it lays
-    /// the document out again (A83).
-    restoring: std::cell::RefCell<Option<TopLineRestore>>,
-    /// How many times the view was detached and attached (evidence).
-    detaches: std::cell::Cell<u64>,
-    attaches: std::cell::Cell<u64>,
-    /// The detach holds one reference on the document's primary-selection
-    /// registration, so GTK's removal does not clear the user's PRIMARY.
-    primary_hold: std::cell::Cell<bool>,
+    runtime: std::cell::RefCell<ViewAttachmentRuntime>,
+    metrics: std::cell::Cell<ViewAttachmentMetrics>,
+}
+
+impl ViewAttachmentState {
+    fn update_metrics<R>(&self, f: impl FnOnce(&mut ViewAttachmentMetrics) -> R) -> R {
+        let mut metrics = self.metrics.get();
+        let out = f(&mut metrics);
+        self.metrics.set(metrics);
+        out
+    }
 }
 
 /// The most lines a document may have for its view to be detached. Kind: line
@@ -287,7 +306,7 @@ impl LushtextEditorPage {
 
     pub(super) fn release_primary_hold(&self) {
         let state = &self.imp().view_attachment;
-        if state.primary_hold.replace(false)
+        if state.update_metrics(|metrics| std::mem::replace(&mut metrics.primary_hold, false))
             && let Some(document) = state.document.get()
         {
             document.remove_selection_clipboard(&self.source_view().primary_clipboard());
@@ -339,8 +358,8 @@ impl LushtextEditorPage {
     /// How often the view was detached and attached, for tests and evidence.
     #[must_use]
     pub fn view_attachment_counts(&self) -> (u64, u64) {
-        let state = &self.imp().view_attachment;
-        (state.detaches.get(), state.attaches.get())
+        let metrics = self.imp().view_attachment.metrics.get();
+        (metrics.detaches, metrics.attaches)
     }
 
     /// A window that is not mapped yet changed its selected tab: the selected
@@ -362,7 +381,12 @@ impl LushtextEditorPage {
     /// Whether a reattached view is still being held at its kept top line
     /// while it lays the document out.
     pub(super) fn holds_top_line(&self) -> bool {
-        self.imp().view_attachment.restoring.borrow().is_some()
+        self.imp()
+            .view_attachment
+            .runtime
+            .borrow()
+            .restoring
+            .is_some()
     }
 
     /// Give the view its document back, scrolled to the kept top line.
@@ -386,8 +410,9 @@ impl LushtextEditorPage {
         // batches of up to ~28 ms: reveal it outward from the kept line in
         // `V_SLICE` ranges instead, as a restyle does (`restyle.rs`).
         let top_line = state
-            .kept_top
+            .runtime
             .borrow()
+            .kept_top
             .as_ref()
             .filter(|mark| !mark.is_deleted())
             .map_or(0, |mark| document.iter_at_mark(mark).line());
@@ -401,14 +426,16 @@ impl LushtextEditorPage {
         // GTK registered the primary selection on the document again: give
         // back the reference the detach held.
         self.release_primary_hold();
-        state.attaches.set(state.attaches.get().saturating_add(1));
+        state.update_metrics(|metrics| {
+            metrics.attaches = metrics.attaches.saturating_add(1);
+        });
         if self.is_protected_view() {
             // Protected View keeps GTK's primary-selection provider off the
             // document (`set_protected_primary_selection_off`); `set_buffer`
             // just added it back.
             self.set_protected_primary_selection_off(true);
         }
-        let kept = state.kept_top.borrow_mut().take();
+        let kept = state.runtime.borrow_mut().kept_top.take();
         if let Some(mark) = kept
             && !mark.is_deleted()
         {
@@ -492,7 +519,7 @@ impl LushtextEditorPage {
         });
         let sentinel = self.arm_laid_out_sentinel(laid_out_priority());
         let rest_pause = self.imp().overscroll.rest_state.pause();
-        *self.imp().view_attachment.restoring.borrow_mut() = Some(TopLineRestore {
+        self.imp().view_attachment.runtime.borrow_mut().restoring = Some(TopLineRestore {
             mark,
             adjustment,
             handler,
@@ -509,7 +536,13 @@ impl LushtextEditorPage {
         let editor_weak = self.downgrade();
         glib::idle_add_local_full(priority, move || {
             if let Some(editor) = editor_weak.upgrade() {
-                if let Some(restore) = editor.imp().view_attachment.restoring.borrow_mut().as_mut()
+                if let Some(restore) = editor
+                    .imp()
+                    .view_attachment
+                    .runtime
+                    .borrow_mut()
+                    .restoring
+                    .as_mut()
                 {
                     restore.sentinel = None;
                 }
@@ -521,8 +554,8 @@ impl LushtextEditorPage {
 
     fn reassert_top_line(&self, laid_out: bool) {
         let (mark, since_us) = {
-            let restoring = self.imp().view_attachment.restoring.borrow();
-            let Some(restore) = restoring.as_ref() else {
+            let runtime = self.imp().view_attachment.runtime.borrow();
+            let Some(restore) = runtime.restoring.as_ref() else {
                 return;
             };
             (restore.mark.clone(), restore.since_us)
@@ -533,7 +566,7 @@ impl LushtextEditorPage {
             self.stop_holding_top_line();
             return;
         }
-        let now = glib::monotonic_time();
+        let now = crate::ui::construction_spans::now_us();
         crate::ui::responsiveness_probe::record_span("view_hold_scroll", now, now);
         self.scroll_view_to_kept_line(&self.buffer(), &mark, true);
         if laid_out && self.restyle_evidence().pending {
@@ -541,7 +574,14 @@ impl LushtextEditorPage {
             // paragraphs above and below: keep holding until it is done.
             let sentinel = self
                 .arm_laid_out_sentinel(glib::Priority::from(glib::Priority::LOW.into_glib() + 1));
-            if let Some(restore) = self.imp().view_attachment.restoring.borrow_mut().as_mut() {
+            if let Some(restore) = self
+                .imp()
+                .view_attachment
+                .runtime
+                .borrow_mut()
+                .restoring
+                .as_mut()
+            {
                 restore.sentinel = Some(sentinel);
             }
         } else if laid_out {
@@ -550,9 +590,15 @@ impl LushtextEditorPage {
     }
 
     fn stop_holding_top_line(&self) {
-        let restore = self.imp().view_attachment.restoring.borrow_mut().take();
+        let restore = self
+            .imp()
+            .view_attachment
+            .runtime
+            .borrow_mut()
+            .restoring
+            .take();
         if let Some(restore) = restore {
-            let now = glib::monotonic_time();
+            let now = crate::ui::construction_spans::now_us();
             crate::ui::responsiveness_probe::record_span("view_hold_end", now, now);
             let TopLineRestore {
                 mark,
@@ -599,8 +645,9 @@ impl LushtextEditorPage {
         let held = self
             .imp()
             .view_attachment
-            .restoring
+            .runtime
             .borrow()
+            .restoring
             .as_ref()
             .and_then(|restore| {
                 (!restore.mark.is_deleted()).then(|| self.buffer().iter_at_mark(&restore.mark))
@@ -621,14 +668,14 @@ impl LushtextEditorPage {
             });
             watch.push((adjustment, id));
         }
-        *self.imp().view_attachment.hidden_watch.borrow_mut() = HiddenWatchPhase::Watching {
+        self.imp().view_attachment.runtime.borrow_mut().hidden_watch = HiddenWatchPhase::Watching {
             handlers: watch,
             detach_queued: false,
         };
     }
 
     fn stop_hidden_validation_watch(&self) {
-        let old = std::mem::take(&mut *self.imp().view_attachment.hidden_watch.borrow_mut());
+        let old = std::mem::take(&mut self.imp().view_attachment.runtime.borrow_mut().hidden_watch);
         if let HiddenWatchPhase::Watching { handlers, .. } = old {
             for (adjustment, id) in handlers {
                 adjustment.disconnect(id);
@@ -640,8 +687,8 @@ impl LushtextEditorPage {
     /// lays out at most the batch that revealed it.
     fn queue_hidden_detach(&self) {
         let should_queue = {
-            let mut phase = self.imp().view_attachment.hidden_watch.borrow_mut();
-            match &mut *phase {
+            let mut runtime = self.imp().view_attachment.runtime.borrow_mut();
+            match &mut runtime.hidden_watch {
                 HiddenWatchPhase::Watching { detach_queued, .. } if !*detach_queued => {
                     *detach_queued = true;
                     true
@@ -656,8 +703,8 @@ impl LushtextEditorPage {
         glib::idle_add_local_full(gtk_lush_tasks::completion_priority(), move || {
             if let Some(editor) = editor_weak.upgrade() {
                 let should_detach = {
-                    let mut phase = editor.imp().view_attachment.hidden_watch.borrow_mut();
-                    match &mut *phase {
+                    let mut runtime = editor.imp().view_attachment.runtime.borrow_mut();
+                    match &mut runtime.hidden_watch {
                         HiddenWatchPhase::Watching { detach_queued, .. } if *detach_queued => {
                             *detach_queued = false;
                             true
@@ -705,12 +752,20 @@ impl LushtextEditorPage {
         crate::ui::responsiveness_probe::span("view_detach", || {
             view.set_buffer(Some(placeholder));
         });
-        state.primary_hold.set(hold);
-        state.detaches.set(state.detaches.get().saturating_add(1));
+        state.update_metrics(|metrics| {
+            metrics.primary_hold = hold;
+            metrics.detaches = metrics.detaches.saturating_add(1);
+        });
     }
 
     fn forget_kept_top(&self) {
-        let kept = self.imp().view_attachment.kept_top.borrow_mut().take();
+        let kept = self
+            .imp()
+            .view_attachment
+            .runtime
+            .borrow_mut()
+            .kept_top
+            .take();
         if let Some(mark) = kept
             && !mark.is_deleted()
         {
@@ -723,8 +778,9 @@ impl LushtextEditorPage {
         let old = self
             .imp()
             .view_attachment
-            .kept_top
+            .runtime
             .borrow_mut()
+            .kept_top
             .replace(mark);
         if let Some(old) = old
             && !old.is_deleted()
@@ -751,7 +807,14 @@ impl LushtextEditorPage {
             self.source_view()
                 .scroll_to_mark(&mark, within_margin, use_align, xalign, yalign);
             document.delete_mark(&mark);
-            if self.imp().view_attachment.kept_top.borrow().is_some() {
+            let has_kept = self
+                .imp()
+                .view_attachment
+                .runtime
+                .borrow()
+                .kept_top
+                .is_some();
+            if has_kept {
                 // Hidden but still attached: a later detach must not bring
                 // back the line kept at the hide instead of this one.
                 self.keep_top(&document, iter);
@@ -771,8 +834,9 @@ impl LushtextEditorPage {
         let line = self
             .imp()
             .view_attachment
-            .kept_top
+            .runtime
             .borrow()
+            .kept_top
             .as_ref()
             .filter(|mark| !mark.is_deleted())
             .map_or(0, |mark| self.buffer().iter_at_mark(mark).line());

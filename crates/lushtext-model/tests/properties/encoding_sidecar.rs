@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use lushtext_model::document::encoding::{DocumentEncoding, LineEnding};
+use lushtext_model::document::encoding::{DetectedLineEnding, DocumentEncoding, SaveLineEnding};
 use lushtext_model::persistence::sidecar_identity::{stable_bytes_hash, stable_path_hash};
 use proptest::prelude::*;
 
@@ -15,13 +15,6 @@ use crate::support;
 
 /// All document encodings exposed by the current picker.
 const DOCUMENT_ENCODINGS: [DocumentEncoding; 6] = DocumentEncoding::COMMON;
-/// All line-ending states exposed by the domain model.
-const LINE_ENDINGS: [LineEnding; 4] = [
-    LineEnding::Lf,
-    LineEnding::Crlf,
-    LineEnding::Cr,
-    LineEnding::Mixed,
-];
 
 proptest! {
     #![proptest_config(support::property_config())]
@@ -38,16 +31,23 @@ proptest! {
     }
 
     #[test]
-    fn line_ending_ids_and_separators_are_stable(line_ending in prop::sample::select(&LINE_ENDINGS)) {
-        prop_assert_eq!(LineEnding::from_id(line_ending.id()), Some(line_ending));
+    fn save_line_ending_ids_and_separators_are_stable(
+        line_ending in prop::sample::select(&SaveLineEnding::ALL),
+    ) {
+        prop_assert_eq!(SaveLineEnding::from_id(line_ending.id()), Some(line_ending));
         prop_assert!(!line_ending.id().is_empty());
         prop_assert!(!line_ending.label().is_empty());
-        match line_ending {
-            LineEnding::Mixed => prop_assert_eq!(line_ending.separator(), None),
-            LineEnding::Lf | LineEnding::Crlf | LineEnding::Cr => {
-                prop_assert!(line_ending.separator().is_some_and(|separator| !separator.is_empty()));
-            }
-        }
+        prop_assert!(!line_ending.separator().is_empty());
+    }
+
+    #[test]
+    fn detected_line_ending_ids_are_stable(
+        detected in prop::sample::select(&DetectedLineEnding::ALL),
+    ) {
+        prop_assert_eq!(DetectedLineEnding::from_id(detected.id()), Some(detected));
+        prop_assert!(!detected.id().is_empty());
+        prop_assert!(!detected.label().is_empty());
+        prop_assert_eq!(detected.is_mixed(), matches!(detected, DetectedLineEnding::Mixed));
     }
 
     #[test]

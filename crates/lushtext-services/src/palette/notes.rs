@@ -25,6 +25,7 @@ use lushtext_model::persistence::note::{RichNoteBody, note_preview_line};
 use lushtext_model::persistence::{
     bookmark::BookmarkDocument, document_note::DocumentNoteDocument,
 };
+use lushtext_model::values::{Bytes, SidecarId, UnixSecs};
 use lushtext_model::workspace::palette::{
     PaletteNoteCategory, PaletteNoteEntry, PaletteNoteTarget, PaletteOpenEditorNoteSnapshot,
     PaletteOpenTabSource,
@@ -162,16 +163,16 @@ pub struct NoteSourceLimits {
     /// Maximum admitted note and bookmark rows; `None` admits by bytes alone.
     pub entries: Option<usize>,
     /// Maximum aggregate searchable UTF-8 bytes.
-    pub searchable_text_bytes: usize,
+    pub searchable_text_bytes: Bytes,
     /// Maximum complete retained heap graph, including activation targets.
-    pub retained_bytes: u64,
+    pub retained_bytes: Bytes,
     /// Maximum sidecar candidates retained by each directory scan; `None`
     /// bounds the scan by `sidecar_path_bytes` alone.
     pub sidecar_entries: Option<usize>,
     /// Maximum complete path ownership retained by each sidecar scan.
-    pub sidecar_path_bytes: u64,
+    pub sidecar_path_bytes: Bytes,
     /// Maximum aggregate concurrently retained construction graph.
-    pub construction_bytes: u64,
+    pub construction_bytes: Bytes,
     /// Maximum recovery diagnostics retained for UI reporting.
     pub diagnostics: usize,
     /// What a byte ceiling's refusal means for later rows.
@@ -184,11 +185,11 @@ pub struct NoteSourceLimits {
 /// `bound-notes-browser-by-budget` D3).
 pub const PALETTE_NOTE_SOURCE_LIMITS: NoteSourceLimits = NoteSourceLimits {
     entries: None,
-    searchable_text_bytes: MAX_PALETTE_NOTE_TEXT_BYTES,
-    retained_bytes: MAX_PALETTE_NOTE_RETAINED_BYTES,
+    searchable_text_bytes: Bytes::from_bytes(MAX_PALETTE_NOTE_TEXT_BYTES as u64),
+    retained_bytes: Bytes::from_bytes(MAX_PALETTE_NOTE_RETAINED_BYTES),
     sidecar_entries: None,
-    sidecar_path_bytes: MAX_PALETTE_NOTE_SIDECAR_PATH_BYTES,
-    construction_bytes: MAX_PALETTE_NOTE_CONSTRUCTION_BYTES,
+    sidecar_path_bytes: Bytes::from_bytes(MAX_PALETTE_NOTE_SIDECAR_PATH_BYTES),
+    construction_bytes: Bytes::from_bytes(MAX_PALETTE_NOTE_CONSTRUCTION_BYTES),
     diagnostics: MAX_PALETTE_NOTE_DIAGNOSTICS,
     on_byte_refusal: ByteRefusal::SkipAndCount,
 };
@@ -291,19 +292,19 @@ pub struct NoteSourceMetrics {
     /// Number of admitted note rows.
     pub retained_entries: usize,
     /// Aggregate bytes reachable through admitted searchable metadata and bodies.
-    pub retained_searchable_bytes: usize,
+    pub retained_searchable_bytes: Bytes,
     /// Complete retained bytes including row shells and activation targets.
-    pub retained_bytes: u64,
+    pub retained_bytes: Bytes,
     /// Number of sidecars loaded one at a time.
     pub loaded_sidecars: usize,
     /// Sidecar path bytes currently retained during construction.
-    pub current_sidecar_path_bytes: u64,
+    pub current_sidecar_path_bytes: Bytes,
     /// Highest sidecar path ownership observed during construction.
-    pub peak_sidecar_path_bytes: u64,
+    pub peak_sidecar_path_bytes: Bytes,
     /// Aggregate final-row and scratch bytes currently retained during construction.
-    pub current_construction_bytes: u64,
+    pub current_construction_bytes: Bytes,
     /// Highest aggregate construction ownership observed.
-    pub peak_construction_bytes: u64,
+    pub peak_construction_bytes: Bytes,
     /// Highest aggregate row count retained during construction.
     pub peak_retained_entries: usize,
     /// Stable reasons why later source material was omitted.
@@ -649,7 +650,7 @@ pub fn load_note_entries_bounded_for_scope(
                                         .offer(bookmark_entry(
                                             &source,
                                             path.clone(),
-                                            bookmark.line,
+                                            bookmark.line.get(),
                                             bookmark.label.as_deref(),
                                         ))
                                         .stops()
@@ -694,7 +695,7 @@ pub fn load_note_entries_bounded_for_scope(
                 .offer(bookmark_entry(
                     &source,
                     snapshot.path.clone(),
-                    bookmark.line,
+                    bookmark.line.get(),
                     bookmark.label.as_deref(),
                 ))
                 .stops()
@@ -863,7 +864,7 @@ pub fn load_note_entries_bounded_for_scope(
                 .offer(bookmark_entry(
                     &source,
                     snapshot.path.clone(),
-                    bookmark.line,
+                    bookmark.line.get(),
                     bookmark.label.as_deref(),
                 ))
                 .stops()
@@ -922,7 +923,7 @@ pub fn load_note_entries_bounded_for_scope(
 enum BoundedSidecarEntries {
     Admitted {
         entries: Vec<file_tree::DirectoryEntry>,
-        retained_bytes: u64,
+        retained_bytes: Bytes,
     },
     LimitReached,
 }
@@ -930,7 +931,7 @@ enum BoundedSidecarEntries {
 struct SidecarParseReservation {
     charged_bytes: u64,
     model_byte_limit: u64,
-    max_read_bytes: u64,
+    max_read_bytes: Bytes,
 }
 
 fn reserve_sidecar_parse(
@@ -962,11 +963,11 @@ fn reserve_sidecar_parse(
     Some(SidecarParseReservation {
         charged_bytes,
         model_byte_limit,
-        max_read_bytes: if readable_bytes == 0 && has_oversized {
+        max_read_bytes: Bytes::from_bytes(if readable_bytes == 0 && has_oversized {
             default_max
         } else {
             readable_bytes
-        },
+        }),
     })
 }
 
@@ -1031,7 +1032,7 @@ fn bounded_sidecar_entries(
     if !dir_present {
         return Ok(BoundedSidecarEntries::Admitted {
             entries: Vec::new(),
-            retained_bytes: 0,
+            retained_bytes: Bytes::ZERO,
         });
     }
     let remaining_construction = admission.remaining_construction_bytes();
@@ -1047,17 +1048,17 @@ fn bounded_sidecar_entries(
         || cancellation.is_cancelled(),
         &WorkspaceEntryVisibility::app_data(),
     );
-    if scan.cancelled {
+    if scan.is_cancelled() {
         return Ok(BoundedSidecarEntries::Admitted {
             entries: Vec::new(),
-            retained_bytes: 0,
+            retained_bytes: Bytes::ZERO,
         });
     }
-    if scan.truncated {
+    if scan.is_truncated() {
         admission.add_truncation(NoteSourceTruncationReason::SidecarLimit);
         admission.metrics.found_is_lower_bound = true;
     }
-    if scan.byte_truncated {
+    if scan.is_byte_truncated() {
         admission.metrics.found_is_lower_bound = true;
         if scan_byte_limit == admission.sidecar_path_byte_limit {
             admission.add_truncation(NoteSourceTruncationReason::SidecarPathByteLimit);
@@ -1066,13 +1067,13 @@ fn bounded_sidecar_entries(
             admission.add_truncation(NoteSourceTruncationReason::ConstructionByteLimit);
         }
     }
-    if let Some(detail) = scan.error {
+    if let crate::workspace::file_tree::DirectoryScanStatus::Failed(detail) = scan.status {
         return Err(NotesPaletteError::ScanDir {
             path: dir.to_path_buf(),
             detail,
         });
     }
-    if !admission.observe_construction_overlap(scan.peak_retained_bytes)
+    if !admission.observe_construction_overlap(scan.peak_retained_bytes.as_bytes())
         || !admission.try_charge_sidecar_paths(scan.retained_bytes)
     {
         admission.metrics.found_is_lower_bound = true;
@@ -1110,10 +1111,10 @@ struct NoteSourceAdmission {
     metrics: NoteSourceMetrics,
     entry_limit: Option<usize>,
     on_byte_refusal: ByteRefusal,
-    text_byte_limit: usize,
-    retained_byte_limit: u64,
-    sidecar_path_byte_limit: u64,
-    construction_byte_limit: u64,
+    text_byte_limit: Bytes,
+    retained_byte_limit: Bytes,
+    sidecar_path_byte_limit: Bytes,
+    construction_byte_limit: Bytes,
     diagnostic_limit: usize,
     diagnostic_construction_bytes: u64,
 }
@@ -1152,11 +1153,11 @@ impl NoteSourceAdmission {
     ) -> Self {
         Self::with_limits(NoteSourceLimits {
             entries: Some(entry_limit),
-            searchable_text_bytes: text_byte_limit,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::from_usize_saturating(text_byte_limit),
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(entry_limit),
-            sidecar_path_bytes: u64::MAX,
-            construction_bytes: u64::MAX,
+            sidecar_path_bytes: Bytes::MAX,
+            construction_bytes: Bytes::MAX,
             diagnostics: diagnostic_limit,
             on_byte_refusal: ByteRefusal::Stop,
         })
@@ -1239,7 +1240,7 @@ impl NoteSourceAdmission {
 
     /// Charge one row against the byte ceilings and retain it if all fit.
     fn admit_by_bytes(&mut self, entry: PaletteNoteEntry) -> bool {
-        let searchable_bytes = palette_note_searchable_bytes(&entry);
+        let searchable_bytes = Bytes::from_usize_saturating(palette_note_searchable_bytes(&entry));
         if self
             .metrics
             .retained_searchable_bytes
@@ -1249,9 +1250,8 @@ impl NoteSourceAdmission {
             self.add_truncation(NoteSourceTruncationReason::TextByteLimit);
             return false;
         }
-        let retained_bytes = u64::try_from(std::mem::size_of::<PaletteNoteEntry>())
-            .unwrap_or(u64::MAX)
-            .saturating_add(entry.retained_heap_byte_weight());
+        let retained_bytes = Bytes::from_usize_saturating(std::mem::size_of::<PaletteNoteEntry>())
+            .saturating_add(Bytes::from_bytes(entry.retained_heap_byte_weight()));
         if self.metrics.retained_bytes.saturating_add(retained_bytes) > self.retained_byte_limit {
             self.add_truncation(NoteSourceTruncationReason::RetainedByteLimit);
             return false;
@@ -1263,7 +1263,7 @@ impl NoteSourceAdmission {
         let vector_overlap = u64::try_from(std::mem::size_of::<PaletteNoteEntry>())
             .unwrap_or(u64::MAX)
             .saturating_mul(2);
-        if !self.try_charge_construction(retained_bytes.saturating_add(vector_overlap)) {
+        if !self.try_charge_construction(retained_bytes.as_bytes().saturating_add(vector_overlap)) {
             return false;
         }
 
@@ -1312,7 +1312,7 @@ impl NoteSourceAdmission {
         }
     }
 
-    fn try_charge_sidecar_paths(&mut self, bytes: u64) -> bool {
+    fn try_charge_sidecar_paths(&mut self, bytes: Bytes) -> bool {
         let next_paths = self
             .metrics
             .current_sidecar_path_bytes
@@ -1321,7 +1321,7 @@ impl NoteSourceAdmission {
             self.add_truncation(NoteSourceTruncationReason::SidecarPathByteLimit);
             return false;
         }
-        if !self.try_charge_construction(bytes) {
+        if !self.try_charge_construction(bytes.as_bytes()) {
             return false;
         }
         self.metrics.current_sidecar_path_bytes = next_paths;
@@ -1332,19 +1332,19 @@ impl NoteSourceAdmission {
         true
     }
 
-    fn release_sidecar_paths(&mut self, bytes: u64) {
+    fn release_sidecar_paths(&mut self, bytes: Bytes) {
         self.metrics.current_sidecar_path_bytes = self
             .metrics
             .current_sidecar_path_bytes
             .saturating_sub(bytes);
-        self.release_construction(bytes);
+        self.release_construction(bytes.as_bytes());
     }
 
     fn try_charge_construction(&mut self, bytes: u64) -> bool {
         let next = self
             .metrics
             .current_construction_bytes
-            .saturating_add(bytes);
+            .saturating_add(Bytes::from_bytes(bytes));
         if next > self.construction_byte_limit {
             self.add_truncation(NoteSourceTruncationReason::ConstructionByteLimit);
             return false;
@@ -1354,7 +1354,7 @@ impl NoteSourceAdmission {
         true
     }
 
-    fn remaining_construction_bytes(&self) -> u64 {
+    fn remaining_construction_bytes(&self) -> Bytes {
         self.construction_byte_limit
             .saturating_sub(self.metrics.current_construction_bytes)
     }
@@ -1363,7 +1363,7 @@ impl NoteSourceAdmission {
         let peak = self
             .metrics
             .current_construction_bytes
-            .saturating_add(scratch_bytes);
+            .saturating_add(Bytes::from_bytes(scratch_bytes));
         if peak > self.construction_byte_limit {
             self.add_truncation(NoteSourceTruncationReason::ConstructionByteLimit);
             return false;
@@ -1376,7 +1376,7 @@ impl NoteSourceAdmission {
         self.metrics.current_construction_bytes = self
             .metrics
             .current_construction_bytes
-            .saturating_sub(bytes);
+            .saturating_sub(Bytes::from_bytes(bytes));
     }
 
     /// Run one item's admission body under a scope-owned construction charge.
@@ -1400,8 +1400,8 @@ impl NoteSourceAdmission {
     }
 
     fn cancelled(mut self) -> PaletteNoteSourceOutcome {
-        self.metrics.current_sidecar_path_bytes = 0;
-        self.metrics.current_construction_bytes = 0;
+        self.metrics.current_sidecar_path_bytes = Bytes::ZERO;
+        self.metrics.current_construction_bytes = Bytes::ZERO;
         PaletteNoteSourceOutcome::Cancelled {
             metrics: self.metrics,
         }
@@ -1411,7 +1411,7 @@ impl NoteSourceAdmission {
         sort_note_entries_by_label(&mut self.bookmark_entries);
         sort_note_entries_by_label(&mut self.document_entries);
         sort_note_entries_by_label(&mut self.open_tab_entries);
-        let construction_row_bytes = self.metrics.retained_bytes;
+        let construction_row_bytes = self.metrics.retained_bytes.as_bytes();
         let vector_overlap = u64::try_from(std::mem::size_of::<PaletteNoteEntry>())
             .unwrap_or(u64::MAX)
             .saturating_mul(2)
@@ -1427,10 +1427,11 @@ impl NoteSourceAdmission {
         entries.extend(self.document_entries);
         entries.extend(self.open_tab_entries);
         entries.shrink_to_fit();
-        self.metrics.retained_bytes =
-            lushtext_model::workspace::palette::palette_note_entries_retained_byte_weight(&entries);
-        self.metrics.current_sidecar_path_bytes = 0;
-        self.metrics.current_construction_bytes = 0;
+        self.metrics.retained_bytes = Bytes::from_bytes(
+            lushtext_model::workspace::palette::palette_note_entries_retained_byte_weight(&entries),
+        );
+        self.metrics.current_sidecar_path_bytes = Bytes::ZERO;
+        self.metrics.current_construction_bytes = Bytes::ZERO;
         debug_assert!(self.metrics.retained_bytes <= self.retained_byte_limit);
         let truncation_reasons = self.metrics.truncation_reasons.clone();
         PaletteNoteSourceOutcome::Complete {
@@ -1454,15 +1455,15 @@ fn path_slice_retained_byte_weight(paths: &[PathBuf]) -> u64 {
         }))
 }
 
-fn string_set_retained_byte_weight(values: &HashSet<String>) -> u64 {
+fn string_set_retained_byte_weight(values: &HashSet<SidecarId>) -> u64 {
     let buckets = values
         .capacity()
-        .saturating_mul(std::mem::size_of::<String>().saturating_add(1));
-    u64::try_from(buckets).unwrap_or(u64::MAX).saturating_add(
-        values.iter().fold(0u64, |total, value| {
-            total.saturating_add(u64::try_from(value.capacity()).unwrap_or(u64::MAX))
-        }),
-    )
+        .saturating_mul(std::mem::size_of::<SidecarId>().saturating_add(1));
+    u64::try_from(buckets)
+        .unwrap_or(u64::MAX)
+        .saturating_add(values.iter().fold(0u64, |total, value| {
+            total.saturating_add(u64::try_from(value.as_str().len()).unwrap_or(u64::MAX))
+        }))
 }
 
 /// Exercise the production aggregate note admission policy with synthetic bodies.
@@ -1487,8 +1488,8 @@ pub fn admit_synthetic_note_bodies_for_benchmark(
         }
         let note = RichNoteBody {
             text: body.clone(),
-            created_at_secs: 0,
-            updated_at_secs: 0,
+            created_at_secs: UnixSecs::new(0),
+            updated_at_secs: UnixSecs::new(0),
         };
         let entry = folder_note_entry(
             "Benchmark workspace".to_string(),
@@ -1738,6 +1739,9 @@ pub struct NoteScoringEquivalenceEvidence {
 }
 
 /// Compare bounded production scoring with an unpruned full-sort reference.
+///
+/// # Panics
+/// Panics if the fresh uncancelled search token unexpectedly reports cancellation.
 #[cfg(any(test, feature = "property-tests"))]
 #[must_use]
 pub fn note_scoring_equivalence_for_property_test(
@@ -1755,7 +1759,7 @@ pub fn note_scoring_equivalence_for_property_test(
         metrics: optimized_metrics,
     } = optimized_outcome
     else {
-        unreachable!("a fresh equivalence token cannot cancel");
+        panic!("a fresh equivalence token cannot cancel");
     };
 
     let text_query = PaletteNoteTextQuery::new(query);
@@ -1800,6 +1804,10 @@ pub fn note_scoring_equivalence_for_property_test(
 fn completed_note_refs(
     outcome: PaletteSearchOutcome<Vec<lushtext_model::workspace::palette::ScoredResult<'_>>>,
 ) -> Vec<&PaletteNoteEntry> {
+    #[expect(
+        clippy::unreachable,
+        reason = "local default cancellation token is never cancelled"
+    )]
     let PaletteSearchOutcome::Complete { value, .. } = outcome else {
         unreachable!("fresh token cannot cancel");
     };
@@ -1999,11 +2007,12 @@ pub fn open_tab_source_for_path(
     all_workspaces: &[WorkspaceConfig],
     path: &Path,
 ) -> PaletteOpenTabSource {
-    let owning_workspace = workspace_for_path(all_workspaces, path);
-    PaletteOpenTabSource {
-        workspace_name: owning_workspace.map(|workspace| workspace.name.clone()),
-        workspace_folder: owning_workspace
-            .and_then(|workspace| workspace_folder_for_path(workspace, path)),
+    match workspace_for_path(all_workspaces, path) {
+        Some(workspace) => PaletteOpenTabSource::InWorkspace {
+            workspace_name: workspace.name.clone(),
+            workspace_folder: workspace_folder_for_path(workspace, path),
+        },
+        None => PaletteOpenTabSource::OutsideWorkspace,
     }
 }
 
@@ -2047,7 +2056,10 @@ impl PaletteNoteDocumentSource {
             Self::Workspace {
                 workspace_folder, ..
             } => vec![workspace_folder.clone()],
-            Self::OpenTab(source) => source.workspace_folder.iter().cloned().collect(),
+            Self::OpenTab(PaletteOpenTabSource::InWorkspace {
+                workspace_folder, ..
+            }) => workspace_folder.iter().cloned().collect(),
+            Self::OpenTab(PaletteOpenTabSource::OutsideWorkspace) => Vec::new(),
         }
     }
 }
@@ -2134,7 +2146,7 @@ fn note_detail(text: &str) -> Option<String> {
 }
 
 /// Add a resolved document identity to the defensive dedupe set when possible.
-fn remember_document_identity(document_ids: &mut HashSet<String>, path: &Path) {
+fn remember_document_identity(document_ids: &mut HashSet<SidecarId>, path: &Path) {
     if let Ok(identity) = bookmark_service::resolve_document_identity(path) {
         document_ids.insert(identity.sidecar_id);
     }
@@ -2144,7 +2156,7 @@ fn remember_document_identity(document_ids: &mut HashSet<String>, path: &Path) {
 fn build_open_tab_note_entries(
     data_dir: &Path,
     open_editor_snapshots: Vec<PaletteOpenEditorNoteSnapshot>,
-    scoped_document_ids: &HashSet<String>,
+    scoped_document_ids: &HashSet<SidecarId>,
 ) -> Vec<PaletteNoteEntry> {
     let mut entries = Vec::new();
     for snapshot in open_editor_snapshots {
@@ -2162,7 +2174,7 @@ fn build_open_tab_note_entries(
             bookmark_entry(
                 &source,
                 snapshot.path.clone(),
-                bookmark.line,
+                bookmark.line.get(),
                 bookmark.label.as_deref(),
             )
         }));
@@ -2195,7 +2207,7 @@ fn merge_live_bookmark_snapshots(
             bookmark_service::WorkspaceBookmark {
                 path: snapshot.path.clone(),
                 bookmark_id: bookmark.id,
-                line: bookmark.line,
+                line: bookmark.line.get(),
                 label: bookmark.label,
             }
         }));
@@ -2424,7 +2436,10 @@ mod tests {
         bookmark_service::save_for_path(
             data.path(),
             &path,
-            &[BookmarkRecord::new(1, Some("bounded bookmark".to_string()))],
+            &[BookmarkRecord::new(
+                lushtext_model::values::LineIndex::new(1),
+                Some("bounded bookmark".to_string()),
+            )],
         )
         .expect("save bookmark sidecar");
         document_note_service::save_for_path(
@@ -2469,11 +2484,11 @@ mod tests {
     fn browser_limits(text_bytes: usize) -> NoteSourceLimits {
         NoteSourceLimits {
             entries: None,
-            searchable_text_bytes: text_bytes,
-            retained_bytes: MAX_PALETTE_NOTE_RETAINED_BYTES,
+            searchable_text_bytes: Bytes::from_usize_saturating(text_bytes),
+            retained_bytes: Bytes::from_bytes(MAX_PALETTE_NOTE_RETAINED_BYTES),
             sidecar_entries: None,
-            sidecar_path_bytes: MAX_PALETTE_NOTE_SIDECAR_PATH_BYTES,
-            construction_bytes: MAX_PALETTE_NOTE_CONSTRUCTION_BYTES,
+            sidecar_path_bytes: Bytes::from_bytes(MAX_PALETTE_NOTE_SIDECAR_PATH_BYTES),
+            construction_bytes: Bytes::from_bytes(MAX_PALETTE_NOTE_CONSTRUCTION_BYTES),
             diagnostics: MAX_PALETTE_NOTE_DIAGNOSTICS,
             on_byte_refusal: ByteRefusal::SkipAndCount,
         }
@@ -2492,8 +2507,14 @@ mod tests {
             data,
             &path,
             &[
-                BookmarkRecord::new(0, Some("a".repeat(bookmark_label_bytes))),
-                BookmarkRecord::new(1, Some("b".repeat(bookmark_label_bytes))),
+                BookmarkRecord::new(
+                    lushtext_model::values::LineIndex::new(0),
+                    Some("a".repeat(bookmark_label_bytes)),
+                ),
+                BookmarkRecord::new(
+                    lushtext_model::values::LineIndex::new(1),
+                    Some("b".repeat(bookmark_label_bytes)),
+                ),
             ],
         )
         .expect("save bookmarks");
@@ -2564,7 +2585,7 @@ mod tests {
         let data = TempDir::new().expect("data tempdir");
         let scope = seed_bookmarks_then_notes(data.path(), 4_096);
         let limits = NoteSourceLimits {
-            searchable_text_bytes: 6_000,
+            searchable_text_bytes: Bytes::from_bytes(6_000),
             ..PALETTE_NOTE_SOURCE_LIMITS
         };
         let (load, _) = load_all_notes(data.path(), &scope, limits);
@@ -2590,7 +2611,7 @@ mod tests {
         let path = workspace_folder.join("many.rs");
         write_file(&path, "x\n");
         let bookmarks = (0..17_000)
-            .map(|line| BookmarkRecord::new(line, None))
+            .map(|line| BookmarkRecord::new(lushtext_model::values::LineIndex::new(line), None))
             .collect::<Vec<_>>();
         bookmark_service::save_for_path(data.path(), &path, &bookmarks).expect("save bookmarks");
         let scope = WorkspacesFile {
@@ -2621,7 +2642,7 @@ mod tests {
         let data = TempDir::new().expect("data tempdir");
         let scope = seed_bookmarks_then_notes(data.path(), 8);
         let limits = NoteSourceLimits {
-            sidecar_path_bytes: 1,
+            sidecar_path_bytes: Bytes::from_bytes(1),
             ..browser_limits(MAX_PALETTE_NOTE_TEXT_BYTES)
         };
         let (load, _) = load_all_notes(data.path(), &scope, limits);
@@ -2718,7 +2739,7 @@ mod tests {
         )));
 
         let PaletteNoteSourceOutcome::Complete { load, metrics } = admission.complete() else {
-            unreachable!("completed admission must publish a bounded source");
+            panic!("completed admission must publish a bounded source");
         };
         assert_eq!(load.entries.len(), 2);
         assert_eq!(metrics.retained_entries, 2);
@@ -2743,10 +2764,13 @@ mod tests {
         )));
 
         let PaletteNoteSourceOutcome::Complete { load, metrics } = admission.complete() else {
-            unreachable!("completed admission must publish a bounded source");
+            panic!("completed admission must publish a bounded source");
         };
         assert_eq!(load.entries.len(), 1);
-        assert_eq!(metrics.retained_searchable_bytes, exact_bytes);
+        assert_eq!(
+            metrics.retained_searchable_bytes,
+            Bytes::from_usize_saturating(exact_bytes)
+        );
         assert_eq!(
             load.truncation_reasons,
             vec![NoteSourceTruncationReason::TextByteLimit]
@@ -2757,25 +2781,34 @@ mod tests {
     fn sidecar_path_accounting_accepts_exact_bytes_and_rejects_one_over() {
         let mut admission = NoteSourceAdmission::with_limits(NoteSourceLimits {
             entries: Some(1),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(1),
-            sidecar_path_bytes: 10,
-            construction_bytes: 20,
+            sidecar_path_bytes: Bytes::from_bytes(10),
+            construction_bytes: Bytes::from_bytes(20),
             diagnostics: 1,
             on_byte_refusal: ByteRefusal::Stop,
         });
 
-        assert!(admission.try_charge_sidecar_paths(10));
-        assert_eq!(admission.metrics.current_sidecar_path_bytes, 10);
-        assert_eq!(admission.metrics.peak_sidecar_path_bytes, 10);
-        assert_eq!(admission.metrics.current_construction_bytes, 10);
-        admission.release_sidecar_paths(10);
-        assert_eq!(admission.metrics.current_sidecar_path_bytes, 0);
-        assert_eq!(admission.metrics.current_construction_bytes, 0);
+        assert!(admission.try_charge_sidecar_paths(Bytes::from_bytes(10)));
+        assert_eq!(
+            admission.metrics.current_sidecar_path_bytes,
+            Bytes::from_bytes(10)
+        );
+        assert_eq!(
+            admission.metrics.peak_sidecar_path_bytes,
+            Bytes::from_bytes(10)
+        );
+        assert_eq!(
+            admission.metrics.current_construction_bytes,
+            Bytes::from_bytes(10)
+        );
+        admission.release_sidecar_paths(Bytes::from_bytes(10));
+        assert_eq!(admission.metrics.current_sidecar_path_bytes, Bytes::ZERO);
+        assert_eq!(admission.metrics.current_construction_bytes, Bytes::ZERO);
 
-        assert!(!admission.try_charge_sidecar_paths(11));
-        assert_eq!(admission.metrics.current_sidecar_path_bytes, 0);
+        assert!(!admission.try_charge_sidecar_paths(Bytes::from_bytes(11)));
+        assert_eq!(admission.metrics.current_sidecar_path_bytes, Bytes::ZERO);
         assert!(
             admission
                 .metrics
@@ -2788,11 +2821,11 @@ mod tests {
     fn construction_charge_scope_releases_on_admit_filter_break_and_exhaustion() {
         let mut admission = NoteSourceAdmission::with_limits(NoteSourceLimits {
             entries: Some(8),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(8),
-            sidecar_path_bytes: 1_024,
-            construction_bytes: 100,
+            sidecar_path_bytes: Bytes::from_bytes(1_024),
+            construction_bytes: Bytes::from_bytes(100),
             diagnostics: 1,
             on_byte_refusal: ByteRefusal::Stop,
         });
@@ -2800,35 +2833,42 @@ mod tests {
         // Admit path: the body runs with the charge visible, then the scope
         // releases exactly once.
         let outcome = admission.with_construction_charge(40, |admission| {
-            assert_eq!(admission.metrics.current_construction_bytes, 40);
+            assert_eq!(
+                admission.metrics.current_construction_bytes,
+                Bytes::from_bytes(40)
+            );
             ControlFlow::<(), ()>::Continue(())
         });
         assert_eq!(outcome, ChargeOutcome::Ran);
-        assert_eq!(admission.metrics.current_construction_bytes, 0);
-        assert_eq!(admission.metrics.peak_construction_bytes, 40);
+        assert_eq!(admission.metrics.current_construction_bytes, Bytes::ZERO);
+        assert_eq!(
+            admission.metrics.peak_construction_bytes,
+            Bytes::from_bytes(40)
+        );
 
         // Filter-out path: an early `Continue` (the loops' `continue`) still
         // releases by scope with no manual call.
         let outcome =
             admission.with_construction_charge(25, |_| ControlFlow::<(), ()>::Continue(()));
         assert_eq!(outcome, ChargeOutcome::Ran);
-        assert_eq!(admission.metrics.current_construction_bytes, 0);
+        assert_eq!(admission.metrics.current_construction_bytes, Bytes::ZERO);
 
         // Break path: an early loop exit releases before the value surfaces,
         // so a new early exit cannot leak the charge.
         let outcome = admission.with_construction_charge(30, |_| ControlFlow::Break("stop"));
         assert_eq!(outcome, ChargeOutcome::Broke("stop"));
-        assert_eq!(admission.metrics.current_construction_bytes, 0);
+        assert_eq!(admission.metrics.current_construction_bytes, Bytes::ZERO);
 
         // Budget-exhausted path: the body never runs and nothing is charged.
         assert!(admission.try_charge_construction(90));
-        let outcome = admission.with_construction_charge(20, |_| {
-            unreachable!("an exhausted budget must not run the charged body");
-            #[expect(unreachable_code, reason = "type anchor for the never-run body")]
-            ControlFlow::<(), ()>::Continue(())
+        let outcome = admission.with_construction_charge(20, |_| -> ControlFlow<(), ()> {
+            panic!("an exhausted budget must not run the charged body");
         });
         assert_eq!(outcome, ChargeOutcome::BudgetExhausted);
-        assert_eq!(admission.metrics.current_construction_bytes, 90);
+        assert_eq!(
+            admission.metrics.current_construction_bytes,
+            Bytes::from_bytes(90)
+        );
         assert!(
             admission
                 .metrics
@@ -2836,8 +2876,11 @@ mod tests {
                 .contains(&NoteSourceTruncationReason::ConstructionByteLimit)
         );
         admission.release_construction(90);
-        assert_eq!(admission.metrics.current_construction_bytes, 0);
-        assert_eq!(admission.metrics.peak_construction_bytes, 90);
+        assert_eq!(admission.metrics.current_construction_bytes, Bytes::ZERO);
+        assert_eq!(
+            admission.metrics.peak_construction_bytes,
+            Bytes::from_bytes(90)
+        );
     }
 
     #[test]
@@ -2853,11 +2896,11 @@ mod tests {
         }
         let limits = NoteSourceLimits {
             entries: Some(16),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(16),
-            sidecar_path_bytes: 32 * 1024,
-            construction_bytes: 32 * 1024,
+            sidecar_path_bytes: Bytes::from_bytes(32 * 1024),
+            construction_bytes: Bytes::from_bytes(32 * 1024),
             diagnostics: 1,
             on_byte_refusal: ByteRefusal::Stop,
         };
@@ -2879,8 +2922,8 @@ mod tests {
         };
 
         assert_eq!(entries.len(), 8);
-        assert!(retained_bytes > 0);
-        assert!(admission.metrics.peak_sidecar_path_bytes > 0);
+        assert!(retained_bytes > Bytes::ZERO);
+        assert!(admission.metrics.peak_sidecar_path_bytes > Bytes::ZERO);
         assert!(admission.metrics.peak_construction_bytes <= limits.construction_bytes);
         admission.release_sidecar_paths(retained_bytes);
         admission.release_construction(1_024);
@@ -2899,11 +2942,11 @@ mod tests {
             .saturating_add(NOTE_SIDECAR_DIAGNOSTIC_RESERVATION_BYTES);
         let limits = |construction_bytes| NoteSourceLimits {
             entries: Some(1),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(1),
-            sidecar_path_bytes: u64::MAX,
-            construction_bytes,
+            sidecar_path_bytes: Bytes::MAX,
+            construction_bytes: Bytes::from_bytes(construction_bytes),
             diagnostics: 1,
             on_byte_refusal: ByteRefusal::Stop,
         };
@@ -2913,7 +2956,10 @@ mod tests {
         let reservation = reserve_sidecar_parse(std::slice::from_ref(&path), &mut exact)
             .expect("exact parse envelope");
         assert_eq!(reservation.charged_bytes, required);
-        assert_eq!(exact.metrics.peak_construction_bytes, required + 17);
+        assert_eq!(
+            exact.metrics.peak_construction_bytes,
+            Bytes::from_bytes(required + 17)
+        );
         exact.release_construction(reservation.charged_bytes);
 
         let mut one_under = NoteSourceAdmission::with_limits(limits(required.saturating_add(16)));
@@ -2935,11 +2981,11 @@ mod tests {
         let sidecar_path = not_a_directory.join("bookmark.json");
         let mut admission = NoteSourceAdmission::with_limits(NoteSourceLimits {
             entries: Some(2),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(1),
-            sidecar_path_bytes: u64::MAX,
-            construction_bytes: u64::MAX,
+            sidecar_path_bytes: Bytes::MAX,
+            construction_bytes: Bytes::MAX,
             diagnostics: 1,
             on_byte_refusal: ByteRefusal::Stop,
         });
@@ -2974,7 +3020,7 @@ mod tests {
         ));
 
         let PaletteNoteSourceOutcome::Complete { load, .. } = admission.complete() else {
-            unreachable!("recovery-aware source completes");
+            panic!("recovery-aware source completes");
         };
         assert_eq!(load.entries.len(), 1);
         assert_eq!(load.diagnostics.len(), 1);
@@ -2990,7 +3036,9 @@ mod tests {
         let document = BookmarkDocument {
             identity,
             bookmarks: (0..1_000)
-                .map(|index| BookmarkRecord::new(index, None))
+                .map(|index| {
+                    BookmarkRecord::new(lushtext_model::values::LineIndex::new(index), None)
+                })
                 .collect(),
         };
         let compact_json = serde_json::to_vec(&document).expect("serialize bookmark fixture");
@@ -3006,21 +3054,24 @@ mod tests {
     fn construction_accounting_is_saturating_and_preserves_peak_after_release() {
         let mut admission = NoteSourceAdmission::with_limits(NoteSourceLimits {
             entries: Some(1),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(1),
-            sidecar_path_bytes: u64::MAX,
-            construction_bytes: 10,
+            sidecar_path_bytes: Bytes::MAX,
+            construction_bytes: Bytes::from_bytes(10),
             diagnostics: 1,
             on_byte_refusal: ByteRefusal::Stop,
         });
 
         assert!(admission.try_charge_construction(10));
         admission.release_construction(10);
-        assert_eq!(admission.metrics.current_construction_bytes, 0);
-        assert_eq!(admission.metrics.peak_construction_bytes, 10);
+        assert_eq!(admission.metrics.current_construction_bytes, Bytes::ZERO);
+        assert_eq!(
+            admission.metrics.peak_construction_bytes,
+            Bytes::from_bytes(10)
+        );
         assert!(!admission.try_charge_construction(u64::MAX));
-        assert_eq!(admission.metrics.current_construction_bytes, 0);
+        assert_eq!(admission.metrics.current_construction_bytes, Bytes::ZERO);
         assert!(
             admission
                 .metrics
@@ -3047,18 +3098,21 @@ mod tests {
             .saturating_add(diagnostic.retained_heap_byte_weight());
         let limits = |construction_bytes| NoteSourceLimits {
             entries: Some(1),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(1),
-            sidecar_path_bytes: u64::MAX,
-            construction_bytes,
+            sidecar_path_bytes: Bytes::MAX,
+            construction_bytes: Bytes::from_bytes(construction_bytes),
             diagnostics: 1,
             on_byte_refusal: ByteRefusal::Stop,
         };
 
         let mut exact = NoteSourceAdmission::with_limits(limits(diagnostic_bytes));
         assert!(exact.loaded_sidecar(std::slice::from_ref(&diagnostic)));
-        assert_eq!(exact.metrics.peak_construction_bytes, diagnostic_bytes);
+        assert_eq!(
+            exact.metrics.peak_construction_bytes,
+            Bytes::from_bytes(diagnostic_bytes)
+        );
 
         let mut one_under =
             NoteSourceAdmission::with_limits(limits(diagnostic_bytes.saturating_sub(1)));
@@ -3083,11 +3137,11 @@ mod tests {
         let exact_bytes = retained.saturating_add(vector_overlap);
         let limits = |construction_bytes| NoteSourceLimits {
             entries: Some(1),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: u64::MAX,
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::MAX,
             sidecar_entries: Some(1),
-            sidecar_path_bytes: u64::MAX,
-            construction_bytes,
+            sidecar_path_bytes: Bytes::MAX,
+            construction_bytes: Bytes::from_bytes(construction_bytes),
             diagnostics: 1,
             on_byte_refusal: ByteRefusal::Stop,
         };
@@ -3095,10 +3149,13 @@ mod tests {
         let mut exact = NoteSourceAdmission::with_limits(limits(exact_bytes));
         assert!(exact.admit(entry.clone()));
         let PaletteNoteSourceOutcome::Complete { load, metrics } = exact.complete() else {
-            unreachable!("exact construction boundary completes");
+            panic!("exact construction boundary completes");
         };
         assert_eq!(load.entries.len(), 1);
-        assert_eq!(metrics.peak_construction_bytes, exact_bytes);
+        assert_eq!(
+            metrics.peak_construction_bytes,
+            Bytes::from_bytes(exact_bytes)
+        );
 
         let mut one_under = NoteSourceAdmission::with_limits(limits(exact_bytes.saturating_sub(1)));
         assert!(!one_under.admit(entry));
@@ -3136,21 +3193,21 @@ mod tests {
         assert!(target_bytes > 0);
         let mut admission = NoteSourceAdmission::with_limits(NoteSourceLimits {
             entries: Some(4),
-            searchable_text_bytes: usize::MAX,
-            retained_bytes: complete_bytes.saturating_sub(target_bytes),
+            searchable_text_bytes: Bytes::MAX,
+            retained_bytes: Bytes::from_bytes(complete_bytes.saturating_sub(target_bytes)),
             sidecar_entries: Some(4),
-            sidecar_path_bytes: u64::MAX,
-            construction_bytes: u64::MAX,
+            sidecar_path_bytes: Bytes::MAX,
+            construction_bytes: Bytes::MAX,
             diagnostics: 4,
             on_byte_refusal: ByteRefusal::Stop,
         });
 
         assert!(!admission.admit(entry));
         let PaletteNoteSourceOutcome::Complete { load, metrics } = admission.complete() else {
-            unreachable!("completed admission must publish a bounded source");
+            panic!("completed admission must publish a bounded source");
         };
         assert!(load.entries.is_empty());
-        assert_eq!(metrics.retained_bytes, 0);
+        assert_eq!(metrics.retained_bytes, Bytes::ZERO);
         assert_eq!(
             load.truncation_reasons,
             vec![NoteSourceTruncationReason::RetainedByteLimit]
@@ -3542,8 +3599,8 @@ mod tests {
             std::slice::from_ref(&folder)
         ));
 
-        let in_workspace = PaletteOpenTabSource {
-            workspace_name: Some("Docs".to_string()),
+        let in_workspace = PaletteOpenTabSource::InWorkspace {
+            workspace_name: "Docs".to_string(),
             workspace_folder: Some(folder.clone()),
         };
         assert_eq!(
@@ -3551,19 +3608,15 @@ mod tests {
             format!("Open tab · Docs · {}", folder.display())
         );
         assert_eq!(
-            PaletteOpenTabSource {
-                workspace_name: Some("Scratch".to_string()),
+            PaletteOpenTabSource::InWorkspace {
+                workspace_name: "Scratch".to_string(),
                 workspace_folder: None,
             }
             .row_label(),
             "Open tab · Scratch"
         );
         assert_eq!(
-            PaletteOpenTabSource {
-                workspace_name: None,
-                workspace_folder: None,
-            }
-            .row_label(),
+            PaletteOpenTabSource::OutsideWorkspace.row_label(),
             "Open tab · Outside workspace"
         );
     }
@@ -3683,12 +3736,18 @@ mod tests {
             vec![
                 PaletteOpenEditorNoteSnapshot {
                     path: scoped_file,
-                    bookmarks: vec![BookmarkRecord::new(1, Some("Live scoped".to_string()))],
+                    bookmarks: vec![BookmarkRecord::new(
+                        lushtext_model::values::LineIndex::new(1),
+                        Some("Live scoped".to_string()),
+                    )],
                     open_tab_source: None,
                 },
                 PaletteOpenEditorNoteSnapshot {
                     path: outside_file.clone(),
-                    bookmarks: vec![BookmarkRecord::new(3, Some("Outside tab".to_string()))],
+                    bookmarks: vec![BookmarkRecord::new(
+                        lushtext_model::values::LineIndex::new(3),
+                        Some("Outside tab".to_string()),
+                    )],
                     open_tab_source: Some(open_tab_source_for_path(&all, &outside_file)),
                 },
             ],
@@ -3730,7 +3789,7 @@ mod tests {
             dir.path(),
             &file,
             &[BookmarkRecord::new(
-                0,
+                lushtext_model::values::LineIndex::new(0),
                 Some("Persisted bookmark".to_string()),
             )],
         )
@@ -3746,7 +3805,10 @@ mod tests {
             &scope_snapshot,
             vec![PaletteOpenEditorNoteSnapshot {
                 path: file,
-                bookmarks: vec![BookmarkRecord::new(3, Some("Live bookmark".to_string()))],
+                bookmarks: vec![BookmarkRecord::new(
+                    lushtext_model::values::LineIndex::new(3),
+                    Some("Live bookmark".to_string()),
+                )],
                 open_tab_source: None,
             }],
         )

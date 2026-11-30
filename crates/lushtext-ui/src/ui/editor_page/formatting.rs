@@ -8,7 +8,7 @@ use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::ObjectSubclassIsExt;
-use lushtext_model::document::formatting_overrides::FormattingOverrides;
+use lushtext_model::document::formatting_overrides::{FormattingOverrides, IndentStyleSetting};
 use sourceview5::prelude::*;
 
 use crate::config::keys;
@@ -31,7 +31,8 @@ impl LushtextEditorPage {
             settings.string(keys::INVISIBLE_CHARACTERS_MODE).as_str(),
         )
         .unwrap_or_default();
-        imp.document_metadata.invisible_mode.set(invisible_mode);
+        imp.document_metadata
+            .update_facts(|facts| facts.invisible_mode = invisible_mode);
 
         settings
             .bind(
@@ -63,7 +64,7 @@ impl LushtextEditorPage {
             let editor_weak = self.downgrade();
             let id = settings.connect_changed(Some(key), move |_, _| {
                 if let Some(editor) = editor_weak.upgrade() {
-                    let overrides = editor.imp().formatting_overrides.get();
+                    let overrides = editor.imp().style.get().formatting_overrides;
                     editor.restyle_paced(|editor| {
                         apply_formatting_settings(
                             &editor.imp().source_view,
@@ -91,8 +92,9 @@ impl LushtextEditorPage {
         imp.preference_bindings.signals.track(settings, id);
 
         apply_color_scheme_to_editor(self);
-        imp.document_surface_opacity
-            .set(settings.double(keys::TAB_CONTENT_OPACITY).clamp(0.0, 1.0));
+        let mut style = imp.style.get();
+        style.document_surface_opacity = settings.double(keys::TAB_CONTENT_OPACITY).clamp(0.0, 1.0);
+        imp.style.set(style);
         {
             let editor_weak = self.downgrade();
             let id = settings.connect_changed(Some(keys::STYLE_SCHEME), move |_, _| {
@@ -259,14 +261,15 @@ pub(super) fn apply_formatting_settings(
     settings: &gio::Settings,
     overrides: FormattingOverrides,
 ) {
-    let tab_width = overrides
-        .tab_width
-        .unwrap_or_else(|| settings.uint(keys::TAB_WIDTH));
-    view.set_tab_width(tab_width);
+    let tab_width = overrides.tab_width.unwrap_or_else(|| {
+        lushtext_model::values::TabWidth::from_u32_clamped(settings.uint(keys::TAB_WIDTH))
+    });
+    view.set_tab_width(tab_width.as_u32());
 
-    let insert_spaces = overrides
-        .insert_spaces
-        .unwrap_or_else(|| settings.boolean(keys::INSERT_SPACES));
+    let insert_spaces = overrides.insert_spaces.map_or_else(
+        || settings.boolean(keys::INSERT_SPACES),
+        IndentStyleSetting::uses_spaces,
+    );
     view.set_insert_spaces_instead_of_tabs(insert_spaces);
 
     let indent_width = match overrides.indent_width {
@@ -278,7 +281,7 @@ pub(super) fn apply_formatting_settings(
             -1
         }
         Some(lushtext_model::document::formatting_overrides::IndentWidthSetting::Spaces(n)) => {
-            i32::from(n)
+            i32::from(n.get())
         }
     };
     view.set_indent_width(indent_width);

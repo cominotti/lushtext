@@ -536,11 +536,21 @@ fn test_a_tab_moved_to_another_window_keeps_its_load_and_held_text() {
     );
     assert_eq!(editor_text(&editor), format!("moved{text}"));
     assert!(
-        other.imp().open_paths.borrow().contains(&path),
+        other
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&path),
         "the receiving window does not know the tab's path"
     );
     assert!(
-        !window.imp().open_paths.borrow().contains(&path),
+        !window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&path),
         "the source window still claims the path"
     );
 }

@@ -15,7 +15,7 @@ use lushtext_model::workspace::{
 use lushtext_services::filesystem::metadata as fs_metadata;
 use lushtext_services::watch::workspace_watch::{WORKSPACE_WATCH_PATH_CAP, WorkspaceWatchTarget};
 use lushtext_ui::ui::accessibility::test_audit::AccessibleAudit;
-use lushtext_ui::ui::sidebar::file_tree_item::FileTreeItem;
+use lushtext_ui::ui::sidebar::file_tree_item::{DirectoryEmptiness, FileTreeItem};
 use lushtext_ui::ui::sidebar::workspace_section::LushtextWorkspaceSection;
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -185,12 +185,15 @@ fn test_workspace_section_header_and_empty_state_expose_accessibility_metadata()
             gtk4::AccessibleProperty::Description,
         ])
         .assert_on(
-            section
+            &section
                 .imp()
-                .context_menu
+                .tree_state
                 .borrow()
+                .context_menus
+                .file_menu
                 .as_ref()
-                .expect("file context menu should exist"),
+                .expect("file context menu should exist")
+                .popover,
         );
     AccessibleAudit::new()
         .properties(&[
@@ -198,12 +201,15 @@ fn test_workspace_section_header_and_empty_state_expose_accessibility_metadata()
             gtk4::AccessibleProperty::Description,
         ])
         .assert_on(
-            section
+            &section
                 .imp()
-                .header_context_menu
+                .tree_state
                 .borrow()
+                .context_menus
+                .header_menu
                 .as_ref()
-                .expect("header context menu should exist"),
+                .expect("header context menu should exist")
+                .popover,
         );
     section.load_folders(&[]);
     AccessibleAudit::new()
@@ -346,7 +352,7 @@ fn test_workspace_section_file_tree_state_extremes_expose_accessibility_metadata
         rows_for_path(&section, &empty_dir).iter().any(|row| {
             row.item()
                 .and_downcast::<FileTreeItem>()
-                .is_some_and(|item| item.is_empty() == Some(true))
+                .is_some_and(|item| item.emptiness().is_empty())
         })
     });
     let empty_overlay = realized_overlay_for_path(&section, &empty_dir)
@@ -370,7 +376,7 @@ fn test_workspace_section_file_tree_state_extremes_expose_accessibility_metadata
     section.focus_folder(&focused_dir);
     wait_until(Duration::from_secs(2), || {
         realized_overlay_for_path(&section, &focused_dir).is_some()
-            && !section.imp().drilldown_stack.borrow().is_empty()
+            && !section.imp().tree_state.borrow().drilldown_stack.is_empty()
     });
     let focused_overlay = realized_overlay_for_path(&section, &focused_dir)
         .expect("focused folder row should be realized");
@@ -450,7 +456,7 @@ fn test_workspace_section_file_tree_dynamic_accessibility_states_update() {
 
     section.focus_folder(dir.path());
     wait_until(Duration::from_secs(2), || {
-        !section.imp().drilldown_stack.borrow().is_empty()
+        !section.imp().tree_state.borrow().drilldown_stack.is_empty()
             && realized_overlay_for_path(&section, dir.path()).is_some()
     });
     AccessibleAudit::new()
@@ -515,8 +521,9 @@ fn select_path(section: &LushtextWorkspaceSection, target_path: &Path) {
         .expect("file tree should use a SingleSelection");
     let tree_model = section
         .imp()
-        .tree_model
+        .tree_state
         .borrow()
+        .tree_model
         .as_ref()
         .cloned()
         .expect("tree model should be loaded");
@@ -543,7 +550,14 @@ fn select_path(section: &LushtextWorkspaceSection, target_path: &Path) {
 }
 
 fn tree_contains_path(section: &LushtextWorkspaceSection, target_path: &Path) -> bool {
-    let Some(tree_model) = section.imp().tree_model.borrow().as_ref().cloned() else {
+    let Some(tree_model) = section
+        .imp()
+        .tree_state
+        .borrow()
+        .tree_model
+        .as_ref()
+        .cloned()
+    else {
         return false;
     };
 
@@ -563,7 +577,13 @@ fn row_for_path(
     section: &LushtextWorkspaceSection,
     target_path: &Path,
 ) -> Option<gtk4::TreeListRow> {
-    let tree_model = section.imp().tree_model.borrow().as_ref()?.clone();
+    let tree_model = section
+        .imp()
+        .tree_state
+        .borrow()
+        .tree_model
+        .as_ref()?
+        .clone();
     for index in 0..tree_model.n_items() {
         if let Some(row) = tree_model.item(index).and_downcast::<gtk4::TreeListRow>()
             && let Some(item) = row.item().and_downcast::<FileTreeItem>()
@@ -579,7 +599,13 @@ fn tree_model_index_for_path(
     section: &LushtextWorkspaceSection,
     target_path: &Path,
 ) -> Option<u32> {
-    let tree_model = section.imp().tree_model.borrow().as_ref()?.clone();
+    let tree_model = section
+        .imp()
+        .tree_state
+        .borrow()
+        .tree_model
+        .as_ref()?
+        .clone();
     for index in 0..tree_model.n_items() {
         if let Some(row) = tree_model.item(index).and_downcast::<gtk4::TreeListRow>()
             && let Some(item) = row.item().and_downcast::<FileTreeItem>()
@@ -592,7 +618,14 @@ fn tree_model_index_for_path(
 }
 
 fn rows_for_path(section: &LushtextWorkspaceSection, target_path: &Path) -> Vec<gtk4::TreeListRow> {
-    let Some(tree_model) = section.imp().tree_model.borrow().as_ref().cloned() else {
+    let Some(tree_model) = section
+        .imp()
+        .tree_state
+        .borrow()
+        .tree_model
+        .as_ref()
+        .cloned()
+    else {
         return Vec::new();
     };
     let mut rows = Vec::new();
@@ -928,19 +961,35 @@ fn prepare_context_menu_for_path(section: &LushtextWorkspaceSection, target_path
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .file_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
 }
 
 fn dismiss_context_popovers(section: &LushtextWorkspaceSection) {
-    if let Some(popover) = section.imp().context_menu.borrow().as_ref() {
-        popover.popdown();
+    if let Some(menu) = section
+        .imp()
+        .tree_state
+        .borrow()
+        .context_menus
+        .file_menu
+        .as_ref()
+    {
+        menu.popover.popdown();
     }
-    if let Some(popover) = section.imp().header_context_menu.borrow().as_ref() {
-        popover.popdown();
+    if let Some(menu) = section
+        .imp()
+        .tree_state
+        .borrow()
+        .context_menus
+        .header_menu
+        .as_ref()
+    {
+        menu.popover.popdown();
     }
     flush_events();
 }
@@ -948,10 +997,13 @@ fn dismiss_context_popovers(section: &LushtextWorkspaceSection) {
 fn current_context_menu_labels(section: &LushtextWorkspaceSection) -> Vec<String> {
     let menu_box = section
         .imp()
-        .context_menu_box
+        .tree_state
         .borrow()
+        .context_menus
+        .file_menu
         .as_ref()
         .expect("context menu action box should exist")
+        .menu_box
         .clone();
     action_button_labels(&menu_box)
 }
@@ -959,10 +1011,13 @@ fn current_context_menu_labels(section: &LushtextWorkspaceSection) -> Vec<String
 fn current_header_context_menu_labels(section: &LushtextWorkspaceSection) -> Vec<String> {
     let menu_box = section
         .imp()
-        .header_context_menu_box
+        .tree_state
         .borrow()
+        .context_menus
+        .header_menu
         .as_ref()
         .expect("workspace header context menu action box should exist")
+        .menu_box
         .clone();
     action_button_labels(&menu_box)
 }
@@ -1033,7 +1088,7 @@ fn emit_key_pressed_on_workspace_header_with_state(
 }
 
 fn peek_body_text(section: &LushtextWorkspaceSection) -> String {
-    let binding = section.imp().peek_widgets.text_buffer.borrow();
+    let binding = section.imp().peek_widgets.text_buffer();
     let buffer = binding.as_ref().expect("peek buffer should exist");
     let (start, end) = buffer.bounds();
     buffer.text(&start, &end, false).to_string()
@@ -1043,18 +1098,14 @@ fn peek_fallback_text(section: &LushtextWorkspaceSection) -> (String, String) {
     let title = section
         .imp()
         .peek_widgets
-        .fallback_title_label
-        .borrow()
-        .as_ref()
+        .fallback_title_label()
         .expect("fallback title should exist")
         .label()
         .to_string();
     let body = section
         .imp()
         .peek_widgets
-        .fallback_body_label
-        .borrow()
-        .as_ref()
+        .fallback_body_label()
         .expect("fallback body should exist")
         .label()
         .to_string();
@@ -1976,8 +2027,9 @@ fn test_workspace_folder_reorder_row_recycling_resets_indicator_and_rebinds_shie
 
     let top_level_path = section
         .imp()
-        .original_folders
+        .tree_state
         .borrow()
+        .original_folders
         .first()
         .expect("replacement folder should remain loaded")
         .path()
@@ -2065,15 +2117,16 @@ fn test_workspace_folder_reorder_shield_is_inert_outside_drag_for_normal_interac
     section.focus_folder(&nested);
     flush_events();
     assert_eq!(
-        section.imp().drilldown_stack.borrow().last(),
+        section.imp().tree_state.borrow().drilldown_stack.last(),
         Some(&nested),
         "focus-folder should remain reachable outside active reorder drags"
     );
     assert!(
         section
             .imp()
-            .workspace_folder_ids
+            .tree_state
             .borrow()
+            .workspace_folder_ids
             .contains_key(folder.path())
     );
 }
@@ -2608,14 +2661,29 @@ fn test_file_activation_still_emits_after_regular_icon_binding() {
 fn test_workspace_section_file_context_menu_created() {
     ensure_gtk_init();
     let section = LushtextWorkspaceSection::new(WorkspaceId::default());
-    assert!(section.imp().context_menu.borrow().is_some());
+    assert!(
+        section
+            .imp()
+            .tree_state
+            .borrow()
+            .context_menus
+            .file_menu
+            .is_some()
+    );
 }
 
 #[test]
 fn test_workspace_section_context_menu_no_arrow() {
     ensure_gtk_init();
     let section = LushtextWorkspaceSection::new(WorkspaceId::default());
-    let popover = section.imp().context_menu.borrow();
+    let popover = section
+        .imp()
+        .tree_state
+        .borrow()
+        .context_menus
+        .file_menu
+        .as_ref()
+        .map(|menu| menu.popover.clone());
     let popover = popover.as_ref().expect("expected operation to succeed");
     assert!(!popover.has_arrow());
 }
@@ -2798,10 +2866,12 @@ fn test_file_tree_context_menu_opens_from_keyboard_for_selected_row() {
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .file_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
     AccessibleAudit::new()
         .properties(&[
@@ -2809,12 +2879,15 @@ fn test_file_tree_context_menu_opens_from_keyboard_for_selected_row() {
             gtk4::AccessibleProperty::Description,
         ])
         .assert_on(
-            section
+            &section
                 .imp()
-                .context_menu
+                .tree_state
                 .borrow()
+                .context_menus
+                .file_menu
                 .as_ref()
-                .expect("file context menu should exist"),
+                .expect("file context menu should exist")
+                .popover,
         );
 
     let labels = current_context_menu_labels(&section);
@@ -2832,7 +2905,10 @@ fn test_file_tree_context_menu_opens_from_keyboard_for_selected_row() {
         .activate_action("section.focus-folder", None)
         .expect("focus-folder action should be reachable from keyboard menu context");
     flush_events();
-    assert_eq!(*section.imp().drilldown_stack.borrow(), vec![nested]);
+    assert_eq!(
+        section.imp().tree_state.borrow().drilldown_stack,
+        vec![nested]
+    );
 }
 
 #[test]
@@ -2864,10 +2940,12 @@ fn test_file_tree_keyboard_context_menu_exposes_workspace_folder_reorder() {
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .file_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
     AccessibleAudit::new()
         .properties(&[
@@ -2875,12 +2953,15 @@ fn test_file_tree_keyboard_context_menu_exposes_workspace_folder_reorder() {
             gtk4::AccessibleProperty::Description,
         ])
         .assert_on(
-            section
+            &section
                 .imp()
-                .context_menu
+                .tree_state
                 .borrow()
+                .context_menus
+                .file_menu
                 .as_ref()
-                .expect("workspace-folder context menu should exist"),
+                .expect("workspace-folder context menu should exist")
+                .popover,
         );
 
     let labels = current_context_menu_labels(&section);
@@ -2931,10 +3012,12 @@ fn test_workspace_header_context_menu_opens_from_keyboard_for_focused_header_chi
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .header_context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .header_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
     AccessibleAudit::new()
         .properties(&[
@@ -2942,12 +3025,15 @@ fn test_workspace_header_context_menu_opens_from_keyboard_for_focused_header_chi
             gtk4::AccessibleProperty::Description,
         ])
         .assert_on(
-            section
+            &section
                 .imp()
-                .header_context_menu
+                .tree_state
                 .borrow()
+                .context_menus
+                .header_menu
                 .as_ref()
-                .expect("workspace header context menu should exist"),
+                .expect("workspace header context menu should exist")
+                .popover,
         );
 
     let labels = current_header_context_menu_labels(&section);
@@ -2958,10 +3044,13 @@ fn test_workspace_header_context_menu_opens_from_keyboard_for_focused_header_chi
 
     section
         .imp()
-        .header_context_menu
+        .tree_state
         .borrow()
+        .context_menus
+        .header_menu
         .as_ref()
         .expect("workspace header context menu should exist")
+        .popover
         .popdown();
     flush_events();
     assert_eq!(
@@ -3017,7 +3106,7 @@ fn test_file_tree_inline_rename_entry_exposes_accessibility_metadata() {
     });
 
     prepare_context_menu_for_path(&section, &file);
-    section.imp().is_new_item.set(true);
+    section.imp().update_flags(|f| f.is_new_item = true);
     section
         .activate_action("section.rename", None)
         .expect("rename action should exist");
@@ -3033,7 +3122,7 @@ fn test_file_tree_inline_rename_entry_exposes_accessibility_metadata() {
             gtk4::AccessibleProperty::KeyShortcuts,
         ])
         .assert_on(&new_entry);
-    section.imp().is_new_item.set(false);
+    section.imp().update_flags(|f| f.is_new_item = false);
 }
 
 #[test]
@@ -3073,16 +3162,20 @@ fn test_descendant_focus_folder_does_not_mutate_workspace_folder_membership() {
     section.focus_folder(&nested);
     flush_events();
 
-    assert_eq!(*section.imp().drilldown_stack.borrow(), vec![nested]);
     assert_eq!(
-        section.imp().original_folders.borrow()[0].path(),
+        section.imp().tree_state.borrow().drilldown_stack,
+        vec![nested]
+    );
+    assert_eq!(
+        section.imp().tree_state.borrow().original_folders[0].path(),
         folder.path()
     );
     assert_eq!(
         section
             .imp()
-            .workspace_folder_ids
+            .tree_state
             .borrow()
+            .workspace_folder_ids
             .get(folder.path())
             .map(WorkspaceFolderId::as_str),
         Some("folder-id")
@@ -3122,7 +3215,7 @@ fn test_workspace_section_local_history_action_emits_requested_path() {
 fn test_workspace_section_peek_popover_uses_horizontal_offset() {
     ensure_gtk_init();
     let section = LushtextWorkspaceSection::new(WorkspaceId::default());
-    let binding = section.imp().peek_widgets.popover.borrow();
+    let binding = section.imp().peek_widgets.popover();
     let popover = binding.as_ref().expect("peek popover should exist");
     assert_eq!(popover.offset(), (15, 0));
 }
@@ -3138,14 +3231,14 @@ fn test_remove_from_model_top_level_item() {
     top_level_store.append(&FileTreeItem::new(
         PathBuf::from("/tmp/test/a.txt"),
         false,
-        None,
+        DirectoryEmptiness::Unchecked,
     ));
     top_level_store.append(&FileTreeItem::new(
         PathBuf::from("/tmp/test/b.txt"),
         false,
-        None,
+        DirectoryEmptiness::Unchecked,
     ));
-    *section.imp().top_level_store.borrow_mut() = Some(top_level_store.clone());
+    section.imp().tree_state.borrow_mut().top_level_store = Some(top_level_store.clone());
 
     assert_eq!(top_level_store.n_items(), 2);
     assert!(section.remove_from_model(std::path::Path::new("/tmp/test/a.txt")));
@@ -3167,9 +3260,9 @@ fn test_remove_from_model_nonexistent_is_noop() {
     top_level_store.append(&FileTreeItem::new(
         PathBuf::from("/tmp/test/a.txt"),
         false,
-        None,
+        DirectoryEmptiness::Unchecked,
     ));
-    *section.imp().top_level_store.borrow_mut() = Some(top_level_store.clone());
+    section.imp().tree_state.borrow_mut().top_level_store = Some(top_level_store.clone());
 
     assert!(!section.remove_from_model(std::path::Path::new("/tmp/test/does_not_exist.txt")));
     assert_eq!(top_level_store.n_items(), 1);
@@ -3181,20 +3274,24 @@ fn test_remove_from_model_child_item() {
     let section = LushtextWorkspaceSection::new(WorkspaceId::default());
 
     let top_level_store = gio::ListStore::new::<FileTreeItem>();
-    let dir_item = FileTreeItem::new(PathBuf::from("/tmp/test/src"), true, None);
+    let dir_item = FileTreeItem::new(
+        PathBuf::from("/tmp/test/src"),
+        true,
+        DirectoryEmptiness::Unchecked,
+    );
     top_level_store.append(&dir_item);
-    *section.imp().top_level_store.borrow_mut() = Some(top_level_store.clone());
+    section.imp().tree_state.borrow_mut().top_level_store = Some(top_level_store.clone());
 
     let child_store = gio::ListStore::new::<FileTreeItem>();
     child_store.append(&FileTreeItem::new(
         PathBuf::from("/tmp/test/src/main.rs"),
         false,
-        None,
+        DirectoryEmptiness::Unchecked,
     ));
     child_store.append(&FileTreeItem::new(
         PathBuf::from("/tmp/test/src/lib.rs"),
         false,
-        None,
+        DirectoryEmptiness::Unchecked,
     ));
 
     let child_store_c = child_store.clone();
@@ -3206,7 +3303,7 @@ fn test_remove_from_model_child_item() {
             None
         }
     });
-    *section.imp().tree_model.borrow_mut() = Some(tree_model.clone());
+    section.imp().tree_state.borrow_mut().tree_model = Some(tree_model.clone());
 
     if let Some(row) = tree_model.item(0).and_downcast::<gtk4::TreeListRow>() {
         row.set_expanded(true);
@@ -3234,15 +3331,24 @@ fn test_remove_from_model_removes_duplicate_visible_paths() {
     let parent = PathBuf::from("/tmp/test");
 
     let top_level_store = gio::ListStore::new::<FileTreeItem>();
-    top_level_store.append(&FileTreeItem::new(target.clone(), true, None));
-    *section.imp().top_level_store.borrow_mut() = Some(top_level_store.clone());
+    top_level_store.append(&FileTreeItem::new(
+        target.clone(),
+        true,
+        DirectoryEmptiness::Unchecked,
+    ));
+    section.imp().tree_state.borrow_mut().top_level_store = Some(top_level_store.clone());
 
     let child_store = gio::ListStore::new::<FileTreeItem>();
-    child_store.append(&FileTreeItem::new(target.clone(), true, None));
+    child_store.append(&FileTreeItem::new(
+        target.clone(),
+        true,
+        DirectoryEmptiness::Unchecked,
+    ));
     section
         .imp()
-        .dir_stores
+        .tree_state
         .borrow_mut()
+        .dir_stores
         .insert(parent, child_store.downgrade());
 
     assert!(section.remove_from_model(&target));
@@ -3528,8 +3634,9 @@ fn test_load_workspace_folders_preserves_order_and_folder_ids_for_reorder() {
 
     let top_level_store = section
         .imp()
-        .top_level_store
+        .tree_state
         .borrow()
+        .top_level_store
         .as_ref()
         .expect("workspace folders should install a top-level store")
         .clone();
@@ -3560,7 +3667,7 @@ fn test_refresh_reconciles_top_level_rows_without_losing_folder_ids() {
     ]);
     let window = present_section_window(&section);
 
-    *section.imp().original_folders.borrow_mut() = vec![
+    section.imp().tree_state.borrow_mut().original_folders = vec![
         FolderTreeEntry::Directory {
             path: second.path().to_path_buf(),
         },
@@ -3905,7 +4012,7 @@ fn test_cancelled_new_item_cleanup_never_deletes_a_replacement_file() {
     }]);
     let _window = present_section_window(&section);
     prepare_context_menu_for_path(&section, &placeholder);
-    section.imp().is_new_item.set(true);
+    section.imp().update_flags(|f| f.is_new_item = true);
     section
         .activate_action("section.rename", None)
         .expect("rename action should exist");
@@ -3950,7 +4057,7 @@ fn test_cancelled_new_item_cleanup_never_deletes_a_replacement_file() {
         "placeholder cleanup must not delete a replacement file at the same path"
     );
     fixture::assert_text(&placeholder, "REPLACEMENT USER CONTENT\n");
-    section.imp().is_new_item.set(false);
+    section.imp().update_flags(|f| f.is_new_item = false);
 }
 
 #[test]
@@ -4115,7 +4222,13 @@ fn test_slow_watcher_start_and_teardown_leave_main_loop_schedulable() {
         "slow backend creation must not occupy the GTK callback"
     );
     wait_until(Duration::from_secs(3), || {
-        section.imp().watch_runtime.watcher.borrow().is_some()
+        section
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow()
+            .watcher
+            .is_some()
     });
 
     section.set_workspace_watcher_delays_for_test(Duration::ZERO, Duration::from_millis(300));
@@ -4214,8 +4327,9 @@ fn test_rapid_successful_watcher_generations_install_only_the_latest() {
         section
             .imp()
             .watch_runtime
-            .watcher
+            .lifecycle
             .borrow()
+            .watcher
             .as_ref()
             .map(lushtext_services::watch::workspace_watch::WorkspaceWatcher::watched_target_count),
         Some(1)
@@ -4253,13 +4367,22 @@ fn test_stopping_section_during_slow_start_rejects_returned_handle() {
         completion_window_clone.set(true);
     });
     wait_until(Duration::from_secs(1), || completion_window.get());
-    assert!(section.imp().watch_runtime.watcher.borrow().is_none());
     assert!(
         section
             .imp()
             .watch_runtime
-            .poll_source_id
+            .lifecycle
             .borrow()
+            .watcher
+            .is_none()
+    );
+    assert!(
+        section
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow()
+            .poll_source_id
             .is_none()
     );
     assert!(!section.workspace_section_evidence().watcher_is_current);
@@ -4690,8 +4813,9 @@ fn test_stale_empty_folder_probe_cannot_overwrite_newer_nonempty_evidence() {
 
     let top_level_store = section
         .imp()
-        .top_level_store
+        .tree_state
         .borrow()
+        .top_level_store
         .as_ref()
         .cloned()
         .expect("top-level store");
@@ -4700,7 +4824,10 @@ fn test_stale_empty_folder_probe_cannot_overwrite_newer_nonempty_evidence() {
         .and_downcast::<FileTreeItem>()
         .expect("configured folder row");
     let evidence = section.workspace_section_evidence().scan_pressure;
-    assert_eq!(item.is_empty(), Some(false));
+    assert_eq!(
+        item.emptiness(),
+        lushtext_services::workspace::file_tree::DirectoryEmptiness::NonEmpty
+    );
     assert!(evidence.empty_probe_stale_rejections >= 1);
     assert!(evidence.empty_probe_terminal_publications >= 1);
 }
@@ -4739,13 +4866,22 @@ fn test_workspace_watch_error_disconnect_preserves_change_and_manual_recovery() 
         assert_eq!(evidence.refresh_pending_paths, 1);
         assert!(!evidence.refresh_pending_full_reload);
     }
-    assert!(section.imp().watch_runtime.watcher.borrow().is_none());
     assert!(
         section
             .imp()
             .watch_runtime
-            .poll_source_id
+            .lifecycle
             .borrow()
+            .watcher
+            .is_none()
+    );
+    assert!(
+        section
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow()
+            .poll_source_id
             .is_none()
     );
     assert!(
@@ -4793,7 +4929,15 @@ fn test_disconnected_workspace_watcher_settles_as_unavailable() {
     section.disconnect_workspace_watch_for_test();
     assert_eq!(section.poll_workspace_watch_once_for_test(), 1);
 
-    assert!(section.imp().watch_runtime.watcher.borrow().is_none());
+    assert!(
+        section
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow()
+            .watcher
+            .is_none()
+    );
     assert!(
         !section
             .workspace_section_evidence()
@@ -4875,13 +5019,22 @@ fn test_hidden_workspace_watch_pressure_stays_bounded_and_retires_cleanly() {
     assert!(mailbox.full_refresh);
 
     section.stop_workspace_watch_for_test();
-    assert!(section.imp().watch_runtime.watcher.borrow().is_none());
     assert!(
         section
             .imp()
             .watch_runtime
-            .poll_source_id
+            .lifecycle
             .borrow()
+            .watcher
+            .is_none()
+    );
+    assert!(
+        section
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow()
+            .poll_source_id
             .is_none()
     );
 }
@@ -5021,7 +5174,14 @@ fn test_auto_refresh_updates_overlapping_expanded_folder_trees() {
 }
 
 fn top_level_workspace_folder_ids(section: &LushtextWorkspaceSection) -> Vec<String> {
-    let Some(top_level_store) = section.imp().top_level_store.borrow().as_ref().cloned() else {
+    let Some(top_level_store) = section
+        .imp()
+        .tree_state
+        .borrow()
+        .top_level_store
+        .as_ref()
+        .cloned()
+    else {
         return Vec::new();
     };
 
@@ -5037,14 +5197,22 @@ fn top_level_workspace_folder_ids(section: &LushtextWorkspaceSection) -> Vec<Str
 #[test]
 fn test_file_tree_item_pending_rename_default_false() {
     ensure_gtk_init();
-    let item = FileTreeItem::new(PathBuf::from("/tmp/test.txt"), false, None);
+    let item = FileTreeItem::new(
+        PathBuf::from("/tmp/test.txt"),
+        false,
+        DirectoryEmptiness::Unchecked,
+    );
     assert!(!item.is_pending_rename());
 }
 
 #[test]
 fn test_file_tree_item_pending_rename_set_and_clear() {
     ensure_gtk_init();
-    let item = FileTreeItem::new(PathBuf::from("/tmp/test.txt"), false, None);
+    let item = FileTreeItem::new(
+        PathBuf::from("/tmp/test.txt"),
+        false,
+        DirectoryEmptiness::Unchecked,
+    );
     item.set_pending_rename(true);
     assert!(item.is_pending_rename());
     item.set_pending_rename(false);
@@ -5070,8 +5238,8 @@ fn test_add_folder_initializes_tree() {
     let dir = tempfile::tempdir().expect("expected operation to succeed");
     section.add_folder(dir.path(), true);
 
-    assert!(section.imp().top_level_store.borrow().is_some());
-    let top_level_store = section.imp().top_level_store.borrow();
+    assert!(section.imp().tree_state.borrow().top_level_store.is_some());
+    let top_level_store = section.imp().tree_state.borrow().top_level_store.clone();
     let top_level_store = top_level_store
         .as_ref()
         .expect("expected operation to succeed");
@@ -5087,7 +5255,7 @@ fn test_add_folder_deduplicates() {
     section.add_folder(dir.path(), true);
     section.add_folder(dir.path(), true); // duplicate
 
-    let top_level_store = section.imp().top_level_store.borrow();
+    let top_level_store = section.imp().tree_state.borrow().top_level_store.clone();
     let top_level_store = top_level_store
         .as_ref()
         .expect("expected operation to succeed");
@@ -5104,7 +5272,7 @@ fn test_add_folder_appends_multiple() {
     section.add_folder(dir1.path(), true);
     section.add_folder(dir2.path(), true);
 
-    let top_level_store = section.imp().top_level_store.borrow();
+    let top_level_store = section.imp().tree_state.borrow().top_level_store.clone();
     let top_level_store = top_level_store
         .as_ref()
         .expect("expected operation to succeed");
@@ -5143,7 +5311,7 @@ fn test_load_empty_folders_shows_empty_folder_set_state() {
         !section.imp().file_tree_slice.is_visible(),
         "empty folder sets should not show an empty file tree"
     );
-    let top_level_store = section.imp().top_level_store.borrow();
+    let top_level_store = section.imp().tree_state.borrow().top_level_store.clone();
     assert_eq!(
         top_level_store
             .as_ref()
@@ -5151,13 +5319,22 @@ fn test_load_empty_folders_shows_empty_folder_set_state() {
             .n_items(),
         0
     );
-    assert!(section.imp().watch_runtime.watcher.borrow().is_none());
     assert!(
         section
             .imp()
             .watch_runtime
-            .poll_source_id
+            .lifecycle
             .borrow()
+            .watcher
+            .is_none()
+    );
+    assert!(
+        section
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow()
+            .poll_source_id
             .is_none()
     );
     assert_eq!(
@@ -5292,8 +5469,9 @@ fn test_empty_workspace_manual_refresh_noops_without_feedback_or_watchers() {
     section.load_folders(&[]);
     let top_level_store_ptr = section
         .imp()
-        .top_level_store
+        .tree_state
         .borrow()
+        .top_level_store
         .as_ref()
         .expect("empty folder set should still install a top-level store")
         .as_ptr();
@@ -5323,21 +5501,31 @@ fn test_empty_workspace_manual_refresh_noops_without_feedback_or_watchers() {
     assert_eq!(
         section
             .imp()
-            .top_level_store
+            .tree_state
             .borrow()
+            .top_level_store
             .as_ref()
             .expect("top-level store should remain installed")
             .as_ptr(),
         top_level_store_ptr,
         "empty manual refresh should not rebuild the top-level store"
     );
-    assert!(section.imp().watch_runtime.watcher.borrow().is_none());
     assert!(
         section
             .imp()
             .watch_runtime
-            .poll_source_id
+            .lifecycle
             .borrow()
+            .watcher
+            .is_none()
+    );
+    assert!(
+        section
+            .imp()
+            .watch_runtime
+            .lifecycle
+            .borrow()
+            .poll_source_id
             .is_none()
     );
 }
@@ -5901,8 +6089,9 @@ fn test_targeted_refresh_skips_full_expansion_capture_in_large_tree() {
 
     let materialized_rows = section
         .imp()
-        .tree_model
+        .tree_state
         .borrow()
+        .tree_model
         .as_ref()
         .map_or(0, gtk4::TreeListModel::n_items);
     assert!(
@@ -5985,7 +6174,7 @@ fn test_workspace_section_toggle_folders() {
         path: dir.path().to_path_buf(),
     }]);
 
-    let tree_model = section.imp().tree_model.borrow();
+    let tree_model = section.imp().tree_state.borrow().tree_model.clone();
     let tree_model = tree_model.as_ref().expect("expected operation to succeed");
 
     let row = tree_model
@@ -6019,7 +6208,7 @@ fn test_manual_refresh_keeps_collapsed_top_level_folder_collapsed() {
 
     let _window = present_section_window(&section);
     {
-        let tree_model = section.imp().tree_model.borrow();
+        let tree_model = section.imp().tree_state.borrow().tree_model.clone();
         let tree_model = tree_model.as_ref().expect("expected operation to succeed");
         let row = tree_model
             .item(0)
@@ -6038,15 +6227,16 @@ fn test_manual_refresh_keeps_collapsed_top_level_folder_collapsed() {
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .tree_model
+            .tree_state
             .borrow()
+            .tree_model
             .as_ref()
             .and_then(|tree_model| tree_model.item(0))
             .and_downcast::<gtk4::TreeListRow>()
             .is_some_and(|row| !row.is_expanded())
     });
 
-    let tree_model = section.imp().tree_model.borrow();
+    let tree_model = section.imp().tree_state.borrow().tree_model.clone();
     let tree_model = tree_model.as_ref().expect("expected operation to succeed");
     let row = tree_model
         .item(0)
@@ -6086,15 +6276,17 @@ fn test_manual_refresh_keeps_top_level_models_mounted() {
     });
     let top_level_store_ptr = section
         .imp()
-        .top_level_store
+        .tree_state
         .borrow()
+        .top_level_store
         .as_ref()
         .expect("top-level store should exist")
         .as_ptr();
     let tree_model_ptr = section
         .imp()
-        .tree_model
+        .tree_state
         .borrow()
+        .tree_model
         .as_ref()
         .expect("tree model should exist")
         .as_ptr();
@@ -6110,8 +6302,9 @@ fn test_manual_refresh_keeps_top_level_models_mounted() {
     assert_eq!(
         section
             .imp()
-            .top_level_store
+            .tree_state
             .borrow()
+            .top_level_store
             .as_ref()
             .expect("top-level store should still exist")
             .as_ptr(),
@@ -6121,8 +6314,9 @@ fn test_manual_refresh_keeps_top_level_models_mounted() {
     assert_eq!(
         section
             .imp()
-            .tree_model
+            .tree_state
             .borrow()
+            .tree_model
             .as_ref()
             .expect("tree model should still exist")
             .as_ptr(),
@@ -6428,9 +6622,7 @@ fn test_file_peek_click_away_close_restores_sidebar_focus() {
         .section
         .imp()
         .peek_widgets
-        .popover
-        .borrow()
-        .as_ref()
+        .popover()
         .expect("peek popover should exist")
         .popdown();
     wait_until(Duration::from_secs(2), || !fixture.section.peek_visible());
@@ -6458,8 +6650,7 @@ fn test_file_peek_enter_promotes_selected_file() {
                 .section
                 .imp()
                 .peek_widgets
-                .open_button
-                .borrow()
+                .open_button()
                 .as_ref()
                 .is_some_and(gtk4::Button::is_sensitive)
     });
@@ -6490,8 +6681,7 @@ fn test_file_peek_open_button_promotes_selected_file() {
                 .section
                 .imp()
                 .peek_widgets
-                .open_button
-                .borrow()
+                .open_button()
                 .as_ref()
                 .is_some_and(gtk4::Button::is_sensitive)
     });
@@ -6502,13 +6692,11 @@ fn test_file_peek_open_button_promotes_selected_file() {
             gtk4::AccessibleProperty::Description,
         ])
         .assert_on(
-            fixture
+            &fixture
                 .section
                 .imp()
                 .peek_widgets
-                .popover
-                .borrow()
-                .as_ref()
+                .popover()
                 .expect("peek popover should exist"),
         );
     AccessibleAudit::new()
@@ -6517,13 +6705,11 @@ fn test_file_peek_open_button_promotes_selected_file() {
             gtk4::AccessibleProperty::Description,
         ])
         .assert_on(
-            fixture
+            &fixture
                 .section
                 .imp()
                 .peek_widgets
-                .body_stack
-                .borrow()
-                .as_ref()
+                .body_stack()
                 .expect("peek body stack should exist"),
         );
     AccessibleAudit::new()
@@ -6534,13 +6720,11 @@ fn test_file_peek_open_button_promotes_selected_file() {
             gtk4::AccessibleProperty::MultiLine,
         ])
         .assert_on(
-            fixture
+            &fixture
                 .section
                 .imp()
                 .peek_widgets
-                .text_view
-                .borrow()
-                .as_ref()
+                .text_view()
                 .expect("peek text view should exist"),
         );
     AccessibleAudit::new()
@@ -6550,13 +6734,11 @@ fn test_file_peek_open_button_promotes_selected_file() {
             gtk4::AccessibleProperty::ValueText,
         ])
         .assert_on(
-            fixture
+            &fixture
                 .section
                 .imp()
                 .peek_widgets
-                .open_button
-                .borrow()
-                .as_ref()
+                .open_button()
                 .expect("peek open button should exist"),
         );
 
@@ -6564,9 +6746,7 @@ fn test_file_peek_open_button_promotes_selected_file() {
         .section
         .imp()
         .peek_widgets
-        .open_button
-        .borrow()
-        .as_ref()
+        .open_button()
         .expect("peek open button should exist")
         .emit_clicked();
     wait_until(Duration::from_secs(2), || !fixture.section.peek_visible());
@@ -6596,9 +6776,7 @@ fn test_file_peek_binary_fallback_disables_open() {
             .section
             .imp()
             .peek_widgets
-            .open_button
-            .borrow()
-            .as_ref()
+            .open_button()
             .expect("peek open button should exist")
             .is_sensitive()
     );
@@ -6610,13 +6788,11 @@ fn test_file_peek_binary_fallback_disables_open() {
         ])
         .states(&[gtk4::AccessibleState::Disabled])
         .assert_on(
-            fixture
+            &fixture
                 .section
                 .imp()
                 .peek_widgets
-                .open_button
-                .borrow()
-                .as_ref()
+                .open_button()
                 .expect("peek open button should exist"),
         );
 }
@@ -6734,8 +6910,9 @@ fn test_scrolling_and_collapsing_300_directories_starts_no_bind_time_child_scans
     {
         let tree_model = section
             .imp()
-            .tree_model
+            .tree_state
             .borrow()
+            .tree_model
             .as_ref()
             .cloned()
             .expect("tree model");
@@ -6746,10 +6923,14 @@ fn test_scrolling_and_collapsing_300_directories_starts_no_bind_time_child_scans
                 && let Some(path) = item.path()
                 && path != root
             {
-                match item.is_empty() {
-                    Some(false) => hinted_nonempty_paths.push(path),
-                    None => unhinted_paths.push(path),
-                    Some(true) => panic!(
+                match item.emptiness() {
+                    lushtext_services::workspace::file_tree::DirectoryEmptiness::NonEmpty => {
+                        hinted_nonempty_paths.push(path);
+                    }
+                    lushtext_services::workspace::file_tree::DirectoryEmptiness::Unchecked => {
+                        unhinted_paths.push(path);
+                    }
+                    lushtext_services::workspace::file_tree::DirectoryEmptiness::Empty => panic!(
                         "synthetic non-empty subdir marked empty: {}",
                         path.display()
                     ),
@@ -7099,7 +7280,10 @@ fn test_emptiness_hints_watch_deltas_and_same_turn_refresh_under_deferred_materi
         .item()
         .and_downcast::<FileTreeItem>()
         .expect("empty item");
-    assert_eq!(empty_item.is_empty(), Some(true));
+    assert_eq!(
+        empty_item.emptiness(),
+        lushtext_services::workspace::file_tree::DirectoryEmptiness::Empty
+    );
     assert!(!empty_row.is_expandable(), "Some(true) row has no expander");
     let (empty_label, empty_focus) = realized_row_label_and_focus_button(&section, &empty_dir);
     assert!(
@@ -7122,7 +7306,10 @@ fn test_emptiness_hints_watch_deltas_and_same_turn_refresh_under_deferred_materi
         .item()
         .and_downcast::<FileTreeItem>()
         .expect("nonempty item");
-    assert_eq!(nonempty_item.is_empty(), Some(false));
+    assert_eq!(
+        nonempty_item.emptiness(),
+        lushtext_services::workspace::file_tree::DirectoryEmptiness::NonEmpty
+    );
     assert!(
         nonempty_row.is_expandable(),
         "Some(false) row keeps expander"
@@ -7146,7 +7333,7 @@ fn test_emptiness_hints_watch_deltas_and_same_turn_refresh_under_deferred_materi
         .find(|path| {
             row_for_path(&section, path)
                 .and_then(|r| r.item().and_downcast::<FileTreeItem>())
-                .is_some_and(|i| i.is_empty().is_none())
+                .is_some_and(|i| !i.emptiness().is_checked())
         })
         .expect("lookahead cap 100 over 105 subdirs leaves at least one None row")
         .clone();
@@ -7155,7 +7342,10 @@ fn test_emptiness_hints_watch_deltas_and_same_turn_refresh_under_deferred_materi
         .item()
         .and_downcast::<FileTreeItem>()
         .expect("unhinted item");
-    assert_eq!(unhinted_item.is_empty(), None);
+    assert_eq!(
+        unhinted_item.emptiness(),
+        lushtext_services::workspace::file_tree::DirectoryEmptiness::Unchecked
+    );
     assert!(unhinted_row.is_expandable(), "None row keeps expander");
     section.imp().file_tree_view.scroll_to(
         unhinted_row.position(),

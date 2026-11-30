@@ -33,13 +33,13 @@ pub use commands::{
 };
 pub use fuzzy::{PALETTE_CANCEL_CHECK_INTERVAL, compare_palette_rank, fuzzy_score};
 pub use grouped::{GroupedSearchInput, grouped_search, hidden_matches};
-pub use index::FileIndexMutationLedger;
 pub use index::{
     FileIndex, FileIndexBuildCoordinator, FileIndexBuildCoordinatorSnapshot, FileIndexBuildMetrics,
     FileIndexBuildOutcome, FileIndexBuildRequest, FileIndexBuildStart, FileIndexTruncationReason,
     INDEX_INCREMENTAL_GROWTH_DIVISOR, IndexedFile, MAX_FILE_INDEX_BUILD_RETAINED_BYTES,
     MAX_FILE_INDEX_RETAINED_BYTES, MAX_INDEXED_DIRECTORIES, MAX_INDEXED_FILES, OpenTabExclusion,
 };
+pub use index::{FileIndexMutationBatch, FileIndexMutationLedger};
 #[cfg(any(test, feature = "test-utils"))]
 pub use index::{OwnedIndexedFile, reference};
 #[cfg(test)]

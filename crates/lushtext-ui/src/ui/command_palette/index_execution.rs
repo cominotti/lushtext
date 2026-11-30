@@ -33,7 +33,7 @@ use gtk4::glib;
 
 use crate::ui::plain_disposal::DisposalReservation;
 use lushtext_model::values::SharedPath;
-use lushtext_services::palette::{FileIndex, FileIndexMutationLedger};
+use lushtext_services::palette::FileIndex;
 
 use super::LushtextCommandPalette;
 use super::policy::{
@@ -62,7 +62,7 @@ impl LushtextCommandPalette {
     ) {
         let imp = self.imp();
         let index = index.into_retained_current();
-        let previous = std::mem::replace(&mut *imp.file_index.borrow_mut(), Arc::new(index));
+        let previous = std::mem::replace(&mut imp.sources.borrow_mut().file_index, Arc::new(index));
         let last_owned = Arc::strong_count(&previous) == 1;
         let released_len = previous.len();
         drop(previous);
@@ -71,21 +71,27 @@ impl LushtextCommandPalette {
             last_owned,
             released_len,
         );
-        imp.file_index_generation
-            .set(imp.file_index_generation.get().next());
+        {
+            let mut updates = imp.index_updates.borrow_mut();
+            updates.generation = updates.generation.next();
+        }
         imp.restart_query_if_open();
     }
 
     /// Index stages 4 to 8: take the queue, run the worker, arbitrate the result.
     pub(super) fn dispatch_index_mutation(&self, reservation: DisposalReservation) {
         let imp = self.imp();
-        let updates = std::mem::take(&mut *imp.pending_index_updates.borrow_mut());
-        imp.pending_index_update_bytes.set(0);
-        let kind = policy::select_batch_kind(imp.index_update_rebuild_pending.replace(false));
-        let batch = FileIndexMutationBatch { kind, updates };
-        let ticket = FileIndexMutationTicket::new(imp.file_index_generation.get(), kind);
-        let base = Arc::clone(&imp.file_index.borrow());
-        imp.index_update_worker_running.set(true);
+        let (batch, ticket) = {
+            let mut updates_state = imp.index_updates.borrow_mut();
+            let updates = std::mem::take(&mut updates_state.pending_updates);
+            updates_state.pending_update_bytes = lushtext_model::values::Bytes::ZERO;
+            let rebuild_pending = std::mem::replace(&mut updates_state.rebuild_pending, false);
+            let kind = policy::select_batch_kind(rebuild_pending);
+            let ticket = FileIndexMutationTicket::new(updates_state.generation, kind);
+            updates_state.worker_running = true;
+            (FileIndexMutationBatch { kind, updates }, ticket)
+        };
+        let base = Arc::clone(&imp.sources.borrow().file_index);
         gtk_lush_tasks::spawn_blocking_then(
             self.clone(),
             move || {
@@ -108,14 +114,16 @@ impl LushtextCommandPalette {
         index: crate::ui::plain_disposal::DisposalOwned<FileIndex>,
     ) {
         let imp = self.imp();
-        imp.index_update_worker_running.set(false);
-        let facts = FileIndexMutationFacts {
-            live_generation: imp.file_index_generation.get(),
+        let live_generation = {
+            let mut updates_state = imp.index_updates.borrow_mut();
+            updates_state.worker_running = false;
+            updates_state.generation
         };
+        let facts = FileIndexMutationFacts { live_generation };
         match ticket.arbitrate(facts) {
             FileIndexMutationArbitration::Accept { next_generation } => {
                 let previous =
-                    std::mem::replace(&mut *imp.file_index.borrow_mut(), Arc::new(index));
+                    std::mem::replace(&mut imp.sources.borrow_mut().file_index, Arc::new(index));
                 let last_owned = Arc::strong_count(&previous) == 1;
                 let released_len = previous.len();
                 drop(previous);
@@ -124,7 +132,7 @@ impl LushtextCommandPalette {
                     last_owned,
                     released_len,
                 );
-                imp.file_index_generation.set(next_generation);
+                imp.index_updates.borrow_mut().generation = next_generation;
                 imp.restart_query_if_open();
             }
             FileIndexMutationArbitration::RejectAndReplay => {
@@ -138,22 +146,21 @@ impl LushtextCommandPalette {
                 // A full replacement won the race. Replay this worker's
                 // mutations before newer queued ones so neither source of
                 // truth is silently lost.
-                imp.index_update_rebuild_pending.set(true);
+                imp.index_updates.borrow_mut().rebuild_pending = true;
                 self.schedule_index_flush();
             }
         }
         // Index stage 8: a queue that refilled during the worker gets a tail turn.
-        if !imp.pending_index_updates.borrow().is_empty() {
+        if !imp.index_updates.borrow().pending_updates.is_empty() {
             self.schedule_index_flush();
         }
     }
 }
 
-/// Apply one pending incremental index mutation under its worker ledger.
+/// Apply one pending incremental index mutation under its worker batch.
 fn apply_file_index_update(
     update: &FileIndexUpdate,
-    index: &mut FileIndex,
-    ledger: &mut FileIndexMutationLedger,
+    batch: &mut lushtext_services::palette::FileIndexMutationBatch<'_>,
 ) {
     match update {
         FileIndexUpdate::Create {
@@ -161,11 +168,11 @@ fn apply_file_index_update(
             workspace_folder,
         } => {
             let folder = SharedPath::from(workspace_folder.as_path());
-            index.add_path_for_bounded_batch(path, &folder, ledger);
+            batch.add_path(path, &folder);
         }
-        FileIndexUpdate::Delete(path) => index.remove_path_for_bounded_batch(path, ledger),
+        FileIndexUpdate::Delete(path) => batch.remove_path(path),
         FileIndexUpdate::Rename { old_path, new_path } => {
-            index.rename_path_for_bounded_batch(old_path, new_path, ledger);
+            batch.rename_path(old_path, new_path);
         }
     }
 }
@@ -178,11 +185,11 @@ fn apply_index_mutation_batch(
     match batch.kind {
         FileIndexUpdateBatchKind::Incremental => {
             let mut index = (***base).clone();
-            let mut ledger = index.incremental_mutation_ledger();
+            let mut mutation = index.begin_mutation_batch();
             for update in &batch.updates {
-                apply_file_index_update(update, &mut index, &mut ledger);
+                apply_file_index_update(update, &mut mutation);
             }
-            index.finish_mutation_batch(&mut ledger);
+            let ledger = mutation.commit();
             debug_assert_eq!(ledger.retained_bytes(), index.retained_byte_weight());
             debug_assert!(
                 ledger.peak_retained_bytes()
@@ -220,39 +227,39 @@ mod tests {
         let base = FileIndex::from(vec![indexed("one.rs"), indexed("two.rs")]);
 
         let mut created = base.clone();
-        let mut ledger = created.incremental_mutation_ledger();
-        apply_file_index_update(
-            &FileIndexUpdate::Create {
-                path: folder.join("three.rs"),
-                workspace_folder: PathBuf::from("/workspace"),
-            },
-            &mut created,
-            &mut ledger,
-        );
-        created.finish_mutation_batch(&mut ledger);
+        {
+            let mut mutation = created.begin_mutation_batch();
+            apply_file_index_update(
+                &FileIndexUpdate::Create {
+                    path: folder.join("three.rs"),
+                    workspace_folder: PathBuf::from("/workspace"),
+                },
+                &mut mutation,
+            );
+        }
         assert_eq!(created.len(), 3, "Create must add a file");
 
         let mut deleted = base.clone();
-        let mut ledger = deleted.incremental_mutation_ledger();
-        apply_file_index_update(
-            &FileIndexUpdate::Delete(folder.join("one.rs")),
-            &mut deleted,
-            &mut ledger,
-        );
-        deleted.finish_mutation_batch(&mut ledger);
+        {
+            let mut mutation = deleted.begin_mutation_batch();
+            apply_file_index_update(
+                &FileIndexUpdate::Delete(folder.join("one.rs")),
+                &mut mutation,
+            );
+        }
         assert_eq!(deleted.len(), 1, "Delete must remove a file");
 
         let mut renamed = base;
-        let mut ledger = renamed.incremental_mutation_ledger();
-        apply_file_index_update(
-            &FileIndexUpdate::Rename {
-                old_path: folder.join("one.rs"),
-                new_path: folder.join("renamed.rs"),
-            },
-            &mut renamed,
-            &mut ledger,
-        );
-        renamed.finish_mutation_batch(&mut ledger);
+        {
+            let mut mutation = renamed.begin_mutation_batch();
+            apply_file_index_update(
+                &FileIndexUpdate::Rename {
+                    old_path: folder.join("one.rs"),
+                    new_path: folder.join("renamed.rs"),
+                },
+                &mut mutation,
+            );
+        }
         assert_eq!(renamed.len(), 2, "Rename keeps the count");
         assert!(
             renamed

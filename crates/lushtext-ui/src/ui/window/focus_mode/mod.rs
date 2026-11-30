@@ -173,7 +173,7 @@ impl LushtextWindow {
         self.imp()
             .markdown_preview
             .set_focus_mode_readable_column(preview_readable_column_applies(self), target);
-        if self.imp().preview_mode.get() {
+        if self.imp().preview().is_preview_only() {
             self.queue_preview_layout_settle();
         }
     }
@@ -196,7 +196,7 @@ impl LushtextWindow {
         // Stage 1 — capture.
         let entry = FocusModeEntry {
             was_fullscreen: self.is_fullscreen(),
-            had_side_by_side_preview: imp.preview_visible.get(),
+            had_side_by_side_preview: imp.preview().is_pane_visible(),
         };
         imp.focus_mode.phase.set(FocusModePhase::Active {
             entry,
@@ -334,7 +334,7 @@ impl LushtextWindow {
 /// Shared by the refresh path and the evidence surface so a probe reports what
 /// the preview was actually told rather than a parallel derivation.
 fn preview_readable_column_applies(window: &LushtextWindow) -> bool {
-    let layout = if window.imp().preview_mode.get() {
+    let layout = if window.imp().preview().is_preview_only() {
         policy::PreviewLayoutMode::PreviewOnly
     } else {
         policy::PreviewLayoutMode::SideBySide

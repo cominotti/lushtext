@@ -5,6 +5,8 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use crate::values::Bytes;
+
 /// Maximum fallback identities retained when root alias coverage is ambiguous.
 ///
 /// Kind: presentation cap; a power of two, never rounded down (`power-of-two-thresholds` D12).
@@ -191,8 +193,8 @@ impl WorkspaceSearchTraversalPlan {
         traversal_index: usize,
         walked_path: &Path,
     ) -> Option<&WorkspaceSearchDisplayRoot> {
-        let canonical_candidate = self.canonical_candidate(traversal_index, walked_path)?;
-        self.display_owner(walked_path, canonical_candidate.as_deref())
+        self.resolved_walked_owner(traversal_index, walked_path)
+            .map(|(display, _)| display)
     }
 
     /// Return a display-relative path under the first configured owner.
@@ -202,8 +204,8 @@ impl WorkspaceSearchTraversalPlan {
         traversal_index: usize,
         walked_path: &Path,
     ) -> Option<PathBuf> {
-        let canonical_candidate = self.canonical_candidate(traversal_index, walked_path)?;
-        let display = self.display_owner(walked_path, canonical_candidate.as_deref())?;
+        let (display, canonical_candidate) =
+            self.resolved_walked_owner(traversal_index, walked_path)?;
         match (display.canonical_path.as_ref(), canonical_candidate) {
             (Some(root), Some(candidate)) => {
                 candidate.strip_prefix(root).ok().map(Path::to_path_buf)
@@ -215,23 +217,36 @@ impl WorkspaceSearchTraversalPlan {
         }
     }
 
+    fn resolved_walked_owner(
+        &self,
+        traversal_index: usize,
+        walked_path: &Path,
+    ) -> Option<(&WorkspaceSearchDisplayRoot, Option<PathBuf>)> {
+        let canonical_candidate = match self.canonical_candidate(traversal_index, walked_path) {
+            CanonicalCandidate::OutsideRoot => return None,
+            CanonicalCandidate::UnresolvedRoot => None,
+            CanonicalCandidate::Resolved(path) => Some(path),
+        };
+        let display = self.display_owner(walked_path, canonical_candidate.as_deref())?;
+        Some((display, canonical_candidate))
+    }
+
     /// Project one walked path into its traversal root's canonical namespace.
-    ///
-    /// The outer `Option` is traversal-membership failure; the inner value is
-    /// `None` when the traversal root itself has no canonical identity.
     fn canonical_candidate(
         &self,
         traversal_index: usize,
         walked_path: &Path,
-    ) -> Option<Option<PathBuf>> {
-        let traversal = self.traversal_roots.get(traversal_index)?;
-        let relative = walked_path.strip_prefix(&traversal.scan_path).ok()?;
-        Some(
-            traversal
-                .canonical_path
-                .as_ref()
-                .map(|root| root.join(relative)),
-        )
+    ) -> CanonicalCandidate {
+        let Some(traversal) = self.traversal_roots.get(traversal_index) else {
+            return CanonicalCandidate::OutsideRoot;
+        };
+        let Ok(relative) = walked_path.strip_prefix(&traversal.scan_path) else {
+            return CanonicalCandidate::OutsideRoot;
+        };
+        match traversal.canonical_path.as_ref() {
+            Some(root) => CanonicalCandidate::Resolved(root.join(relative)),
+            None => CanonicalCandidate::UnresolvedRoot,
+        }
     }
 
     fn display_owner(
@@ -248,20 +263,30 @@ impl WorkspaceSearchTraversalPlan {
     }
 }
 
+/// Result of projecting a walked path into a traversal root's canonical namespace.
+enum CanonicalCandidate {
+    /// The walked path does not belong to the referenced traversal root.
+    OutsideRoot,
+    /// The walked path belongs to a traversal root without canonical identity.
+    UnresolvedRoot,
+    /// The walked path projected onto the traversal root's canonical prefix.
+    Resolved(PathBuf),
+}
+
 /// Entry and byte ceilings for ambiguous-alias fallback identity retention.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkspaceSearchFallbackLimits {
     /// Maximum distinct file identities retained.
     pub entries: usize,
     /// Maximum conservative path ownership retained.
-    pub path_bytes: u64,
+    pub path_bytes: Bytes,
 }
 
 impl Default for WorkspaceSearchFallbackLimits {
     fn default() -> Self {
         Self {
             entries: WORKSPACE_SEARCH_FALLBACK_ENTRY_LIMIT,
-            path_bytes: WORKSPACE_SEARCH_FALLBACK_PATH_BYTE_LIMIT,
+            path_bytes: Bytes::from_bytes(WORKSPACE_SEARCH_FALLBACK_PATH_BYTE_LIMIT),
         }
     }
 }
@@ -292,7 +317,7 @@ pub struct WorkspaceSearchFallbackMetrics {
     /// Current and peak admitted identities; identities live for the generation.
     pub entries: usize,
     /// Current and peak conservative path ownership; paths live for the generation.
-    pub path_bytes: u64,
+    pub path_bytes: Bytes,
 }
 
 /// Saturating per-generation identity ledger used only for ambiguous root aliases.
@@ -348,12 +373,14 @@ impl WorkspaceSearchFallbackLedger {
     }
 }
 
-fn conservative_path_bytes(path: &Path) -> u64 {
-    u64::try_from(std::mem::size_of::<PathBuf>())
-        .unwrap_or(u64::MAX)
-        .saturating_add(
-            u64::try_from(path.as_os_str().as_encoded_bytes().len()).unwrap_or(u64::MAX),
-        )
+fn conservative_path_bytes(path: &Path) -> Bytes {
+    Bytes::from_bytes(
+        u64::try_from(std::mem::size_of::<PathBuf>())
+            .unwrap_or(u64::MAX)
+            .saturating_add(
+                u64::try_from(path.as_os_str().as_encoded_bytes().len()).unwrap_or(u64::MAX),
+            ),
+    )
 }
 
 #[cfg(test)]
@@ -456,7 +483,7 @@ mod tests {
     fn fallback_ledger_stops_at_exact_entry_boundary() {
         let mut ledger = WorkspaceSearchFallbackLedger::new(WorkspaceSearchFallbackLimits {
             entries: 1,
-            path_bytes: u64::MAX,
+            path_bytes: Bytes::MAX,
         });
         assert_eq!(
             ledger.try_claim(PathBuf::from("/repo/a")),
@@ -491,7 +518,7 @@ mod tests {
 
         let mut short_ledger = WorkspaceSearchFallbackLedger::new(WorkspaceSearchFallbackLimits {
             entries: usize::MAX,
-            path_bytes: exact - 1,
+            path_bytes: Bytes::from_bytes(exact.as_bytes() - 1),
         });
         assert_eq!(
             short_ledger.try_claim(path),

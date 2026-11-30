@@ -53,8 +53,8 @@ impl LushtextEditorPage {
     /// again after the turn, and once more before publishing, so this predicate
     /// is named rather than spelled out at each of those three points.
     fn minimap_analysis_is_current(&self, generation: AnalysisGeneration, lifetime: u64) -> bool {
-        let analysis = &self.imp().minimap.analysis;
-        analysis.generation.get() == generation && analysis.lifetime.get() == lifetime
+        let metrics = self.imp().minimap.analysis.metrics();
+        metrics.generation == generation && metrics.lifetime == lifetime
     }
 
     pub(super) fn run_minimap_analysis_slice(
@@ -97,10 +97,11 @@ impl LushtextEditorPage {
         session.buffer.move_mark(&session.cursor_mark, &iter);
         #[cfg(feature = "test-utils")]
         {
-            analysis.slices.set(analysis.slices.get().saturating_add(1));
-            analysis
-                .chars_per_slice_high_water
-                .set(analysis.chars_per_slice_high_water.get().max(inspected));
+            analysis.update_metrics(|metrics| {
+                metrics.slices = metrics.slices.saturating_add(1);
+                metrics.chars_per_slice_high_water =
+                    metrics.chars_per_slice_high_water.max(inspected);
+            });
             if let Some(hook) = analysis.after_slice_hook.take() {
                 hook();
             }
@@ -137,9 +138,9 @@ impl LushtextEditorPage {
             result: session.accumulator.finish(),
         }));
         #[cfg(feature = "test-utils")]
-        analysis
-            .terminals
-            .set(analysis.terminals.get().saturating_add(1));
+        analysis.update_metrics(|metrics| {
+            metrics.terminals = metrics.terminals.saturating_add(1);
+        });
         self.run_minimap_refresh();
         glib::ControlFlow::Break
     }

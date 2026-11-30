@@ -13,6 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use lushtext_model::values::Bytes;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -126,7 +127,7 @@ pub enum RecoveryProblem {
     /// The JSON envelope used the right kind but an unsupported version.
     UnsupportedVersion {
         /// Version found in the file.
-        version: u32,
+        version: u64,
         /// Supported version list used in diagnostics.
         supported_versions: String,
     },
@@ -143,9 +144,9 @@ pub enum RecoveryProblem {
     /// The metadata file is too large to read on the recovery path.
     Oversized {
         /// Current file length in bytes.
-        size_bytes: u64,
+        size_bytes: Bytes,
         /// Configured maximum allowed read size.
-        max_bytes: u64,
+        max_bytes: Bytes,
     },
     /// A caller rebuilt deterministic state from surviving evidence.
     Repaired {
@@ -186,8 +187,13 @@ pub enum RecoveryPreservation {
         /// App-owned quarantine path containing the original metadata.
         path: PathBuf,
     },
-    /// The original bytes were copied into quarantine while the source remains.
+    /// The original bytes were copied into quarantine during move-fallback so callers may replace.
     CopiedToQuarantine {
+        /// App-owned quarantine path containing the copied metadata bytes.
+        path: PathBuf,
+    },
+    /// The original bytes were copied into quarantine while the original stays in place (replacement disallowed).
+    CopiedKeepingOriginal {
         /// App-owned quarantine path containing the copied metadata bytes.
         path: PathBuf,
     },
@@ -205,7 +211,9 @@ impl RecoveryPreservation {
     #[must_use]
     pub fn quarantine_path(&self) -> Option<&Path> {
         match self {
-            Self::Quarantined { path } | Self::CopiedToQuarantine { path } => Some(path),
+            Self::Quarantined { path }
+            | Self::CopiedToQuarantine { path }
+            | Self::CopiedKeepingOriginal { path } => Some(path),
             Self::NotNeeded | Self::PreservedInPlace | Self::Failed { .. } => None,
         }
     }
@@ -231,11 +239,15 @@ pub struct RecoveryDiagnostic {
     pub problem: RecoveryProblem,
     /// Preservation outcome for the original evidence.
     pub preservation: RecoveryPreservation,
-    /// Whether callers may safely replace the original metadata path.
-    pub replacement_allowed: bool,
 }
 
 impl RecoveryDiagnostic {
+    /// Whether callers may safely replace the original metadata path.
+    #[must_use]
+    pub const fn replacement_allowed(&self) -> bool {
+        self.preservation.allows_replacement()
+    }
+
     /// Return heap bytes retained by this diagnostic's owned evidence.
     #[must_use]
     pub fn retained_heap_byte_weight(&self) -> u64 {
@@ -252,7 +264,8 @@ impl RecoveryDiagnostic {
         };
         let preservation = match &self.preservation {
             RecoveryPreservation::Quarantined { path }
-            | RecoveryPreservation::CopiedToQuarantine { path } => path.capacity(),
+            | RecoveryPreservation::CopiedToQuarantine { path }
+            | RecoveryPreservation::CopiedKeepingOriginal { path } => path.capacity(),
             RecoveryPreservation::Failed { detail } => detail.capacity(),
             RecoveryPreservation::NotNeeded | RecoveryPreservation::PreservedInPlace => 0,
         };
@@ -273,13 +286,11 @@ impl RecoveryDiagnostic {
         problem: RecoveryProblem,
         preservation: RecoveryPreservation,
     ) -> Self {
-        let replacement_allowed = preservation.allows_replacement();
         Self {
             class,
             original_path: original_path.into(),
             problem,
             preservation,
-            replacement_allowed,
         }
     }
 
@@ -297,7 +308,6 @@ impl RecoveryDiagnostic {
                 detail: detail.into(),
             },
             preservation: RecoveryPreservation::NotNeeded,
-            replacement_allowed: true,
         }
     }
 
@@ -315,7 +325,6 @@ impl RecoveryDiagnostic {
                 detail: detail.into(),
             },
             preservation: RecoveryPreservation::PreservedInPlace,
-            replacement_allowed: false,
         }
     }
 
@@ -368,7 +377,7 @@ impl<T> RecoveryLoad<T> {
     pub fn replacement_allowed(&self) -> bool {
         self.diagnostics
             .iter()
-            .all(|diagnostic| diagnostic.replacement_allowed)
+            .all(RecoveryDiagnostic::replacement_allowed)
     }
 }
 
@@ -381,7 +390,7 @@ pub struct RecoveryLoadConfig<'a> {
     /// Metadata class used in diagnostics and quarantine filenames.
     pub class: RecoveryMetadataClass,
     /// Maximum bytes to read from a regular metadata file.
-    pub max_bytes: u64,
+    pub max_bytes: Bytes,
     /// Optional quarantine directory override used by tests and future tooling.
     pub quarantine_dir: Option<PathBuf>,
 }
@@ -394,14 +403,14 @@ impl<'a> RecoveryLoadConfig<'a> {
             data_dir,
             path,
             class,
-            max_bytes: DEFAULT_MAX_METADATA_BYTES,
+            max_bytes: Bytes::from_bytes(DEFAULT_MAX_METADATA_BYTES),
             quarantine_dir: None,
         }
     }
 
     /// Override the byte cap for tests or unusually small metadata classes.
     #[must_use]
-    pub const fn with_max_bytes(mut self, max_bytes: u64) -> Self {
+    pub const fn with_max_bytes(mut self, max_bytes: Bytes) -> Self {
         self.max_bytes = max_bytes;
         self
     }
@@ -635,15 +644,26 @@ pub fn save_json_path<T: Serialize>(path: &Path, value: &T) -> Result<(), Recove
 ///
 /// Returns an error when the current file is unsafe to replace, the parent
 /// directory cannot be created, serialization fails, or the durable write fails.
-pub fn save_enveloped_json_path<T>(
+pub fn save_enveloped_json_path<T: Serialize + DeserializeOwned>(
     config: &RecoveryLoadConfig<'_>,
     expected_kind: &'static str,
     value: &T,
-) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError>
-where
-    T: Serialize + DeserializeOwned,
-{
-    save_enveloped_json_path_accepting(config, expected_kind, &[], value)
+) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
+    save_enveloped_json_path_as::<T, T>(config, expected_kind, value)
+}
+
+/// Variant of [`save_enveloped_json_path`] allowing a borrowed serializable view
+/// (`Value`) while validating existing files against `Expected`.
+///
+/// # Errors
+///
+/// Same failure modes as [`save_enveloped_json_path`].
+pub fn save_enveloped_json_path_as<Expected: DeserializeOwned, Value: Serialize + ?Sized>(
+    config: &RecoveryLoadConfig<'_>,
+    expected_kind: &'static str,
+    value: &Value,
+) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
+    save_enveloped_json_inner::<Expected, Value>(config, expected_kind, &[], value)
 }
 
 /// Write a v1 envelope while accepting explicit legacy kinds for replacement.
@@ -655,16 +675,22 @@ where
 ///
 /// Returns an error when the current file is unsafe to replace, the parent
 /// directory cannot be created, serialization fails, or the durable write fails.
-pub fn save_enveloped_json_path_accepting<T>(
+pub fn save_enveloped_json_path_accepting<T: Serialize + DeserializeOwned>(
     config: &RecoveryLoadConfig<'_>,
     expected_kind: &'static str,
     accepted_legacy_kinds: &[&'static str],
     value: &T,
-) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError>
-where
-    T: Serialize + DeserializeOwned,
-{
-    let preparation = prepare_enveloped_json_replacement_accepting::<T>(
+) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
+    save_enveloped_json_inner::<T, T>(config, expected_kind, accepted_legacy_kinds, value)
+}
+
+fn save_enveloped_json_inner<Expected: DeserializeOwned, Value: Serialize + ?Sized>(
+    config: &RecoveryLoadConfig<'_>,
+    expected_kind: &'static str,
+    accepted_legacy_kinds: &[&'static str],
+    value: &Value,
+) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
+    let preparation = prepare_enveloped_json_replacement_accepting::<Expected>(
         config,
         expected_kind,
         accepted_legacy_kinds,
@@ -746,11 +772,11 @@ where
     F: FnOnce(RecoveryRepairContext<'_>) -> RecoveryRepair<T>,
 {
     match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes => {
+        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
             return default_after_problem(
                 config,
                 &RecoveryProblem::Oversized {
-                    size_bytes: facts.byte_size,
+                    size_bytes: Bytes::from_bytes(facts.byte_size),
                     max_bytes: config.max_bytes,
                 },
                 None,
@@ -820,11 +846,11 @@ where
     F: FnOnce(RecoveryRepairContext<'_>) -> RecoveryRepair<T>,
 {
     match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes => {
+        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
             return default_after_problem(
                 config,
                 &RecoveryProblem::Oversized {
-                    size_bytes: facts.byte_size,
+                    size_bytes: Bytes::from_bytes(facts.byte_size),
                     max_bytes: config.max_bytes,
                 },
                 None,
@@ -892,11 +918,11 @@ where
     T: DeserializeOwned,
 {
     match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes => {
+        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
             return default_after_problem(
                 config,
                 &RecoveryProblem::Oversized {
-                    size_bytes: facts.byte_size,
+                    size_bytes: Bytes::from_bytes(facts.byte_size),
                     max_bytes: config.max_bytes,
                 },
                 None,
@@ -1113,13 +1139,7 @@ pub fn copy_into_quarantine(
     problem: RecoveryProblem,
 ) -> RecoveryDiagnostic {
     let preservation = copy_original_into_quarantine(config, &problem);
-    RecoveryDiagnostic {
-        class: config.class,
-        original_path: config.path.to_path_buf(),
-        problem,
-        preservation,
-        replacement_allowed: false,
-    }
+    RecoveryDiagnostic::with_preservation(config.class, config.path, problem, preservation)
 }
 
 fn copy_original_into_quarantine(
@@ -1128,9 +1148,13 @@ fn copy_original_into_quarantine(
 ) -> RecoveryPreservation {
     let capacity_hint = fs_metadata::file_stat(config.path)
         .map_or(0, |facts| facts.byte_size)
-        .min(config.max_bytes);
-    let bytes = match fs_read::bounded_bytes(config.path, config.max_bytes, capacity_hint, || false)
-    {
+        .min(config.max_bytes.as_bytes());
+    let bytes = match fs_read::bounded_bytes(
+        config.path,
+        config.max_bytes.as_bytes(),
+        capacity_hint,
+        || false,
+    ) {
         Ok(bytes) => bytes,
         Err(error) => {
             return RecoveryPreservation::Failed {
@@ -1156,7 +1180,7 @@ fn copy_original_into_quarantine(
         }
     };
     match fs_write::atomic_replace(&quarantine_path, WriteLabel::RECOVERY_QUARANTINE, &bytes) {
-        Ok(()) => RecoveryPreservation::CopiedToQuarantine {
+        Ok(()) => RecoveryPreservation::CopiedKeepingOriginal {
             path: quarantine_path,
         },
         Err(error) => RecoveryPreservation::Failed {
@@ -1378,8 +1402,9 @@ mod tests {
         let bytes = br#"{"name":"exact","count":8}"#;
         fixture::write_bytes(&path, bytes);
 
-        let result: RecoveryLoad<TestMetadata> =
-            load_json_or_default(&config(dir.path(), &path).with_max_bytes(bytes.len() as u64));
+        let result: RecoveryLoad<TestMetadata> = load_json_or_default(
+            &config(dir.path(), &path).with_max_bytes(Bytes::from_usize_saturating(bytes.len())),
+        );
 
         assert_eq!(result.outcome, RecoveryLoadOutcome::Loaded);
         assert_eq!(
@@ -1507,15 +1532,15 @@ mod tests {
         fixture::write_text(&path, "123456789");
 
         let result: RecoveryLoad<TestMetadata> =
-            load_json_or_default(&config(dir.path(), &path).with_max_bytes(4));
+            load_json_or_default(&config(dir.path(), &path).with_max_bytes(Bytes::from_bytes(4)));
 
         assert_eq!(result.outcome, RecoveryLoadOutcome::QuarantinedDefault);
         assert!(matches!(
             result.diagnostics[0].problem,
             RecoveryProblem::Oversized {
-                size_bytes: 9,
-                max_bytes: 4
-            }
+                size_bytes,
+                max_bytes,
+            } if size_bytes == Bytes::from_bytes(9) && max_bytes == Bytes::from_bytes(4)
         ));
         let quarantine_path = result.diagnostics[0]
             .preservation
@@ -1537,7 +1562,7 @@ mod tests {
         fixture::write_bytes(&path, &bytes);
 
         let result: RecoveryLoad<TestMetadata> = load_enveloped_json_or_default(
-            &config(dir.path(), &path).with_max_bytes(bytes.len() as u64),
+            &config(dir.path(), &path).with_max_bytes(Bytes::from_usize_saturating(bytes.len())),
             KIND_SESSION,
         );
 
@@ -1642,7 +1667,7 @@ mod tests {
         fixture::write_bytes(&path, &bytes);
 
         let result: RecoveryLoad<()> = prepare_enveloped_json_replacement::<TestMetadata>(
-            &config(dir.path(), &path).with_max_bytes(bytes.len() as u64),
+            &config(dir.path(), &path).with_max_bytes(Bytes::from_usize_saturating(bytes.len())),
             KIND_SESSION,
         );
 
@@ -1662,7 +1687,7 @@ mod tests {
         };
 
         let diagnostics = save_enveloped_json_path(
-            &config(dir.path(), &path).with_max_bytes(4),
+            &config(dir.path(), &path).with_max_bytes(Bytes::from_bytes(4)),
             KIND_SESSION,
             &value,
         )
@@ -1671,9 +1696,9 @@ mod tests {
         assert!(matches!(
             diagnostics[0].problem,
             RecoveryProblem::Oversized {
-                size_bytes: 9,
-                max_bytes: 4
-            }
+                size_bytes,
+                max_bytes,
+            } if size_bytes == Bytes::from_bytes(9) && max_bytes == Bytes::from_bytes(4)
         ));
         let quarantine_path = diagnostics[0]
             .preservation
@@ -1716,8 +1741,8 @@ mod tests {
             detail: "bad json".to_string(),
         };
         let oversized = RecoveryProblem::Oversized {
-            size_bytes: 9,
-            max_bytes: 4,
+            size_bytes: Bytes::from_bytes(9),
+            max_bytes: Bytes::from_bytes(4),
         };
 
         let base_hash = quarantine_hash(&session_config, &malformed);
@@ -1767,5 +1792,28 @@ mod tests {
             error,
             RecoveryMetadataError::UnsafeReplacement { .. }
         ));
+    }
+
+    #[test]
+    fn copy_into_quarantine_preserves_original_and_disallows_replacement() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("journal-entry.json");
+        fixture::write_text(&path, "original evidence");
+        let cfg = config(dir.path(), &path);
+
+        let diag = copy_into_quarantine(
+            &cfg,
+            RecoveryProblem::Malformed {
+                detail: "corrupt entry".to_string(),
+            },
+        );
+
+        assert!(!diag.replacement_allowed());
+        assert!(matches!(
+            diag.preservation,
+            RecoveryPreservation::CopiedKeepingOriginal { .. }
+        ));
+        assert!(diag.preservation.quarantine_path().is_some());
+        assert_eq!(fixture::read_text(&path), "original evidence");
     }
 }

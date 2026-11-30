@@ -64,19 +64,30 @@ pub enum FormatApplyMode {
     StartFresh,
 }
 
+/// Per-action outcome carried by [`FormatApplyOutcome`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FormatApplyAction {
+    /// Converted supported older metadata files to the latest format.
+    Convert {
+        /// Number of latest-format writes completed.
+        converted_count: usize,
+    },
+    /// Preserved affected metadata and removed it from active app data.
+    StartFresh {
+        /// Number of app-data items moved aside for Start Fresh.
+        start_fresh_count: usize,
+    },
+}
+
 /// Result of an explicit format-upgrade command.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FormatApplyOutcome {
-    /// User action that was applied.
-    pub mode: FormatApplyMode,
+    /// User action that was applied alongside its affected-item count.
+    pub action: FormatApplyAction,
     /// Backup manifest written before any replacement or removal.
     pub backup_manifest: Option<FormatBackupManifest>,
     /// Item-level failures that kept some data unchanged or retryable.
     pub failures: Vec<FormatApplyFailure>,
-    /// Number of latest-format writes completed.
-    pub converted_count: usize,
-    /// Number of app-data items moved aside for Start Fresh.
-    pub start_fresh_count: usize,
 }
 
 impl FormatApplyOutcome {
@@ -84,6 +95,33 @@ impl FormatApplyOutcome {
     #[must_use]
     pub fn is_success(&self) -> bool {
         self.failures.is_empty()
+    }
+
+    /// Mode applied by this outcome.
+    #[must_use]
+    pub const fn mode(&self) -> FormatApplyMode {
+        match self.action {
+            FormatApplyAction::Convert { .. } => FormatApplyMode::Convert,
+            FormatApplyAction::StartFresh { .. } => FormatApplyMode::StartFresh,
+        }
+    }
+
+    /// Number of latest-format writes completed (always `0` for Start Fresh).
+    #[must_use]
+    pub const fn converted_count(&self) -> usize {
+        match self.action {
+            FormatApplyAction::Convert { converted_count } => converted_count,
+            FormatApplyAction::StartFresh { .. } => 0,
+        }
+    }
+
+    /// Number of app-data items moved aside for Start Fresh (always `0` for Convert).
+    #[must_use]
+    pub const fn start_fresh_count(&self) -> usize {
+        match self.action {
+            FormatApplyAction::Convert { .. } => 0,
+            FormatApplyAction::StartFresh { start_fresh_count } => start_fresh_count,
+        }
     }
 }
 
@@ -96,11 +134,7 @@ pub struct FormatApplyFailure {
     pub detail: String,
 }
 
-#[derive(Clone, Default)]
-struct FormatApplyOptions {
-    seams: FormatApplyFailureSeams,
-}
-
+#[cfg(test)]
 #[derive(Clone, Default)]
 struct FormatApplyFailureSeams {
     backup_failure_paths: Vec<FormatItemPath>,
@@ -108,6 +142,7 @@ struct FormatApplyFailureSeams {
     group_failure_paths: Vec<FormatItemPath>,
 }
 
+#[cfg(test)]
 impl FormatApplyFailureSeams {
     fn should_fail_backup(&self, path: &FormatItemPath) -> bool {
         self.backup_failure_paths.iter().any(|item| item == path)
@@ -151,7 +186,13 @@ pub(crate) fn apply_plan_with_registry(
     plan: &FormatPlan,
     registry: &ConverterRegistry,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
-    apply_convert_with_options(data_dir, plan, registry, &FormatApplyOptions::default())
+    apply_convert_impl(
+        data_dir,
+        plan,
+        registry,
+        #[cfg(test)]
+        &FormatApplyFailureSeams::default(),
+    )
 }
 
 /// Preserve actionable metadata and remove it from active app data.
@@ -186,7 +227,12 @@ pub(crate) fn start_fresh_with_registry(
     plan: &FormatPlan,
     _registry: &ConverterRegistry,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
-    apply_start_fresh_with_options(data_dir, plan, &FormatApplyOptions::default())
+    apply_start_fresh_impl(
+        data_dir,
+        plan,
+        #[cfg(test)]
+        &FormatApplyFailureSeams::default(),
+    )
 }
 
 #[cfg(test)]
@@ -194,25 +240,25 @@ fn apply_plan_with_failure_seams_for_test(
     data_dir: &Path,
     plan: &FormatPlan,
     registry: &ConverterRegistry,
-    seams: FormatApplyFailureSeams,
+    seams: &FormatApplyFailureSeams,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
-    apply_convert_with_options(data_dir, plan, registry, &FormatApplyOptions { seams })
+    apply_convert_impl(data_dir, plan, registry, seams)
 }
 
 #[cfg(test)]
 fn start_fresh_with_failure_seams_for_test(
     data_dir: &Path,
     plan: &FormatPlan,
-    seams: FormatApplyFailureSeams,
+    seams: &FormatApplyFailureSeams,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
-    apply_start_fresh_with_options(data_dir, plan, &FormatApplyOptions { seams })
+    apply_start_fresh_impl(data_dir, plan, seams)
 }
 
-fn apply_convert_with_options(
+fn apply_convert_impl(
     data_dir: &Path,
     plan: &FormatPlan,
     registry: &ConverterRegistry,
-    options: &FormatApplyOptions,
+    #[cfg(test)] seams: &FormatApplyFailureSeams,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
     let items = convert_items(plan);
     if items.is_empty() {
@@ -223,7 +269,8 @@ fn apply_convert_with_options(
     let mut failures = Vec::new();
     for planned in items.iter().copied() {
         let item = &planned.item;
-        if options.seams.should_fail_backup(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_backup(&item.path) {
             let detail = "test seam: backup failure".to_string();
             backup.record_failure(item, detail.clone());
             failures.push(FormatApplyFailure {
@@ -247,17 +294,16 @@ fn apply_convert_with_options(
     if !failures.is_empty() {
         let manifest = backup.finish(data_dir)?;
         return Ok(FormatApplyOutcome {
-            mode: FormatApplyMode::Convert,
+            action: FormatApplyAction::Convert { converted_count: 0 },
             backup_manifest: Some(manifest),
             failures,
-            converted_count: 0,
-            start_fresh_count: 0,
         });
     }
 
+    #[cfg(test)]
     if let Some(group_failure) = items
         .iter()
-        .find(|planned| options.seams.should_fail_group(&planned.item.path))
+        .find(|planned| seams.should_fail_group(&planned.item.path))
     {
         let detail = "test seam: grouped-item failure after backup".to_string();
         failures.push(FormatApplyFailure {
@@ -266,11 +312,9 @@ fn apply_convert_with_options(
         });
         let manifest = backup.finish(data_dir)?;
         return Ok(FormatApplyOutcome {
-            mode: FormatApplyMode::Convert,
+            action: FormatApplyAction::Convert { converted_count: 0 },
             backup_manifest: Some(manifest),
             failures,
-            converted_count: 0,
-            start_fresh_count: 0,
         });
     }
 
@@ -278,7 +322,8 @@ fn apply_convert_with_options(
     let mut converted_count = 0;
     for planned in items.iter().copied() {
         let item = &planned.item;
-        if options.seams.should_fail_write(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_write(&item.path) {
             failures.push(FormatApplyFailure {
                 path: item.path.clone(),
                 detail: "test seam: write failure".to_string(),
@@ -307,18 +352,16 @@ fn apply_convert_with_options(
     }
 
     Ok(FormatApplyOutcome {
-        mode: FormatApplyMode::Convert,
+        action: FormatApplyAction::Convert { converted_count },
         backup_manifest: Some(manifest),
         failures,
-        converted_count,
-        start_fresh_count: 0,
     })
 }
 
-fn apply_start_fresh_with_options(
+fn apply_start_fresh_impl(
     data_dir: &Path,
     plan: &FormatPlan,
-    options: &FormatApplyOptions,
+    #[cfg(test)] seams: &FormatApplyFailureSeams,
 ) -> Result<FormatApplyOutcome, FormatApplyError> {
     let items = preservation_items(plan);
     if items.is_empty() {
@@ -330,7 +373,8 @@ fn apply_start_fresh_with_options(
     let mut copied_items = Vec::new();
     for planned in items.iter().copied() {
         let item = &planned.item;
-        if options.seams.should_fail_backup(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_backup(&item.path) {
             let detail = "test seam: backup failure".to_string();
             backup.record_failure(item, detail.clone());
             failures.push(FormatApplyFailure {
@@ -339,7 +383,8 @@ fn apply_start_fresh_with_options(
             });
             continue;
         }
-        if options.seams.should_fail_group(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_group(&item.path) {
             let detail = "test seam: grouped-item failure before Start Fresh move".to_string();
             backup.record_failure(item, detail.clone());
             failures.push(FormatApplyFailure {
@@ -367,11 +412,11 @@ fn apply_start_fresh_with_options(
         // active and backup storage.
         let manifest = backup.finish(data_dir)?;
         return Ok(FormatApplyOutcome {
-            mode: FormatApplyMode::StartFresh,
+            action: FormatApplyAction::StartFresh {
+                start_fresh_count: 0,
+            },
             backup_manifest: Some(manifest),
             failures,
-            converted_count: 0,
-            start_fresh_count: 0,
         });
     }
 
@@ -379,7 +424,8 @@ fn apply_start_fresh_with_options(
     let mut removed = 0;
     for planned in copied_items {
         let item = &planned.item;
-        if options.seams.should_fail_write(&item.path) {
+        #[cfg(test)]
+        if seams.should_fail_write(&item.path) {
             failures.push(FormatApplyFailure {
                 path: item.path.clone(),
                 detail: "test seam: remove failure".to_string(),
@@ -396,11 +442,11 @@ fn apply_start_fresh_with_options(
     }
 
     Ok(FormatApplyOutcome {
-        mode: FormatApplyMode::StartFresh,
+        action: FormatApplyAction::StartFresh {
+            start_fresh_count: removed,
+        },
         backup_manifest: Some(manifest),
         failures,
-        converted_count: 0,
-        start_fresh_count: removed,
     })
 }
 
@@ -486,14 +532,14 @@ mod tests {
         let outcome = apply_plan_with_registry(dir.path(), &plan, &registry).expect("apply");
 
         assert!(outcome.is_success());
-        assert_eq!(outcome.converted_count, 1);
+        assert_eq!(outcome.converted_count(), 1);
         let saved = fixture::read_text(&dir.path().join("session.json"));
         assert!(saved.contains(r#""version": 1"#));
         let manifest = outcome.backup_manifest.expect("manifest");
         let record = manifest.records.first().expect("record");
         let backup_path = dir
             .path()
-            .join(record.backup_relative_path.as_ref().expect("backup path"));
+            .join(record.backup_relative_path().expect("backup path"));
         let backup = fixture::read_text(&backup_path);
         assert!(backup.contains(r#""version": 0"#));
     }
@@ -508,11 +554,11 @@ mod tests {
             ..Default::default()
         };
 
-        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, seams)
+        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, &seams)
             .expect("apply");
 
         assert!(!outcome.is_success());
-        assert_eq!(outcome.converted_count, 0);
+        assert_eq!(outcome.converted_count(), 0);
         let saved = fixture::read_text(&dir.path().join("session.json"));
         assert!(saved.contains(r#""version": 0"#));
     }
@@ -527,15 +573,15 @@ mod tests {
             ..Default::default()
         };
 
-        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, seams)
+        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, &seams)
             .expect("apply");
 
         assert!(!outcome.is_success());
-        assert_eq!(outcome.converted_count, 0);
+        assert_eq!(outcome.converted_count(), 0);
         let saved = fixture::read_text(&dir.path().join("session.json"));
         assert!(saved.contains(r#""version": 0"#));
         let manifest = outcome.backup_manifest.expect("manifest");
-        assert_eq!(manifest.records[0].result, "copied-to-backup");
+        assert_eq!(manifest.records[0].outcome.result_str(), "copied-to-backup");
     }
 
     #[test]
@@ -548,11 +594,11 @@ mod tests {
             ..Default::default()
         };
 
-        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, seams)
+        let outcome = apply_plan_with_failure_seams_for_test(dir.path(), &plan, &registry, &seams)
             .expect("apply");
 
         assert!(!outcome.is_success());
-        assert_eq!(outcome.converted_count, 0);
+        assert_eq!(outcome.converted_count(), 0);
         let saved = fixture::read_text(&dir.path().join("session.json"));
         assert!(saved.contains(r#""version": 0"#));
         assert!(outcome.backup_manifest.is_some());
@@ -571,11 +617,11 @@ mod tests {
         let outcome = start_fresh(dir.path(), &plan).expect("start fresh");
 
         assert!(outcome.is_success());
-        assert_eq!(outcome.start_fresh_count, 1);
+        assert_eq!(outcome.start_fresh_count(), 1);
         assert!(!fs_metadata::exists(&dir.path().join("session.json")));
         let manifest = outcome.backup_manifest.expect("manifest");
         let record = manifest.records.first().expect("record");
-        assert_eq!(record.result, "copied-to-backup");
+        assert_eq!(record.outcome.result_str(), "copied-to-backup");
     }
 
     #[test]
@@ -592,12 +638,12 @@ mod tests {
             ..Default::default()
         };
 
-        let outcome =
-            start_fresh_with_failure_seams_for_test(dir.path(), &plan, seams).expect("start fresh");
+        let outcome = start_fresh_with_failure_seams_for_test(dir.path(), &plan, &seams)
+            .expect("start fresh");
 
         assert!(!outcome.is_success());
         assert!(fs_metadata::exists(&dir.path().join("session.json")));
-        assert_eq!(outcome.start_fresh_count, 0);
+        assert_eq!(outcome.start_fresh_count(), 0);
     }
 
     #[test]
@@ -615,13 +661,13 @@ mod tests {
         let outcome = start_fresh(dir.path(), &plan).expect("start fresh");
 
         assert!(outcome.is_success());
-        assert_eq!(outcome.start_fresh_count, 2);
+        assert_eq!(outcome.start_fresh_count(), 2);
         assert!(!fs_metadata::exists(&dir.path().join("session.json")));
         assert!(!fs_metadata::exists(&dir.path().join("drafts/body.draft")));
         let manifest = outcome.backup_manifest.expect("manifest");
         assert!(manifest.records.iter().any(|record| {
             record.original_relative_path == "drafts/body.draft"
-                && record.result == "copied-to-backup"
+                && record.outcome.result_str() == "copied-to-backup"
         }));
     }
 
@@ -645,7 +691,7 @@ mod tests {
         let outcome = start_fresh(dir.path(), &plan).expect("start fresh");
 
         assert!(!outcome.is_success());
-        assert_eq!(outcome.start_fresh_count, 0);
+        assert_eq!(outcome.start_fresh_count(), 0);
         assert!(fs_metadata::exists(&dir.path().join("session.json")));
         assert!(fs_metadata::exists(&draft_path));
         assert!(outcome.failures.iter().any(|failure| {

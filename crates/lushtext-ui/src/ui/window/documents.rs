@@ -36,6 +36,7 @@ use crate::ui::responsiveness_probe::PostOpenSpan;
 use crate::ui::sidebar::seams::SidebarFileRowStateSnapshot;
 use crate::ui::status_bar::MessageKind;
 use lushtext_services::coordination::notifications::InlineActionNotification;
+use lushtext_services::coordination::notifications::InlineAlertAction;
 use lushtext_services::filesystem::metadata as fs_metadata;
 use lushtext_services::persistence::draft_service::journal_core;
 use lushtext_services::workspace::editorconfig;
@@ -78,6 +79,22 @@ impl OpenDocumentIntent {
 
     fn bypasses_failed_placeholder(self) -> bool {
         matches!(self, Self::ExternalActivation)
+    }
+}
+
+/// Outcome of opening a document page for session restore or interactive open.
+pub(super) enum RestoredDocumentOpen {
+    /// A new tab was appended and started an asynchronous file load.
+    StartedLoad(libadwaita::TabPage),
+    /// The file was already open in this window and selected synchronously.
+    AlreadyOpen(libadwaita::TabPage),
+    /// Opening was delegated to another window or did not open in this one.
+    NotOpened,
+}
+
+impl RestoredDocumentOpen {
+    fn is_opened(&self) -> bool {
+        !matches!(self, Self::NotOpened)
     }
 }
 
@@ -196,7 +213,7 @@ impl LushtextWindow {
         &self,
         path: &Path,
         on_planning_terminal: F,
-    ) -> Option<(libadwaita::TabPage, bool)>
+    ) -> RestoredDocumentOpen
     where
         F: FnOnce() + 'static,
     {
@@ -217,7 +234,7 @@ impl LushtextWindow {
     fn open_document_with_intent(&self, path: &Path, intent: OpenDocumentIntent) -> bool {
         crate::ui::responsiveness_probe::span("open_document", || {
             self.open_document_with_intent_and_planning_terminal(path, intent, None)
-                .is_some()
+                .is_opened()
         })
     }
 
@@ -226,7 +243,7 @@ impl LushtextWindow {
         path: &Path,
         intent: OpenDocumentIntent,
         planning_terminal: Option<Box<dyn FnOnce()>>,
-    ) -> Option<(libadwaita::TabPage, bool)> {
+    ) -> RestoredDocumentOpen {
         let _span = PostOpenSpan::begin("post_open_activation");
         let tab_view = &self.imp().tab_view;
         let key = open_path_key(path);
@@ -237,7 +254,7 @@ impl LushtextWindow {
             {
                 self.record_recent_open_for_editor(editor, path);
             }
-            return Some((page, false));
+            return RestoredDocumentOpen::AlreadyOpen(page);
         }
         // The draft id derives from the path, so a second editor for a file
         // another window has open would share that window's draft: present
@@ -264,10 +281,10 @@ impl LushtextWindow {
             {
                 owner.record_recent_open_for_editor(editor, path);
             }
-            return None;
+            return RestoredDocumentOpen::NotOpened;
         }
 
-        self.imp().open_paths.borrow_mut().insert(key);
+        self.imp().shell_runtime.borrow_mut().open_paths.insert(key);
         let editor_page = {
             let _span = PostOpenSpan::begin("post_open_editor_construct");
             LushtextEditorPage::new()
@@ -394,7 +411,7 @@ impl LushtextWindow {
         } else {
             editor_page.load_file_async(path);
         }
-        Some((page, true))
+        RestoredDocumentOpen::StartedLoad(page)
     }
 
     fn find_open_document_page(
@@ -402,7 +419,7 @@ impl LushtextWindow {
         key: &Path,
         intent: OpenDocumentIntent,
     ) -> Option<libadwaita::TabPage> {
-        if !self.imp().open_paths.borrow().contains(key) {
+        if !self.imp().shell_runtime.borrow().open_paths.contains(key) {
             return None;
         }
 
@@ -477,14 +494,22 @@ impl LushtextWindow {
         }
 
         let (Some(current_page), Some(existing_page)) = (current_page, existing_page) else {
-            self.imp().open_paths.borrow_mut().insert(canonical_path);
+            self.imp()
+                .shell_runtime
+                .borrow_mut()
+                .open_paths
+                .insert(canonical_path);
             self.refresh_sidebar_file_row_states();
             self.refresh_open_popover_rows();
             return false;
         };
 
-        self.imp().open_paths.borrow_mut().insert(canonical_path);
-        editor.imp().canonical_file_path.borrow_mut().take();
+        self.imp()
+            .shell_runtime
+            .borrow_mut()
+            .open_paths
+            .insert(canonical_path);
+        editor.imp().backing.borrow_mut().take_canonical_path();
         tab_view.set_selected_page(&existing_page);
         tab_view.close_page(&current_page);
         self.refresh_sidebar_file_row_states();
@@ -516,7 +541,8 @@ impl LushtextWindow {
                     window.delete_draft_by_id(draft_id);
                 }
                 if let Some(ref path) = save_path {
-                    let mut open_paths = window.imp().open_paths.borrow_mut();
+                    let mut runtime = window.imp().shell_runtime.borrow_mut();
+                    let open_paths = &mut runtime.open_paths;
                     open_paths.insert(open_path_key(path));
                     if let Some(canonical_path) = editor_for_retry.canonical_file_path() {
                         open_paths.insert(canonical_path);
@@ -626,7 +652,8 @@ impl LushtextWindow {
         editor: &LushtextEditorPage,
     ) {
         if let Some(path) = editor.file_path() {
-            let mut paths = self.imp().open_paths.borrow_mut();
+            let mut runtime = self.imp().shell_runtime.borrow_mut();
+            let paths = &mut runtime.open_paths;
             paths.insert(open_path_key(&path));
             if let Some(canonical_path) = editor.canonical_file_path() {
                 paths.insert(canonical_path);
@@ -803,90 +830,76 @@ impl LushtextWindow {
 
         let editor_weak = editor.downgrade();
         let window_weak = self.downgrade();
-        editor.info_bar().connect_retry(move || {
-            if let Some(editor) = editor_weak.upgrade() {
-                if let Some(window) = window_weak.upgrade() {
-                    window.dismiss_editor_notifications(&editor);
+        editor.info_bar().connect_action(move |action| {
+            let Some(window) = window_weak.upgrade() else {
+                return;
+            };
+            match action {
+                InlineAlertAction::Retry => {
+                    if let Some(editor) = editor_weak.upgrade() {
+                        window.dismiss_editor_notifications(&editor);
+                        if let Some(ref path) = editor.file_path() {
+                            editor.load_file_async(path);
+                        }
+                    }
                 }
-                if let Some(ref path) = editor.file_path() {
-                    editor.load_file_async(path);
-                }
-            }
-        });
-
-        let window_weak = self.downgrade();
-        let editor_weak = editor.downgrade();
-        editor.info_bar().connect_discard(move || {
-            if let Some(editor) = editor_weak.upgrade() {
-                match editor.pending_warning_action() {
-                    Some(crate::ui::editor_page::PendingWarningAction::NormalizeLineEndings) => {
-                        if let Some(window) = window_weak.upgrade() {
+                InlineAlertAction::Primary => {
+                    let Some(editor) = editor_weak.upgrade() else {
+                        return;
+                    };
+                    match editor.pending_warning_action() {
+                        Some(
+                            crate::ui::editor_page::PendingWarningAction::NormalizeLineEndings,
+                        ) => {
                             window.show_line_ending_controls_dialog();
+                            return;
                         }
-                        return;
-                    }
-                    Some(crate::ui::editor_page::PendingWarningAction::UndoLocalHistoryRestore) => {
-                        if let Some(window) = window_weak.upgrade() {
+                        Some(
+                            crate::ui::editor_page::PendingWarningAction::UndoLocalHistoryRestore,
+                        ) => {
                             window.undo_local_history_restore(&editor);
+                            return;
                         }
-                        return;
-                    }
-                    Some(crate::ui::editor_page::PendingWarningAction::InspectLine) => {
-                        editor.open_line_inspector_at_viewport();
-                        return;
-                    }
-                    Some(crate::ui::editor_page::PendingWarningAction::UndoProtectedEntry) => {
-                        if editor.undo_protected_entry()
-                            && let Some(window) = window_weak.upgrade()
-                        {
-                            window.dismiss_editor_notifications(&editor);
+                        Some(crate::ui::editor_page::PendingWarningAction::InspectLine) => {
+                            editor.open_line_inspector_at_viewport();
+                            return;
                         }
-                        return;
-                    }
-                    Some(crate::ui::editor_page::PendingWarningAction::ShowLocalHistory) => {
-                        if let Some(window) = window_weak.upgrade() {
+                        Some(crate::ui::editor_page::PendingWarningAction::UndoProtectedEntry) => {
+                            if editor.undo_protected_entry() {
+                                window.dismiss_editor_notifications(&editor);
+                            }
+                            return;
+                        }
+                        Some(crate::ui::editor_page::PendingWarningAction::ShowLocalHistory) => {
                             window.dismiss_editor_notifications(&editor);
                             if let Some(path) = editor.file_path() {
                                 window.show_local_history_for_path(&path);
                             }
+                            return;
                         }
-                        return;
+                        None => {}
                     }
-                    None => {}
-                }
-                if editor.is_draft_restored() {
-                    if let Some(window) = window_weak.upgrade() {
+                    if editor.is_draft_restored() {
                         if let Some(draft_id) = editor.draft_id() {
                             window.delete_draft_by_id(&draft_id);
                         } else if let Some(ref path) = editor.file_path() {
                             window.delete_draft_for_path(path);
                         }
+                        editor.set_draft_restored(false);
                     }
-                    editor.set_draft_restored(false);
-                }
-                if let Some(window) = window_weak.upgrade() {
                     window.dismiss_editor_notifications(&editor);
+                    if let Some(ref path) = editor.file_path() {
+                        editor.reload_preserving_position(path);
+                    }
                 }
-                if let Some(ref path) = editor.file_path() {
-                    editor.reload_preserving_position(path);
+                InlineAlertAction::Secondary => {
+                    window.save_current();
                 }
-            }
-        });
-
-        let window_weak = self.downgrade();
-        editor.info_bar().connect_save(move || {
-            if let Some(window) = window_weak.upgrade() {
-                window.save_current();
-            }
-        });
-
-        let window_weak = self.downgrade();
-        let editor_weak = editor.downgrade();
-        editor.info_bar().connect_dismissed(move || {
-            if let Some(window) = window_weak.upgrade()
-                && let Some(editor) = editor_weak.upgrade()
-            {
-                window.dismiss_editor_notifications(&editor);
+                InlineAlertAction::Dismiss => {
+                    if let Some(editor) = editor_weak.upgrade() {
+                        window.dismiss_editor_notifications(&editor);
+                    }
+                }
             }
         });
     }
@@ -902,7 +915,7 @@ impl LushtextWindow {
             imp.content_stack.set_visible_child_name("tabs");
         } else {
             imp.content_stack.set_visible_child_name("empty");
-            if imp.preview_mode.get() {
+            if imp.preview().is_preview_only() {
                 self.exit_preview_only_mode_now();
             }
         }
@@ -980,9 +993,7 @@ impl LushtextWindow {
             imp.status_bar.set_editorconfig_active(ec_active);
             imp.status_bar
                 .set_encoding_label(e.opened_encoding().label());
-            let line_ending_label = if e.detected_line_ending()
-                == lushtext_model::document::encoding::LineEnding::Mixed
-            {
+            let line_ending_label = if e.detected_line_ending().is_mixed() {
                 "Mixed"
             } else {
                 e.save_line_ending().label()
@@ -1143,15 +1154,15 @@ impl LushtextWindow {
     /// making the cache the Open popover's visibility source of truth.
     pub(super) fn reconcile_open_paths_from_tabs(&self) {
         let identities = self.current_open_document_identities();
-        self.imp().open_paths.replace(identities);
+        self.imp().shell_runtime.borrow_mut().open_paths = identities;
     }
 
     /// Temporarily coalesce tab-model projection refreshes during tab storms.
     pub(super) fn begin_tab_projection_refresh_batch(&self) {
-        let depth = self.imp().tab_projection_refresh_defer_depth.get();
-        self.imp()
-            .tab_projection_refresh_defer_depth
-            .set(depth.saturating_add(1));
+        self.imp().update_shell_flags(|flags| {
+            flags.tab_projection_refresh_defer_depth =
+                flags.tab_projection_refresh_defer_depth.saturating_add(1);
+        });
     }
 
     /// End a coalesced tab-model refresh and rebuild derived state once.
@@ -1164,11 +1175,19 @@ impl LushtextWindow {
         self.release_tab_projection_refresh_batch(false);
     }
 
-    fn release_tab_projection_refresh_batch(&self, publish: bool) {
-        let depth = self.imp().tab_projection_refresh_defer_depth.get();
-        debug_assert!(depth > 0, "tab projection refresh batch underflow");
-        if depth <= 1 {
-            self.imp().tab_projection_refresh_defer_depth.set(0);
+    pub(super) fn release_tab_projection_refresh_batch(&self, publish: bool) {
+        let finish_at_zero = self.imp().update_shell_flags(|flags| {
+            let depth = flags.tab_projection_refresh_defer_depth;
+            debug_assert!(depth > 0, "tab projection refresh batch underflow");
+            if depth <= 1 {
+                flags.tab_projection_refresh_defer_depth = 0;
+                true
+            } else {
+                flags.tab_projection_refresh_defer_depth = depth - 1;
+                false
+            }
+        });
+        if finish_at_zero {
             if publish {
                 self.refresh_tab_model_projections();
             } else {
@@ -1176,25 +1195,19 @@ impl LushtextWindow {
                 // waited for this batch resumes now.
                 self.resume_tab_overflow_after_unpublished_batch();
             }
-        } else {
-            self.imp().tab_projection_refresh_defer_depth.set(depth - 1);
         }
     }
 
     /// Whether tab-count notifications should leave derived projections deferred.
     pub(super) fn tab_projection_refresh_deferred(&self) -> bool {
-        self.imp().tab_projection_refresh_defer_depth.get() > 0
+        self.imp().shell_flags().tab_projection_refresh_defer_depth > 0
     }
 
     /// Rebuild all window projections that derive from the mounted tab model.
     pub(super) fn refresh_tab_model_projections(&self) {
-        self.imp().session.tab_projection_publications.set(
-            self.imp()
-                .session
-                .tab_projection_publications
-                .get()
-                .saturating_add(1),
-        );
+        self.imp().session.update_flags(|f| {
+            f.tab_projection_publications = f.tab_projection_publications.saturating_add(1);
+        });
         self.reconcile_open_paths_from_tabs();
         self.update_content_stack();
         self.refresh_command_palette_sources();
@@ -1275,14 +1288,15 @@ impl LushtextWindow {
                     continue;
                 };
 
-                let mut paths = self.imp().open_paths.borrow_mut();
+                let mut runtime = self.imp().shell_runtime.borrow_mut();
+                let paths = &mut runtime.open_paths;
                 paths.remove(ep.as_path());
                 paths.remove(&open_path_key(&ep));
                 if let Some(canonical_path) = editor.canonical_file_path() {
                     paths.remove(&canonical_path);
                 }
                 paths.insert(open_path_key(&updated));
-                drop(paths);
+                drop(runtime);
                 editor.set_file_path(&updated);
                 // Re-stamp the draft journal against the new identity.
                 //
@@ -1344,8 +1358,9 @@ impl LushtextWindow {
                 }
                 window
                     .imp()
-                    .open_paths
+                    .shell_runtime
                     .borrow_mut()
+                    .open_paths
                     .insert(canonical.clone());
                 // Re-stating an identity the editor already holds must not
                 // advance it. A Save As adopts the canonical target its write

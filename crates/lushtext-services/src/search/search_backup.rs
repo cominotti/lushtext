@@ -18,7 +18,7 @@ use crate::search::content_search::{
     ContentDigest, MAIN_REPLACE_UNDO_BYTES, MAX_REPLACE_UNDO_RETAINED_BYTES, ReplaceUndoBackup,
     ReplaceUndoEntry, UndoOriginal, replace_undo_retained_byte_weight,
 };
-use crate::search::content_search::{ShrinkAction, shrink_step};
+use crate::search::content_search::{ShrinkAction, ShrinkBodyDisposition, shrink_step};
 use crate::{
     filesystem::{
         DirectoryScanPolicy, metadata as fs_metadata, mutate as fs_mutate, tree as fs_tree,
@@ -228,23 +228,24 @@ struct ReplaceJournalCleanupMarker {
 /// Recovery-aware Replace All undo-journal load result.
 #[derive(Debug, Default, Clone, Eq, PartialEq)]
 pub struct ReplaceBackupRecoveryLoad {
-    /// Undo entries that are complete enough to use only when `active` is true.
-    pub backup: ReplaceUndoBackup,
-    /// Whether the loaded state may be exposed as an undo affordance.
-    pub active: bool,
+    /// Complete active undo journal when startup recovery validated all entries.
+    pub active_backup: Option<ReplaceUndoBackup>,
     /// Recovery diagnostics for malformed, partial, stale, or cleanup states.
     pub diagnostics: Vec<RecoveryDiagnostic>,
 }
 
 impl ReplaceBackupRecoveryLoad {
-    /// Return the backup only when it represents a complete active journal.
-    #[must_use]
-    pub fn active_backup(self) -> ReplaceUndoBackup {
-        if self.active {
-            self.backup
-        } else {
-            ReplaceUndoBackup::new()
+    fn inactive(diagnostics: Vec<RecoveryDiagnostic>) -> Self {
+        Self {
+            active_backup: None,
+            diagnostics,
         }
+    }
+
+    /// Return the active backup if present, or an empty journal otherwise.
+    #[must_use]
+    pub fn into_active_backup(self) -> ReplaceUndoBackup {
+        self.active_backup.unwrap_or_default()
     }
 }
 
@@ -278,7 +279,7 @@ pub fn acquire_journal_guard() -> Result<MutexGuard<'static, ()>, SearchBackupEr
 /// UTF-8 file content. Malformed or inactive persisted state is treated as
 /// recovery metadata and returns an empty backup.
 pub fn load(data_dir: &Path) -> Result<ReplaceUndoBackup, SearchBackupError> {
-    Ok(load_recovering(data_dir).active_backup())
+    Ok(load_recovering(data_dir).into_active_backup())
 }
 
 /// The directory holding the Replace All undo journal under `data_dir`.
@@ -304,31 +305,27 @@ pub fn load_recovering(data_dir: &Path) -> ReplaceBackupRecoveryLoad {
     match fs_metadata::path_status(&journal_dir) {
         Ok(status) if status.is_directory() => return load_journal(data_dir, &journal_dir),
         Ok(status) if status.is_present() => {
-            return ReplaceBackupRecoveryLoad {
-                backup: ReplaceUndoBackup::new(),
-                active: false,
-                diagnostics: vec![RecoveryDiagnostic::with_preservation(
+            return ReplaceBackupRecoveryLoad::inactive(vec![
+                RecoveryDiagnostic::with_preservation(
                     RecoveryMetadataClass::ReplaceAllUndoJournal,
                     &journal_dir,
                     RecoveryProblem::UnsupportedFileKind { status },
                     RecoveryPreservation::PreservedInPlace,
-                )],
-            };
+                ),
+            ]);
         }
         Ok(_) => {}
         Err(error) => {
-            return ReplaceBackupRecoveryLoad {
-                backup: ReplaceUndoBackup::new(),
-                active: false,
-                diagnostics: vec![RecoveryDiagnostic::with_preservation(
+            return ReplaceBackupRecoveryLoad::inactive(vec![
+                RecoveryDiagnostic::with_preservation(
                     RecoveryMetadataClass::ReplaceAllUndoJournal,
                     &journal_dir,
                     RecoveryProblem::Unreadable {
                         detail: error.to_string(),
                     },
                     RecoveryPreservation::PreservedInPlace,
-                )],
-            };
+                ),
+            ]);
         }
     }
 
@@ -354,11 +351,7 @@ fn load_retired_backup(data_dir: &Path) -> ReplaceBackupRecoveryLoad {
             "retired single-file replace undo backup is not a supported runtime format",
         ));
     }
-    ReplaceBackupRecoveryLoad {
-        backup: ReplaceUndoBackup::new(),
-        active: false,
-        diagnostics,
-    }
+    ReplaceBackupRecoveryLoad::inactive(diagnostics)
 }
 
 /// Wait for the journal guard while polling `cancel` (design D3a).
@@ -525,7 +518,11 @@ fn remove_unlisted_journal_entries(
             let target = match action {
                 ShrinkAction::RemoveEntry => &entry.path,
                 ShrinkAction::RemoveBody => &body,
-                ShrinkAction::Finish { .. } => {
+                #[expect(
+                    clippy::unreachable,
+                    reason = "drive stops on terminal and never passes Finish to executor"
+                )]
+                ShrinkAction::Finish(_) => {
                     unreachable!("`drive` never executes the terminal action")
                 }
             };
@@ -538,7 +535,9 @@ fn remove_unlisted_journal_entries(
             }
             removed.is_ok()
         });
-        if body_kept && let Some(body_name) = body.file_name().and_then(OsStr::to_str) {
+        if body_kept == ShrinkBodyDisposition::Kept
+            && let Some(body_name) = body.file_name().and_then(OsStr::to_str)
+        {
             kept_bodies.insert(body_name.to_owned());
         }
     }
@@ -554,11 +553,11 @@ impl Protocol for ShrinkRun {
     const KIND: ProtocolKind = ProtocolKind::Shrink;
     type Action = ShrinkAction;
     type Outcome = bool;
-    type End = bool;
+    type End = ShrinkBodyDisposition;
 
-    fn end(action: ShrinkAction) -> Option<bool> {
+    fn end(action: ShrinkAction) -> Option<ShrinkBodyDisposition> {
         match action {
-            ShrinkAction::Finish { body_kept } => Some(body_kept),
+            ShrinkAction::Finish(disposition) => Some(disposition),
             ShrinkAction::RemoveEntry | ShrinkAction::RemoveBody => None,
         }
     }
@@ -904,15 +903,11 @@ pub fn cleanup_stale(data_dir: &Path) -> ReplaceBackupCleanupReport {
 fn load_journal(data_dir: &Path, journal_dir: &Path) -> ReplaceBackupRecoveryLoad {
     let cleanup_marker = journal_dir.join(cleanup_marker_file_name());
     if fs_metadata::exists(&cleanup_marker) {
-        return ReplaceBackupRecoveryLoad {
-            backup: ReplaceUndoBackup::new(),
-            active: false,
-            diagnostics: vec![RecoveryDiagnostic::repair_skipped(
-                RecoveryMetadataClass::ReplaceAllUndoJournal,
-                &cleanup_marker,
-                "replace undo journal cleanup was interrupted; journal remains inactive",
-            )],
-        };
+        return ReplaceBackupRecoveryLoad::inactive(vec![RecoveryDiagnostic::repair_skipped(
+            RecoveryMetadataClass::ReplaceAllUndoJournal,
+            &cleanup_marker,
+            "replace undo journal cleanup was interrupted; journal remains inactive",
+        )]);
     }
 
     let manifest_path = journal_dir.join(manifest_file_name());
@@ -933,11 +928,7 @@ fn load_journal(data_dir: &Path, journal_dir: &Path) -> ReplaceBackupRecoveryLoa
                 "replace undo journal has entries but no active manifest",
             ));
         }
-        return ReplaceBackupRecoveryLoad {
-            backup: ReplaceUndoBackup::new(),
-            active: false,
-            diagnostics,
-        };
+        return ReplaceBackupRecoveryLoad::inactive(diagnostics);
     };
 
     let mut diagnostics = manifest_load.diagnostics;
@@ -953,11 +944,7 @@ fn load_journal(data_dir: &Path, journal_dir: &Path) -> ReplaceBackupRecoveryLoa
                 manifest.entries.len()
             ),
         ));
-        return ReplaceBackupRecoveryLoad {
-            backup: ReplaceUndoBackup::new(),
-            active: false,
-            diagnostics,
-        };
+        return ReplaceBackupRecoveryLoad::inactive(diagnostics);
     }
 
     let mut backup = ReplaceUndoBackup::new();
@@ -1041,8 +1028,7 @@ fn load_journal(data_dir: &Path, journal_dir: &Path) -> ReplaceBackupRecoveryLoa
             dedup.admitted_entry_files(),
         ));
         ReplaceBackupRecoveryLoad {
-            backup,
-            active: true,
+            active_backup: Some(backup),
             diagnostics,
         }
     } else {
@@ -1051,11 +1037,7 @@ fn load_journal(data_dir: &Path, journal_dir: &Path) -> ReplaceBackupRecoveryLoa
             journal_dir,
             dedup.admitted_entry_files(),
         ));
-        ReplaceBackupRecoveryLoad {
-            backup: ReplaceUndoBackup::new(),
-            active: false,
-            diagnostics,
-        }
+        ReplaceBackupRecoveryLoad::inactive(diagnostics)
     }
 }
 
@@ -1082,11 +1064,7 @@ fn load_incremental_journal(
                 journal_dir,
                 format!("failed to scan incremental replace undo journal: {error}"),
             ));
-            return ReplaceBackupRecoveryLoad {
-                backup: ReplaceUndoBackup::new(),
-                active: false,
-                diagnostics,
-            };
+            return ReplaceBackupRecoveryLoad::inactive(diagnostics);
         }
     };
 
@@ -1184,12 +1162,7 @@ fn load_incremental_journal(
         }
     }
     ReplaceBackupRecoveryLoad {
-        backup: if active {
-            backup
-        } else {
-            ReplaceUndoBackup::new()
-        },
-        active,
+        active_backup: active.then_some(backup),
         diagnostics,
     }
 }
@@ -1247,7 +1220,7 @@ fn retained_weight_exceeds_cap(weight: u64) -> bool {
 fn cleanup_replacement_allowed(diagnostics: &[RecoveryDiagnostic]) -> bool {
     diagnostics
         .iter()
-        .all(|diagnostic| diagnostic.replacement_allowed)
+        .all(RecoveryDiagnostic::replacement_allowed)
 }
 
 /// Which uniqueness rule rejected a manifest entry row.
@@ -1426,7 +1399,7 @@ pub mod fixture {
             launch_nonce: None,
         };
         save_journal_manifest(data_dir, &journal_dir, &manifest)?;
-        Ok(super::load_recovering(data_dir).active_backup())
+        Ok(super::load_recovering(data_dir).into_active_backup())
     }
 }
 
@@ -1827,9 +1800,10 @@ mod tests {
 
     fn load_recovering(data_dir: &Path) -> TestLoad {
         let load = super::load_recovering(data_dir);
+        let active = load.active_backup.is_some();
         TestLoad {
-            backup: from_real(load.backup),
-            active: load.active,
+            backup: load.active_backup.map(from_real).unwrap_or_default(),
+            active,
             diagnostics: load.diagnostics,
         }
     }
@@ -2015,8 +1989,8 @@ mod tests {
             Path::new("/tmp/b.json"),
             "preserved in place",
         );
-        assert!(allowed.replacement_allowed);
-        assert!(!disallowed.replacement_allowed);
+        assert!(allowed.replacement_allowed());
+        assert!(!disallowed.replacement_allowed());
         assert!(cleanup_replacement_allowed(&[]));
         assert!(cleanup_replacement_allowed(std::slice::from_ref(&allowed)));
         assert!(!cleanup_replacement_allowed(std::slice::from_ref(

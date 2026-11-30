@@ -182,7 +182,7 @@ pub(super) fn editors_with_focus_mode_applied(window: &LushtextWindow) -> usize 
         // The editor page exposes no `is_focus_mode_active()`; its state is a
         // plain `Cell<bool>` on the imp struct, which is safe to read on a
         // disposed page because it derefs no template child.
-        .filter(|editor| editor.imp().focus_mode.active.get())
+        .filter(|editor| editor.imp().focus_mode.is_active())
         .count()
 }
 

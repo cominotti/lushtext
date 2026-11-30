@@ -150,7 +150,7 @@ pub(in crate::ui::window) use browser::ActiveNotesBrowser;
 pub use browser::{NotesBrowserRuntimeSnapshot, OpenEditorSnapshotEvidence};
 #[cfg(feature = "test-utils")]
 pub use evidence::{NotesEvidence, OpenEditorNoteCaptureEvidence};
-pub(crate) use source_execution::OpenEditorCaptureOwner;
+pub(crate) use seams::OpenEditorCaptureOwner;
 // The note-source delay and the browser-query delay stay in
 // `services/palette/notes.rs`, which owns the behavior they change and shares it
 // with the migrated command-palette row; only this workflow's own two overrides
@@ -175,10 +175,15 @@ use super::LushtextWindow;
 /// the same function, so both take one code path.
 fn notes_browser_source_limits() -> palette_service::NoteSourceLimits {
     #[cfg(feature = "test-utils")]
-    let text_bytes = test_policy::notes_browser_source_text_bytes();
+    let text_bytes = test_policy::notes_browser_source_text_bytes()
+        .map(lushtext_model::values::Bytes::from_usize_saturating);
     #[cfg(not(feature = "test-utils"))]
-    let text_bytes: Option<usize> = None;
+    let text_bytes: Option<lushtext_model::values::Bytes> = None;
     let smoke = lushtext_services::instrumentation::smoke_list_budgets::notes_source_text_bytes()
-        .and_then(|bytes| usize::try_from(bytes).ok());
-    policy::notes_browser_source_limits_for_text_bytes(text_bytes.or(smoke).unwrap_or(usize::MAX))
+        .map(lushtext_model::values::Bytes::from_bytes);
+    policy::notes_browser_source_limits_for_text_bytes(
+        text_bytes
+            .or(smoke)
+            .unwrap_or(lushtext_model::values::Bytes::MAX),
+    )
 }

@@ -9,6 +9,7 @@ use lushtext_model::document::buffer_replacement::{SliceBudget, next_slice_bound
 use lushtext_model::document::paragraph_boundary::{
     next_paragraph_break, slice_end_after_paragraph,
 };
+use lushtext_model::values::CharCount;
 use proptest::prelude::*;
 
 /// Delimiter-heavy multibyte text with long lines too.
@@ -59,7 +60,10 @@ proptest! {
         bytes in 1u64..600,
         chars in 1u64..300,
     ) {
-        let budget = SliceBudget { bytes, chars };
+        let budget = SliceBudget {
+            bytes,
+            chars: Some(CharCount::new(chars)),
+        };
         let mut start = 0;
         let mut rebuilt = String::new();
         while start < text.len() {
@@ -92,7 +96,7 @@ proptest! {
     ) {
         let budget = SliceBudget {
             bytes: u64::try_from(bytes).expect("fits"),
-            chars: u64::MAX - 1,
+            chars: None,
         };
         let mut start = 0;
         while start < text.len() {

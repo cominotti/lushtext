@@ -14,7 +14,9 @@ use gtk4::prelude::*;
 use lushtext_model::document::document_scale::LocalHistoryAvailability;
 use lushtext_model::document::editor_memory::EVICTED_EDITOR_BOOKKEEPING_BYTES;
 use lushtext_model::document::encoding::{DocumentEncoding, DocumentEncodingState};
-use lushtext_model::document::formatting_overrides::FormattingOverrides;
+use lushtext_model::document::formatting_overrides::{
+    FormattingOverrides, TrailingWhitespacePolicy,
+};
 use lushtext_model::document::paragraph_boundary::DocumentProfile;
 use lushtext_model::document::protected_install::PROTECTED_TAIL_SLICE_BYTES;
 use lushtext_services::coordination::notifications::{
@@ -905,7 +907,7 @@ fn test_save_file_writes_content() {
     let tmp = tempfile::NamedTempFile::new().expect("expected operation to succeed");
     let path = tmp.path().to_path_buf();
 
-    page.imp().file_path.replace(Some(path.clone()));
+    page.set_file_path_for_test(path.clone());
 
     buffer.set_text("saved content");
 
@@ -943,7 +945,7 @@ fn test_large_untitled_buffer_uses_chunked_save_snapshot_policy() {
 fn test_file_that_grew_in_memory_uses_chunked_save_snapshot_policy() {
     ensure_gtk_init();
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(1_024));
+    page.set_file_size_for_test(Some(1_024));
     page.buffer().set_text(&"x".repeat(2_500_000));
 
     assert_eq!(
@@ -1074,7 +1076,7 @@ fn test_minimap_long_line_warning_scan_slices_large_many_short_buffer() {
     let page = LushtextEditorPage::new();
     let text = format!("{}\n", "s".repeat(96)).repeat(23_000);
     assert!(text.len() > 2 * 1024 * 1024);
-    page.imp().file_size.set(Some(
+    page.set_file_size_for_test(Some(
         u64::try_from(text.len()).expect("test document length fits u64"),
     ));
     let heartbeat = Rc::new(Cell::new(false));
@@ -1120,7 +1122,7 @@ fn test_minimap_mid_scan_edit_cancels_stale_generation_and_publishes_latest() {
         .set_boolean(keys::WORD_WRAP, true)
         .expect("enable word wrap");
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(3 * 1024 * 1024));
+    page.set_file_size_for_test(Some(3 * 1024 * 1024));
     let page_weak = page.downgrade();
     page.set_after_minimap_analysis_slice_hook_for_test(move || {
         if let Some(page) = page_weak.upgrade() {
@@ -1362,7 +1364,7 @@ fn test_minimap_teardown_cancels_cursor_and_continuation_source() {
         .set_boolean(keys::WORD_WRAP, true)
         .expect("enable word wrap");
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(3 * 1024 * 1024));
+    page.set_file_size_for_test(Some(3 * 1024 * 1024));
     let page_weak = page.downgrade();
     page.set_after_minimap_analysis_slice_hook_for_test(move || {
         if let Some(page) = page_weak.upgrade() {
@@ -1391,7 +1393,7 @@ fn test_minimap_wrapped_budget_stops_after_sliced_extreme_line_evidence() {
         .expect("enable word wrap");
 
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(3 * 1024 * 1024));
+    page.set_file_size_for_test(Some(3 * 1024 * 1024));
     page.buffer().set_text(&"x".repeat(2_500_001));
     let _window = present_editor_page_with_size(&page, 1000, 520);
 
@@ -1418,11 +1420,11 @@ fn test_stale_load_generation_result_does_not_mutate_current_editor_state() {
             size: 17,
             profile: DocumentProfile::EMPTY,
             canonical_path: Some(std::path::PathBuf::from("/tmp/stale.txt")),
-            mtime: Some(123),
+            mtime: Some(lushtext_model::values::UnixSecs::new(123)),
             encoding_state: DocumentEncodingState::default(),
             has_bom: false,
             file_health: Vec::new(),
-            decode_round_trips: None,
+            decode_round_trip: editor_io::DecodeRoundTripStatus::NotChecked,
         },
         content: "stale disk bytes\n".to_string(),
     };
@@ -2052,7 +2054,7 @@ fn test_new_load_cancels_previous_token_without_reusing_identity() {
 
     assert_eq!(
         second.previous_request_cancelled,
-        Some(true),
+        lushtext_ui::ui::editor_page::load::RetiredRequestCancellation::Cancelled,
         "starting a newer load must permanently cancel the previous token"
     );
     assert!(
@@ -2077,10 +2079,8 @@ fn test_large_save_keeps_snapshot_consistent_and_read_only_until_write_finishes(
     let content = format!("{}\n", "x".repeat(2_000)).repeat(5_500);
     assert!(content.len() > 10 * 1024 * 1024);
 
-    page.imp().file_path.replace(Some(path.clone()));
-    page.imp()
-        .file_size
-        .set(Some(u64::try_from(content.len()).unwrap_or(u64::MAX)));
+    page.set_file_path_for_test(path.clone());
+    page.set_file_size_for_test(Some(u64::try_from(content.len()).unwrap_or(u64::MAX)));
     buffer.set_text(&content);
     buffer.set_modified(true);
     page.reset_transient_save_admission_for_test();
@@ -2145,7 +2145,7 @@ fn test_document_sized_save_formatting_stays_inflight_until_bounded_install_fini
 
     page.set_file_path(tmp.path());
     page.apply_editorconfig_overrides(FormattingOverrides {
-        trim_trailing_whitespace: Some(true),
+        trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
         ..FormattingOverrides::default()
     });
     page.buffer().set_text(&source);
@@ -2203,7 +2203,7 @@ fn test_stale_save_formatting_never_publishes_a_partial_save() {
 
     page.set_file_path(tmp.path());
     page.apply_editorconfig_overrides(FormattingOverrides {
-        trim_trailing_whitespace: Some(true),
+        trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
         ..FormattingOverrides::default()
     });
     page.buffer().set_text(&source);
@@ -2285,8 +2285,8 @@ fn test_save_rejects_duplicate_while_first_save_is_in_progress() {
     let page = LushtextEditorPage::new();
     let tmp = tempfile::NamedTempFile::new().expect("expected operation to succeed");
 
-    page.imp().file_path.replace(Some(tmp.path().to_path_buf()));
-    page.imp().file_size.set(Some(10_000_000));
+    page.set_file_path_for_test(tmp.path().to_path_buf());
+    page.set_file_size_for_test(Some(10_000_000));
     page.buffer().set_text(&short_lines('x', 70_000));
 
     let first_done = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -2343,7 +2343,7 @@ fn test_failed_save_restores_previous_modified_state() {
     let page = LushtextEditorPage::new();
     let dir = tempfile::TempDir::new().expect("expected operation to succeed");
 
-    page.imp().file_path.replace(Some(dir.path().to_path_buf()));
+    page.set_file_path_for_test(dir.path().to_path_buf());
     page.buffer().set_text("unsaved content");
 
     let done = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -2368,9 +2368,7 @@ fn test_title_with_file_path() {
     ensure_gtk_init();
     let page = LushtextEditorPage::new();
 
-    page.imp()
-        .file_path
-        .replace(Some("/home/user/project/main.rs".into()));
+    page.set_file_path_for_test("/home/user/project/main.rs".into());
 
     assert_eq!(page.title(), "main.rs");
 }
@@ -2793,7 +2791,10 @@ fn test_chunked_buffer_snapshot_waits_for_disposal_capacity_before_copying() {
     assert!(!pending.scheduled_source_live);
     assert_eq!(pending.capture.slice_count, 0);
     assert_eq!(pending.capture.chunk_count, 0);
-    assert_eq!(pending.capture.captured_bytes, 0);
+    assert_eq!(
+        pending.capture.captured_bytes,
+        lushtext_model::values::Bytes::ZERO
+    );
     assert!(outcomes.borrow().is_empty());
 
     drop(capacity_hold);
@@ -2802,7 +2803,7 @@ fn test_chunked_buffer_snapshot_waits_for_disposal_capacity_before_copying() {
     assert!(matches!(
         outcomes.borrow().as_slice(),
         [BufferSnapshotOutcome::Captured(payload)]
-            if payload.capture_metrics().captured_bytes == 200_000
+            if payload.capture_metrics().captured_bytes == lushtext_model::values::Bytes::from_bytes(200_000)
     ));
     assert_eq!(buffer_snapshot_evidence(Some(&handle)).session, None);
 }
@@ -2931,8 +2932,11 @@ fn test_large_ascii_and_multibyte_snapshots_use_bounded_chunks_and_worker_coales
         assert!(metrics.slice_count > 1);
         assert_eq!(metrics.chunk_count, metrics.slice_count);
         assert!(metrics.reserved_chunk_capacity >= metrics.chunk_count);
-        assert!(metrics.max_chunk_bytes <= 256 * 1024);
-        assert_eq!(metrics.captured_bytes, expected_bytes as u64);
+        assert!(metrics.max_chunk_bytes <= lushtext_model::values::Bytes::from_bytes(256 * 1024));
+        assert_eq!(
+            metrics.captured_bytes,
+            lushtext_model::values::Bytes::from_usize_saturating(expected_bytes)
+        );
         assert_eq!(buffer_snapshot_evidence(Some(&handle)).session, None);
 
         let after = buffer_snapshot_evidence(None).handoff;
@@ -3162,7 +3166,7 @@ fn test_minimap_wrapped_layout_analysis_does_not_decide_availability() {
         .expect("enable word wrap");
 
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(3 * 1024 * 1024));
+    page.set_file_size_for_test(Some(3 * 1024 * 1024));
     page.buffer().set_text(&format!("{}\n", "x".repeat(9_000)));
     let _window = present_editor_page_with_size(&page, 1000, 520);
 
@@ -4251,7 +4255,10 @@ fn test_bookmark_toggle_and_navigation() {
             .into_iter()
             .map(|bookmark| bookmark.line)
             .collect::<Vec<_>>(),
-        vec![1, 4]
+        vec![
+            lushtext_model::values::LineIndex::new(1),
+            lushtext_model::values::LineIndex::new(4),
+        ]
     );
 
     let line_one = buffer
@@ -4261,13 +4268,13 @@ fn test_bookmark_toggle_and_navigation() {
     let jumped = page
         .navigate_bookmark(BookmarkNavigationDirection::Next)
         .expect("expected operation to succeed");
-    assert_eq!(jumped.line, 1);
+    assert_eq!(jumped.line, lushtext_model::values::LineIndex::new(1));
     assert_eq!(page.cursor_position().0, 1);
 
     let wrapped = page
         .navigate_bookmark(BookmarkNavigationDirection::Previous)
         .expect("expected operation to succeed");
-    assert_eq!(wrapped.line, 4);
+    assert_eq!(wrapped.line, lushtext_model::values::LineIndex::new(4));
     assert_eq!(page.cursor_position().0, 4);
 }
 
@@ -4316,7 +4323,11 @@ fn test_bookmark_edit_moves_existing_id_across_lines() {
             .into_iter()
             .map(|bookmark| (bookmark.id, bookmark.line, bookmark.label))
             .collect::<Vec<_>>(),
-        vec![(bookmark_id, 2, Some("Middle line".to_string()))]
+        vec![(
+            bookmark_id,
+            lushtext_model::values::LineIndex::new(2),
+            Some("Middle line".to_string()),
+        )]
     );
 }
 
@@ -4389,7 +4400,7 @@ fn test_bookmark_activation_callback_only_fires_for_bookmark_lines() {
     let activated = activated.borrow();
     assert_eq!(activated.len(), 1);
     assert_eq!(activated[0].id, bookmark_id);
-    assert_eq!(activated[0].line, 1);
+    assert_eq!(activated[0].line, lushtext_model::values::LineIndex::new(1));
 }
 
 // --- Search bar integration ---
@@ -4644,17 +4655,22 @@ fn test_inline_alert_action_callbacks_are_routed() {
     let discard_clicked = Rc::new(Cell::new(false));
     let save_clicked = Rc::new(Cell::new(false));
 
-    page.info_bar().connect_retry({
+    page.info_bar().connect_action({
         let retry_clicked = retry_clicked.clone();
-        move || retry_clicked.set(true)
-    });
-    page.info_bar().connect_discard({
         let discard_clicked = discard_clicked.clone();
-        move || discard_clicked.set(true)
-    });
-    page.info_bar().connect_save({
         let save_clicked = save_clicked.clone();
-        move || save_clicked.set(true)
+        move |action| match action {
+            lushtext_services::coordination::notifications::InlineAlertAction::Retry => {
+                retry_clicked.set(true);
+            }
+            lushtext_services::coordination::notifications::InlineAlertAction::Primary => {
+                discard_clicked.set(true);
+            }
+            lushtext_services::coordination::notifications::InlineAlertAction::Secondary => {
+                save_clicked.set(true);
+            }
+            lushtext_services::coordination::notifications::InlineAlertAction::Dismiss => {}
+        }
     });
 
     page.emit_inline_notification(
@@ -5643,10 +5659,7 @@ fn test_a_paragraph_larger_than_the_slice_budget_installs_in_hidden_tail_slices(
             )
             .expect("fits")
     );
-    assert!(
-        usize::try_from(single.protected.largest_tail_slice_bytes).expect("fits")
-            <= usize::try_from(PROTECTED_TAIL_SLICE_BYTES.as_bytes()).expect("fits")
-    );
+    assert!(single.protected.largest_tail_slice_bytes <= PROTECTED_TAIL_SLICE_BYTES);
 
     let page = LushtextEditorPage::new();
     page.reset_transient_load_admission_for_test();
@@ -5936,7 +5949,10 @@ fn test_load_evidence_reads_stay_side_effect_free_across_load_mutation() {
     assert_eq!(started.outcome, LoadOutcome::InFlight);
     assert_eq!(started.load_state, EditorLoadState::Loading);
     assert_ne!(started.generation, idle.generation);
-    assert_eq!(started.previous_request_cancelled, Some(true));
+    assert_eq!(
+        started.previous_request_cancelled,
+        lushtext_ui::ui::editor_page::load::RetiredRequestCancellation::Cancelled
+    );
     let _ = page.load_evidence();
 
     // Install stage: the session is installed under `installation`'s
@@ -6733,4 +6749,31 @@ fn test_arrow_steps_in_a_long_paragraph_with_no_left_to_right_text_stay_visual()
             );
         }
     }
+}
+
+#[test]
+fn test_reentrant_bookmarks_changed_invokes_nested_callback() {
+    ensure_gtk_init();
+    let page = LushtextEditorPage::new();
+    let emissions = Rc::new(Cell::new(0u32));
+    let nested_page = page.downgrade();
+    let emissions_ref = Rc::clone(&emissions);
+
+    page.connect_bookmarks_changed(move || {
+        let count = emissions_ref.get().saturating_add(1);
+        emissions_ref.set(count);
+        if count == 1
+            && let Some(page) = nested_page.upgrade()
+        {
+            page.buffer().insert_at_cursor("line\n");
+            let _ = page.toggle_bookmark_at_cursor();
+        }
+    });
+
+    let _ = page.toggle_bookmark_at_cursor();
+    assert_eq!(
+        emissions.get(),
+        2,
+        "a nested bookmarks-changed emission must still invoke the registered callback"
+    );
 }

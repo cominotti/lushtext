@@ -18,39 +18,48 @@ use glib::subclass::prelude::*;
 use gtk4::glib;
 use lushtext_model::workspace::palette::{CommandDef, PaletteCategory, PaletteNoteTarget};
 use lushtext_services::palette::IndexedFile;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::PathBuf;
+
+/// Variant-specific payload carried by one [`PaletteItem`] row.
+#[derive(Debug, Default)]
+pub(super) enum PaletteItemPayload {
+    #[default]
+    Header,
+    File {
+        file_path: PathBuf,
+    },
+    Command {
+        action_id: String,
+    },
+    Note {
+        target: PaletteNoteTarget,
+    },
+    More {
+        hidden: usize,
+        category_label: String,
+    },
+}
+
+/// Consolidated interior-mutable state of one [`PaletteItem`].
+#[derive(Debug, Default)]
+pub(super) struct PaletteItemData {
+    pub(super) display_name: String,
+    pub(super) subtitle: String,
+    pub(super) category: Option<PaletteCategory>,
+    pub(super) payload: PaletteItemPayload,
+}
 
 // The imp module owns private GObject storage; the public wrapper below is the
 // ListStore-facing API.
 mod imp {
-    use super::{
-        Cell, ObjectImpl, ObjectSubclass, PaletteCategory, PaletteNoteTarget, PathBuf, RefCell,
-        glib,
-    };
+    use super::{ObjectImpl, ObjectSubclass, PaletteItemData, RefCell, glib};
 
-    // GObject methods take &self; RefCell/Cell provide interior mutability.
+    // GObject methods take &self; RefCell provides interior mutability.
     #[derive(Default)]
     pub struct PaletteItem {
-        /// Human-readable name shown in the results list.
-        pub display_name: RefCell<String>,
-        /// Secondary text (relative path for files, category for commands).
-        pub subtitle: RefCell<String>,
-        /// For commands: the action identifier (e.g., "win.save"). Empty for files.
-        pub action_id: RefCell<String>,
-        /// For files: the absolute path to open. `None` for commands.
-        pub file_path: RefCell<Option<PathBuf>>,
-        /// For notes: the activation target. `None` for files and commands.
-        pub note_target: RefCell<Option<PaletteNoteTarget>>,
-        /// Discriminant: header, file, command, note, or more.
-        pub kind: Cell<u8>,
-        /// The result group this row belongs to (a header's, a result's, or a
-        /// "More" row's), when known.
-        pub category: Cell<Option<PaletteCategory>>,
-        /// For a "More" row: matches the group does not show.
-        pub hidden: Cell<usize>,
-        /// For a "More" row: the group's visible label.
-        pub category_label: RefCell<String>,
+        /// Consolidated variant payload and display fields for this row.
+        pub(super) data: RefCell<PaletteItemData>,
     }
 
     // ObjectSubclass registers this struct with GLib's runtime type system.
@@ -79,28 +88,17 @@ glib::wrapper! {
     pub struct PaletteItem(ObjectSubclass<imp::PaletteItem>);
 }
 
-/// Discriminant value for file search results.
-const KIND_FILE: u8 = 0;
-/// Discriminant value for command search results.
-const KIND_COMMAND: u8 = 1;
-/// Discriminant value for non-activatable source headers.
-const KIND_HEADER: u8 = 2;
-/// Discriminant value for note search results.
-const KIND_NOTE: u8 = 3;
-/// Discriminant value for a group's "More" row, which opens its category view
-/// (`drill-down-palette-categories` D1).
-///
-/// Kind: out: identifier.
-const KIND_MORE: u8 = 4;
-
 impl PaletteItem {
     /// Create a non-activatable group header row.
     #[must_use]
     pub fn new_header_raw(label: impl Into<String>) -> Self {
         let obj: Self = glib::Object::builder().build();
-        let imp = obj.imp();
-        imp.display_name.replace(label.into());
-        imp.kind.set(KIND_HEADER);
+        obj.imp().data.replace(PaletteItemData {
+            display_name: label.into(),
+            subtitle: String::new(),
+            category: None,
+            payload: PaletteItemPayload::Header,
+        });
         obj
     }
 
@@ -108,11 +106,12 @@ impl PaletteItem {
     #[must_use]
     pub fn new_file_raw(display_name: String, subtitle: String, file_path: PathBuf) -> Self {
         let obj: Self = glib::Object::builder().build();
-        let imp = obj.imp();
-        imp.display_name.replace(display_name);
-        imp.subtitle.replace(subtitle);
-        imp.file_path.replace(Some(file_path));
-        imp.kind.set(KIND_FILE);
+        obj.imp().data.replace(PaletteItemData {
+            display_name,
+            subtitle,
+            category: None,
+            payload: PaletteItemPayload::File { file_path },
+        });
         obj
     }
 
@@ -123,11 +122,14 @@ impl PaletteItem {
         action_id: impl Into<String>,
     ) -> Self {
         let obj: Self = glib::Object::builder().build();
-        let imp = obj.imp();
-        imp.display_name.replace(display_name.into());
-        imp.subtitle.replace(subtitle.into());
-        imp.action_id.replace(action_id.into());
-        imp.kind.set(KIND_COMMAND);
+        obj.imp().data.replace(PaletteItemData {
+            display_name: display_name.into(),
+            subtitle: subtitle.into(),
+            category: None,
+            payload: PaletteItemPayload::Command {
+                action_id: action_id.into(),
+            },
+        });
         obj
     }
 
@@ -138,11 +140,12 @@ impl PaletteItem {
         target: PaletteNoteTarget,
     ) -> Self {
         let obj: Self = glib::Object::builder().build();
-        let imp = obj.imp();
-        imp.display_name.replace(display_name.into());
-        imp.subtitle.replace(subtitle.into());
-        imp.note_target.replace(Some(target));
-        imp.kind.set(KIND_NOTE);
+        obj.imp().data.replace(PaletteItemData {
+            display_name: display_name.into(),
+            subtitle: subtitle.into(),
+            category: None,
+            payload: PaletteItemPayload::Note { target },
+        });
         obj
     }
 
@@ -151,19 +154,21 @@ impl PaletteItem {
     #[must_use]
     pub fn new_more(category: PaletteCategory, hidden: usize, category_label: &str) -> Self {
         let obj: Self = glib::Object::builder().build();
-        let imp = obj.imp();
-        imp.display_name
-            .replace(super::policy::more_row_text(hidden));
-        imp.category.set(Some(category));
-        imp.hidden.set(hidden);
-        imp.category_label.replace(category_label.to_string());
-        imp.kind.set(KIND_MORE);
+        obj.imp().data.replace(PaletteItemData {
+            display_name: super::policy::more_row_text(hidden),
+            subtitle: String::new(),
+            category: Some(category),
+            payload: PaletteItemPayload::More {
+                hidden,
+                category_label: category_label.to_string(),
+            },
+        });
         obj
     }
 
     /// Tag this row with its result group.
     pub(super) fn set_category(&self, category: Option<PaletteCategory>) {
-        self.imp().category.set(category);
+        self.imp().data.borrow_mut().category = category;
     }
 
     /// Copy `other`'s content into this row and tell its bound widgets to
@@ -171,21 +176,19 @@ impl PaletteItem {
     /// rows GTK holds instead of replacing them (`drill-down-palette-categories`
     /// D2).
     pub(super) fn retarget_from(&self, other: &Self) {
-        let (imp, from) = (self.imp(), other.imp());
-        imp.display_name.replace(from.display_name.take());
-        imp.subtitle.replace(from.subtitle.take());
-        imp.action_id.replace(from.action_id.take());
-        imp.file_path.replace(from.file_path.take());
-        imp.note_target.replace(from.note_target.take());
-        imp.kind.set(from.kind.get());
-        imp.category.set(from.category.get());
-        imp.hidden.set(from.hidden.get());
-        imp.category_label.replace(from.category_label.take());
+        self.imp().data.replace(other.imp().data.take());
         signal_connect::emit_void(self, "content-changed", &[]);
     }
 
     /// Run `f` whenever the row is retargeted; the caller disconnects it.
-    pub fn connect_content_changed<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+    pub fn connect_content_changed(&self, f: impl Fn(&Self) + 'static) -> glib::SignalHandlerId {
+        self.connect_content_changed_boxed(Box::new(f))
+    }
+
+    fn connect_content_changed_boxed(
+        &self,
+        f: Box<dyn Fn(&Self) + 'static>,
+    ) -> glib::SignalHandlerId {
         signal_connect::connect_void(self, "content-changed", false, move |values| {
             if let Some(row) = values.first().and_then(|value| value.get::<Self>().ok()) {
                 f(&row);
@@ -196,25 +199,34 @@ impl PaletteItem {
     /// The result group this row belongs to, when known.
     #[must_use]
     pub fn category(&self) -> Option<PaletteCategory> {
-        self.imp().category.get()
+        self.imp().data.borrow().category
     }
 
     /// For a "More" row: matches its group does not show.
     #[must_use]
     pub fn hidden_count(&self) -> usize {
-        self.imp().hidden.get()
+        match self.imp().data.borrow().payload {
+            PaletteItemPayload::More { hidden, .. } => hidden,
+            _ => 0,
+        }
     }
 
     /// For a "More" row: its group's visible label.
     #[must_use]
     pub fn category_label(&self) -> String {
-        self.imp().category_label.borrow().clone()
+        match &self.imp().data.borrow().payload {
+            PaletteItemPayload::More { category_label, .. } => category_label.clone(),
+            _ => String::new(),
+        }
     }
 
     /// Return whether this row is a group's "More" row.
     #[must_use]
     pub fn is_more(&self) -> bool {
-        self.imp().kind.get() == KIND_MORE
+        matches!(
+            self.imp().data.borrow().payload,
+            PaletteItemPayload::More { .. }
+        )
     }
 
     /// Create a palette item from an indexed file.
@@ -235,48 +247,66 @@ impl PaletteItem {
 
     #[must_use]
     pub fn display_name(&self) -> String {
-        self.imp().display_name.borrow().clone()
+        self.imp().data.borrow().display_name.clone()
     }
 
     #[must_use]
     pub fn subtitle(&self) -> String {
-        self.imp().subtitle.borrow().clone()
+        self.imp().data.borrow().subtitle.clone()
     }
 
     #[must_use]
     pub fn action_id(&self) -> String {
-        self.imp().action_id.borrow().clone()
+        match &self.imp().data.borrow().payload {
+            PaletteItemPayload::Command { action_id } => action_id.clone(),
+            _ => String::new(),
+        }
     }
 
     #[must_use]
     pub fn file_path(&self) -> Option<PathBuf> {
-        self.imp().file_path.borrow().clone()
+        match &self.imp().data.borrow().payload {
+            PaletteItemPayload::File { file_path } => Some(file_path.clone()),
+            _ => None,
+        }
     }
 
     #[must_use]
     pub fn note_target(&self) -> Option<PaletteNoteTarget> {
-        self.imp().note_target.borrow().clone()
+        match &self.imp().data.borrow().payload {
+            PaletteItemPayload::Note { target } => Some(target.clone()),
+            _ => None,
+        }
     }
 
     #[must_use]
     pub fn is_file(&self) -> bool {
-        self.imp().kind.get() == KIND_FILE
+        matches!(
+            self.imp().data.borrow().payload,
+            PaletteItemPayload::File { .. }
+        )
     }
 
     #[must_use]
     pub fn is_command(&self) -> bool {
-        self.imp().kind.get() == KIND_COMMAND
+        matches!(
+            self.imp().data.borrow().payload,
+            PaletteItemPayload::Command { .. }
+        )
     }
 
     #[must_use]
     pub fn is_note(&self) -> bool {
-        self.imp().kind.get() == KIND_NOTE
+        matches!(
+            self.imp().data.borrow().payload,
+            PaletteItemPayload::Note { .. }
+        )
     }
 
     /// Return whether this row is a presentation-only source header.
     #[must_use]
     pub fn is_header(&self) -> bool {
-        self.imp().kind.get() == KIND_HEADER
+        matches!(self.imp().data.borrow().payload, PaletteItemPayload::Header)
     }
 
     /// Return whether this row can be activated: a file, command or note, or

@@ -169,7 +169,8 @@ impl LushtextEditorPage {
         let analysis = &minimap.analysis;
         let projection = &minimap.projection;
 
-        let generation = analysis.generation.get();
+        let analysis_metrics = analysis.metrics();
+        let generation = analysis_metrics.generation;
         let (active, source_armed) = match &*analysis.run.borrow() {
             super::admission::MinimapAnalysisRun::Idle => (false, false),
             super::admission::MinimapAnalysisRun::Active { session, source_id } => {
@@ -191,24 +192,26 @@ impl LushtextEditorPage {
             )
         };
 
-        let slices = analysis.slices.get();
-        let chars_per_slice_high_water = analysis.chars_per_slice_high_water.get();
-        let cancellations = analysis.cancellations.get();
-        let terminals = analysis.terminals.get();
+        let slices = analysis_metrics.slices;
+        let chars_per_slice_high_water = analysis_metrics.chars_per_slice_high_water;
+        let cancellations = analysis_metrics.cancellations;
+        let terminals = analysis_metrics.terminals;
 
         let reflow_settle_pending = minimap.reflow.settle.pending();
         let work_pending = self.minimap_work_outstanding();
         let (binned_rows, row_groups, queries, search_waiting_for_scan) = projection
-            .marker_bins
+            .markers
             .borrow()
+            .bins
             .as_ref()
             .map_or((0, 0, [0; 4], false), |bins| {
                 (bins.rows, bins.groups, bins.queries, bins.search_waiting)
             });
         let retiring_modified_tags = minimap.modified.retiring.borrow().len();
         let retirement_armed = minimap.modified.retirement_source.borrow().is_some();
-        let retirement_slices = minimap.modified.retirement_slices.get();
-        let retirement_slice_worst_us = minimap.modified.retirement_slice_worst_us.get();
+        let modified_metrics = minimap.modified.metrics();
+        let retirement_slices = modified_metrics.retirement_slices;
+        let retirement_slice_worst_us = modified_metrics.retirement_slice_worst_us;
         // `wrapped_layout_analysis_required` reads the source view's wrap mode
         // and live byte estimate, both of which reach the panicking
         // `TemplateChild` accessor. GTK4 clears template children in
@@ -265,7 +268,7 @@ impl LushtextEditorPage {
             wrapped_layout_analysis_required,
             projection_attached,
             map_present: source_map.is_some(),
-            maps_built: projection.maps_built.get(),
+            maps_built: projection.meta().maps_built,
             retired_maps_alive: projection
                 .retired_maps
                 .borrow()

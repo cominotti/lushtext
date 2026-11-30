@@ -35,16 +35,16 @@ const SET_ASIDE_LIST_MAX_HEIGHT: i32 = 320;
 
 /// Title for one preserved set-aside draft row.
 fn set_aside_row_title(draft: &draft_service::SetAsideDraft) -> String {
-    match (&draft.original_path, draft.untitled) {
-        (Some(path), _) => path.display().to_string(),
-        (None, true) => "Untitled document".to_string(),
-        (None, false) => "Unknown file".to_string(),
+    match &draft.origin {
+        draft_service::SetAsideOrigin::File(path) => path.display().to_string(),
+        draft_service::SetAsideOrigin::Untitled => "Untitled document".to_string(),
+        draft_service::SetAsideOrigin::UnknownFile => "Unknown file".to_string(),
     }
 }
 
 /// Subtitle for one preserved set-aside draft row: when and how much.
 fn set_aside_row_subtitle(draft: &draft_service::SetAsideDraft) -> String {
-    let kept = i64::try_from(draft.body.stamp_secs)
+    let kept = i64::try_from(draft.body.stamp_secs.get())
         .ok()
         .and_then(|secs| glib::DateTime::from_unix_local(secs).ok())
         .and_then(|time| time.format("%Y-%m-%d %H:%M").ok())
@@ -216,17 +216,18 @@ impl LushtextPreferences {
     /// summary row takes focus as soon as the listing lands.
     pub fn show_preserved_drafts(&self) {
         self.set_visible_page_name(DATA_PAGE_NAME);
-        self.imp().data_set_aside_focus_pending.set(true);
+        self.imp()
+            .update_data_flags(|f| f.set_aside_focus_pending = true);
         self.focus_set_aside_summary_if_pending();
     }
 
     fn focus_set_aside_summary_if_pending(&self) {
         let imp = self.imp();
-        if !imp.data_set_aside_focus_pending.get() {
+        if !imp.is_data_set_aside_focus_pending() {
             return;
         }
         if imp.data_set_aside_listing.borrow().is_some() {
-            imp.data_set_aside_focus_pending.set(false);
+            imp.update_data_flags(|f| f.set_aside_focus_pending = false);
             imp.data_set_aside_summary.grab_focus();
         }
     }

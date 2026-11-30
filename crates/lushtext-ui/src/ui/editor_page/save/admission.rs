@@ -73,24 +73,35 @@ impl SaveMirrorStatus {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SaveMeta {
+    /// Monotonic identity for the active save and any formatting installation.
+    pub(crate) generation: SaveGeneration,
+    /// How the last durable write for this editor ended.
+    pub(crate) write_classification: super::policy::SaveWriteClassification,
+    pub(crate) mirror: SaveMirrorStatus,
+    /// One-shot deterministic slice action consumed by the widget-test save path.
+    #[cfg(feature = "test-utils")]
+    pub(crate) snapshot_test_mutation:
+        Option<crate::ui::buffer_snapshot::BufferSnapshotTestMutation>,
+}
+
 /// Save lifecycle state for one editor tab.
 #[derive(Default)]
 pub struct SaveState {
     pub(crate) flight: RefCell<SaveFlightPhase>,
     /// Lifecycle handle for a save snapshot yielding between chunks.
     pub snapshot: RefCell<Option<BufferSnapshotHandle>>,
-    /// Monotonic identity for the active save and any formatting installation.
-    pub(crate) generation: Cell<SaveGeneration>,
-    /// How the last durable write for this editor ended.
-    pub(crate) write_classification: Cell<super::policy::SaveWriteClassification>,
-    pub(crate) mirror: Cell<SaveMirrorStatus>,
-    /// One-shot deterministic slice action consumed by the widget-test save path.
-    #[cfg(feature = "test-utils")]
-    pub(crate) snapshot_test_mutation:
-        Cell<Option<crate::ui::buffer_snapshot::BufferSnapshotTestMutation>>,
+    pub(crate) meta: Cell<SaveMeta>,
 }
 
 impl SaveState {
+    pub(crate) fn update_meta(&self, f: impl FnOnce(&mut SaveMeta)) {
+        let mut meta = self.meta.get();
+        f(&mut meta);
+        self.meta.set(meta);
+    }
+
     pub(crate) fn is_inflight(&self) -> bool {
         !matches!(*self.flight.borrow(), SaveFlightPhase::Idle)
     }
@@ -142,7 +153,7 @@ struct QueuedSave {
     editor: glib::WeakRef<LushtextEditorPage>,
     editor_id: EditorId,
     ticket: QueuedSaveTicket,
-    allow_lossy: bool,
+    lossy_policy: lushtext_services::editor_io::LossyEncodingPolicy,
     callback: Option<SaveCallback>,
 }
 
@@ -190,7 +201,7 @@ impl Drop for SavePayloadPermit {
 /// and again at admission, after `cancel_load`.
 pub(super) fn whole_document_refusal(editor: &LushtextEditorPage) -> Option<EditorSaveError> {
     if !matches!(
-        editor.imp().load.buffer_status.get(),
+        editor.imp().load.facts().buffer_status,
         super::super::load::watch::LoadBufferStatus::Whole
     ) {
         Some(EditorSaveError::IncompleteLoadInstallation)
@@ -221,7 +232,7 @@ pub(crate) fn queue_save_request(
     // the previous text) or part of it, never the document the user chose to
     // write. A Save As used to pre-empt the load here, and wrote that buffer:
     // onto the file being read, an empty buffer truncated it.
-    if editor.imp().load_state.get() == EditorLoadState::Loading {
+    if editor.load_state() == EditorLoadState::Loading {
         callback(Err(EditorSaveError::LoadInProgress));
         return;
     }
@@ -246,14 +257,21 @@ pub(crate) fn queue_save_request(
     }
     // Publish queued ownership before yielding so duplicate saves and an
     // already-planned eviction pass revalidate this page as protected.
-    let generation = editor.imp().save.generation.get().next();
-    editor.imp().save.generation.set(generation);
+    let mut generation = SaveGeneration::default();
+    editor.imp().save.update_meta(|m| {
+        generation = m.generation.next();
+        m.generation = generation;
+    });
     *editor.imp().save.flight.borrow_mut() = SaveFlightPhase::Queued;
     editor.notify_memory_policy_changed();
 
     // Consent belongs to this generation: cancellation must discard it
     // instead of allowing unrelated later content to save lossily.
-    let allow_lossy = editor.take_lossy_save_once();
+    let lossy_policy = if editor.take_lossy_save_once() {
+        lushtext_services::editor_io::LossyEncodingPolicy::Allow
+    } else {
+        lushtext_services::editor_io::LossyEncodingPolicy::Reject
+    };
 
     submit(
         editor,
@@ -265,7 +283,7 @@ pub(crate) fn queue_save_request(
             close_session_identity,
         },
         priority,
-        allow_lossy,
+        lossy_policy,
         callback,
     );
 }
@@ -274,11 +292,13 @@ fn submit(
     editor: &LushtextEditorPage,
     ticket: QueuedSaveTicket,
     priority: SaveAdmissionPriority,
-    allow_lossy: bool,
+    lossy_policy: lushtext_services::editor_io::LossyEncodingPolicy,
     callback: SaveCallback,
 ) {
-    let editor_id = EditorId::new(editor.as_ptr() as usize);
-    let weight = conservative_save_payload_weight(editor.estimated_live_buffer_bytes());
+    let editor_id = editor.editor_id();
+    let weight = conservative_save_payload_weight(lushtext_model::values::Bytes::from_bytes(
+        editor.estimated_live_buffer_bytes(),
+    ));
     let destination_identity = destination_identity(&ticket.path);
 
     COORDINATOR.with_borrow_mut(|coordinator| {
@@ -301,7 +321,7 @@ fn submit(
                 editor: editor.downgrade(),
                 editor_id,
                 ticket,
-                allow_lossy,
+                lossy_policy,
                 callback: Some(callback),
             },
         );
@@ -317,7 +337,7 @@ fn submit(
 fn queued_save_facts(editor: &LushtextEditorPage, ticket: &QueuedSaveTicket) -> QueuedSaveFacts {
     QueuedSaveFacts {
         saving: editor.is_saving(),
-        save_generation: editor.imp().save.generation.get(),
+        save_generation: editor.imp().save.meta.get().generation,
         modified: editor.is_modified(),
         current_path: editor.file_path(),
         close_session_current: ticket
@@ -368,7 +388,7 @@ fn take_queued(
 
 /// Drop every queued request owned by one editor, telling each caller.
 pub(crate) fn cancel_for_editor(editor: &LushtextEditorPage) {
-    let editor_id = EditorId::new(editor.as_ptr() as usize);
+    let editor_id = editor.editor_id();
     let cancelled = COORDINATOR.with_borrow_mut(|coordinator| {
         take_queued(coordinator, |request| request.editor_id == editor_id)
     });
@@ -430,7 +450,9 @@ fn drain() {
                     *request_id,
                     request.ticket.save_generation,
                     destination_identity(&request.ticket.path),
-                    conservative_save_payload_weight(editor.estimated_live_buffer_bytes()),
+                    conservative_save_payload_weight(lushtext_model::values::Bytes::from_bytes(
+                        editor.estimated_live_buffer_bytes(),
+                    )),
                 );
             }
         }
@@ -481,7 +503,7 @@ fn drain() {
         execution::begin_admitted_save(
             &editor,
             request.ticket,
-            request.allow_lossy,
+            request.lossy_policy,
             permit,
             callback,
         );
@@ -498,7 +520,7 @@ pub(super) fn finish_queued_save_without_admission(
     editor: &LushtextEditorPage,
     save_generation: SaveGeneration,
 ) {
-    if editor.imp().save.generation.get() != save_generation {
+    if editor.imp().save.meta.get().generation != save_generation {
         return;
     }
     editor.imp().save.clear_flight();

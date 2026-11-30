@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use super::sys;
-use super::types::{FileFacts, FileKind, PathStatus};
+use super::types::{FileFacts, FileKind, FilePlatformStat, FileTimestamp, PathStatus};
 
 /// Read coarse metadata facts for `path`.
 ///
@@ -22,9 +22,10 @@ pub fn file_facts(path: &Path) -> std::io::Result<FileFacts> {
         canonical_path: sys::canonicalize(path).ok(),
         kind: kind_from_metadata(&metadata),
         byte_size: sys::descriptor_file_len(path).unwrap_or(metadata.len()),
-        modified_at_secs: modified_at_secs(&metadata),
-        modified_at_nanos: modified_at_nanos(&metadata),
-        identity: sys::file_identity(&metadata),
+        stat: FilePlatformStat {
+            modified_at: modified_at(&metadata),
+            identity: sys::file_identity(&metadata),
+        },
     })
 }
 
@@ -45,9 +46,10 @@ pub fn file_stat(path: &Path) -> std::io::Result<FileFacts> {
         canonical_path: None,
         kind: kind_from_metadata(&metadata),
         byte_size: metadata.len(),
-        modified_at_secs: modified_at_secs(&metadata),
-        modified_at_nanos: modified_at_nanos(&metadata),
-        identity: sys::file_identity(&metadata),
+        stat: FilePlatformStat {
+            modified_at: modified_at(&metadata),
+            identity: sys::file_identity(&metadata),
+        },
     })
 }
 
@@ -86,13 +88,36 @@ pub fn canonical_path(path: &Path) -> std::io::Result<PathBuf> {
     sys::canonicalize(path)
 }
 
-/// Return whether `path` itself is a symbolic link.
+/// Whether a path itself (not following symlinks) is a symbolic link.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SymlinkStatus {
+    /// Target path is not a symbolic link.
+    NotSymlink,
+    /// Target path itself is a symbolic link.
+    Symlink,
+}
+
+impl SymlinkStatus {
+    /// Whether this entry is a symbolic link.
+    #[must_use]
+    pub const fn is_symlink(self) -> bool {
+        matches!(self, Self::Symlink)
+    }
+}
+
+/// Inspect whether `path` itself is a symbolic link.
 ///
 /// # Errors
 ///
 /// Returns an error when the path cannot be inspected.
-pub fn is_symlink(path: &Path) -> std::io::Result<bool> {
-    sys::symlink_metadata(path).map(|metadata| metadata.file_type().is_symlink())
+pub fn symlink_status(path: &Path) -> std::io::Result<SymlinkStatus> {
+    sys::symlink_metadata(path).map(|metadata| {
+        if metadata.file_type().is_symlink() {
+            SymlinkStatus::Symlink
+        } else {
+            SymlinkStatus::NotSymlink
+        }
+    })
 }
 
 /// Return a file's Unix mode bits for tests and metadata-preservation checks.
@@ -127,20 +152,11 @@ pub fn link_inode(path: &Path) -> std::io::Result<u64> {
     sys::link_inode(path)
 }
 
-pub(crate) fn modified_at_secs(metadata: &sys::Metadata) -> Option<u64> {
+pub(crate) fn modified_at(metadata: &sys::Metadata) -> Option<FileTimestamp> {
     metadata
         .modified()
         .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs())
-}
-
-pub(crate) fn modified_at_nanos(metadata: &sys::Metadata) -> Option<u128> {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|duration| duration.as_nanos())
+        .and_then(FileTimestamp::from_system_time)
 }
 
 pub(crate) fn kind_from_metadata(metadata: &sys::Metadata) -> FileKind {

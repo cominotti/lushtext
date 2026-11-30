@@ -109,13 +109,13 @@ fn check(
             .iter()
             .position(|(tail_start, tail_end)| start >= *tail_start && start < *tail_end);
         match slice.kind {
-            SliceKind::HiddenTail => {
+            SliceKind::HiddenTail(tail_end_kind) => {
                 let index = tail.expect("a hidden slice lies in a tail");
                 let tail_end = tails[index].1;
                 assert!(end <= tail_end);
-                assert_eq!(slice.last_of_tail, end == tail_end);
+                assert_eq!(tail_end_kind.is_last(), end == tail_end);
                 assert!(end - start <= tail_slice_bytes);
-                if !slice.last_of_tail {
+                if !tail_end_kind.is_last() {
                     assert!(end - start + 3 >= tail_slice_bytes);
                 }
                 tail_slices[index] += 1;
@@ -150,7 +150,8 @@ fn check(
                         }
                     })
                     .sum();
-                let fits = (end - start) as u64 <= budget.bytes && visible_chars <= budget.chars;
+                let fits = (end - start) as u64 <= budget.bytes
+                    && budget.chars.is_none_or(|cap| visible_chars <= cap.get());
                 if !fits {
                     assert!(
                         !paragraph_starts.iter().any(|p| *p > start && *p < end),
@@ -231,7 +232,10 @@ fn budget() -> impl Strategy<Value = SliceBudget> {
     prop_oneof![
         Just(SliceBudget::BYTES_ONLY),
         Just(SliceBudget::PACED),
-        (1u64..=4_096, 1u64..=512).prop_map(|(bytes, chars)| SliceBudget { bytes, chars }),
+        (1u64..=4_096, 1u64..=512).prop_map(|(bytes, chars)| SliceBudget {
+            bytes,
+            chars: Some(CharCount::new(chars)),
+        }),
     ]
 }
 

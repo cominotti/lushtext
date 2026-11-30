@@ -11,6 +11,7 @@ members = [
     "crates/gtk-lush/viewport",
     "crates/gtk-lush/widgets",
     "crates/lushtext-build-support",
+    "crates/lushtext-lint",
     "crates/lushtext-model",
     "crates/lushtext-services",
     "crates/lushtext-ui",
@@ -179,6 +180,11 @@ struct_excessive_bools             = "deny"
 unnested_or_patterns               = "deny"
 string_add_assign                  = "deny"
 or_fun_call                        = "deny"
+option_option                      = "deny"
+large_enum_variant                 = "deny"
+result_large_err                   = "deny"
+ref_option                         = "deny"
+unreachable                        = "deny"
 
 # --- Numeric safety ---
 cast_lossless                 = "deny"

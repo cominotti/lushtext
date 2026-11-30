@@ -146,7 +146,12 @@ impl LushtextSearchBar {
     /// Return the active `SearchContext`, if a session is attached.
     #[must_use]
     pub fn search_context(&self) -> Option<sourceview5::SearchContext> {
-        self.imp().search_context.borrow().clone()
+        self.imp()
+            .session
+            .borrow()
+            .attached
+            .as_ref()
+            .map(|attached| attached.search_context.clone())
     }
 
     /// Allow or gate automatic match highlighting for this bar's document.
@@ -154,8 +159,11 @@ impl LushtextSearchBar {
     /// The editor sets it from its document scale (`search_highlight_allowed`);
     /// an attached session follows at once, and a later session starts with it.
     pub fn set_highlight_allowed(&self, allowed: bool) {
-        self.imp().highlight_gated_off.set(!allowed);
-        if let Some(context) = self.imp().search_context.borrow().as_ref()
+        let mut nav = self.imp().nav.get();
+        nav.highlight_gated_off = !allowed;
+        self.imp().nav.set(nav);
+        let context = self.search_context();
+        if let Some(context) = context
             && context.is_highlight() != allowed
         {
             context.set_highlight(allowed);
@@ -168,7 +176,7 @@ impl LushtextSearchBar {
     /// the pre-search cursor.
     #[must_use]
     pub fn has_navigated(&self) -> bool {
-        self.imp().navigated.get()
+        self.imp().nav.get().navigated
     }
 
     // ─── Stage 1 and stage 6 ──────────────────────────────────────────
@@ -202,12 +210,12 @@ impl LushtextSearchBar {
     /// Route find to `handler` instead of a search context, or back
     /// (`None`). Protected View sets it while protected (design D5).
     pub(crate) fn set_external_find(&self, handler: Option<ExternalFindHandler>) {
-        self.imp().external_find.replace(handler);
+        self.imp().callbacks.borrow_mut().external_find = handler;
     }
 
     /// Send `request` to the external find handler; false when none is set.
     pub(crate) fn dispatch_external_find(&self, request: ExternalFindRequest) -> bool {
-        let handler = self.imp().external_find.borrow().clone();
+        let handler = self.imp().callbacks.borrow().external_find.clone();
         handler.is_some_and(|handler| {
             handler(request);
             true
@@ -217,8 +225,9 @@ impl LushtextSearchBar {
     /// Whether a search option is on (its action state).
     pub(crate) fn option_enabled(&self, option: SearchOption) -> bool {
         self.imp()
-            .options_group
+            .session
             .borrow()
+            .options_group
             .as_ref()
             .and_then(|group| group.lookup_action(option.action_name()))
             .and_then(|action| action.state())
@@ -265,14 +274,12 @@ impl LushtextSearchBar {
     /// Connect a handler for when the search bar should close
     /// (close button clicked or Escape pressed in the search entry).
     pub fn connect_close<F: Fn() + Clone + 'static>(&self, f: F) {
-        self.connect_close_boxed(Box::new(f));
+        self.connect_close_shared(std::rc::Rc::new(f));
     }
 
-    fn connect_close_boxed(&self, f: Box<dyn Fn() + 'static>) {
-        let f: std::rc::Rc<dyn Fn()> = std::rc::Rc::from(f);
+    fn connect_close_shared(&self, f: std::rc::Rc<dyn Fn() + 'static>) {
         // Stored for keyboard handlers such as Escape in the replace entry.
-        let for_slot = std::rc::Rc::clone(&f);
-        *self.imp().close_callback.borrow_mut() = Some(Box::new(move || for_slot()));
+        self.imp().callbacks.borrow_mut().close_callback = Some(std::rc::Rc::clone(&f));
         // Wired directly so both work before `attach` is ever called, which
         // matters for tests and for the initial editor-page construction.
         let for_btn = std::rc::Rc::clone(&f);
@@ -286,13 +293,23 @@ impl LushtextSearchBar {
     /// and attach or detach transitions without reaching through unrelated
     /// widget internals.
     pub fn connect_search_state_changed<F: Fn() + Clone + 'static>(&self, f: F) {
-        *self.imp().search_state_changed_callback.borrow_mut() = Some(Box::new(f.clone()));
+        let cb: std::rc::Rc<dyn Fn()> = std::rc::Rc::new(f.clone());
+        self.imp()
+            .callbacks
+            .borrow_mut()
+            .search_state_changed_callback = Some(cb);
         let f2 = f;
         self.search_entry().connect_stop_search(move |_| f2());
     }
 
     pub(crate) fn emit_search_state_changed(&self) {
-        if let Some(callback) = self.imp().search_state_changed_callback.borrow().as_ref() {
+        let callback = self
+            .imp()
+            .callbacks
+            .borrow()
+            .search_state_changed_callback
+            .clone();
+        if let Some(callback) = callback {
             callback();
         }
     }

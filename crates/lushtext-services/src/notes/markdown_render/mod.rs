@@ -20,7 +20,7 @@
 //! [`MAX_MARKDOWN_EMBED_DESCRIPTORS`], [`MAX_MARKDOWN_STRUCTURE_DEPTH`]) end
 //! planning early, recorded as a [`MarkdownPlanLimit`].
 
-use lushtext_model::values::RenderGeneration;
+use lushtext_model::values::{Bytes, RenderGeneration};
 pub mod events;
 pub mod inline_footnotes;
 
@@ -213,9 +213,9 @@ impl MarkdownRenderSession {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MarkdownImageAdmissionSnapshot {
     pub owned_count: usize,
-    pub owned_bytes: u64,
+    pub owned_bytes: Bytes,
     pub high_water_count: usize,
-    pub high_water_bytes: u64,
+    pub high_water_bytes: Bytes,
 }
 
 /// Saturating GTK-free admission state for queued and active image descriptors.
@@ -226,7 +226,7 @@ pub struct MarkdownImageAdmission {
 
 impl MarkdownImageAdmission {
     /// Admit one conservatively charged descriptor without exceeding either ceiling.
-    pub fn try_admit(&mut self, charge_bytes: u64, max_count: usize, max_bytes: u64) -> bool {
+    pub fn try_admit(&mut self, charge_bytes: Bytes, max_count: usize, max_bytes: Bytes) -> bool {
         let next_count = self.snapshot.owned_count.saturating_add(1);
         let next_bytes = self.snapshot.owned_bytes.saturating_add(charge_bytes);
         if next_count > max_count || next_bytes > max_bytes {
@@ -240,7 +240,7 @@ impl MarkdownImageAdmission {
     }
 
     /// Release the exact scalar charge owned by one completed or cancelled descriptor.
-    pub fn release(&mut self, charge_bytes: u64) {
+    pub fn release(&mut self, charge_bytes: Bytes) {
         self.snapshot.owned_count = self.snapshot.owned_count.saturating_sub(1);
         self.snapshot.owned_bytes = self.snapshot.owned_bytes.saturating_sub(charge_bytes);
     }
@@ -283,7 +283,7 @@ pub fn plan_markdown(markdown: &str) -> MarkdownRenderPlan {
 /// Build the compact terminal used when a deferred request already knows its
 /// source exceeds the automatic preview budget.
 #[must_use]
-pub fn source_limited_markdown_plan(source_bytes: usize) -> MarkdownRenderPlan {
+pub fn source_limited_markdown_plan(source_bytes: Bytes) -> MarkdownRenderPlan {
     MarkdownRenderPlan {
         batches: Vec::new(),
         metrics: MarkdownPlanMetrics {
@@ -537,7 +537,9 @@ impl MarkdownPlanner {
         let expected_carry = std::mem::replace(&mut self.batch_expected_carry, open_carry.clone());
         self.batches.push(MarkdownEventBatch {
             events: std::mem::take(&mut self.batch),
-            retained_bytes: std::mem::take(&mut self.batch_retained_bytes),
+            retained_bytes: Bytes::from_usize_saturating(std::mem::take(
+                &mut self.batch_retained_bytes,
+            )),
             omissions: std::mem::take(&mut self.batch_omissions),
             expected_carry,
             open_carry,
@@ -591,7 +593,9 @@ impl MarkdownPlanner {
         }
         counts.source_bytes = counts
             .source_bytes
-            .saturating_add(self.block_retained_bytes.saturating_sub(retained_bytes));
+            .saturating_add(Bytes::from_usize_saturating(
+                self.block_retained_bytes.saturating_sub(retained_bytes),
+            ));
         self.block_retained_bytes = retained_bytes;
     }
 
@@ -773,11 +777,13 @@ fn plan_markdown_inner(markdown: &str, cancel: Option<&AtomicBool>) -> Option<Ma
     }
     let source_bytes = markdown.len();
     let mut metrics = MarkdownPlanMetrics {
-        source_bytes,
+        source_bytes: Bytes::from_usize_saturating(source_bytes),
         ..MarkdownPlanMetrics::default()
     };
     if source_bytes > MAX_MARKDOWN_SOURCE_BYTES {
-        return Some(source_limited_markdown_plan(source_bytes));
+        return Some(source_limited_markdown_plan(Bytes::from_usize_saturating(
+            source_bytes,
+        )));
     }
 
     let mut planner = MarkdownPlanner::default();
@@ -793,7 +799,9 @@ fn plan_markdown_inner(markdown: &str, cancel: Option<&AtomicBool>) -> Option<Ma
         }
         let retained_bytes = event_retained_bytes(&event);
         let next_events = metrics.events.saturating_add(1);
-        let next_retained = metrics.retained_bytes.saturating_add(retained_bytes);
+        let next_retained = usize::try_from(metrics.retained_bytes.as_bytes())
+            .unwrap_or(usize::MAX)
+            .saturating_add(retained_bytes);
         let next_embeds = metrics
             .embed_descriptors
             .saturating_add(usize::from(is_embed_start(&event)));
@@ -841,7 +849,7 @@ fn plan_markdown_inner(markdown: &str, cancel: Option<&AtomicBool>) -> Option<Ma
             }
         }
         metrics.events = next_events;
-        metrics.retained_bytes = next_retained;
+        metrics.retained_bytes = Bytes::from_usize_saturating(next_retained);
         metrics.embed_descriptors = next_embeds;
 
         let closes_embed = embed.as_ref().is_some_and(|charge| {
@@ -860,7 +868,9 @@ fn plan_markdown_inner(markdown: &str, cancel: Option<&AtomicBool>) -> Option<Ma
                 charge.charge(&event, retained_bytes);
             }
             if !retain && let Some(counts) = charge.unretained.as_mut() {
-                counts.source_bytes = counts.source_bytes.saturating_add(retained_bytes);
+                counts.source_bytes = counts
+                    .source_bytes
+                    .saturating_add(Bytes::from_usize_saturating(retained_bytes));
                 counts.cells = counts
                     .cells
                     .saturating_add(usize::from(matches!(event, Event::Start(Tag::TableCell))));

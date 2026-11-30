@@ -46,7 +46,7 @@ pub(crate) struct FoldSummary {
     /// Paragraphs with a hidden tail.
     pub(crate) folded_paragraphs: u64,
     /// Characters hidden across all tails.
-    pub(crate) hidden_chars: u64,
+    pub(crate) hidden_chars: lushtext_model::values::CharCount,
 }
 
 /// Where the immutable text source stands (design D4).
@@ -336,7 +336,7 @@ impl ProtectedTextIndex {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InspectorWindowText {
     pub(crate) paragraph: u64,
-    pub(crate) paragraph_chars: u64,
+    pub(crate) paragraph_chars: lushtext_model::values::CharCount,
     pub(crate) window_index: u64,
     pub(crate) window: InspectorWindow,
     pub(crate) text: String,
@@ -418,7 +418,11 @@ impl ProtectedTextSource {
             (0, InspectorWindow { start: 0, end: 0 })
         } else {
             let column = column.min(located.chars - 1);
-            inspector_window_containing(located.chars, N_INSPECT_WIDTH, column)?
+            inspector_window_containing(
+                lushtext_model::values::CharCount::new(located.chars),
+                N_INSPECT_WIDTH,
+                column,
+            )?
         };
         let index = self.index();
         let from = index.byte_of_column(self.text(), paragraph, located, window.start);
@@ -429,7 +433,7 @@ impl ProtectedTextSource {
             .map_or(located.end_byte, |(byte, _)| from + byte);
         Some(InspectorWindowText {
             paragraph,
-            paragraph_chars: located.chars,
+            paragraph_chars: lushtext_model::values::CharCount::new(located.chars),
             window_index,
             window,
             text: self.text()[from..to].to_owned(),
@@ -520,7 +524,7 @@ mod source_tests {
                 chars[start..end].iter().collect::<String>(),
                 "column {column}"
             );
-            assert_eq!(read.paragraph_chars, 300_000);
+            assert_eq!(read.paragraph_chars.as_chars(), 300_000);
             assert!(read.window.contains(u64::try_from(clamped).expect("fits")));
         }
         assert!(source.retained_bytes() > u64::try_from(text.len()).expect("fits"));
@@ -531,6 +535,6 @@ mod source_tests {
         let source = source("a\n\nb");
         let read = source.read_inspector_window(1, 0).expect("window");
         assert_eq!(read.text, "");
-        assert_eq!(read.paragraph_chars, 0);
+        assert_eq!(read.paragraph_chars.as_chars(), 0);
     }
 }

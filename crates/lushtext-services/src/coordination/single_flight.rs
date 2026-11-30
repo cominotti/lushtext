@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use lushtext_model::values::FlightGeneration;
+use lushtext_model::values::{FlightGeneration, GenerationCounter};
 
 /// Cooperative cancellation token scoped to one active generation.
 #[derive(Clone, Debug, Default)]
@@ -63,22 +63,42 @@ impl FlightCancellation {
 
 /// One request admitted as the coordinator's sole active generation.
 #[derive(Debug)]
-pub struct SingleFlightStart<R> {
-    pub generation: FlightGeneration,
+pub struct SingleFlightStart<R, G = FlightGeneration> {
+    pub generation: G,
     pub request: R,
     pub cancellation: FlightCancellation,
 }
 
+/// Outcome of submitting one request to [`SingleFlightCoordinator`].
 #[derive(Debug)]
-struct ActiveFlight {
-    generation: FlightGeneration,
+pub enum FlightSubmission<R, G = FlightGeneration> {
+    /// Coordinator was idle and admitted the request under its new generation.
+    Started(SingleFlightStart<R, G>),
+    /// An active generation already owns the worker; this request is retained
+    /// as latest pending and supersedes prior requests.
+    Superseded { active_generation: G },
+}
+
+#[derive(Debug)]
+struct ActiveFlight<G> {
+    generation: G,
     cancellation: FlightCancellation,
 }
 
 #[derive(Debug)]
-struct PendingFlight<R> {
-    generation: FlightGeneration,
+struct PendingFlight<R, G> {
+    generation: G,
     request: R,
+}
+
+#[derive(Debug)]
+enum FlightState<R, G> {
+    Idle,
+    Active(ActiveFlight<G>),
+    ActiveWithPending {
+        active: ActiveFlight<G>,
+        pending: PendingFlight<R, G>,
+    },
 }
 
 /// Scalar ownership snapshot used by tests and benchmark evidence.
@@ -94,110 +114,147 @@ pub struct SingleFlightSnapshot {
 
 /// Retain at most one active request and one latest superseding request.
 #[derive(Debug)]
-pub struct SingleFlightCoordinator<R> {
-    current_generation: FlightGeneration,
-    active: Option<ActiveFlight>,
-    pending: Option<PendingFlight<R>>,
+pub struct SingleFlightCoordinator<R, G = FlightGeneration> {
+    current_generation: G,
+    state: FlightState<R, G>,
     snapshot: SingleFlightSnapshot,
 }
 
-impl<R> Default for SingleFlightCoordinator<R> {
+impl<R, G: GenerationCounter> Default for SingleFlightCoordinator<R, G> {
     fn default() -> Self {
         Self {
-            current_generation: FlightGeneration::ZERO,
-            active: None,
-            pending: None,
+            current_generation: G::ZERO,
+            state: FlightState::Idle,
             snapshot: SingleFlightSnapshot::default(),
         }
     }
 }
 
-impl<R> SingleFlightCoordinator<R> {
-    /// Submit a request, starting it only when no older generation owns the worker.
-    pub fn submit(&mut self, request: R) -> Option<SingleFlightStart<R>> {
+impl<R, G: GenerationCounter> SingleFlightCoordinator<R, G> {
+    /// Submit a request, returning a typed admission/supersession decision.
+    pub fn submit_outcome(&mut self, request: R) -> FlightSubmission<R, G> {
         let generation = self.advance_generation();
-        if let Some(active) = self.active.as_ref() {
-            if active.cancellation.cancel() {
-                self.snapshot.cancellation_requests =
-                    self.snapshot.cancellation_requests.saturating_add(1);
+        let previous = std::mem::replace(&mut self.state, FlightState::Idle);
+        match previous {
+            FlightState::Idle => FlightSubmission::Started(self.start(generation, request)),
+            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. } => {
+                if active.cancellation.cancel() {
+                    self.snapshot.cancellation_requests =
+                        self.snapshot.cancellation_requests.saturating_add(1);
+                }
+                let active_generation = active.generation;
+                self.state = FlightState::ActiveWithPending {
+                    active,
+                    pending: PendingFlight {
+                        generation,
+                        request,
+                    },
+                };
+                self.snapshot.pending_high_water = self.snapshot.pending_high_water.max(1);
+                FlightSubmission::Superseded { active_generation }
             }
-            self.pending = Some(PendingFlight {
-                generation,
-                request,
-            });
-            self.snapshot.pending_high_water = self.snapshot.pending_high_water.max(1);
-            None
-        } else {
-            Some(self.start(generation, request))
+        }
+    }
+
+    /// Submit a request, starting it only when no older generation owns the worker.
+    pub fn submit(&mut self, request: R) -> Option<SingleFlightStart<R, G>> {
+        match self.submit_outcome(request) {
+            FlightSubmission::Started(start) => Some(start),
+            FlightSubmission::Superseded { .. } => None,
         }
     }
 
     /// Release one completed active generation and start only the latest request.
-    pub fn finish(&mut self, generation: FlightGeneration) -> Option<SingleFlightStart<R>> {
-        if self.active.as_ref().map(|active| active.generation) != Some(generation) {
+    pub fn finish(&mut self, generation: G) -> Option<SingleFlightStart<R, G>> {
+        let matches_active = matches!(
+            &self.state,
+            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. }
+                if active.generation == generation
+        );
+        if !matches_active {
             return None;
         }
-        self.active = None;
-        self.pending
-            .take()
-            .map(|pending| self.start(pending.generation, pending.request))
+        match std::mem::replace(&mut self.state, FlightState::Idle) {
+            FlightState::Idle | FlightState::Active(_) => None,
+            FlightState::ActiveWithPending { pending, .. } => {
+                Some(self.start(pending.generation, pending.request))
+            }
+        }
     }
 
     /// Invalidate visible work while retaining only the active token until completion.
     pub fn invalidate(&mut self) {
         self.advance_generation();
-        if let Some(active) = self.active.as_ref()
-            && active.cancellation.cancel()
-        {
-            self.snapshot.cancellation_requests =
-                self.snapshot.cancellation_requests.saturating_add(1);
-        }
-        self.pending = None;
+        self.state = match std::mem::replace(&mut self.state, FlightState::Idle) {
+            FlightState::Idle => FlightState::Idle,
+            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. } => {
+                if active.cancellation.cancel() {
+                    self.snapshot.cancellation_requests =
+                        self.snapshot.cancellation_requests.saturating_add(1);
+                }
+                FlightState::Active(active)
+            }
+        };
     }
 
     /// Drop only the latest pending request, leaving the active generation to
     /// drain on its own. Unlike [`invalidate`](Self::invalidate) this does not
     /// advance the generation or cancel the active token.
     pub fn clear_pending(&mut self) {
-        self.pending = None;
+        self.state = match std::mem::replace(&mut self.state, FlightState::Idle) {
+            FlightState::Idle => FlightState::Idle,
+            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. } => {
+                FlightState::Active(active)
+            }
+        };
     }
 
     /// Return whether active or latest work still belongs to the coordinator.
     #[must_use]
     pub fn has_work(&self) -> bool {
-        self.active.is_some() || self.pending.is_some()
+        !matches!(self.state, FlightState::Idle)
     }
 
     /// Return the currently active generation, if one owns the worker.
     #[must_use]
-    pub fn active_generation(&self) -> Option<FlightGeneration> {
-        self.active.as_ref().map(|active| active.generation)
+    pub fn active_generation(&self) -> Option<G> {
+        match &self.state {
+            FlightState::Idle => None,
+            FlightState::Active(active) | FlightState::ActiveWithPending { active, .. } => {
+                Some(active.generation)
+            }
+        }
     }
 
     /// Return whether a completion still belongs to the latest requested generation.
     #[must_use]
-    pub fn is_current(&self, generation: FlightGeneration) -> bool {
+    pub fn is_current(&self, generation: G) -> bool {
         self.current_generation == generation
     }
 
     /// Return scalar ownership and high-water evidence without exposing requests.
     #[must_use]
     pub fn snapshot(&self) -> SingleFlightSnapshot {
+        let (active, pending) = match &self.state {
+            FlightState::Idle => (0, 0),
+            FlightState::Active(_) => (1, 0),
+            FlightState::ActiveWithPending { .. } => (1, 1),
+        };
         SingleFlightSnapshot {
-            active: usize::from(self.active.is_some()),
-            pending: usize::from(self.pending.is_some()),
+            active,
+            pending,
             ..self.snapshot
         }
     }
 
-    fn advance_generation(&mut self) -> FlightGeneration {
+    fn advance_generation(&mut self) -> G {
         self.current_generation = self.current_generation.next();
         self.current_generation
     }
 
-    fn start(&mut self, generation: FlightGeneration, request: R) -> SingleFlightStart<R> {
+    fn start(&mut self, generation: G, request: R) -> SingleFlightStart<R, G> {
         let cancellation = FlightCancellation::default();
-        self.active = Some(ActiveFlight {
+        self.state = FlightState::Active(ActiveFlight {
             generation,
             cancellation: cancellation.clone(),
         });
@@ -217,7 +274,7 @@ mod tests {
 
     #[test]
     fn coordinator_retains_only_active_and_latest_request() {
-        let mut coordinator = SingleFlightCoordinator::default();
+        let mut coordinator: SingleFlightCoordinator<&str> = SingleFlightCoordinator::default();
         let first = coordinator.submit("first").expect("first request starts");
         assert!(coordinator.submit("middle").is_none());
         assert!(coordinator.submit("latest").is_none());
@@ -243,12 +300,30 @@ mod tests {
 
     #[test]
     fn clear_pending_drops_latest_without_cancelling_active() {
-        let mut coordinator = SingleFlightCoordinator::default();
+        let mut coordinator: SingleFlightCoordinator<&str> = SingleFlightCoordinator::default();
         let first = coordinator.submit("first").expect("first request starts");
         assert!(coordinator.submit("latest").is_none());
         coordinator.clear_pending();
         assert_eq!(coordinator.snapshot().pending, 0);
         assert_eq!(coordinator.active_generation(), Some(first.generation));
         assert!(coordinator.finish(first.generation).is_none());
+    }
+
+    #[test]
+    fn submit_outcome_reports_started_and_superseded_with_domain_generation() {
+        use lushtext_model::values::HistoryPreviewGeneration;
+
+        let mut coordinator: SingleFlightCoordinator<&'static str, HistoryPreviewGeneration> =
+            SingleFlightCoordinator::default();
+        let super::FlightSubmission::Started(first) = coordinator.submit_outcome("first") else {
+            panic!("first idle submission must start immediately");
+        };
+        let super::FlightSubmission::Superseded { active_generation } =
+            coordinator.submit_outcome("queued")
+        else {
+            panic!("concurrent submission must report Superseded");
+        };
+        assert_eq!(active_generation, first.generation);
+        assert!(first.cancellation.is_cancelled());
     }
 }

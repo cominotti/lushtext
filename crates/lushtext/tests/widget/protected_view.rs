@@ -684,6 +684,7 @@ fn recover_draft(
     use crate::common::{active_editor, test_window};
     use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
     use lushtext_model::persistence::session::{SessionData, SessionTab};
+    use lushtext_model::values::{LineIndex, UnixSecs};
     use lushtext_services::{
         editor_io, persistence::draft_service, persistence::json_store,
         persistence::session_service,
@@ -700,12 +701,12 @@ fn recover_draft(
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
-            drafts: vec![DraftEntry {
+            drafts: vec![DraftEntry::file_backed(
                 draft_id,
-                original_path: Some(file_path.clone()),
-                original_mtime_secs: Some(mtime),
-                saved_at_secs: 1,
-            }],
+                file_path.clone(),
+                lushtext_model::persistence::draft::BackingMtime::Known(mtime),
+                UnixSecs::new(1),
+            )],
             cleanup_continuation: None,
         },
     )
@@ -716,7 +717,7 @@ fn recover_draft(
             tabs: vec![SessionTab {
                 path: Some(file_path.clone()),
                 draft_id: None,
-                cursor_line: 0,
+                cursor_line: LineIndex::ZERO,
                 cursor_col: 0,
                 scroll_line: 0,
                 pinned: false,
@@ -1270,9 +1271,9 @@ fn expected_slices_and_boundaries(
         SliceBudget::BYTES_ONLY,
         PRODUCTION_LIMITS,
     ) {
-        if slice.kind == SliceKind::HiddenTail {
+        if let SliceKind::HiddenTail(tail_end_kind) = slice.kind {
             run += 1;
-            if slice.last_of_tail {
+            if tail_end_kind.is_last() {
                 slices += run;
                 if run > 1 {
                     boundaries += run + 1;
@@ -1441,7 +1442,7 @@ fn assert_sliced_install(body: &str, name: &str) -> lushtext_ui::ui::editor_page
         "{name}: every planned tail slice"
     );
     assert!(
-        usize_of(protected.largest_tail_slice_bytes)
+        usize_of(protected.largest_tail_slice_bytes.as_bytes())
             <= usize::try_from(PROTECTED_TAIL_SLICE_BYTES.as_bytes()).expect("fits"),
         "{name}: {protected:?}"
     );
@@ -1750,7 +1751,7 @@ fn test_recovering_a_protected_draft_inserts_its_tail_in_bounded_slices() {
     let protected = editor.buffer_replacement_evidence().protected;
     assert!(protected.tail_slices >= 3_000_000 / PROTECTED_TAIL_SLICE_BYTES.as_bytes());
     assert!(
-        usize_of(protected.largest_tail_slice_bytes)
+        usize_of(protected.largest_tail_slice_bytes.as_bytes())
             <= usize::try_from(PROTECTED_TAIL_SLICE_BYTES.as_bytes()).expect("fits")
     );
     assert_eq!(protected.boundaries_live, protected.tail_slices + 1);

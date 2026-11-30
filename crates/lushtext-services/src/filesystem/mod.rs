@@ -23,7 +23,7 @@ pub mod write_protocol;
 
 pub use types::{
     DirectoryEntryInfo, DirectoryPage, DirectoryPageVisitMetrics, DirectoryScanPolicy, FileFacts,
-    FileIdentity, FileKind, FileSnapshot, MutationOutcome, PathStatus, WriteLabel,
+    FileIdentity, FileKind, FileSnapshot, FileTimestamp, MutationOutcome, PathStatus, WriteLabel,
 };
 
 #[cfg(test)]
@@ -147,7 +147,7 @@ mod tests {
             || false,
             |page| {
                 delivered.extend(page.iter().map(|entry| entry.file_name.clone()));
-                true
+                std::ops::ControlFlow::Continue(())
             },
         )
         .expect("bounded page visit");
@@ -155,8 +155,13 @@ mod tests {
         assert_eq!(metrics.raw_entries_visited, 4);
         assert_eq!(metrics.entries_delivered, 3);
         assert_eq!(metrics.pages_delivered, 2);
-        assert!(metrics.stopped_by_limit);
-        assert!(!metrics.reached_terminal);
+        assert_eq!(
+            metrics.stop_reason,
+            types::DirectoryVisitStopReason::EntryLimit
+        );
+        assert!(metrics.stopped_by_limit());
+        assert!(!metrics.reached_terminal());
+        assert!(!metrics.stopped_by_visitor());
         assert_eq!(delivered.len(), 3);
     }
 
@@ -359,8 +364,14 @@ mod tests {
         fixture::symlink(&first, &link);
         fixture::set_mode(&first, 0o640);
 
-        assert!(!metadata::is_symlink(&first).expect("regular file symlink status"));
-        assert!(metadata::is_symlink(&link).expect("link symlink status"));
+        assert_eq!(
+            metadata::symlink_status(&first).expect("regular file symlink status"),
+            metadata::SymlinkStatus::NotSymlink
+        );
+        assert_eq!(
+            metadata::symlink_status(&link).expect("link symlink status"),
+            metadata::SymlinkStatus::Symlink
+        );
         assert_ne!(
             metadata::inode(&first).expect("first inode"),
             metadata::inode(&second).expect("second inode")
@@ -419,7 +430,7 @@ mod tests {
             },
             |entry| {
                 visited.push(entry.file_name);
-                false
+                std::ops::ControlFlow::Break(())
             },
         )
         .expect("visit directory");
@@ -543,7 +554,7 @@ mod tests {
                 visibility,
                 |entry| {
                     seen.push(entry.file_name);
-                    true
+                    std::ops::ControlFlow::Continue(())
                 },
             )
             .expect("scan directory");

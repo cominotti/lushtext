@@ -19,6 +19,17 @@
 
 #![forbid(clippy::float_arithmetic, clippy::disallowed_methods)]
 
+/// Common trait implemented by all monotonic `*Generation` wrappers emitted by
+/// [`crate::define_generation!`].
+pub trait GenerationCounter: Copy + Eq + Default {
+    /// Initial zero generation before any request starts.
+    const ZERO: Self;
+
+    /// Advance monotonically by one step (wrapping at the integer bound).
+    #[must_use]
+    fn next(self) -> Self;
+}
+
 /// Define a zero-cost `#[repr(transparent)]` monotonic generation counter.
 ///
 /// The generated type derives `Copy`, `Default`, `Ord`, `Hash`, transparent `serde`
@@ -82,6 +93,15 @@ macro_rules! define_generation {
                 ::core::fmt::Display::fmt(&self.0, f)
             }
         }
+
+        impl $crate::values::GenerationCounter for $name {
+            const ZERO: Self = Self::ZERO;
+
+            #[inline]
+            fn next(self) -> Self {
+                Self::next(self)
+            }
+        }
     };
 }
 
@@ -135,9 +155,11 @@ macro_rules! define_id {
 pub mod generations;
 pub mod ids;
 pub mod shared;
+pub mod timestamps;
 pub mod units;
 
 pub use generations::*;
 pub use ids::*;
 pub use shared::{SharedPath, SharedPaths, SharedStr};
-pub use units::{Bytes, CharCount, LineIndex, Micros, Sp};
+pub use timestamps::{MonotonicMicros, UnixMillis, UnixSecs};
+pub use units::{Bytes, CharCount, InvalidTabWidth, LineIndex, LineNumber, Micros, Sp, TabWidth};

@@ -313,7 +313,9 @@ mod tests {
         let mut batch = batch();
         assert_eq!(batch.record("width", 900, || 800), RecordOutcome::Pending);
         assert_eq!(
-            batch.record("width", 950, || unreachable!()),
+            batch.record("width", 950, || panic!(
+                "cached key must not re-read persisted setting"
+            )),
             RecordOutcome::Pending
         );
         assert_eq!(batch.snapshot(), vec![("width", 950)]);
@@ -342,7 +344,9 @@ mod tests {
         let mut batch = batch();
         batch.record("width", 900, || 800);
         let flushed = batch.begin_flush();
-        batch.record("width", 1000, || unreachable!());
+        batch.record("width", 1000, || {
+            panic!("cached key must not re-read persisted setting")
+        });
         batch.acknowledge(&flushed);
         assert_eq!(batch.persisted(&"width"), Some(&900));
         assert_eq!(batch.snapshot(), vec![("width", 1000)]);
@@ -360,7 +364,9 @@ mod tests {
         let flushed = batch.begin_flush();
         batch.acknowledge(&flushed);
         assert_eq!(
-            batch.record("width", 900, || unreachable!()),
+            batch.record("width", 900, || panic!(
+                "cached key must not re-read persisted setting"
+            )),
             RecordOutcome::DroppedEqual
         );
         assert!(batch.snapshot().is_empty());
@@ -373,7 +379,9 @@ mod tests {
         let flushed = batch.begin_flush();
         // The user returns to the old value before the flush is acknowledged.
         assert_eq!(
-            batch.record("width", 800, || unreachable!()),
+            batch.record("width", 800, || panic!(
+                "cached key must not re-read persisted setting"
+            )),
             RecordOutcome::Pending
         );
         batch.acknowledge(&flushed);
@@ -396,7 +404,9 @@ mod tests {
         assert!(batch.is_empty());
         batch.observe_persisted("other", 5);
         assert_eq!(
-            batch.record("other", 5, || unreachable!()),
+            batch.record("other", 5, || panic!(
+                "cached key must not re-read persisted setting"
+            )),
             RecordOutcome::DroppedEqual
         );
     }

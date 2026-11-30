@@ -14,9 +14,9 @@
 //! `core-post-open-settle`).
 
 use super::{
-    AnalysisExtent, ChunkFacts, ChunkGate, ChunkStep, ChunkWaitState, HIGHLIGHT_CHUNK_BYTES,
-    HighlightInstallOrder, MAX_SYNTAX_PARAGRAPH_BYTES, chunk_gate, highlight_install_order_with,
-    next_chunk_step,
+    AnalysisExtent, AttachStage, ChunkFacts, ChunkGate, ChunkStep, ChunkWaitState,
+    HIGHLIGHT_CHUNK_BYTES, HighlightInstallOrder, MAX_SYNTAX_PARAGRAPH_BYTES, chunk_gate,
+    highlight_install_order_with, next_chunk_step,
 };
 use crate::document::buffer_replacement::{PacedSlice, ParagraphLength, SliceBudget};
 use crate::document::document_scale::{MODEL_MARKDOWN_CAP, SyntaxLanguage};
@@ -32,9 +32,9 @@ fn any_language() -> SyntaxLanguage {
 
 /// The shipped table (`None`) or the model cap the chunked tests use: the
 /// harnesses prove both.
-fn any_markdown_cap() -> Option<u64> {
+fn any_markdown_cap() -> Option<crate::values::Bytes> {
     if kani::any() {
-        Some(MODEL_MARKDOWN_CAP)
+        Some(crate::values::Bytes::from_bytes(MODEL_MARKDOWN_CAP))
     } else {
         None
     }
@@ -46,16 +46,17 @@ fn any_markdown_cap() -> Option<u64> {
 #[kani::proof]
 fn the_install_order_is_chunked_exactly_where_stated() {
     let language = any_language();
-    let total: u64 = kani::any();
+    let total = crate::values::Bytes::from_bytes(kani::any());
     let allowed: bool = kani::any();
     let cap = any_markdown_cap();
+    let cap_raw = cap.map(crate::values::Bytes::as_bytes);
     let order = highlight_install_order_with(language, total, allowed, cap);
     assert_eq!(order == HighlightInstallOrder::NoHighlight, !allowed);
     assert_eq!(
         order.is_chunked(),
         allowed
-            && language.chunk_highlighted_with(cap)
-            && total > language.attach_after_install_threshold()
+            && language.chunk_highlighted_with(cap_raw)
+            && total.as_bytes() > language.attach_after_install_threshold()
     );
     if cap.is_none() {
         assert!(!order.is_chunked());
@@ -69,7 +70,7 @@ fn the_install_order_is_chunked_exactly_where_stated() {
 #[kani::proof]
 fn a_chunked_language_is_gated_above_its_attach_threshold_only_by_the_scale() {
     let language = any_language();
-    let cap = any_markdown_cap();
+    let cap = any_markdown_cap().map(crate::values::Bytes::as_bytes);
     assert!(language.attach_after_install_threshold() <= language.syntax_size_threshold_with(cap));
     if !language.chunk_highlighted_with(cap) {
         assert_eq!(
@@ -154,24 +155,23 @@ fn without_the_paragraph_bound_a_slice_exceeds_the_cut() {
 fn a_highlighted_chunk_follows_the_attach_and_the_analysis() {
     let facts = ChunkFacts {
         chunks_inserted: kani::any(),
-        attach_requested: kani::any(),
-        attach_pending: kani::any(),
-        language_attached: kani::any(),
-        analysed_to_end: kani::any(),
-        waited: kani::any(),
+        attach: kani::any(),
+        analysis: kani::any(),
+        wait: kani::any(),
     };
     let gate = chunk_gate(facts);
     if facts.chunks_inserted > 0 {
         if gate == ChunkGate::Insert {
-            assert!(facts.attach_requested && !facts.attach_pending);
-            assert!(facts.language_attached);
-            assert!(facts.analysed_to_end || facts.waited);
+            assert!(facts.attach == AttachStage::Attached);
+            assert!(
+                facts.analysis == AnalysisExtent::ToEnd || facts.wait == ChunkWaitState::Waited
+            );
         }
-        if !facts.attach_requested {
+        if facts.attach == AttachStage::NotRequested {
             assert_eq!(gate, ChunkGate::RequestAttach);
         }
         if gate == ChunkGate::InsertUnhighlighted {
-            assert!(!facts.language_attached && !facts.attach_pending);
+            assert!(facts.attach == AttachStage::Unavailable);
         }
     } else {
         assert_eq!(gate, ChunkGate::Insert);
@@ -227,14 +227,29 @@ fn a_chunked_install_finishes_even_without_coverage_or_a_language() {
             pending = true;
             pending_age = 0;
         }
-        let analysed: bool = kani::any();
+        let attach = if !requested {
+            AttachStage::NotRequested
+        } else if pending {
+            AttachStage::Pending
+        } else if language {
+            AttachStage::Attached
+        } else {
+            AttachStage::Unavailable
+        };
+        let analysis = if kani::any() {
+            AnalysisExtent::ToEnd
+        } else {
+            AnalysisExtent::Partial
+        };
         let facts = ChunkFacts {
             chunks_inserted: inserted,
-            attach_requested: requested,
-            attach_pending: pending,
-            language_attached: language,
-            analysed_to_end: analysed,
-            waited,
+            attach,
+            analysis,
+            wait: if waited {
+                ChunkWaitState::Waited
+            } else {
+                ChunkWaitState::Initial
+            },
         };
         match chunk_gate(facts) {
             ChunkGate::Insert | ChunkGate::InsertUnhighlighted => {

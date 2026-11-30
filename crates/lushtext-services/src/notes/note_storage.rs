@@ -24,6 +24,7 @@ use crate::persistence::recovery_metadata::{
     save_enveloped_json_path_accepting,
 };
 use lushtext_model::persistence::sidecar_identity::DocumentSidecarIdentity;
+use lushtext_model::values::{Bytes, SidecarId};
 
 const NO_LEGACY_SIDECAR_KINDS: &[&str] = &[];
 const LEGACY_FOLDER_NOTE_SIDECAR_KINDS: &[&str] = &[KIND_LEGACY_WORKSPACE_NOTE_SIDECAR];
@@ -99,8 +100,8 @@ pub fn resolve_document_identity(path: &Path) -> Result<DocumentSidecarIdentity,
 
 /// Convert one sidecar identifier into the on-disk JSON filename.
 #[must_use]
-pub fn sidecar_filename(sidecar_id: &str) -> String {
-    format!("{sidecar_id}.json")
+pub fn sidecar_filename(sidecar_id: &SidecarId) -> String {
+    format!("{}.json", sidecar_id.as_str())
 }
 
 /// Canonicalize workspace folders before scope matching.
@@ -281,7 +282,7 @@ pub fn load_json_file_recovering<T: DeserializeOwned>(
         data_dir,
         path,
         class,
-        crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES,
+        Bytes::from_bytes(crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES),
     )
 }
 
@@ -290,7 +291,7 @@ pub(crate) fn load_json_file_recovering_with_max_bytes<T: DeserializeOwned>(
     data_dir: &Path,
     path: &Path,
     class: RecoveryMetadataClass,
-    max_bytes: u64,
+    max_bytes: Bytes,
 ) -> RecoveryLoad<Option<T>> {
     load_enveloped_json_optional_accepting(
         &RecoveryLoadConfig::new(data_dir, path, class).with_max_bytes(max_bytes),

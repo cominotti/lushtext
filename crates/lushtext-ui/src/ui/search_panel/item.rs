@@ -20,49 +20,60 @@ use glib::subclass::prelude::*;
 use gtk4::glib;
 use std::cell::{Cell, RefCell};
 
-use lushtext_model::values::SharedStr;
+use lushtext_model::values::{LineNumber, SharedStr};
 use lushtext_model::workspace::content_search::SearchMatchId;
+
+/// Variant-specific payload carried by one [`SearchResultItem`] row.
+#[derive(Debug)]
+enum SearchResultRowKind {
+    File {
+        display_path: String,
+    },
+    Match {
+        line_number: LineNumber,
+        line_content: String,
+        match_start: u32,
+        match_end: u32,
+        match_id: SearchMatchId,
+    },
+}
+
+/// Consolidated state owned by one [`SearchResultItem`] row.
+#[derive(Debug)]
+pub(super) struct SearchResultRowData {
+    file_path: SharedStr,
+    kind: SearchResultRowKind,
+}
+
+impl Default for SearchResultRowData {
+    fn default() -> Self {
+        Self {
+            file_path: SharedStr::default(),
+            kind: SearchResultRowKind::File {
+                display_path: String::new(),
+            },
+        }
+    }
+}
 
 mod imp {
     use super::{
-        Cell, DerivedObjectProperties, ObjectExt, ObjectImpl, ObjectSubclass, RefCell, SharedStr,
-        glib,
+        Cell, DerivedObjectProperties, ObjectExt, ObjectImpl, ObjectSubclass, RefCell,
+        SearchResultRowData, glib,
     };
 
-    /// Discriminant for the item type. Avoids string comparison in hot paths.
-    const KIND_FILE: u8 = 0;
-    const KIND_MATCH: u8 = 1;
-
     // GTK list models hold row items as shared GObjects, so methods receive
-    // &self. Cell handles Copy fields; RefCell handles strings with runtime
-    // borrow checks.
+    // &self. Cell handles Copy properties; RefCell holds the typed row payload.
     #[derive(glib::Properties, Default)]
     #[properties(wrapper_type = super::SearchResultItem)]
     pub struct SearchResultItem {
-        /// Discriminant: `KIND_FILE` (0) or `KIND_MATCH` (1).
-        pub kind: Cell<u8>,
-        /// Absolute file path (set on both file and match items), one
-        /// allocation shared by a file's header and every match item.
-        pub file_path: RefCell<SharedStr>,
-        /// Path relative to a workspace folder, shown in the UI (file items only).
-        pub display_path: RefCell<String>,
-        /// 1-based line number (match items only; 0 for file items).
-        pub line_number: Cell<u32>,
-        /// Display text for the matching line (match items only; empty for file items).
-        pub line_content: RefCell<String>,
+        /// Consolidated variant payload and shared file path for this row.
+        pub(super) data: RefCell<SearchResultRowData>,
         /// Number of matches found in this file (file items only; updated as
         /// results stream in). Registered as a GObject property so
         /// `bind_property` in the factory keeps the badge label in sync.
         #[property(get, set)]
         pub match_count: Cell<u32>,
-        /// Byte offset where the match starts within `line_content` (match items only).
-        /// Clamped to the truncated display content for highlight rendering.
-        pub match_start: Cell<u32>,
-        /// Byte offset where the match ends within `line_content` (match items only).
-        /// Clamped to the truncated display content for highlight rendering.
-        pub match_end: Cell<u32>,
-        /// Dense identity of the plain search-cache entry (match items only).
-        pub match_id: Cell<usize>,
     }
 
     // ObjectSubclass registers this row type with GLib's runtime type system.
@@ -75,11 +86,6 @@ mod imp {
 
     #[glib::derived_properties]
     impl ObjectImpl for SearchResultItem {}
-
-    impl SearchResultItem {
-        pub const KIND_FILE: u8 = KIND_FILE;
-        pub const KIND_MATCH: u8 = KIND_MATCH;
-    }
 }
 
 glib::wrapper! {
@@ -102,9 +108,12 @@ impl SearchResultItem {
     pub fn new_file_shared(file_path: SharedStr, display_path: &str, match_count: u32) -> Self {
         let obj: Self = glib::Object::builder().build();
         let inner = obj.imp();
-        inner.kind.set(imp::SearchResultItem::KIND_FILE);
-        inner.file_path.replace(file_path);
-        inner.display_path.replace(display_path.to_string());
+        inner.data.replace(SearchResultRowData {
+            file_path,
+            kind: SearchResultRowKind::File {
+                display_path: display_path.to_string(),
+            },
+        });
         inner.match_count.set(match_count);
         obj
     }
@@ -116,7 +125,7 @@ impl SearchResultItem {
     #[must_use]
     pub fn new_match(
         file_path: &str,
-        line_number: u32,
+        line_number: LineNumber,
         line_content: &str,
         match_start: u32,
         match_end: u32,
@@ -136,72 +145,100 @@ impl SearchResultItem {
     #[must_use]
     pub fn new_match_shared(
         file_path: SharedStr,
-        line_number: u32,
+        line_number: LineNumber,
         line_content: &str,
         match_start: u32,
         match_end: u32,
         match_id: SearchMatchId,
     ) -> Self {
         let obj: Self = glib::Object::builder().build();
-        let inner = obj.imp();
-        inner.kind.set(imp::SearchResultItem::KIND_MATCH);
-        inner.file_path.replace(file_path);
-        inner.line_number.set(line_number);
-        inner.line_content.replace(line_content.to_string());
-        inner.match_start.set(match_start);
-        inner.match_end.set(match_end);
-        inner.match_id.set(match_id.index());
+        obj.imp().data.replace(SearchResultRowData {
+            file_path,
+            kind: SearchResultRowKind::Match {
+                line_number,
+                line_content: line_content.to_string(),
+                match_start,
+                match_end,
+                match_id,
+            },
+        });
         obj
     }
 
     #[must_use]
     pub fn is_file_item(&self) -> bool {
-        self.imp().kind.get() == imp::SearchResultItem::KIND_FILE
+        matches!(
+            self.imp().data.borrow().kind,
+            SearchResultRowKind::File { .. }
+        )
     }
 
     #[must_use]
     pub fn is_match_item(&self) -> bool {
-        self.imp().kind.get() == imp::SearchResultItem::KIND_MATCH
+        matches!(
+            self.imp().data.borrow().kind,
+            SearchResultRowKind::Match { .. }
+        )
     }
 
     /// The path text shared by a file's header and its match items.
     #[must_use]
     pub fn shared_file_path(&self) -> SharedStr {
-        self.imp().file_path.borrow().clone()
+        self.imp().data.borrow().file_path.clone()
     }
 
     #[must_use]
     pub fn file_path(&self) -> String {
-        self.imp().file_path.borrow().to_string()
+        self.imp().data.borrow().file_path.to_string()
     }
 
     #[must_use]
     pub fn display_path(&self) -> String {
-        self.imp().display_path.borrow().clone()
+        match &self.imp().data.borrow().kind {
+            SearchResultRowKind::File { display_path } => display_path.clone(),
+            SearchResultRowKind::Match { .. } => String::new(),
+        }
     }
 
     #[must_use]
     pub fn line_number(&self) -> u32 {
-        self.imp().line_number.get()
+        match &self.imp().data.borrow().kind {
+            SearchResultRowKind::Match { line_number, .. } => {
+                u32::try_from(line_number.get()).unwrap_or(u32::MAX)
+            }
+            SearchResultRowKind::File { .. } => 0,
+        }
     }
 
     #[must_use]
     pub fn line_content(&self) -> String {
-        self.imp().line_content.borrow().clone()
+        match &self.imp().data.borrow().kind {
+            SearchResultRowKind::Match { line_content, .. } => line_content.clone(),
+            SearchResultRowKind::File { .. } => String::new(),
+        }
     }
 
     #[must_use]
     pub fn match_start(&self) -> u32 {
-        self.imp().match_start.get()
+        match &self.imp().data.borrow().kind {
+            SearchResultRowKind::Match { match_start, .. } => *match_start,
+            SearchResultRowKind::File { .. } => 0,
+        }
     }
 
     #[must_use]
     pub fn match_end(&self) -> u32 {
-        self.imp().match_end.get()
+        match &self.imp().data.borrow().kind {
+            SearchResultRowKind::Match { match_end, .. } => *match_end,
+            SearchResultRowKind::File { .. } => 0,
+        }
     }
 
     #[must_use]
     pub fn match_id(&self) -> SearchMatchId {
-        SearchMatchId::from_index(self.imp().match_id.get())
+        match &self.imp().data.borrow().kind {
+            SearchResultRowKind::Match { match_id, .. } => *match_id,
+            SearchResultRowKind::File { .. } => SearchMatchId::from_index(0),
+        }
     }
 }

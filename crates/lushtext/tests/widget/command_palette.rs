@@ -493,7 +493,7 @@ fn test_command_palette_keyboard_mode_cycle_then_escape_restores_editor_focus() 
 
     assert!(!window.imp().palette_revealer.reveals_child());
     assert!(active_editor_has_focus(&window));
-    assert!(window.imp().saved_focus.borrow().is_none());
+    assert!(window.imp().palette_runtime.borrow().saved_focus.is_none());
 }
 
 #[test]
@@ -522,7 +522,8 @@ fn test_command_palette_placeholder_changes_with_mode() {
 
     let imp = palette.imp();
 
-    imp.set_mode(imp.mode.get().next());
+    let next = palette.mode().next();
+    imp.set_mode(next);
     assert_eq!(palette.mode(), SearchMode::Files);
     assert_eq!(imp.mode_dropdown.selected(), SearchMode::Files.position());
     assert_eq!(
@@ -533,7 +534,8 @@ fn test_command_palette_placeholder_changes_with_mode() {
         SearchMode::Files.placeholder(),
     );
 
-    imp.set_mode(imp.mode.get().next());
+    let next = palette.mode().next();
+    imp.set_mode(next);
     assert_eq!(palette.mode(), SearchMode::Notes);
     assert_eq!(imp.mode_dropdown.selected(), SearchMode::Notes.position());
     assert_eq!(
@@ -544,7 +546,8 @@ fn test_command_palette_placeholder_changes_with_mode() {
         SearchMode::Notes.placeholder(),
     );
 
-    imp.set_mode(imp.mode.get().next());
+    let next = palette.mode().next();
+    imp.set_mode(next);
     assert_eq!(palette.mode(), SearchMode::Commands);
     assert_eq!(
         imp.mode_dropdown.selected(),
@@ -558,7 +561,8 @@ fn test_command_palette_placeholder_changes_with_mode() {
         SearchMode::Commands.placeholder(),
     );
 
-    imp.set_mode(imp.mode.get().next());
+    let next = palette.mode().next();
+    imp.set_mode(next);
     assert_eq!(palette.mode(), SearchMode::All);
     assert_eq!(imp.mode_dropdown.selected(), SearchMode::All.position());
     assert_eq!(
@@ -2072,8 +2076,9 @@ fn test_command_palette_note_source_refresh_blocks_idle_until_terminal_finish() 
     .current_scope_snapshot();
     let start = window
         .imp()
-        .command_palette_note_refreshes
+        .palette_runtime
         .borrow_mut()
+        .command_palette_note_refreshes
         .submit(NoteSourceRefreshRequest {
             data_dir: PathBuf::from("/synthetic/note-refresh"),
             scope_snapshot: scope,
@@ -2093,8 +2098,9 @@ fn test_command_palette_note_source_refresh_blocks_idle_until_terminal_finish() 
     assert!(
         window
             .imp()
-            .command_palette_note_refreshes
+            .palette_runtime
             .borrow_mut()
+            .command_palette_note_refreshes
             .finish(start.generation)
             .is_none()
     );
@@ -2213,14 +2219,14 @@ fn test_click_outside_command_palette_closes_and_restores_focus() {
     wait_until(Duration::from_secs(2), || active_editor_has_focus(&window));
 
     activate_action(&window, "toggle-command-palette");
-    assert!(window.imp().saved_focus.borrow().is_some());
+    assert!(window.imp().palette_runtime.borrow().saved_focus.is_some());
     let (x, y) = point_outside_command_palette(&window);
 
     assert!(window.handle_command_palette_pointer_press_for_test(x, y));
     flush_events();
 
     assert!(!window.imp().palette_revealer.reveals_child());
-    assert!(window.imp().saved_focus.borrow().is_none());
+    assert!(window.imp().palette_runtime.borrow().saved_focus.is_none());
     assert!(active_editor_has_focus(&window));
 }
 
@@ -2400,7 +2406,7 @@ fn test_palette_accessibility_tracks_busy_and_selected_result_value() {
     ensure_gtk_init();
     let palette = LushtextCommandPalette::new();
 
-    palette.imp().searching.set(true);
+    palette.set_searching_for_test(true);
     palette.refresh_accessibility_state_for_test();
     assert!(gtk4::test_accessible_has_state(
         &*palette.imp().search_entry,
@@ -2411,7 +2417,7 @@ fn test_palette_accessibility_tracks_busy_and_selected_result_value() {
         gtk4::AccessibleState::Busy
     ));
 
-    palette.imp().searching.set(false);
+    palette.set_searching_for_test(false);
     palette.open();
     spin_until(|| palette.result_count() > 0);
     AccessibleAudit::new()
@@ -2584,13 +2590,13 @@ fn test_open_palette_saves_focus_state() {
     ensure_gtk_init();
     let window = test_window();
     assert!(
-        window.imp().saved_focus.borrow().is_none(),
+        window.imp().palette_runtime.borrow().saved_focus.is_none(),
         "saved_focus should be None before opening palette"
     );
 
     activate_action(&window, "toggle-command-palette");
     assert!(
-        window.imp().saved_focus.borrow().is_some(),
+        window.imp().palette_runtime.borrow().saved_focus.is_some(),
         "saved_focus should be Some after opening palette"
     );
 }
@@ -2601,11 +2607,11 @@ fn test_close_palette_clears_saved_focus() {
     let window = test_window();
 
     activate_action(&window, "toggle-command-palette");
-    assert!(window.imp().saved_focus.borrow().is_some());
+    assert!(window.imp().palette_runtime.borrow().saved_focus.is_some());
 
     activate_action(&window, "toggle-command-palette");
     assert!(
-        window.imp().saved_focus.borrow().is_none(),
+        window.imp().palette_runtime.borrow().saved_focus.is_none(),
         "saved_focus should be consumed (None) after closing palette"
     );
 }
@@ -2616,7 +2622,7 @@ fn test_escape_clears_saved_focus() {
     let window = test_window();
 
     activate_action(&window, "toggle-command-palette");
-    assert!(window.imp().saved_focus.borrow().is_some());
+    assert!(window.imp().palette_runtime.borrow().saved_focus.is_some());
 
     // Trigger stop-search (Escape)
     window
@@ -2628,7 +2634,7 @@ fn test_escape_clears_saved_focus() {
     flush_events();
 
     assert!(
-        window.imp().saved_focus.borrow().is_none(),
+        window.imp().palette_runtime.borrow().saved_focus.is_none(),
         "saved_focus should be consumed after Escape close"
     );
 }
@@ -2639,7 +2645,7 @@ fn test_activation_clears_saved_focus() {
     let window = test_window();
 
     activate_action(&window, "toggle-command-palette");
-    assert!(window.imp().saved_focus.borrow().is_some());
+    assert!(window.imp().palette_runtime.borrow().saved_focus.is_some());
 
     // Wait for background search results to populate the results store.
     // rebuild_results uses spawn_blocking_then, so results arrive via
@@ -2653,7 +2659,7 @@ fn test_activation_clears_saved_focus() {
     flush_events();
 
     assert!(
-        window.imp().saved_focus.borrow().is_none(),
+        window.imp().palette_runtime.borrow().saved_focus.is_none(),
         "saved_focus should be consumed after item activation close"
     );
 }

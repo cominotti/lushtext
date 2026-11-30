@@ -52,8 +52,11 @@ pub(crate) const MAX_ADMITTED_SAVE_PAYLOADS: usize = 8;
 
 /// Calculate one conservative save charge with saturating arithmetic.
 #[must_use]
-pub const fn conservative_save_payload_weight(live_residency_bytes: u64) -> u64 {
+pub const fn conservative_save_payload_weight(
+    live_residency_bytes: lushtext_model::values::Bytes,
+) -> u64 {
     live_residency_bytes
+        .as_bytes()
         .saturating_mul(SAVE_PAYLOAD_RESIDENCY_MULTIPLIER)
         .saturating_add(SAVE_PAYLOAD_FIXED_OVERHEAD_BYTES)
 }
@@ -650,10 +653,13 @@ mod tests {
     #[test]
     fn conservative_charge_is_saturating() {
         assert_eq!(
-            conservative_save_payload_weight(10),
+            conservative_save_payload_weight(lushtext_model::values::Bytes::from_bytes(10)),
             SAVE_PAYLOAD_FIXED_OVERHEAD_BYTES + 10 * SAVE_PAYLOAD_RESIDENCY_MULTIPLIER
         );
-        assert_eq!(conservative_save_payload_weight(u64::MAX), u64::MAX);
+        assert_eq!(
+            conservative_save_payload_weight(lushtext_model::values::Bytes::MAX),
+            u64::MAX
+        );
     }
 
     #[test]

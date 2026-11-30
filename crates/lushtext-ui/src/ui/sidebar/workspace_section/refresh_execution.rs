@@ -84,136 +84,143 @@ pub(super) enum RefreshErrorState {
     Reported(String),
 }
 
+/// Scalar refresh, cache, scan, and empty-probe metrics owned by [`RefreshRuntimeState`].
+#[derive(Clone, Copy, Default)]
+pub(in crate::ui::sidebar) struct RefreshMetrics {
+    pub(super) pending_mode: PendingRefreshMode,
+    pub(super) scan_dispatch_batch_high_water: usize,
+    pub(super) scan_dispatch_queue_high_water: usize,
+    pub(super) manual_refresh: RefreshAnnouncement,
+    pub(in crate::ui::sidebar) reconcile_batch_count: u64,
+    pub(in crate::ui::sidebar) reconcile_max_batch_rows: usize,
+    pub(in crate::ui::sidebar) reconcile_terminal_count: u64,
+    pub(in crate::ui::sidebar) reconcile_superseded_count: u64,
+    pub(in crate::ui::sidebar) cache_rebuild_input_rows: usize,
+    pub(in crate::ui::sidebar) cache_rebuild_operations: usize,
+    pub(in crate::ui::sidebar) cache_full_rebuilds: u64,
+    pub(in crate::ui::sidebar) cache_owner_resets: u64,
+    pub(in crate::ui::sidebar) cache_batch_operations_high_water: usize,
+    pub(in crate::ui::sidebar) reconcile_max_batches_per_turn: usize,
+    pub(in crate::ui::sidebar) reconcile_last_terminal_us: lushtext_model::values::Micros,
+    pub(super) scan_active_per_store_high_water: usize,
+    pub(super) scan_pending_per_store_high_water: usize,
+    pub(super) scan_weak_pending_high_water: usize,
+    pub(super) scan_mirror_captures: u64,
+    pub(super) scan_cancellation_requests: u64,
+    pub(super) scan_cancelled_terminals: u64,
+    pub(super) scan_stale_completions: u64,
+    pub(super) scan_terminal_publications: u64,
+    pub(super) child_model_creations: u64,
+    pub(super) child_model_probes_discarded: u64,
+    pub(super) child_materializations: u64,
+    pub(super) scan_submissions: u64,
+    pub(super) empty_probe_active_per_folder_high_water: usize,
+    pub(super) empty_probe_pending_per_folder_high_water: usize,
+    pub(super) empty_probe_stale_rejections: u64,
+    pub(super) empty_probe_terminal_publications: u64,
+    pub(in crate::ui::sidebar) expansion_capture_scans: u64,
+    pub(in crate::ui::sidebar) expansion_capture_rows: u64,
+    #[cfg(feature = "test-utils")]
+    pub(super) test_reconcile_batch_delay: Duration,
+    #[cfg(feature = "test-utils")]
+    pub(super) test_scan_delay: Duration,
+}
+
+/// Bounded expanded-store dispatch queue paired with its continuation source.
+#[derive(Default)]
+pub(super) struct ScanDispatchRuntime {
+    pub(super) queue: VecDeque<(PathBuf, glib::WeakRef<gio::ListStore>)>,
+    pub(super) phase: ScanDispatchPhase,
+}
+
+/// Deduplicated user-visible error and per-path submission counts for refresh.
+#[derive(Default)]
+pub(in crate::ui::sidebar) struct RefreshDiagnostics {
+    pub(super) last_reported_error: RefreshErrorState,
+    pub(in crate::ui::sidebar) scan_submissions_by_path: HashMap<PathBuf, u64>,
+}
+
+#[cfg(feature = "test-utils")]
+#[derive(Default)]
+pub(super) struct EmptyProbeReadCounter(std::sync::atomic::AtomicU64);
+
+#[cfg(feature = "test-utils")]
+impl EmptyProbeReadCounter {
+    pub(super) fn increment(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(super) fn load(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 /// Debounced refresh state for one workspace section.
 #[derive(Default)]
 pub struct RefreshRuntimeState {
     /// Debounce used to drop stale refresh callbacks.
     pub debounce: Debounce,
+    /// Scalar refresh mode, announcement, metrics, and test delays.
+    pub(super) metrics: Cell<RefreshMetrics>,
     /// Paths accumulated since the last refresh run, capped by watcher policy.
     pub pending_paths: RefCell<HashSet<PathBuf>>,
-    /// Coalesced refresh mode (idle, targeted paths, or full reload).
-    pub(super) pending_mode: Cell<PendingRefreshMode>,
-    /// Weak expanded-store refresh requests dispatched in bounded GTK batches.
-    pub scan_dispatch_queue: RefCell<VecDeque<(PathBuf, glib::WeakRef<gio::ListStore>)>>,
-    /// Sole source continuing a bounded expanded-store dispatch.
-    pub(super) scan_dispatch_phase: RefCell<ScanDispatchPhase>,
-    /// Largest expanded-store dispatch batch processed in one GTK turn.
-    pub scan_dispatch_batch_high_water: Cell<usize>,
-    /// Largest weak expanded-store queue retained by this section.
-    pub scan_dispatch_queue_high_water: Cell<usize>,
-    /// Whether the current scan burst should announce manual-refresh completion.
-    pub(super) manual_refresh: Cell<RefreshAnnouncement>,
-    /// Last scan failure shown to the user so repeated auto-refresh attempts do
-    /// not spam the status bar while a folder remains unreadable.
-    pub(super) last_reported_error: RefCell<RefreshErrorState>,
-    /// Accepted GTK reconciliation batches in the latest refresh lifecycle.
-    pub reconcile_batch_count: Cell<u64>,
-    /// Largest changed-row batch accepted in the latest refresh lifecycle.
-    pub reconcile_max_batch_rows: Cell<usize>,
-    /// Exact current reconciliation terminals published by this section.
-    pub reconcile_terminal_count: Cell<u64>,
-    /// Active batch sources retired because a newer scan superseded them.
-    pub reconcile_superseded_count: Cell<u64>,
-    /// Rows in the most recently accepted terminal child-cache replacement.
-    pub cache_rebuild_input_rows: Cell<usize>,
-    /// Plain map/row operations in that terminal child-cache replacement.
-    pub cache_rebuild_operations: Cell<usize>,
-    /// Full child-cache rebuilds a batch splice fell back to because the
-    /// caches disagreed with their mirror; zero in every normal flow.
-    pub cache_full_rebuilds: Cell<u64>,
-    /// Cache resets because a new live store took over a directory, each
-    /// costing the previous store's rows once.
-    pub cache_owner_resets: Cell<u64>,
-    /// Largest cache operation count one applied batch performed.
-    pub cache_batch_operations_high_water: Cell<usize>,
-    /// Largest number of row batches one GTK turn applied.
-    pub reconcile_max_batches_per_turn: Cell<usize>,
-    /// Wall time of the latest reconciliation terminal, microseconds.
-    pub reconcile_last_terminal_us: Cell<u64>,
-    /// Largest active scan count observed for any one materialized store.
-    pub scan_active_per_store_high_water: Cell<usize>,
-    /// Largest pending request count observed for any one materialized store.
-    pub scan_pending_per_store_high_water: Cell<usize>,
-    /// Largest weak-only queued payload count observed for any one store.
-    pub scan_weak_pending_high_water: Cell<usize>,
-    /// Mirror snapshots captured when a request actually received worker admission.
-    pub scan_mirror_captures: Cell<u64>,
-    /// Active scan cancellation requests caused by newer generations.
-    pub scan_cancellation_requests: Cell<u64>,
-    /// Worker scans that stopped at a filesystem cancellation checkpoint.
-    pub scan_cancelled_terminals: Cell<u64>,
-    /// Completions rejected by lifetime, store, target, or scan identity.
-    pub scan_stale_completions: Cell<u64>,
-    /// Current latest-only scans that published terminal reconciliation state.
-    pub scan_terminal_publications: Cell<u64>,
-    /// Child `gio::ListStore` instances created by `build_children_model`.
-    pub child_model_creations: Cell<u64>,
-    /// Probe child stores dropped by GTK before the materialization drain ran.
-    pub child_model_probes_discarded: Cell<u64>,
-    /// Installed child stores handed to `populate_child_store` by the drain.
-    pub child_materializations: Cell<u64>,
-    /// Submissions to `populate_child_store` across the section's lifetime.
-    pub scan_submissions: Cell<u64>,
-    /// Submissions to `populate_child_store` keyed by directory path.
-    pub scan_submissions_by_path: RefCell<HashMap<PathBuf, u64>>,
-    /// Largest active emptiness-probe count for any one configured folder.
-    pub empty_probe_active_per_folder_high_water: Cell<usize>,
-    /// Largest pending emptiness-probe count for any one configured folder.
-    pub empty_probe_pending_per_folder_high_water: Cell<usize>,
-    /// Older emptiness results rejected after a newer folder request existed.
-    pub empty_probe_stale_rejections: Cell<u64>,
-    /// Current emptiness results published to top-level folder rows.
-    pub empty_probe_terminal_publications: Cell<u64>,
-    /// Complete flattened-model expansion derivations run by this section.
-    ///
-    /// Full derivations are reserved for bootstrap, pre-replacement capture,
-    /// and the test oracle; a targeted in-place refresh must not add to this.
-    pub expansion_capture_scans: Cell<u64>,
-    /// Flattened rows visited across all full expansion derivations.
-    pub expansion_capture_rows: Cell<u64>,
-    #[cfg(feature = "test-utils")]
-    /// Section-local delay between GTK reconciliation batches in lifecycle tests.
-    pub test_reconcile_batch_delay: Cell<Duration>,
-    #[cfg(feature = "test-utils")]
-    /// Section-local worker delay before directory traversal in churn tests.
-    pub test_scan_delay: Cell<Duration>,
+    /// Weak expanded-store refresh requests and the sole continuation source.
+    pub(super) scan_dispatch: RefCell<ScanDispatchRuntime>,
+    /// Last surfaced error and per-path submission counts.
+    pub(in crate::ui::sidebar) diagnostics: RefCell<RefreshDiagnostics>,
     #[cfg(feature = "test-utils")]
     /// Empty-folder reads completed before their delayed worker handoff.
-    pub test_empty_probe_reads: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) test_empty_probe_reads: Arc<EmptyProbeReadCounter>,
 }
 
 impl RefreshRuntimeState {
+    pub(in crate::ui::sidebar) fn metrics(&self) -> RefreshMetrics {
+        self.metrics.get()
+    }
+
+    pub(super) fn update_metrics<R>(&self, f: impl FnOnce(&mut RefreshMetrics) -> R) -> R {
+        let mut metrics = self.metrics.get();
+        let out = f(&mut metrics);
+        self.metrics.set(metrics);
+        out
+    }
+
     /// Whether a pending full reload dominates any queued targeted paths.
     #[must_use]
     pub fn is_full_reload_pending(&self) -> bool {
-        self.pending_mode.get() == PendingRefreshMode::Full
+        self.metrics.get().pending_mode == PendingRefreshMode::Full
     }
 
     /// Whether any refresh work is queued.
     pub(super) fn has_pending_work(&self) -> bool {
-        self.pending_mode.get() != PendingRefreshMode::Idle
+        self.metrics.get().pending_mode != PendingRefreshMode::Idle
             || !self.pending_paths.borrow().is_empty()
     }
 
     /// Whether a scan dispatch source is currently scheduled.
     pub(super) fn is_dispatch_scheduled(&self) -> bool {
         matches!(
-            *self.scan_dispatch_phase.borrow(),
+            self.scan_dispatch.borrow().phase,
             ScanDispatchPhase::Scheduled(_)
         )
     }
 
     /// Whether a refresh error has been surfaced to the user.
     pub(super) fn has_reported_error(&self) -> bool {
-        !matches!(*self.last_reported_error.borrow(), RefreshErrorState::Clear)
+        !matches!(
+            self.diagnostics.borrow().last_reported_error,
+            RefreshErrorState::Clear
+        )
     }
 
     /// Cancel any queued expanded-store dispatch batch and drop its idle source.
     pub(super) fn retire_dispatch(&self) {
-        self.scan_dispatch_queue.borrow_mut().clear();
-        if let ScanDispatchPhase::Scheduled(source) =
-            self.scan_dispatch_phase.replace(ScanDispatchPhase::Idle)
-        {
+        let phase = {
+            let mut dispatch = self.scan_dispatch.borrow_mut();
+            dispatch.queue.clear();
+            std::mem::take(&mut dispatch.phase)
+        };
+        if let ScanDispatchPhase::Scheduled(source) = phase {
             source.remove();
         }
     }
@@ -234,8 +241,7 @@ impl RefreshRuntimeState {
     pub(crate) fn empty_probe_reads_for_evidence(&self) -> u64 {
         #[cfg(feature = "test-utils")]
         {
-            self.test_empty_probe_reads
-                .load(std::sync::atomic::Ordering::Acquire)
+            self.test_empty_probe_reads.load()
         }
         #[cfg(not(feature = "test-utils"))]
         {
@@ -277,7 +283,7 @@ struct RefreshDirectory {
 struct FolderRowState {
     path: PathBuf,
     is_dir: bool,
-    is_empty: Option<bool>,
+    emptiness: super::DirectoryEmptiness,
     workspace_folder_id: Option<WorkspaceFolderId>,
 }
 
@@ -290,8 +296,7 @@ impl LushtextWorkspaceSection {
         }
         self.imp()
             .refresh_runtime
-            .manual_refresh
-            .set(RefreshAnnouncement::ManualPending);
+            .update_metrics(|m| m.manual_refresh = RefreshAnnouncement::ManualPending);
         self.emit_message("Refreshing workspace folders", NotificationSeverity::Info);
         self.schedule_refresh(true, Vec::new(), RefreshTrigger::Manual);
     }
@@ -338,24 +343,32 @@ impl LushtextWorkspaceSection {
         let runtime = &self.imp().refresh_runtime;
         if full_reload {
             runtime.pending_paths.borrow_mut().clear();
-            let previous = runtime.pending_mode.replace(PendingRefreshMode::Full);
+            let previous = runtime.update_metrics(|m| {
+                std::mem::replace(&mut m.pending_mode, PendingRefreshMode::Full)
+            });
             if previous == PendingRefreshMode::Full && !manual {
                 return;
             }
-        } else if runtime.pending_mode.get() == PendingRefreshMode::Full {
+        } else if runtime.metrics().pending_mode == PendingRefreshMode::Full {
             return;
         } else {
             let mut pending_paths = runtime.pending_paths.borrow_mut();
+            let mut hit_cap = false;
             for path in changed_paths {
                 pending_paths.insert(path);
                 if pending_paths.len() > WORKSPACE_WATCH_PATH_CAP {
                     pending_paths.clear();
-                    runtime.pending_mode.set(PendingRefreshMode::Full);
+                    runtime.update_metrics(|m| m.pending_mode = PendingRefreshMode::Full);
+                    hit_cap = true;
                     break;
                 }
             }
-            if runtime.pending_mode.get() != PendingRefreshMode::Full && !pending_paths.is_empty() {
-                runtime.pending_mode.set(PendingRefreshMode::Paths);
+            if !hit_cap && !pending_paths.is_empty() {
+                runtime.update_metrics(|m| {
+                    if m.pending_mode != PendingRefreshMode::Full {
+                        m.pending_mode = PendingRefreshMode::Paths;
+                    }
+                });
             }
         }
 
@@ -382,49 +395,53 @@ impl LushtextWorkspaceSection {
     pub fn set_reconciliation_batch_delay_for_test(&self, delay: Duration) {
         self.imp()
             .refresh_runtime
-            .test_reconcile_batch_delay
-            .set(delay);
+            .update_metrics(|m| m.test_reconcile_batch_delay = delay);
     }
 
     /// Set a worker-side delay before directory and emptiness traversal.
     #[cfg(feature = "test-utils")]
     pub fn set_child_scan_delay_for_test(&self, delay: Duration) {
-        self.imp().refresh_runtime.test_scan_delay.set(delay);
+        self.imp()
+            .refresh_runtime
+            .update_metrics(|m| m.test_scan_delay = delay);
     }
 
     /// Return direct active/latest ownership and terminal-publication evidence.
     #[must_use]
     pub(crate) fn child_scan_pressure_evidence(&self) -> WorkspaceScanPressureEvidence {
-        let refresh = &self.imp().refresh_runtime;
+        let imp = self.imp();
+        let refresh = &imp.refresh_runtime;
+        let metrics = refresh.metrics();
+        let stores = imp.child_stores.borrow();
+        let probes = imp.folder_probes.borrow();
         WorkspaceScanPressureEvidence {
-            active_scans: self.imp().child_active_scans.borrow().len(),
-            pending_scans: self.imp().child_pending_scans.borrow().len(),
-            admission_waiting_scans: self.imp().child_admission_scans.borrow().len()
-                + self.imp().folder_empty_admission.borrow().len(),
+            active_scans: stores.active_scan_count(),
+            pending_scans: stores.pending_scan_count(),
+            admission_waiting_scans: stores.admission_scan_count() + probes.admission_count(),
             process_active_scan_tasks: super::scan_admission::active_scan_tasks(),
             process_scan_task_limit: super::scan_admission::WORKSPACE_SCAN_TASK_LIMIT,
             process_scan_task_high_water: super::scan_admission::scan_task_high_water(),
-            dispatch_queue: refresh.scan_dispatch_queue.borrow().len(),
-            dispatch_queue_high_water: refresh.scan_dispatch_queue_high_water.get(),
-            dispatch_batch_high_water: refresh.scan_dispatch_batch_high_water.get(),
-            active_per_store_high_water: refresh.scan_active_per_store_high_water.get(),
-            pending_per_store_high_water: refresh.scan_pending_per_store_high_water.get(),
-            weak_pending_high_water: refresh.scan_weak_pending_high_water.get(),
-            mirror_captures: refresh.scan_mirror_captures.get(),
-            cancellation_requests: refresh.scan_cancellation_requests.get(),
-            cancelled_terminals: refresh.scan_cancelled_terminals.get(),
-            stale_completions: refresh.scan_stale_completions.get(),
-            terminal_publications: refresh.scan_terminal_publications.get(),
-            active_empty_probes: self.imp().folder_empty_active.borrow().len(),
-            pending_empty_probes: self.imp().folder_empty_pending.borrow().len(),
-            empty_probe_stale_rejections: refresh.empty_probe_stale_rejections.get(),
-            empty_probe_terminal_publications: refresh.empty_probe_terminal_publications.get(),
-            child_model_creations: refresh.child_model_creations.get(),
-            child_model_probes_discarded: refresh.child_model_probes_discarded.get(),
-            child_materializations: refresh.child_materializations.get(),
-            pending_materializations: self.imp().pending_materializations.borrow().len(),
-            scan_submissions: refresh.scan_submissions.get(),
-            registered_child_stores: self.imp().child_store_paths.borrow().len(),
+            dispatch_queue: refresh.scan_dispatch.borrow().queue.len(),
+            dispatch_queue_high_water: metrics.scan_dispatch_queue_high_water,
+            dispatch_batch_high_water: metrics.scan_dispatch_batch_high_water,
+            active_per_store_high_water: metrics.scan_active_per_store_high_water,
+            pending_per_store_high_water: metrics.scan_pending_per_store_high_water,
+            weak_pending_high_water: metrics.scan_weak_pending_high_water,
+            mirror_captures: metrics.scan_mirror_captures,
+            cancellation_requests: metrics.scan_cancellation_requests,
+            cancelled_terminals: metrics.scan_cancelled_terminals,
+            stale_completions: metrics.scan_stale_completions,
+            terminal_publications: metrics.scan_terminal_publications,
+            active_empty_probes: probes.active_count(),
+            pending_empty_probes: probes.pending_count(),
+            empty_probe_stale_rejections: metrics.empty_probe_stale_rejections,
+            empty_probe_terminal_publications: metrics.empty_probe_terminal_publications,
+            child_model_creations: metrics.child_model_creations,
+            child_model_probes_discarded: metrics.child_model_probes_discarded,
+            child_materializations: metrics.child_materializations,
+            pending_materializations: stores.pending_materializations.len(),
+            scan_submissions: metrics.scan_submissions,
+            registered_child_stores: stores.registered_store_count(),
         }
     }
 
@@ -433,8 +450,7 @@ impl LushtextWorkspaceSection {
         let mode = self
             .imp()
             .refresh_runtime
-            .pending_mode
-            .replace(PendingRefreshMode::Idle);
+            .update_metrics(|m| std::mem::replace(&mut m.pending_mode, PendingRefreshMode::Idle));
         match mode {
             PendingRefreshMode::Idle => return,
             PendingRefreshMode::Paths if pending_paths.is_empty() => return,
@@ -459,12 +475,14 @@ impl LushtextWorkspaceSection {
     /// Surface one recoverable scan failure without repeating the same warning.
     pub(super) fn report_refresh_error(&self, message: &str) {
         {
-            let mut last_error = self.imp().refresh_runtime.last_reported_error.borrow_mut();
-            if matches!(&*last_error, RefreshErrorState::Reported(existing) if existing == message)
-            {
+            let mut diagnostics = self.imp().refresh_runtime.diagnostics.borrow_mut();
+            if matches!(
+                &diagnostics.last_reported_error,
+                RefreshErrorState::Reported(existing) if existing == message
+            ) {
                 return;
             }
-            *last_error = RefreshErrorState::Reported(message.to_string());
+            diagnostics.last_reported_error = RefreshErrorState::Reported(message.to_string());
         }
         self.sync_file_tree_error_state();
         self.emit_message(message, NotificationSeverity::Warning);
@@ -473,8 +491,9 @@ impl LushtextWorkspaceSection {
     fn clear_refresh_error(&self) {
         self.imp()
             .refresh_runtime
-            .last_reported_error
-            .replace(RefreshErrorState::Clear);
+            .diagnostics
+            .borrow_mut()
+            .last_reported_error = RefreshErrorState::Clear;
         self.sync_file_tree_error_state();
     }
 
@@ -487,9 +506,12 @@ impl LushtextWorkspaceSection {
         // reconciliation, so an in-place refresh only snapshots scalar
         // selection and resets per-run metrics. The full flattened-model
         // derivation remains reserved for genuine model replacement.
-        *self.imp().pending_selection.borrow_mut() = self.selected_tree_path();
-        self.imp().refresh_runtime.reconcile_batch_count.set(0);
-        self.imp().refresh_runtime.reconcile_max_batch_rows.set(0);
+        let selected = self.selected_tree_path();
+        self.imp().tree_state.borrow_mut().pending_selection = selected;
+        self.imp().refresh_runtime.update_metrics(|m| {
+            m.reconcile_batch_count = 0;
+            m.reconcile_max_batch_rows = 0;
+        });
     }
 
     fn selected_tree_path(&self) -> Option<PathBuf> {
@@ -506,7 +528,7 @@ impl LushtextWorkspaceSection {
 
     fn reload_current_view(&self) {
         let folders = self.current_visible_folders();
-        let auto_expand = !self.imp().drilldown_stack.borrow().is_empty();
+        let auto_expand = !self.imp().tree_state.borrow().drilldown_stack.is_empty();
         self.load_folder_model(&folders, auto_expand);
     }
 
@@ -529,33 +551,35 @@ impl LushtextWorkspaceSection {
     fn queue_refresh_directories(&self, directories: Vec<RefreshDirectory>) {
         let runtime = &self.imp().refresh_runtime;
         runtime.retire_dispatch();
-        let mut queue = runtime.scan_dispatch_queue.borrow_mut();
-        queue.extend(directories.into_iter().flat_map(|directory| {
-            directory
-                .stores
-                .into_iter()
-                .map(move |store| (directory.path.clone(), store.downgrade()))
-        }));
-        runtime.scan_dispatch_queue_high_water.set(
-            runtime
-                .scan_dispatch_queue_high_water
-                .get()
-                .max(queue.len()),
-        );
-        drop(queue);
+        let queue_len = {
+            let mut dispatch = runtime.scan_dispatch.borrow_mut();
+            dispatch
+                .queue
+                .extend(directories.into_iter().flat_map(|directory| {
+                    directory
+                        .stores
+                        .into_iter()
+                        .map(move |store| (directory.path.clone(), store.downgrade()))
+                }));
+            dispatch.queue.len()
+        };
+        runtime.update_metrics(|m| {
+            m.scan_dispatch_queue_high_water = m.scan_dispatch_queue_high_water.max(queue_len);
+        });
         self.dispatch_refresh_scan_batch();
     }
 
     fn dispatch_refresh_scan_batch(&self) {
         let mut dispatched = 0usize;
         for _ in 0..REFRESH_SCAN_DISPATCH_BATCH {
-            let Some((path, store)) = self
+            let next = self
                 .imp()
                 .refresh_runtime
-                .scan_dispatch_queue
+                .scan_dispatch
                 .borrow_mut()
-                .pop_front()
-            else {
+                .queue
+                .pop_front();
+            let Some((path, store)) = next else {
                 break;
             };
             if let Some(store) = store.upgrade() {
@@ -564,20 +588,11 @@ impl LushtextWorkspaceSection {
             dispatched = dispatched.saturating_add(1);
         }
         let refresh = &self.imp().refresh_runtime;
-        refresh
-            .scan_dispatch_batch_high_water
-            .set(refresh.scan_dispatch_batch_high_water.get().max(dispatched));
-        if self
-            .imp()
-            .refresh_runtime
-            .scan_dispatch_queue
-            .borrow()
-            .is_empty()
-        {
-            self.imp()
-                .refresh_runtime
-                .scan_dispatch_phase
-                .replace(ScanDispatchPhase::Idle);
+        refresh.update_metrics(|m| {
+            m.scan_dispatch_batch_high_water = m.scan_dispatch_batch_high_water.max(dispatched);
+        });
+        if refresh.scan_dispatch.borrow().queue.is_empty() {
+            refresh.scan_dispatch.borrow_mut().phase = ScanDispatchPhase::Idle;
             super::scan_execution::sync_child_scan_busy_state(self);
             return;
         }
@@ -587,15 +602,14 @@ impl LushtextWorkspaceSection {
                 section
                     .imp()
                     .refresh_runtime
-                    .scan_dispatch_phase
-                    .replace(ScanDispatchPhase::Idle);
+                    .scan_dispatch
+                    .borrow_mut()
+                    .phase = ScanDispatchPhase::Idle;
                 section.dispatch_refresh_scan_batch();
             }
         });
-        self.imp()
-            .refresh_runtime
-            .scan_dispatch_phase
-            .replace(ScanDispatchPhase::Scheduled(source));
+        self.imp().refresh_runtime.scan_dispatch.borrow_mut().phase =
+            ScanDispatchPhase::Scheduled(source);
         super::scan_execution::sync_child_scan_busy_state(self);
     }
 
@@ -654,7 +668,7 @@ impl LushtextWorkspaceSection {
     }
 
     fn expanded_store_index(&self) -> HashMap<PathBuf, Vec<gtk4::gio::ListStore>> {
-        let Some(tree_model) = self.imp().tree_model.borrow().as_ref().cloned() else {
+        let Some(tree_model) = self.imp().tree_state.borrow().tree_model.as_ref().cloned() else {
             return HashMap::new();
         };
 
@@ -687,29 +701,39 @@ impl LushtextWorkspaceSection {
     }
 
     pub(super) fn current_visible_folders(&self) -> Vec<FolderTreeEntry> {
-        self.imp()
-            .drilldown_stack
-            .borrow()
-            .last()
-            .cloned()
-            .map_or_else(
-                || self.imp().original_folders.borrow().clone(),
-                |path| vec![FolderTreeEntry::Directory { path }],
-            )
+        let tree = self.imp().tree_state.borrow();
+        tree.drilldown_stack.last().cloned().map_or_else(
+            || tree.original_folders.clone(),
+            |path| vec![FolderTreeEntry::Directory { path }],
+        )
     }
 
     fn reconcile_top_level_store_in_place(&self) -> bool {
-        let Some(top_level_store) = self.imp().top_level_store.borrow().as_ref().cloned() else {
+        let Some(top_level_store) = self
+            .imp()
+            .tree_state
+            .borrow()
+            .top_level_store
+            .as_ref()
+            .cloned()
+        else {
             return false;
         };
 
         let current_folders = snapshot_folder_rows(&top_level_store);
-        let desired_folders = desired_folder_rows(
-            &self.current_visible_folders(),
-            &current_folders,
-            &self.imp().workspace_folder_ids.borrow(),
-            self.imp().drilldown_stack.borrow().is_empty(),
-        );
+        let desired_folders = {
+            let tree = self.imp().tree_state.borrow();
+            let visible_folders = tree.drilldown_stack.last().cloned().map_or_else(
+                || tree.original_folders.clone(),
+                |path| vec![FolderTreeEntry::Directory { path }],
+            );
+            desired_folder_rows(
+                &visible_folders,
+                &current_folders,
+                &tree.workspace_folder_ids,
+                tree.drilldown_stack.is_empty(),
+            )
+        };
         if current_folders != desired_folders {
             let removed_paths = current_folders
                 .iter()
@@ -746,7 +770,7 @@ impl LushtextWorkspaceSection {
     }
 
     fn schedule_top_level_folder_empty_checks(&self, top_level_store: &gtk4::gio::ListStore) {
-        if !self.imp().drilldown_stack.borrow().is_empty() {
+        if !self.imp().tree_state.borrow().drilldown_stack.is_empty() {
             return;
         }
 
@@ -800,7 +824,7 @@ fn snapshot_folder_rows(store: &gtk4::gio::ListStore) -> Vec<FolderRowState> {
             rows.push(FolderRowState {
                 path,
                 is_dir: item.is_dir(),
-                is_empty: item.is_empty(),
+                emptiness: item.emptiness(),
                 workspace_folder_id: item.workspace_folder_id(),
             });
         }
@@ -826,13 +850,13 @@ fn desired_folder_rows(
             FolderRowState {
                 path: entry.path().to_path_buf(),
                 is_dir: entry.is_dir(),
-                is_empty: if let Some(current) = current_rows.get(index)
+                emptiness: if let Some(current) = current_rows.get(index)
                     && current.path == entry.path()
                     && current.is_dir == entry.is_dir()
                 {
-                    current.is_empty
+                    current.emptiness
                 } else {
-                    None
+                    super::DirectoryEmptiness::Unchecked
                 },
                 workspace_folder_id,
             }
@@ -849,10 +873,10 @@ fn build_folder_items(rows: &[FolderRowState]) -> Vec<FileTreeItem> {
                 FileTreeItem::new_workspace_folder(
                     row.path.clone(),
                     folder_id.clone(),
-                    row.is_empty,
+                    row.emptiness,
                 )
             } else {
-                FileTreeItem::new(row.path.clone(), row.is_dir, row.is_empty)
+                FileTreeItem::new(row.path.clone(), row.is_dir, row.emptiness)
             }
         })
         .collect()

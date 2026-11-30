@@ -47,29 +47,33 @@ use lushtext_model::values::ReanalysisGeneration;
 
 use super::LushtextEditorPage;
 
+#[derive(Clone, Copy, Default)]
+struct ReanalysisPacingMetrics {
+    session: Option<PacingSession>,
+    from: i32,
+    queued: bool,
+    generation: ReanalysisGeneration,
+    capturing: bool,
+    report: Option<(i32, i32)>,
+    sessions: u64,
+    steps: u64,
+    longest_step_us: u64,
+    merged: u64,
+    downgrades: u64,
+}
+
 /// Per-editor pacing state.
 #[derive(Default)]
 pub struct ReanalysisPacingState {
-    /// The active session, `None` when the analysis is complete.
-    session: Cell<Option<PacingSession>>,
-    /// Where the next step's bound is measured from: the earliest line start
-    /// of an edit the session has not analysed past.
-    from: Cell<i32>,
-    /// Whether a step idle is queued.
-    queued: Cell<bool>,
-    /// Advanced when a session is cancelled, so a queued step of an older
-    /// session does nothing.
-    generation: Cell<ReanalysisGeneration>,
-    /// Whether the `highlight-updated` handler records into `report` (only
-    /// during a step).
-    capturing: Cell<bool>,
-    /// The first `highlight-updated` range reported during the current step.
-    report: Cell<Option<(i32, i32)>>,
-    sessions: Cell<u64>,
-    steps: Cell<u64>,
-    longest_step_us: Cell<u64>,
-    merged: Cell<u64>,
-    downgrades: Cell<u64>,
+    metrics: Cell<ReanalysisPacingMetrics>,
+}
+
+impl ReanalysisPacingState {
+    fn update(&self, f: impl FnOnce(&mut ReanalysisPacingMetrics)) {
+        let mut metrics = self.metrics.get();
+        f(&mut metrics);
+        self.metrics.set(metrics);
+    }
 }
 
 /// Observable pacing state, for tests.
@@ -110,14 +114,14 @@ impl LushtextEditorPage {
     /// Observable pacing state.
     #[must_use]
     pub fn reanalysis_pacing_evidence(&self) -> ReanalysisPacingEvidence {
-        let state = &self.imp().reanalysis_pacing;
+        let m = self.imp().reanalysis_pacing.metrics.get();
         ReanalysisPacingEvidence {
-            sessions: state.sessions.get(),
-            steps: state.steps.get(),
-            longest_step_us: state.longest_step_us.get(),
-            merged: state.merged.get(),
-            downgrades: state.downgrades.get(),
-            active: state.session.get().is_some(),
+            sessions: m.sessions,
+            steps: m.steps,
+            longest_step_us: m.longest_step_us,
+            merged: m.merged,
+            downgrades: m.downgrades,
+            active: m.session.is_some(),
         }
     }
 
@@ -127,10 +131,11 @@ impl LushtextEditorPage {
         let editor_weak = self.downgrade();
         let id = buffer.connect_highlight_updated(move |_, start, end| {
             if let Some(editor) = editor_weak.upgrade() {
-                let state = &editor.imp().reanalysis_pacing;
-                if state.capturing.get() && state.report.get().is_none() {
-                    state.report.set(Some((start.offset(), end.offset())));
-                }
+                editor.imp().reanalysis_pacing.update(|m| {
+                    if m.capturing && m.report.is_none() {
+                        m.report = Some((start.offset(), end.offset()));
+                    }
+                });
             }
         });
         self.imp().document_scale.signals.track(&buffer, id);
@@ -155,18 +160,25 @@ impl LushtextEditorPage {
         let mut line_start = buffer.iter_at_offset(offset);
         line_start.set_line_offset(0);
         let state = &self.imp().reanalysis_pacing;
-        if state.session.get().is_none() {
-            state.session.set(Some(PacingSession::START));
-            state.from.set(line_start.offset());
-            state.sessions.set(state.sessions.get().saturating_add(1));
-        } else {
-            state.from.set(state.from.get().min(line_start.offset()));
-        }
-        if state.queued.get() {
+        let mut should_queue = false;
+        let mut generation = ReanalysisGeneration::default();
+        state.update(|m| {
+            if m.session.is_none() {
+                m.session = Some(PacingSession::START);
+                m.from = line_start.offset();
+                m.sessions = m.sessions.saturating_add(1);
+            } else {
+                m.from = m.from.min(line_start.offset());
+            }
+            if !m.queued {
+                m.queued = true;
+                should_queue = true;
+                generation = m.generation;
+            }
+        });
+        if !should_queue {
             return;
         }
-        state.queued.set(true);
-        let generation = state.generation.get();
         let editor_weak = self.downgrade();
         glib::idle_add_local_full(step_priority(), move || {
             let Some(editor) = editor_weak.upgrade() else {
@@ -175,7 +187,7 @@ impl LushtextEditorPage {
             if editor.run_reanalysis_step(generation) {
                 glib::ControlFlow::Continue
             } else {
-                editor.imp().reanalysis_pacing.queued.set(false);
+                editor.imp().reanalysis_pacing.update(|m| m.queued = false);
                 glib::ControlFlow::Break
             }
         });
@@ -185,66 +197,80 @@ impl LushtextEditorPage {
     /// buffer, the language went, a new document session began). A queued
     /// step of it does nothing.
     pub(crate) fn cancel_reanalysis_pacing(&self) {
-        let state = &self.imp().reanalysis_pacing;
-        state.session.set(None);
-        state.generation.set(state.generation.get().next());
+        self.imp().reanalysis_pacing.update(|m| {
+            m.session = None;
+            m.generation = m.generation.next();
+        });
     }
 
     /// Run one step of the session of `generation`; `true` keeps the idle.
     fn run_reanalysis_step(&self, generation: ReanalysisGeneration) -> bool {
         let state = &self.imp().reanalysis_pacing;
-        if state.generation.get() != generation {
+        let m = state.metrics.get();
+        if m.generation != generation {
             return false;
         }
-        let Some(session) = state.session.get() else {
+        let Some(session) = m.session else {
             return false;
         };
         if !self.reanalysis_applies()
             || self.load_projection_suspended()
             || self.buffer_replacement_in_progress()
         {
-            state.session.set(None);
+            state.update(|m| m.session = None);
             return false;
         }
         let buffer = self.buffer();
-        let bound = step_bound(&buffer, state.from.get(), session.step_chars());
-        state.report.set(None);
-        state.capturing.set(true);
+        let bound = step_bound(&buffer, m.from, session.step_chars());
+        state.update(|m| {
+            m.report = None;
+            m.capturing = true;
+        });
         let started = glib::monotonic_time();
         buffer.ensure_highlight(&bound, &bound);
         let took_us = u64::try_from(glib::monotonic_time().saturating_sub(started)).unwrap_or(0);
-        state.capturing.set(false);
-        state.steps.set(state.steps.get().saturating_add(1));
-        state
-            .longest_step_us
-            .set(state.longest_step_us.get().max(took_us));
-        let report = match state.report.take() {
+        let mut captured_report = None;
+        state.update(|m| {
+            m.capturing = false;
+            m.steps = m.steps.saturating_add(1);
+            m.longest_step_us = m.longest_step_us.max(took_us);
+            captured_report = m.report.take();
+        });
+        let report = match captured_report {
             // The report ends one character before the next line it stopped
             // at (`refresh_range`); a report short of the bound merged.
             Some((start, end)) if !bound.is_end() && end.saturating_add(1) >= bound.offset() => {
-                state.from.set(end);
+                state.update(|m| m.from = end);
                 StepReport::ReachedBound {
-                    analysed_chars: u64::try_from(end.saturating_sub(start)).unwrap_or(0),
-                    took_us,
+                    analysed_chars: lushtext_model::values::CharCount::new(
+                        u64::try_from(end.saturating_sub(start)).unwrap_or(0),
+                    ),
+                    took: lushtext_model::values::Micros::from_us(took_us),
                 }
             }
             _ => StepReport::Merged,
         };
-        match after_step_within(session, report, reanalysis_allowance_us()) {
+        match after_step_within(
+            session,
+            report,
+            lushtext_model::values::Micros::from_us(reanalysis_allowance_us()),
+        ) {
             PacingNext::Continue(next) => {
-                state.session.set(Some(next));
+                state.update(|m| m.session = Some(next));
                 true
             }
             PacingNext::Finished => {
-                state.session.set(None);
-                state.merged.set(state.merged.get().saturating_add(1));
+                state.update(|m| {
+                    m.session = None;
+                    m.merged = m.merged.saturating_add(1);
+                });
                 false
             }
             PacingNext::Downgrade => {
-                state.session.set(None);
-                state
-                    .downgrades
-                    .set(state.downgrades.get().saturating_add(1));
+                state.update(|m| {
+                    m.session = None;
+                    m.downgrades = m.downgrades.saturating_add(1);
+                });
                 let previous = self.document_scale();
                 self.adopt_document_scale(previous, previous.with_edit_reanalysis_reduction());
                 false

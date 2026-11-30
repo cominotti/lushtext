@@ -39,8 +39,8 @@ use super::imp::ItemLocation;
 use super::scan_admission;
 use crate::ui::accessibility;
 use crate::ui::sidebar::policy::{
-    WorkspaceScanFinish as ChildScanFinish, WorkspaceScanSubmission as ChildScanSubmission,
-    WorkspaceScanTicket as ChildScanTicket,
+    WorkspaceScanFinish as ChildScanFinish, WorkspaceScanFlight,
+    WorkspaceScanSubmission as ChildScanSubmission, WorkspaceScanTicket as ChildScanTicket,
 };
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
@@ -50,8 +50,8 @@ use lushtext_model::values::{MirrorGeneration, SharedPath};
 use lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility;
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::workspace::file_tree::{
-    DirectoryPlaceholder, DirectoryReconciliationPlan, DirectoryRowState,
-    plan_directory_reconciliation,
+    DirectoryEmptiness, DirectoryPlaceholder, DirectoryReconciliationPlan, DirectoryRowState,
+    DirectoryScanStatus, plan_directory_reconciliation,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -63,7 +63,7 @@ use std::time::Duration;
 
 use super::super::file_tree_item::FileTreeItem;
 
-struct ChildScanResult {
+struct ChildScanOutcome {
     cancelled: bool,
     error: Option<String>,
     /// The budget row's counts when the retained-byte budget cut the listing.
@@ -198,7 +198,7 @@ const RETIRED_LISTING_ROWS_PER_UNIT: usize = 4 * 1024;
 /// longer shows, which nothing else holds, and the plain row mirror that
 /// projected it. Both are emptied in slices, so no dispatch finalizes a
 /// whole listing (ledger A91).
-pub(crate) struct RetiringListing {
+pub(super) struct RetiringListing {
     store: gio::ListStore,
     mirror: Vec<DirectoryRowState>,
 }
@@ -246,49 +246,43 @@ pub(super) fn populate_child_store(
     let path = SharedPath::from(dir_path);
     {
         let refresh = &section.imp().refresh_runtime;
-        refresh
-            .scan_submissions
-            .set(refresh.scan_submissions.get().saturating_add(1));
-        let mut by_path = refresh.scan_submissions_by_path.borrow_mut();
-        let count = by_path.entry(path.to_path_buf()).or_insert(0);
+        refresh.update_metrics(|m| m.scan_submissions = m.scan_submissions.saturating_add(1));
+        let mut diagnostics = refresh.diagnostics.borrow_mut();
+        let count = diagnostics
+            .scan_submissions_by_path
+            .entry(path.to_path_buf())
+            .or_insert(0);
         *count = count.saturating_add(1);
     }
     let store_key = child_store_key(store);
     ensure_child_store_identity(section, store);
+    let lifetime = section.imp().flags().child_scan_lifetime.raw();
+    let (submission, flight_metrics) = {
+        let mut stores = section.imp().child_stores.borrow_mut();
+        let slot = stores.slots.entry(store_key).or_default();
+        slot.store_path = Some(path.to_path_buf());
+        let flight = slot.flight.get_or_insert_with(WorkspaceScanFlight::default);
+        let submission = flight.submit(lifetime);
+        (submission, flight.metrics())
+    };
     section
         .imp()
-        .child_store_paths
+        .tree_state
         .borrow_mut()
-        .insert(store_key, path.to_path_buf());
-    section
-        .imp()
         .dir_stores
-        .borrow_mut()
         .insert(path.to_path_buf(), store.downgrade());
     let settings = crate::ui::settings_writes::shared();
     let lookahead_cap =
         settings.uint(crate::config::keys::WORKSPACE_EMPTY_FOLDER_LOOKAHEAD_CAP) as usize;
     let visibility = crate::ui::workspace_visibility::workspace_entry_visibility(&settings);
-    let lifetime = section.imp().child_scan_lifetime.get();
-    let (submission, flight_metrics) = {
-        let mut flights = section.imp().child_scan_flights.borrow_mut();
-        let flight = flights.entry(store_key).or_default();
-        let submission = flight.submit(lifetime);
-        (submission, flight.metrics())
-    };
-    let refresh = &section.imp().refresh_runtime;
-    refresh.scan_active_per_store_high_water.set(
-        refresh
+    section.imp().refresh_runtime.update_metrics(|m| {
+        m.scan_active_per_store_high_water = m
             .scan_active_per_store_high_water
-            .get()
-            .max(flight_metrics.active_high_water),
-    );
-    refresh.scan_pending_per_store_high_water.set(
-        refresh
+            .max(flight_metrics.active_high_water);
+        m.scan_pending_per_store_high_water = m
             .scan_pending_per_store_high_water
-            .get()
-            .max(flight_metrics.pending_high_water),
-    );
+            .max(flight_metrics.pending_high_water);
+    });
     let ticket = match submission {
         ChildScanSubmission::Start(ticket) | ChildScanSubmission::QueueLatest { ticket, .. } => {
             ticket
@@ -305,31 +299,39 @@ pub(super) fn populate_child_store(
     match submission {
         ChildScanSubmission::Start(_) => start_child_scan(section, store_key, request),
         ChildScanSubmission::QueueLatest { cancel_active, .. } => {
-            section
-                .imp()
-                .child_pending_scans
-                .borrow_mut()
-                .insert(store_key, request);
-            refresh.scan_weak_pending_high_water.set(1);
-            refresh
-                .scan_cancellation_requests
-                .set(refresh.scan_cancellation_requests.get().saturating_add(1));
-            let cancelled_before_admission = section
-                .imp()
-                .child_admission_scans
-                .borrow_mut()
-                .remove(&store_key)
-                .is_some_and(|waiting| waiting.ticket == cancel_active);
+            let cancelled_before_admission = {
+                let mut stores = section.imp().child_stores.borrow_mut();
+                let slot = stores.slots.entry(store_key).or_default();
+                slot.pending_scan = Some(request);
+                let matches = slot
+                    .admission_scan
+                    .as_ref()
+                    .is_some_and(|w| w.ticket == cancel_active);
+                if matches {
+                    slot.admission_scan = None;
+                }
+                matches
+            };
+            section.imp().refresh_runtime.update_metrics(|m| {
+                m.scan_weak_pending_high_water = 1;
+                m.scan_cancellation_requests = m.scan_cancellation_requests.saturating_add(1);
+            });
             if cancelled_before_admission {
                 finish_child_scan(section, store_key, cancel_active);
             } else {
-                if let Some(active) = section.imp().child_active_scans.borrow().get(&store_key)
-                    && active.ticket == cancel_active
-                {
-                    active.token.store(true, Ordering::Release);
+                let token = section
+                    .imp()
+                    .child_stores
+                    .borrow()
+                    .slots
+                    .get(&store_key)
+                    .and_then(|s| s.active_scan.as_ref())
+                    .filter(|active| active.ticket == cancel_active)
+                    .map(|active| Arc::clone(&active.token));
+                if let Some(token) = token {
+                    token.store(true, Ordering::Release);
                 }
-                let reconciliation_cancelled = cancel_store_reconciliation(section, store_key);
-                if reconciliation_cancelled {
+                if cancel_store_reconciliation(section, store_key) {
                     finish_child_scan(section, store_key, cancel_active);
                 } else {
                     sync_child_scan_busy_state(section);
@@ -342,43 +344,42 @@ pub(super) fn populate_child_store(
 /// Admit one compact request, upgrading its weak store and capturing the mirror now.
 pub(super) fn start_child_scan(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     request: PendingChildScan,
 ) {
-    let lifetime = section.imp().child_scan_lifetime.get();
-    let is_active = section
-        .imp()
-        .child_scan_flights
-        .borrow()
-        .get(&store_key)
-        .is_some_and(|flight| flight.active() == Some(request.ticket));
-    if !is_active
-        || request.ticket.lifetime != lifetime
-        || section
-            .imp()
-            .child_store_paths
-            .borrow()
-            .get(&store_key)
-            .is_none_or(|path| path.as_path() != request.path.as_path())
-    {
+    let lifetime = section.imp().flags().child_scan_lifetime.raw();
+    let valid = {
+        let stores = section.imp().child_stores.borrow();
+        let slot = stores.slots.get(&store_key);
+        let is_active = slot
+            .and_then(|s| s.flight.as_ref())
+            .is_some_and(|flight| flight.active() == Some(request.ticket));
+        let matches_path = slot
+            .and_then(|s| s.store_path.as_deref())
+            .is_some_and(|path| path == request.path.as_path());
+        is_active && request.ticket.lifetime == lifetime && matches_path
+    };
+    if !valid {
         finish_child_scan(section, store_key, request.ticket);
         return;
     }
     let Some(permit) = scan_admission::try_acquire_workspace_scan_permit() else {
-        section
-            .imp()
-            .child_admission_scans
-            .borrow_mut()
-            .insert(store_key, request);
+        let mut stores = section.imp().child_stores.borrow_mut();
+        stores.slots.entry(store_key).or_default().admission_scan = Some(request);
+        drop(stores);
         scan_admission::arm_workspace_scan_admission_retry(section);
         sync_child_scan_busy_state(section);
         return;
     };
-    section
+    if let Some(slot) = section
         .imp()
-        .child_admission_scans
+        .child_stores
         .borrow_mut()
-        .remove(&store_key);
+        .slots
+        .get_mut(&store_key)
+    {
+        slot.admission_scan = None;
+    }
     let Some(store) = request.store.upgrade() else {
         drop(permit);
         finish_child_scan(section, store_key, request.ticket);
@@ -394,34 +395,27 @@ pub(super) fn start_child_scan(
     // before the mirror is captured, or the new plan would find no common
     // suffix past it and replace (deselect) every row after the change.
     retire_stale_loading_row(section, &store, store_key);
-    let (current_rows, mirror_generation) = {
-        let mut mirrors = section.imp().child_row_mirrors.borrow_mut();
-        let rows = mirrors
-            .entry(store_key)
-            .or_insert_with(|| snapshot_child_rows(&store))
-            .clone();
-        let generation = *section
-            .imp()
-            .child_row_mirror_generations
-            .borrow_mut()
-            .entry(store_key)
-            .or_default();
-        (rows, generation)
-    };
-    let refresh = &section.imp().refresh_runtime;
-    refresh.scan_active_per_store_high_water.set(1);
-    refresh
-        .scan_mirror_captures
-        .set(refresh.scan_mirror_captures.get().saturating_add(1));
     let cancel = Arc::new(AtomicBool::new(false));
-    section.imp().child_active_scans.borrow_mut().insert(
-        store_key,
-        ActiveChildScan {
+    let (current_rows, mirror_generation) = {
+        let mut stores = section.imp().child_stores.borrow_mut();
+        let slot = stores.slots.entry(store_key).or_default();
+        if slot.row_mirror.is_none() {
+            slot.row_mirror = Some(snapshot_child_rows(&store));
+        }
+        slot.active_scan = Some(ActiveChildScan {
             ticket: request.ticket,
             path: request.path.clone(),
             token: Arc::clone(&cancel),
-        },
-    );
+        });
+        (
+            slot.row_mirror.clone().unwrap_or_default(),
+            slot.mirror_generation,
+        )
+    };
+    section.imp().refresh_runtime.update_metrics(|m| {
+        m.scan_active_per_store_high_water = 1;
+        m.scan_mirror_captures = m.scan_mirror_captures.saturating_add(1);
+    });
     sync_child_scan_busy_state(section);
 
     let section_weak = section.downgrade();
@@ -429,9 +423,11 @@ pub(super) fn start_child_scan(
     let ticket = request.ticket;
     let lookahead_cap = request.lookahead_cap;
     let visibility = request.visibility;
-    let scan_budget = crate::ui::sidebar::policy::sidebar_scan_budget(directory_retained_bytes());
+    let scan_budget = crate::ui::sidebar::policy::sidebar_scan_budget(
+        lushtext_model::values::Bytes::from_bytes(directory_retained_bytes()),
+    );
     #[cfg(feature = "test-utils")]
-    let scan_delay = section.imp().refresh_runtime.test_scan_delay.get();
+    let scan_delay = section.imp().refresh_runtime.metrics().test_scan_delay;
     gtk_lush_tasks::spawn_blocking_then(
         (store, path.clone(), Arc::clone(&cancel), permit),
         move || {
@@ -447,17 +443,20 @@ pub(super) fn start_child_scan(
                 &visibility,
             );
             let limited = scan
-                .truncated
+                .is_truncated()
                 .then_some((scan.entries.len(), scan.examined_entries));
-            let plan = if scan.cancelled || scan.error.is_some() {
-                None
-            } else {
-                let desired_rows = desired_child_rows(scan.entries, limited);
-                Some(plan_directory_reconciliation(&current_rows, &desired_rows))
+            let cancelled = scan.is_cancelled();
+            let error = match scan.status {
+                DirectoryScanStatus::Failed(error) => Some(error),
+                _ => None,
             };
-            ChildScanResult {
-                cancelled: scan.cancelled,
-                error: scan.error,
+            let plan = (!cancelled && error.is_none()).then(|| {
+                let desired_rows = desired_child_rows(scan.entries, limited);
+                plan_directory_reconciliation(&current_rows, &desired_rows)
+            });
+            ChildScanOutcome {
+                cancelled,
+                error,
                 limited,
                 plan,
             }
@@ -467,18 +466,16 @@ pub(super) fn start_child_scan(
                 return;
             };
             if scan.cancelled {
-                let refresh = &section.imp().refresh_runtime;
-                refresh
-                    .scan_cancelled_terminals
-                    .set(refresh.scan_cancelled_terminals.get().saturating_add(1));
+                section.imp().refresh_runtime.update_metrics(|m| {
+                    m.scan_cancelled_terminals = m.scan_cancelled_terminals.saturating_add(1);
+                });
                 finish_child_scan(&section, store_key, ticket);
                 return;
             }
             if !child_scan_is_active(&section, store_key, ticket, &store, &cancel) {
-                let refresh = &section.imp().refresh_runtime;
-                refresh
-                    .scan_stale_completions
-                    .set(refresh.scan_stale_completions.get().saturating_add(1));
+                section.imp().refresh_runtime.update_metrics(|m| {
+                    m.scan_stale_completions = m.scan_stale_completions.saturating_add(1);
+                });
                 finish_child_scan(&section, store_key, ticket);
                 return;
             }
@@ -510,14 +507,6 @@ pub(super) fn start_child_scan(
     );
 }
 
-fn retain_unremoved_keys<V>(map: &RefCell<HashMap<usize, V>>, removed: &HashSet<usize>) {
-    map.borrow_mut().retain(|k, _| !removed.contains(k));
-}
-
-fn retain_unremoved_paths<V>(map: &RefCell<HashMap<PathBuf, V>>, under: impl Fn(&Path) -> bool) {
-    map.borrow_mut().retain(|p, _| !under(p));
-}
-
 /// Retire cached rows, child stores, and in-flight scans for `roots` with one pass per state map.
 pub(super) fn retire_dir_subtrees(section: &LushtextWorkspaceSection, roots: &[PathBuf]) {
     if roots.is_empty() {
@@ -529,43 +518,53 @@ pub(super) fn retire_dir_subtrees(section: &LushtextWorkspaceSection, roots: &[P
         |path: &Path| path.ancestors().any(|ancestor| root_set.contains(ancestor));
     super::materialization_execution::retire_materializations_under_roots(section, &root_set);
     super::folder_execution::cancel_folder_empty_probes_under_roots(section, &root_set);
-    // Accepted removals retire expansion intent for the affected subtrees so a
-    // later refresh cannot resurrect paths that no longer exist.
-    imp.expanded_paths
-        .borrow_mut()
-        .retain(|p| !under_removed_root(p));
-    let removed_store_keys = imp
-        .child_store_paths
-        .borrow()
-        .iter()
-        .filter_map(|(key, path)| under_removed_root(path).then_some(*key))
-        .collect::<HashSet<_>>();
+    let removed_store_keys = {
+        let stores = imp.child_stores.borrow();
+        stores
+            .slots
+            .iter()
+            .filter_map(|(key, slot)| {
+                slot.store_path
+                    .as_deref()
+                    .is_some_and(under_removed_root)
+                    .then_some(*key)
+            })
+            .collect::<HashSet<_>>()
+    };
     for store_key in &removed_store_keys {
         cancel_child_store_runtime(section, *store_key);
     }
-    retain_unremoved_keys(&imp.child_row_mirrors, &removed_store_keys);
-    retain_unremoved_keys(&imp.child_row_mirror_generations, &removed_store_keys);
-    retain_unremoved_keys(&imp.child_store_paths, &removed_store_keys);
-    retain_unremoved_keys(&imp.child_store_refs, &removed_store_keys);
-    let removed_child_paths = imp
-        .child_paths
-        .borrow()
-        .iter()
-        .filter(|(path, _)| under_removed_root(path))
-        .flat_map(|(_, paths)| paths.clone())
-        .collect::<Vec<_>>();
-    retain_unremoved_paths(&imp.child_paths, under_removed_root);
-    retain_unremoved_paths(&imp.child_cache_owners, under_removed_root);
-    for path in removed_child_paths {
-        section.forget_visible_path_occurrence(&path);
+    let dropped_slots = {
+        let mut stores = imp.child_stores.borrow_mut();
+        stores.cache_owners.retain(|p, _| !under_removed_root(p));
+        removed_store_keys
+            .iter()
+            .filter_map(|key| stores.slots.remove(key))
+            .collect::<Vec<_>>()
+    };
+    drop(dropped_slots);
+    {
+        let mut tree = imp.tree_state.borrow_mut();
+        // Accepted removals retire expansion intent for the affected subtrees so a
+        // later refresh cannot resurrect paths that no longer exist.
+        tree.expanded_paths.retain(|p| !under_removed_root(p));
+        let removed_child_paths: Vec<_> = tree
+            .child_paths
+            .iter()
+            .filter(|(path, _)| under_removed_root(path))
+            .flat_map(|(_, paths)| paths.clone())
+            .collect();
+        tree.child_paths.retain(|p, _| !under_removed_root(p));
+        tree.dir_rows.retain(|p, _| !under_removed_root(p));
+        tree.dir_stores.retain(|p, _| !under_removed_root(p));
+        tree.item_locations
+            .retain(|path, _| root_set.contains(path) || !under_removed_root(path));
+        for path in removed_child_paths {
+            tree.forget_visible_path_occurrence(&path);
+        }
     }
 
-    retain_unremoved_paths(&imp.dir_rows, under_removed_root);
-    retain_unremoved_paths(&imp.dir_stores, under_removed_root);
     section.release_retained_child_stores(under_removed_root);
-    imp.item_locations
-        .borrow_mut()
-        .retain(|path, _| root_set.contains(path) || !under_removed_root(path));
 
     sync_child_scan_busy_state(section);
 }
@@ -585,20 +584,19 @@ fn retire_child_store(section: &LushtextWorkspaceSection, store: gio::ListStore)
     let store_key = child_store_key(&store);
     cancel_child_store_runtime(section, store_key);
     let imp = section.imp();
-    let mirror = imp
-        .child_row_mirrors
-        .borrow_mut()
-        .remove(&store_key)
-        .unwrap_or_default();
-    imp.child_row_mirror_generations
-        .borrow_mut()
-        .remove(&store_key);
-    imp.child_store_paths.borrow_mut().remove(&store_key);
-    imp.child_store_refs.borrow_mut().remove(&store_key);
-    imp.retiring_child_stores
-        .borrow_mut()
-        .push_back(RetiringListing { store, mirror });
-    if imp.child_store_retirement_source.borrow().is_some() {
+    let needs_retirement_source = {
+        let mut stores = imp.child_stores.borrow_mut();
+        let mirror = stores
+            .slots
+            .remove(&store_key)
+            .and_then(|s| s.row_mirror)
+            .unwrap_or_default();
+        stores
+            .retiring_child_stores
+            .push_back(RetiringListing { store, mirror });
+        stores.retirement_source.is_none()
+    };
+    if !needs_retirement_source {
         return;
     }
     let section_weak = section.downgrade();
@@ -617,12 +615,13 @@ fn retire_child_store(section: &LushtextWorkspaceSection, store: gio::ListStore)
             }
             section
                 .imp()
-                .child_store_retirement_source
+                .child_stores
                 .borrow_mut()
+                .retirement_source
                 .take();
             glib::ControlFlow::Break
         });
-    imp.child_store_retirement_source.replace(Some(source));
+    imp.child_stores.borrow_mut().retirement_source = Some(source);
 }
 
 /// One turn of listing retirement: drop retired items and mirror rows in
@@ -632,13 +631,21 @@ fn drain_retiring_listings(section: &LushtextWorkspaceSection) -> bool {
     let started_us = glib::monotonic_time();
     let mut units = 0usize;
     loop {
-        let elapsed = u64::try_from(glib::monotonic_time().saturating_sub(started_us)).unwrap_or(0);
+        let elapsed = lushtext_model::values::Micros::from_us(
+            u64::try_from(glib::monotonic_time().saturating_sub(started_us)).unwrap_or(0),
+        );
         if !turn_continues(elapsed, units) {
             return true;
         }
         // Take the listing out of the queue while its slice drops, so no
         // borrow is held across the store's `items-changed` or a drop.
-        let Some(mut listing) = section.imp().retiring_child_stores.borrow_mut().pop_front() else {
+        let Some(mut listing) = section
+            .imp()
+            .child_stores
+            .borrow_mut()
+            .retiring_child_stores
+            .pop_front()
+        else {
             return false;
         };
         let items = listing.store.n_items();
@@ -659,8 +666,9 @@ fn drain_retiring_listings(section: &LushtextWorkspaceSection) -> bool {
         if listing.store.n_items() > 0 || !listing.mirror.is_empty() {
             section
                 .imp()
-                .retiring_child_stores
+                .child_stores
                 .borrow_mut()
+                .retiring_child_stores
                 .push_front(listing);
         }
     }
@@ -669,87 +677,102 @@ fn drain_retiring_listings(section: &LushtextWorkspaceSection) -> bool {
 /// Retire all cached tree-loading listings before reloading or disposing the section.
 pub(super) fn retire_all_dir_listings(section: &LushtextWorkspaceSection) {
     let imp = section.imp();
-    imp.child_scan_lifetime
-        .set(imp.child_scan_lifetime.get().wrapping_add(1));
+    imp.update_flags(|f| f.child_scan_lifetime = f.child_scan_lifetime.wrapping_next());
     super::materialization_execution::retire_all_materializations(section);
-    for (_, active) in std::mem::take(&mut *imp.child_active_scans.borrow_mut()) {
-        active.token.store(true, Ordering::Release);
-    }
-    for (_, mut flight) in std::mem::take(&mut *imp.child_scan_flights.borrow_mut()) {
-        flight.cancel_all();
-    }
-    for (_, mut flight) in std::mem::take(&mut *imp.folder_empty_flights.borrow_mut()) {
-        flight.cancel_all();
-    }
-    if let Some(source) = imp.workspace_scan_admission_source.take() {
+    section.release_retained_child_stores(|_| true);
+
+    let (slots, probe_slots, admission_source) = {
+        let mut stores = imp.child_stores.borrow_mut();
+        stores.cache_owners.clear();
+        let slots = std::mem::take(&mut stores.slots);
+        drop(stores);
+        let mut probes = imp.folder_probes.borrow_mut();
+        let probe_slots = std::mem::take(&mut probes.slots);
+        let admission_source = probes.admission_source.take();
+        (slots, probe_slots, admission_source)
+    };
+    if let Some(source) = admission_source {
         source.remove();
+    }
+    for (_, mut slot) in probe_slots {
+        if let Some(mut flight) = slot.flight.take() {
+            flight.cancel_all();
+        }
+    }
+    for (_, mut slot) in slots {
+        if let Some(active) = slot.active_scan.take() {
+            active.token.store(true, Ordering::Release);
+        }
+        if let Some(mut flight) = slot.flight.take() {
+            flight.cancel_all();
+        }
+        if let Some((_, source)) = slot.reconcile_source.take() {
+            source.remove();
+        }
     }
     imp.refresh_runtime.retire_dispatch();
-    section.release_retained_child_stores(|_| true);
-    for (_, (_, source)) in std::mem::take(&mut *imp.child_reconcile_sources.borrow_mut()) {
-        source.remove();
-    }
-    let _ = (
-        std::mem::take(&mut *imp.child_pending_scans.borrow_mut()),
-        std::mem::take(&mut *imp.child_admission_scans.borrow_mut()),
-        std::mem::take(&mut *imp.folder_empty_active.borrow_mut()),
-        std::mem::take(&mut *imp.folder_empty_pending.borrow_mut()),
-        std::mem::take(&mut *imp.folder_empty_admission.borrow_mut()),
-        std::mem::take(&mut *imp.dir_rows.borrow_mut()),
-        std::mem::take(&mut *imp.dir_stores.borrow_mut()),
-        std::mem::take(&mut *imp.child_paths.borrow_mut()),
-        std::mem::take(&mut *imp.item_locations.borrow_mut()),
-        std::mem::take(&mut *imp.folder_paths.borrow_mut()),
-        std::mem::take(&mut *imp.child_row_mirrors.borrow_mut()),
-        std::mem::take(&mut *imp.child_store_paths.borrow_mut()),
-        std::mem::take(&mut *imp.child_store_refs.borrow_mut()),
-        std::mem::take(&mut *imp.child_row_mirror_generations.borrow_mut()),
-    );
+    let cleared_tree_data = {
+        let mut tree = imp.tree_state.borrow_mut();
+        (
+            std::mem::take(&mut tree.dir_rows),
+            std::mem::take(&mut tree.dir_stores),
+            std::mem::take(&mut tree.child_paths),
+            std::mem::take(&mut tree.item_locations),
+            std::mem::take(&mut tree.folder_paths),
+        )
+    };
+    drop(cleared_tree_data);
     sync_child_scan_busy_state(section);
 }
 
 /// Release one active scan and admit only its latest weak pending request.
 fn finish_child_scan(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     ticket: ChildScanTicket,
 ) {
-    let active = {
-        let mut active_scans = section.imp().child_active_scans.borrow_mut();
-        let matches = active_scans
-            .get(&store_key)
-            .is_some_and(|active| active.ticket == ticket);
-        matches.then(|| active_scans.remove(&store_key)).flatten()
-    };
-    if let Some(active) = active.as_ref() {
-        cancel_store_reconciliation_if_token(section, store_key, &active.token);
-    }
-    let finish = section
-        .imp()
-        .child_scan_flights
-        .borrow_mut()
-        .get_mut(&store_key)
-        .map_or(ChildScanFinish::Stale, |flight| flight.finish(ticket));
-    let latest = match finish {
-        ChildScanFinish::StartLatest(latest) => {
-            let request = section
-                .imp()
-                .child_pending_scans
-                .borrow_mut()
-                .remove(&store_key)
-                .filter(|request| request.ticket == latest);
-            if request.is_none()
-                && let Some(flight) = section
-                    .imp()
-                    .child_scan_flights
-                    .borrow_mut()
-                    .get_mut(&store_key)
-            {
-                flight.cancel_all();
-            }
-            request
+    let active_token = {
+        let mut stores = section.imp().child_stores.borrow_mut();
+        let Some(slot) = stores.slots.get_mut(&store_key) else {
+            return;
+        };
+        if slot
+            .active_scan
+            .as_ref()
+            .is_some_and(|active| active.ticket == ticket)
+        {
+            slot.active_scan.take().map(|a| a.token)
+        } else {
+            None
         }
-        ChildScanFinish::Stale | ChildScanFinish::Terminal => None,
+    };
+    if let Some(token) = active_token {
+        cancel_store_reconciliation_if_token(section, store_key, &token);
+    }
+    let latest = {
+        let mut stores = section.imp().child_stores.borrow_mut();
+        let Some(slot) = stores.slots.get_mut(&store_key) else {
+            return;
+        };
+        let finish = slot
+            .flight
+            .as_mut()
+            .map_or(ChildScanFinish::Stale, |flight| flight.finish(ticket));
+        match finish {
+            ChildScanFinish::StartLatest(latest) => {
+                let request = slot
+                    .pending_scan
+                    .take()
+                    .filter(|request| request.ticket == latest);
+                if request.is_none()
+                    && let Some(flight) = slot.flight.as_mut()
+                {
+                    flight.cancel_all();
+                }
+                request
+            }
+            ChildScanFinish::Stale | ChildScanFinish::Terminal => None,
+        }
     };
     sync_child_scan_busy_state(section);
     if let Some(request) = latest {
@@ -763,37 +786,46 @@ pub(super) fn sync_child_scan_busy_state(section: &LushtextWorkspaceSection) {
     let refresh = &section.imp().refresh_runtime;
     accessibility::set_busy(&*section.imp().file_tree_view, busy);
     if !busy
-        && refresh
-            .manual_refresh
-            .replace(super::refresh_execution::RefreshAnnouncement::Silent)
-            == super::refresh_execution::RefreshAnnouncement::ManualPending
+        && refresh.update_metrics(|m| {
+            std::mem::replace(
+                &mut m.manual_refresh,
+                super::refresh_execution::RefreshAnnouncement::Silent,
+            )
+        }) == super::refresh_execution::RefreshAnnouncement::ManualPending
     {
         section.emit_message("Workspace folders refreshed", NotificationSeverity::Info);
     }
 }
 
 pub(super) fn child_scan_blocks_readiness(section: &LushtextWorkspaceSection) -> bool {
-    super::materialization_execution::has_live_pending_materializations(section)
-        || !section.imp().child_active_scans.borrow().is_empty()
-        || !section.imp().child_pending_scans.borrow().is_empty()
-        || !section.imp().child_admission_scans.borrow().is_empty()
-        || !section.imp().child_reconcile_sources.borrow().is_empty()
-        || !section.imp().folder_empty_active.borrow().is_empty()
-        || !section.imp().folder_empty_pending.borrow().is_empty()
-        || !section.imp().folder_empty_admission.borrow().is_empty()
-        || !section
-            .imp()
-            .refresh_runtime
-            .scan_dispatch_queue
-            .borrow()
-            .is_empty()
-        || section.imp().refresh_runtime.is_dispatch_scheduled()
+    let imp = section.imp();
+    if super::materialization_execution::has_live_pending_materializations(section) {
+        return true;
+    }
+    let child_busy = imp.child_stores.borrow().slots.values().any(|s| {
+        s.active_scan.is_some()
+            || s.pending_scan.is_some()
+            || s.admission_scan.is_some()
+            || s.reconcile_source.is_some()
+    });
+    if child_busy {
+        return true;
+    }
+    let probe_busy = imp
+        .folder_probes
+        .borrow()
+        .slots
+        .values()
+        .any(|s| s.active.is_some() || s.pending.is_some() || s.admission.is_some());
+    probe_busy
+        || !imp.refresh_runtime.scan_dispatch.borrow().queue.is_empty()
+        || imp.refresh_runtime.is_dispatch_scheduled()
 }
 
 /// Check whether a pending child-scan callback still belongs to the current expanded row.
 fn child_scan_is_active(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     ticket: ChildScanTicket,
     store: &gio::ListStore,
     token: &Arc<AtomicBool>,
@@ -806,34 +838,26 @@ fn child_scan_is_active(
     {
         return false;
     }
-    let lifetime = section.imp().child_scan_lifetime.get();
-    let owns_current_flight = section
-        .imp()
-        .child_scan_flights
-        .borrow()
-        .get(&store_key)
+    let lifetime = section.imp().flags().child_scan_lifetime.raw();
+    let stores = section.imp().child_stores.borrow();
+    let Some(slot) = stores.slots.get(&store_key) else {
+        return false;
+    };
+    let owns_current_flight = slot
+        .flight
+        .as_ref()
         .is_some_and(|flight| flight.is_current(ticket, lifetime));
-    let current_path = section
-        .imp()
-        .child_store_paths
-        .borrow()
-        .get(&store_key)
-        .cloned();
-    let owns_active_payload = section
-        .imp()
-        .child_active_scans
-        .borrow()
-        .get(&store_key)
-        .is_some_and(|active| {
-            active.ticket == ticket
-                && current_path.as_deref() == Some(active.path.as_path())
-                && Arc::ptr_eq(&active.token, token)
-        });
+    let current_path = slot.store_path.as_deref();
+    let owns_active_payload = slot.active_scan.as_ref().is_some_and(|active| {
+        active.ticket == ticket
+            && current_path == Some(active.path.as_path())
+            && Arc::ptr_eq(&active.token, token)
+    });
     owns_current_flight && owns_active_payload
 }
 
-pub(super) fn child_store_key(store: &gio::ListStore) -> usize {
-    store.as_ptr() as usize
+pub(super) fn child_store_key(store: &gio::ListStore) -> lushtext_model::values::StoreKey {
+    crate::ui::store_key(store)
 }
 
 /// Reject state left behind when GLib reuses a released store's raw address.
@@ -845,73 +869,53 @@ fn ensure_child_store_identity(section: &LushtextWorkspaceSection, store: &gio::
 
     cancel_child_store_runtime(section, store_key);
     // A new store at a recycled address owns no cache.
-    section
-        .imp()
-        .child_cache_owners
-        .borrow_mut()
-        .retain(|_, owner| *owner != store_key);
-    section
-        .imp()
-        .child_row_mirrors
-        .borrow_mut()
-        .remove(&store_key);
-    section
-        .imp()
-        .child_row_mirror_generations
-        .borrow_mut()
-        .remove(&store_key);
-    section
-        .imp()
-        .child_store_paths
-        .borrow_mut()
-        .remove(&store_key);
-    section
-        .imp()
-        .child_store_refs
-        .borrow_mut()
-        .insert(store_key, store.downgrade());
+    {
+        let mut stores = section.imp().child_stores.borrow_mut();
+        stores.cache_owners.retain(|_, owner| *owner != store_key);
+        let slot = stores.slots.entry(store_key).or_default();
+        slot.row_mirror = None;
+        slot.mirror_generation = MirrorGeneration::ZERO;
+        slot.store_path = None;
+        slot.store_ref = Some(store.downgrade());
+    }
     sync_child_scan_busy_state(section);
 }
 
 pub(super) fn child_store_identity_matches(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     store: &gio::ListStore,
 ) -> bool {
-    section
-        .imp()
-        .child_store_refs
-        .borrow()
+    let stores = section.imp().child_stores.borrow();
+    stores
+        .slots
         .get(&store_key)
+        .and_then(|slot| slot.store_ref.as_ref())
         .and_then(glib::WeakRef::upgrade)
         .is_some_and(|registered| registered.as_ptr() == store.as_ptr())
 }
 
-fn cancel_child_store_runtime(section: &LushtextWorkspaceSection, store_key: usize) {
-    section
-        .imp()
-        .child_pending_scans
-        .borrow_mut()
-        .remove(&store_key);
-    section
-        .imp()
-        .child_admission_scans
-        .borrow_mut()
-        .remove(&store_key);
-    if let Some(active) = section
-        .imp()
-        .child_active_scans
-        .borrow_mut()
-        .remove(&store_key)
-    {
-        active.token.store(true, Ordering::Release);
+fn cancel_child_store_runtime(
+    section: &LushtextWorkspaceSection,
+    store_key: lushtext_model::values::StoreKey,
+) {
+    let (active_token, flight, old_pending, old_admission) = {
+        let mut stores = section.imp().child_stores.borrow_mut();
+        let Some(slot) = stores.slots.get_mut(&store_key) else {
+            return;
+        };
+        (
+            slot.active_scan.take().map(|a| a.token),
+            slot.flight.take(),
+            slot.pending_scan.take(),
+            slot.admission_scan.take(),
+        )
+    };
+    drop((old_pending, old_admission));
+    if let Some(token) = active_token {
+        token.store(true, Ordering::Release);
     }
-    if let Some(mut flight) = section
-        .imp()
-        .child_scan_flights
-        .borrow_mut()
-        .remove(&store_key)
-    {
+    if let Some(mut flight) = flight {
         flight.cancel_all();
     }
     cancel_store_reconciliation(section, store_key);
@@ -921,13 +925,11 @@ fn child_mirror_generation(
     section: &LushtextWorkspaceSection,
     store: &gio::ListStore,
 ) -> MirrorGeneration {
-    section
-        .imp()
-        .child_row_mirror_generations
-        .borrow()
+    let stores = section.imp().child_stores.borrow();
+    stores
+        .slots
         .get(&child_store_key(store))
-        .copied()
-        .unwrap_or(MirrorGeneration::ZERO)
+        .map_or(MirrorGeneration::ZERO, |slot| slot.mirror_generation)
 }
 
 fn splice_child_store(
@@ -944,29 +946,27 @@ fn splice_child_store(
     )]
     store.splice(position as u32, removed as u32, items);
     let store_key = child_store_key(store);
-    let mut mirrors = section.imp().child_row_mirrors.borrow_mut();
-    let mirror = mirrors.entry(store_key).or_default();
-    let end = position.saturating_add(removed).min(mirror.len());
-    let start = position.min(end);
-    let old_path_rows = mirror.iter().filter(|row| row.path().is_some()).count();
-    let removed_paths = mirror
-        .splice(start..end, rows.iter().cloned())
-        .filter_map(DirectoryRowState::into_path)
-        .collect::<Vec<_>>();
-    drop(mirrors);
+    let (old_path_rows, removed_paths, parent) = {
+        let mut stores = section.imp().child_stores.borrow_mut();
+        let slot = stores.slots.entry(store_key).or_default();
+        let mirror = slot.row_mirror.get_or_insert_with(Vec::new);
+        let end = position.saturating_add(removed).min(mirror.len());
+        let start = position.min(end);
+        let old_path_rows = mirror.iter().filter(|row| row.path().is_some()).count();
+        let removed_paths = mirror
+            .splice(start..end, rows.iter().cloned())
+            .filter_map(DirectoryRowState::into_path)
+            .collect::<Vec<_>>();
+        (old_path_rows, removed_paths, slot.store_path.clone())
+    };
     // Keep the directory's path caches current per applied batch, so no
     // terminal rebuilds a whole directory in one dispatch
     // (`bound-lists-by-budget-not-count` D6). Placeholder rows only ever end
     // a listing, so a store position below the path rows is a path index.
-    let parent = section
-        .imp()
-        .child_store_paths
-        .borrow()
-        .get(&store_key)
-        .cloned();
     if let Some(parent) = parent
         && child_store_is_live(section, &parent, store_key)
     {
+        let start = position.min(old_path_rows);
         let inserted_paths = rows
             .iter()
             .filter_map(|row| row.path().map(Path::to_path_buf))
@@ -974,7 +974,7 @@ fn splice_child_store(
         section.splice_child_rows_cache(
             store_key,
             &parent,
-            start.min(old_path_rows),
+            start,
             old_path_rows,
             &removed_paths,
             &inserted_paths,
@@ -982,14 +982,32 @@ fn splice_child_store(
     }
     let generation = advance_child_mirror_generation(section, store_key);
     let changed_rows = removed.max(rows.len());
-    let refresh = &section.imp().refresh_runtime;
-    refresh
-        .reconcile_batch_count
-        .set(refresh.reconcile_batch_count.get().saturating_add(1));
-    refresh
-        .reconcile_max_batch_rows
-        .set(refresh.reconcile_max_batch_rows.get().max(changed_rows));
+    section.imp().refresh_runtime.update_metrics(|m| {
+        m.reconcile_batch_count = m.reconcile_batch_count.saturating_add(1);
+        m.reconcile_max_batch_rows = m.reconcile_max_batch_rows.max(changed_rows);
+    });
     generation
+}
+
+fn mutate_child_store_mirror(
+    section: &LushtextWorkspaceSection,
+    store: &gio::ListStore,
+    mutate: impl FnOnce(&mut Vec<DirectoryRowState>) -> bool,
+) {
+    let store_key = child_store_key(store);
+    let updated = {
+        let mut stores = section.imp().child_stores.borrow_mut();
+        let mirror = stores
+            .slots
+            .entry(store_key)
+            .or_default()
+            .row_mirror
+            .get_or_insert_with(Vec::new);
+        mutate(mirror)
+    };
+    if updated {
+        advance_child_mirror_generation(section, store_key);
+    }
 }
 
 pub(super) fn record_child_store_insert(
@@ -999,13 +1017,11 @@ pub(super) fn record_child_store_insert(
     items: &[FileTreeItem],
 ) {
     let rows = items.iter().map(row_state_from_item).collect::<Vec<_>>();
-    let store_key = child_store_key(store);
-    let mut mirrors = section.imp().child_row_mirrors.borrow_mut();
-    let mirror = mirrors.entry(store_key).or_default();
-    let position = position.min(mirror.len());
-    mirror.splice(position..position, rows);
-    drop(mirrors);
-    advance_child_mirror_generation(section, store_key);
+    mutate_child_store_mirror(section, store, |mirror| {
+        let pos = position.min(mirror.len());
+        mirror.splice(pos..pos, rows);
+        true
+    });
 }
 
 pub(super) fn record_child_store_remove(
@@ -1014,15 +1030,13 @@ pub(super) fn record_child_store_remove(
     position: usize,
     removed: usize,
 ) {
-    let store_key = child_store_key(store);
-    let mut mirrors = section.imp().child_row_mirrors.borrow_mut();
-    let mirror = mirrors.entry(store_key).or_default();
-    let end = position.saturating_add(removed).min(mirror.len());
-    if position < end {
-        mirror.drain(position..end);
-    }
-    drop(mirrors);
-    advance_child_mirror_generation(section, store_key);
+    mutate_child_store_mirror(section, store, |mirror| {
+        let end = position.saturating_add(removed).min(mirror.len());
+        if position < end {
+            mirror.drain(position..end);
+        }
+        true
+    });
 }
 
 pub(super) fn record_child_store_path_update(
@@ -1031,18 +1045,13 @@ pub(super) fn record_child_store_path_update(
     position: usize,
     new_path: &Path,
 ) {
-    let store_key = child_store_key(store);
-    if let Some(row) = section
-        .imp()
-        .child_row_mirrors
-        .borrow_mut()
-        .entry(store_key)
-        .or_default()
-        .get_mut(position)
-    {
+    mutate_child_store_mirror(section, store, |mirror| {
+        let Some(row) = mirror.get_mut(position) else {
+            return false;
+        };
         row.set_path(new_path.to_path_buf());
-        advance_child_mirror_generation(section, store_key);
-    }
+        true
+    });
 }
 
 /// Whether `store_key` is the store the section currently shows for
@@ -1054,13 +1063,12 @@ pub(super) fn record_child_store_path_update(
 fn child_store_is_live(
     section: &LushtextWorkspaceSection,
     parent: &Path,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
 ) -> bool {
-    section.imp().expanded_paths.borrow().contains(parent)
-        && section
-            .imp()
+    let tree = section.imp().tree_state.borrow();
+    tree.expanded_paths.contains(parent)
+        && tree
             .dir_stores
-            .borrow()
             .get(parent)
             .and_then(glib::WeakRef::upgrade)
             .is_some_and(|store| child_store_key(&store) == store_key)
@@ -1068,12 +1076,12 @@ fn child_store_is_live(
 
 fn advance_child_mirror_generation(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
 ) -> MirrorGeneration {
-    let mut generations = section.imp().child_row_mirror_generations.borrow_mut();
-    let generation = generations.entry(store_key).or_default();
-    *generation = generation.next();
-    *generation
+    let mut stores = section.imp().child_stores.borrow_mut();
+    let slot = stores.slots.entry(store_key).or_default();
+    slot.mirror_generation = slot.mirror_generation.next();
+    slot.mirror_generation
 }
 
 fn row_state_from_item(item: &FileTreeItem) -> DirectoryRowState {
@@ -1083,7 +1091,7 @@ fn row_state_from_item(item: &FileTreeItem) -> DirectoryRowState {
         if item.is_dir() {
             DirectoryRowState::Directory {
                 path,
-                is_empty: item.is_empty(),
+                emptiness: item.emptiness(),
             }
         } else {
             DirectoryRowState::File { path }
@@ -1093,18 +1101,22 @@ fn row_state_from_item(item: &FileTreeItem) -> DirectoryRowState {
     }
 }
 
-fn cancel_store_reconciliation(section: &LushtextWorkspaceSection, store_key: usize) -> bool {
-    if let Some((_, source)) = section
+fn cancel_store_reconciliation(
+    section: &LushtextWorkspaceSection,
+    store_key: lushtext_model::values::StoreKey,
+) -> bool {
+    let removed = section
         .imp()
-        .child_reconcile_sources
+        .child_stores
         .borrow_mut()
-        .remove(&store_key)
-    {
+        .slots
+        .get_mut(&store_key)
+        .and_then(|slot| slot.reconcile_source.take());
+    if let Some((_, source)) = removed {
         source.remove();
-        let refresh = &section.imp().refresh_runtime;
-        refresh
-            .reconcile_superseded_count
-            .set(refresh.reconcile_superseded_count.get().saturating_add(1));
+        section.imp().refresh_runtime.update_metrics(|m| {
+            m.reconcile_superseded_count = m.reconcile_superseded_count.saturating_add(1);
+        });
         true
     } else {
         false
@@ -1113,14 +1125,16 @@ fn cancel_store_reconciliation(section: &LushtextWorkspaceSection, store_key: us
 
 fn cancel_store_reconciliation_if_token(
     section: &LushtextWorkspaceSection,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
     token: &Arc<AtomicBool>,
 ) {
     let owns_source = section
         .imp()
-        .child_reconcile_sources
+        .child_stores
         .borrow()
+        .slots
         .get(&store_key)
+        .and_then(|slot| slot.reconcile_source.as_ref())
         .is_some_and(|(active, _)| Arc::ptr_eq(active, token));
     if owns_source {
         cancel_store_reconciliation(section, store_key);
@@ -1163,9 +1177,11 @@ fn apply_scanned_children(section: &LushtextWorkspaceSection, scanned: ScannedCh
     retire_removed_child_subtrees(section, &plan);
     let mirror_was_empty = section
         .imp()
-        .child_row_mirrors
+        .child_stores
         .borrow()
+        .slots
         .get(&store_key)
+        .and_then(|slot| slot.row_mirror.as_ref())
         .is_none_or(Vec::is_empty);
 
     match plan {
@@ -1245,12 +1261,9 @@ fn apply_scanned_children(section: &LushtextWorkspaceSection, scanned: ScannedCh
             } else {
                 ReconcilePace::Steady
             };
-            let splice_mode = match kept {
-                Some((before_kept, kept_rows)) => {
-                    ReconcileSpliceMode::AroundKept(before_kept, kept_rows)
-                }
-                None => ReconcileSpliceMode::Replace(removed),
-            };
+            let splice_mode = kept.map_or(ReconcileSpliceMode::Replace(removed), |(b, k)| {
+                ReconcileSpliceMode::AroundKept(b, k)
+            });
             let progress = Rc::new(RefCell::new(ChildReconcileProgress {
                 position,
                 inserted: 0,
@@ -1312,9 +1325,10 @@ fn apply_next_reconcile_batch(
                         state.cache_step = ReconcileCacheStep::Reserve(*reserve_rows);
                         None
                     } else {
-                        let elapsed =
+                        let elapsed = lushtext_model::values::Micros::from_us(
                             u64::try_from(glib::monotonic_time().saturating_sub(turn_started_us))
-                                .unwrap_or(0);
+                                .unwrap_or(0),
+                        );
                         if !turn_continues(elapsed, batches_this_turn) {
                             yield_for_purge = true;
                             break;
@@ -1343,8 +1357,9 @@ fn apply_next_reconcile_batch(
         return;
     }
     loop {
-        let elapsed =
-            u64::try_from(glib::monotonic_time().saturating_sub(turn_started_us)).unwrap_or(0);
+        let elapsed = lushtext_model::values::Micros::from_us(
+            u64::try_from(glib::monotonic_time().saturating_sub(turn_started_us)).unwrap_or(0),
+        );
         if !turn_continues(elapsed, batches_this_turn) {
             break;
         }
@@ -1401,15 +1416,9 @@ fn apply_next_reconcile_batch(
             break;
         }
     }
-    {
-        let refresh = &section.imp().refresh_runtime;
-        refresh.reconcile_max_batches_per_turn.set(
-            refresh
-                .reconcile_max_batches_per_turn
-                .get()
-                .max(batches_this_turn),
-        );
-    }
+    section.imp().refresh_runtime.update_metrics(|m| {
+        m.reconcile_max_batches_per_turn = m.reconcile_max_batches_per_turn.max(batches_this_turn);
+    });
     // The loading row's label moves at most once per turn.
     if let ReconcileLoadingRow::Active(item, total_rows) = &progress.borrow().loading_row {
         let listed = progress.borrow().listed_rows().min(*total_rows);
@@ -1452,8 +1461,8 @@ fn schedule_next_reconcile_batch(
         let configured = section
             .imp()
             .refresh_runtime
-            .test_reconcile_batch_delay
-            .get();
+            .metrics()
+            .test_reconcile_batch_delay;
         if configured.is_zero() {
             Duration::from_millis(1)
         } else {
@@ -1473,26 +1482,35 @@ fn schedule_next_reconcile_batch(
         };
         let owns_source = section
             .imp()
-            .child_reconcile_sources
+            .child_stores
             .borrow()
+            .slots
             .get(&store_key)
+            .and_then(|slot| slot.reconcile_source.as_ref())
             .is_some_and(|(active, _)| Arc::ptr_eq(active, &callback_token));
         if !owns_source {
             return;
         }
-        section
+        if let Some(slot) = section
             .imp()
-            .child_reconcile_sources
+            .child_stores
             .borrow_mut()
-            .remove(&store_key);
+            .slots
+            .get_mut(&store_key)
+        {
+            slot.reconcile_source = None;
+        }
         apply_next_reconcile_batch(&section, store, dir_path, callback_token, ticket, progress);
     });
-    if let Some((_, previous)) = section
-        .imp()
-        .child_reconcile_sources
-        .borrow_mut()
-        .insert(store_key, (token, source))
-    {
+    let mut stores = section.imp().child_stores.borrow_mut();
+    let previous = stores
+        .slots
+        .entry(store_key)
+        .or_default()
+        .reconcile_source
+        .replace((token, source));
+    drop(stores);
+    if let Some((_, previous)) = previous {
         previous.remove();
     }
 }
@@ -1513,12 +1531,14 @@ fn finish_child_reconciliation(
     // (`splice_child_store`), so the terminal does not grow with the
     // directory: it publishes, schedules the state restore and syncs the
     // realized rows (`bound-lists-by-budget-not-count` D6).
-    if !section
+    let has_mirror = section
         .imp()
-        .child_row_mirrors
+        .child_stores
         .borrow()
-        .contains_key(&store_key)
-    {
+        .slots
+        .get(&store_key)
+        .is_some_and(|slot| slot.row_mirror.is_some());
+    if !has_mirror {
         finish_child_scan(section, store_key, ticket);
         return;
     }
@@ -1526,16 +1546,13 @@ fn finish_child_reconciliation(
     let terminal_started_us = glib::monotonic_time();
     schedule_child_state_restore(section);
     section.sync_file_row_states();
-    let refresh = &section.imp().refresh_runtime;
-    refresh.reconcile_last_terminal_us.set(
-        u64::try_from(glib::monotonic_time().saturating_sub(terminal_started_us)).unwrap_or(0),
-    );
-    refresh
-        .reconcile_terminal_count
-        .set(refresh.reconcile_terminal_count.get().saturating_add(1));
-    refresh
-        .scan_terminal_publications
-        .set(refresh.scan_terminal_publications.get().saturating_add(1));
+    section.imp().refresh_runtime.update_metrics(|m| {
+        m.reconcile_last_terminal_us = lushtext_model::values::Micros::from_us(
+            u64::try_from(glib::monotonic_time().saturating_sub(terminal_started_us)).unwrap_or(0),
+        );
+        m.reconcile_terminal_count = m.reconcile_terminal_count.saturating_add(1);
+        m.scan_terminal_publications = m.scan_terminal_publications.saturating_add(1);
+    });
     finish_child_scan(section, store_key, ticket);
 }
 
@@ -1584,9 +1601,11 @@ fn placeholder_label(placeholder: DirectoryPlaceholder) -> String {
 fn build_child_items(rows: &[DirectoryRowState]) -> Vec<FileTreeItem> {
     rows.iter()
         .map(|row| match row {
-            DirectoryRowState::File { path } => FileTreeItem::new(path.clone(), false, None),
-            DirectoryRowState::Directory { path, is_empty } => {
-                FileTreeItem::new(path.clone(), true, *is_empty)
+            DirectoryRowState::File { path } => {
+                FileTreeItem::new(path.clone(), false, DirectoryEmptiness::Unchecked)
+            }
+            DirectoryRowState::Directory { path, emptiness } => {
+                FileTreeItem::new(path.clone(), true, *emptiness)
             }
             DirectoryRowState::Placeholder(placeholder) => {
                 FileTreeItem::new_placeholder(placeholder_label(*placeholder), *placeholder)
@@ -1608,19 +1627,25 @@ fn reserve_child_cache_capacity(
 ) {
     let store_key = child_store_key(store);
     let imp = section.imp();
-    if let Some(mirror) = imp.child_row_mirrors.borrow_mut().get_mut(&store_key) {
+    if let Some(mirror) = imp
+        .child_stores
+        .borrow_mut()
+        .slots
+        .get_mut(&store_key)
+        .and_then(|slot| slot.row_mirror.as_mut())
+    {
         mirror.reserve(additional.saturating_add(1));
     }
     if !child_store_is_live(section, dir_path, store_key) {
         return;
     }
-    imp.child_paths
-        .borrow_mut()
+    let mut tree = imp.tree_state.borrow_mut();
+    tree.child_paths
         .entry(dir_path.to_path_buf())
         .or_default()
         .reserve(additional);
-    imp.item_locations.borrow_mut().reserve(additional);
-    imp.visible_path_counts.borrow_mut().reserve(additional);
+    tree.item_locations.reserve(additional);
+    tree.visible_path_counts.reserve(additional);
 }
 
 /// Append the loading row to a directory about to load over several turns,
@@ -1659,36 +1684,39 @@ fn take_over_child_cache(
 ) -> Vec<PathBuf> {
     let store_key = child_store_key(store);
     let imp = section.imp();
-    if !child_store_is_live(section, dir_path, store_key)
-        || imp.child_cache_owners.borrow().get(dir_path) == Some(&store_key)
+    if !child_store_is_live(section, dir_path, store_key) {
+        return Vec::new();
+    }
     {
-        return Vec::new();
+        let mut stores = imp.child_stores.borrow_mut();
+        if stores.cache_owners.get(dir_path) == Some(&store_key) {
+            return Vec::new();
+        }
+        let mirror_paths = stores
+            .slots
+            .get(&store_key)
+            .and_then(|slot| slot.row_mirror.as_ref())
+            .map_or(0, |rows| {
+                rows.iter().filter(|row| row.path().is_some()).count()
+            });
+        if mirror_paths != 0 {
+            // The store already has rows the caches never followed: leave the
+            // first batch's consistency check to rebuild from its mirror.
+            return Vec::new();
+        }
+        stores
+            .cache_owners
+            .insert(dir_path.to_path_buf(), store_key);
     }
-    let mirror_paths = imp
-        .child_row_mirrors
-        .borrow()
-        .get(&store_key)
-        .map_or(0, |rows| {
-            rows.iter().filter(|row| row.path().is_some()).count()
-        });
-    if mirror_paths != 0 {
-        // The store already has rows the caches never followed: leave the
-        // first batch's consistency check to rebuild from its mirror.
-        return Vec::new();
-    }
-    imp.child_cache_owners
-        .borrow_mut()
-        .insert(dir_path.to_path_buf(), store_key);
     let stale = imp
-        .child_paths
+        .tree_state
         .borrow_mut()
+        .child_paths
         .remove(dir_path)
         .unwrap_or_default();
     if !stale.is_empty() {
-        let refresh = &imp.refresh_runtime;
-        refresh
-            .cache_owner_resets
-            .set(refresh.cache_owner_resets.get().saturating_add(1));
+        imp.refresh_runtime
+            .update_metrics(|m| m.cache_owner_resets = m.cache_owner_resets.saturating_add(1));
     }
     stale
 }
@@ -1698,14 +1726,16 @@ fn take_over_child_cache(
 fn retire_stale_loading_row(
     section: &LushtextWorkspaceSection,
     store: &gio::ListStore,
-    store_key: usize,
+    store_key: lushtext_model::values::StoreKey,
 ) {
-    if section
+    let reconciling = section
         .imp()
-        .child_reconcile_sources
+        .child_stores
         .borrow()
-        .contains_key(&store_key)
-    {
+        .slots
+        .get(&store_key)
+        .is_some_and(|s| s.reconcile_source.is_some());
+    if reconciling {
         return;
     }
     let Some(last) = store.n_items().checked_sub(1) else {
@@ -1750,10 +1780,11 @@ fn retire_loading_row(
 /// Shared by watcher reconciliation and targeted in-place refresh; both defer
 /// one main-loop tick so `GtkTreeListModel` row recycling settles first.
 pub(super) fn schedule_child_state_restore(section: &LushtextWorkspaceSection) {
-    if section.imp().expanded_paths.borrow().is_empty()
-        && section.imp().pending_selection.borrow().is_none()
     {
-        return;
+        let tree = section.imp().tree_state.borrow();
+        if tree.expanded_paths.is_empty() && tree.pending_selection.is_none() {
+            return;
+        }
     }
 
     let section_weak = section.downgrade();
@@ -1762,13 +1793,13 @@ pub(super) fn schedule_child_state_restore(section: &LushtextWorkspaceSection) {
             // Read expansion intent at apply time: the authoritative set is
             // live, so a collapse between scheduling and this callback must
             // not be resurrected by a stale snapshot.
-            let expanded_paths = section.imp().expanded_paths.borrow().clone();
+            let expanded_paths = section.imp().tree_state.borrow().expanded_paths.clone();
             for path in expanded_paths {
                 if let Some(row) = section.find_dir_row(&path) {
                     row.set_expanded(true);
                 }
             }
-            let pending_selection = section.imp().pending_selection.borrow().clone();
+            let pending_selection = section.imp().tree_state.borrow().pending_selection.clone();
             if let Some(path) = pending_selection {
                 // A background restore keeps the focus where the user placed it
                 // (e.g., an inline-rename entry or a row focused off the selection).
@@ -1809,17 +1840,13 @@ impl LushtextWorkspaceSection {
     /// `expanded_paths` set maintained by row expansion transitions and
     /// accepted reconciliation instead.
     pub(super) fn derive_expanded_paths_from_model(&self) -> Option<HashSet<PathBuf>> {
-        let tree_model = self.imp().tree_model.borrow().as_ref().cloned()?;
-        let runtime = &self.imp().refresh_runtime;
-        runtime
-            .expansion_capture_scans
-            .set(runtime.expansion_capture_scans.get().saturating_add(1));
-        runtime.expansion_capture_rows.set(
-            runtime
+        let tree_model = self.imp().tree_state.borrow().tree_model.as_ref()?.clone();
+        self.imp().refresh_runtime.update_metrics(|m| {
+            m.expansion_capture_scans = m.expansion_capture_scans.saturating_add(1);
+            m.expansion_capture_rows = m
                 .expansion_capture_rows
-                .get()
-                .saturating_add(u64::from(tree_model.n_items())),
-        );
+                .saturating_add(u64::from(tree_model.n_items()));
+        });
 
         let mut expanded = HashSet::new();
         for i in 0..tree_model.n_items() {
@@ -1841,7 +1868,7 @@ impl LushtextWorkspaceSection {
     /// cannot re-expand rows the user has since collapsed.
     pub(super) fn save_expanded_paths(&self) {
         if let Some(derived) = self.derive_expanded_paths_from_model() {
-            *self.imp().expanded_paths.borrow_mut() = derived;
+            self.imp().tree_state.borrow_mut().expanded_paths = derived;
         }
     }
 
@@ -1864,8 +1891,9 @@ impl LushtextWorkspaceSection {
         // The model cell is mutably borrowed while a replacement model is being
         // installed; a transition arriving then belongs to that install, so keep
         // the pre-guard behaviour instead of panicking on a nested borrow.
-        let row_is_live = match self.imp().tree_model.try_borrow() {
-            Ok(model) => model
+        let row_is_live = match self.imp().tree_state.try_borrow() {
+            Ok(tree) => tree
+                .tree_model
                 .as_ref()
                 .and_then(|model| model.item(position))
                 .and_downcast::<gtk4::TreeListRow>()
@@ -1883,10 +1911,12 @@ impl LushtextWorkspaceSection {
         else {
             return;
         };
-        let mut expanded = self.imp().expanded_paths.borrow_mut();
         if row.is_expanded() {
-            expanded.insert(path.clone());
-            drop(expanded);
+            self.imp()
+                .tree_state
+                .borrow_mut()
+                .expanded_paths
+                .insert(path.clone());
             self.retain_shown_child_store(&path, row);
             return;
         }
@@ -1897,20 +1927,28 @@ impl LushtextWorkspaceSection {
         // Overlapping workspace folders can still show a pruned path through a
         // duplicate row, so ambiguous candidates fall back to a subtree-scoped
         // model reconciliation instead of a blind prefix prune.
-        let mut needs_model_reconcile = false;
-        let subtree = expanded
-            .iter()
-            .filter(|candidate| candidate.starts_with(&path))
-            .cloned()
-            .collect::<Vec<_>>();
-        for candidate in subtree {
-            if self.visible_path_is_ambiguous(&candidate) {
-                needs_model_reconcile = true;
-            } else {
-                expanded.remove(&candidate);
+        let needs_model_reconcile = {
+            let mut tree = self.imp().tree_state.borrow_mut();
+            let super::imp::SectionTreeState {
+                expanded_paths,
+                visible_path_counts,
+                ..
+            } = &mut *tree;
+            let mut needs_model_reconcile = false;
+            let subtree = expanded_paths
+                .iter()
+                .filter(|candidate| candidate.starts_with(&path))
+                .cloned()
+                .collect::<Vec<_>>();
+            for candidate in subtree {
+                if visible_path_counts.get(&candidate).copied().unwrap_or(0) > 1 {
+                    needs_model_reconcile = true;
+                } else {
+                    expanded_paths.remove(&candidate);
+                }
             }
-        }
-        drop(expanded);
+            needs_model_reconcile
+        };
         // The collapse unlinked this listing and every expanded descendant's:
         // retire them now that GTK holds none of them.
         self.release_retained_child_stores(|retained| retained.starts_with(&path));
@@ -1927,8 +1965,9 @@ impl LushtextWorkspaceSection {
         };
         let previous = self
             .imp()
-            .retained_child_stores
+            .child_stores
             .borrow_mut()
+            .retained_child_stores
             .insert(path.to_path_buf(), store.clone());
         if let Some(previous) = previous
             && previous != store
@@ -1941,15 +1980,16 @@ impl LushtextWorkspaceSection {
     /// retiring each one nothing else holds.
     pub(super) fn release_retained_child_stores(&self, released: impl Fn(&Path) -> bool) {
         let stores = {
-            let mut retained = self.imp().retained_child_stores.borrow_mut();
-            let paths = retained
+            let mut stores = self.imp().child_stores.borrow_mut();
+            let paths: Vec<_> = stores
+                .retained_child_stores
                 .keys()
                 .filter(|path| released(path))
                 .cloned()
-                .collect::<Vec<_>>();
+                .collect();
             paths
                 .into_iter()
-                .filter_map(|path| retained.remove(&path))
+                .filter_map(|path| stores.retained_child_stores.remove(&path))
                 .collect::<Vec<_>>()
         };
         for store in stores {
@@ -1962,11 +2002,12 @@ impl LushtextWorkspaceSection {
     /// This duplicate-aware fallback runs only when a collapsed subtree
     /// contains paths that other visible rows may still show expanded.
     fn reconcile_expanded_subtree_from_model(&self, prefix: &Path) {
-        let Some(tree_model) = self.imp().tree_model.borrow().as_ref().cloned() else {
+        let Some(tree_model) = self.imp().tree_state.borrow().tree_model.as_ref().cloned() else {
             return;
         };
-        let mut expanded = self.imp().expanded_paths.borrow_mut();
-        expanded.retain(|candidate| !candidate.starts_with(prefix));
+        let mut tree = self.imp().tree_state.borrow_mut();
+        tree.expanded_paths
+            .retain(|candidate| !candidate.starts_with(prefix));
         for i in 0..tree_model.n_items() {
             if let Some(row) = tree_model.item(i).and_downcast::<gtk4::TreeListRow>()
                 && row.is_expanded()
@@ -1974,7 +2015,7 @@ impl LushtextWorkspaceSection {
                 && let Some(path) = item.path()
                 && path.starts_with(prefix)
             {
-                expanded.insert(path);
+                tree.expanded_paths.insert(path);
             }
         }
     }
@@ -1985,23 +2026,24 @@ impl LushtextWorkspaceSection {
     /// item paths without a splice, so their restoration intent must follow
     /// the new prefix instead of being retired with the old one.
     pub(super) fn rename_expanded_subtree(&self, old_path: &Path, new_path: &Path) {
-        let mut expanded = self.imp().expanded_paths.borrow_mut();
-        let moved = expanded
+        let mut tree = self.imp().tree_state.borrow_mut();
+        let moved = tree
+            .expanded_paths
             .iter()
             .filter(|path| path.starts_with(old_path))
             .cloned()
             .collect::<Vec<_>>();
         for path in moved {
-            expanded.remove(&path);
+            tree.expanded_paths.remove(&path);
             match path.strip_prefix(old_path) {
                 Ok(suffix) if suffix.as_os_str().is_empty() => {
-                    expanded.insert(new_path.to_path_buf());
+                    tree.expanded_paths.insert(new_path.to_path_buf());
                 }
                 Ok(suffix) => {
-                    expanded.insert(new_path.join(suffix));
+                    tree.expanded_paths.insert(new_path.join(suffix));
                 }
                 Err(_) => {
-                    expanded.insert(path);
+                    tree.expanded_paths.insert(path);
                 }
             }
         }
@@ -2015,20 +2057,15 @@ impl LushtextWorkspaceSection {
     }
 
     pub(super) fn reset_item_cache(&self) {
-        self.imp().folder_paths.borrow_mut().clear();
-        self.imp().child_paths.borrow_mut().clear();
-        self.imp().visible_path_counts.borrow_mut().clear();
-        self.imp().item_locations.borrow_mut().clear();
+        self.imp().tree_state.borrow_mut().reset_item_cache();
     }
 
     pub(super) fn cache_top_level_item(&self, path: PathBuf, index: usize) {
-        let imp = self.imp();
-        let mut folder_paths = imp.folder_paths.borrow_mut();
-        let insert_at = index.min(folder_paths.len());
-        folder_paths.insert(insert_at, path.clone());
-        drop(folder_paths);
-        self.shift_cached_indices(None, insert_at, 1);
-        self.cache_item_location(
+        let mut tree = self.imp().tree_state.borrow_mut();
+        let insert_at = index.min(tree.folder_paths.len());
+        tree.folder_paths.insert(insert_at, path.clone());
+        tree.shift_cached_indices(None, insert_at, 1);
+        tree.cache_item_location(
             path,
             ItemLocation {
                 parent_dir: None,
@@ -2039,16 +2076,15 @@ impl LushtextWorkspaceSection {
 
     /// Rebuild the item cache from the current top-level folder `ListStore` contents.
     pub(super) fn recache_top_level_store(&self, store: &gio::ListStore) {
-        let old_paths = self.imp().folder_paths.borrow().clone();
-        self.imp().folder_paths.borrow_mut().clear();
-        self.imp()
-            .item_locations
-            .borrow_mut()
-            .retain(|_, location| location.parent_dir.is_some());
-        for path in old_paths {
-            self.forget_visible_path_occurrence(&path);
+        {
+            let mut tree = self.imp().tree_state.borrow_mut();
+            let old_paths = std::mem::take(&mut tree.folder_paths);
+            tree.item_locations
+                .retain(|_, location| location.parent_dir.is_some());
+            for path in old_paths {
+                tree.forget_visible_path_occurrence(&path);
+            }
         }
-
         for index in 0..store.n_items() {
             if let Some(item) = store.item(index).and_downcast::<FileTreeItem>()
                 && let Some(path) = item.path()
@@ -2060,15 +2096,13 @@ impl LushtextWorkspaceSection {
 
     /// Cache a child row's parent directory and index for O(1) later lookup.
     pub(super) fn cache_child_item(&self, parent_dir: &Path, path: PathBuf, index: usize) {
-        let imp = self.imp();
+        let mut tree = self.imp().tree_state.borrow_mut();
         let parent_key = parent_dir.to_path_buf();
-        let mut child_paths = imp.child_paths.borrow_mut();
-        let siblings = child_paths.entry(parent_key.clone()).or_default();
+        let siblings = tree.child_paths.entry(parent_key.clone()).or_default();
         let insert_at = index.min(siblings.len());
         siblings.insert(insert_at, path.clone());
-        drop(child_paths);
-        self.shift_cached_indices(Some(parent_dir), insert_at, 1);
-        self.cache_item_location(
+        tree.shift_cached_indices(Some(parent_dir), insert_at, 1);
+        tree.cache_item_location(
             path,
             ItemLocation {
                 parent_dir: Some(parent_key),
@@ -2099,20 +2133,28 @@ impl LushtextWorkspaceSection {
             .filter_map(|(index, row)| row.path().map(|path| (index, path.to_path_buf())))
             .collect::<Vec<_>>();
         let imp = self.imp();
-        let metrics = replace_child_cache(
-            &imp.folder_paths.borrow(),
-            &mut imp.child_paths.borrow_mut(),
-            &mut imp.visible_path_counts.borrow_mut(),
-            &mut imp.item_locations.borrow_mut(),
-            parent_dir,
-            &new_occurrences,
-        );
-        imp.refresh_runtime
-            .cache_rebuild_input_rows
-            .set(metrics.input_rows);
-        imp.refresh_runtime
-            .cache_rebuild_operations
-            .set(metrics.operations);
+        let metrics = {
+            let mut tree = imp.tree_state.borrow_mut();
+            let super::imp::SectionTreeState {
+                folder_paths,
+                child_paths,
+                visible_path_counts,
+                item_locations,
+                ..
+            } = &mut *tree;
+            replace_child_cache(
+                folder_paths,
+                child_paths,
+                visible_path_counts,
+                item_locations,
+                parent_dir,
+                &new_occurrences,
+            )
+        };
+        imp.refresh_runtime.update_metrics(|m| {
+            m.cache_rebuild_input_rows = metrics.input_rows;
+            m.cache_rebuild_operations = metrics.operations;
+        });
     }
 
     /// Apply one store splice to a directory's path caches: O(batch) plus
@@ -2121,12 +2163,19 @@ impl LushtextWorkspaceSection {
     /// project (counted in `cache_full_rebuilds`).
     /// Forget one chunk of a previous store's cached rows of `parent_dir`.
     fn forget_stale_child_rows(&self, parent_dir: &Path, rows: &[PathBuf]) {
-        let imp = self.imp();
+        let mut tree = self.imp().tree_state.borrow_mut();
+        let super::imp::SectionTreeState {
+            folder_paths,
+            child_paths,
+            visible_path_counts,
+            item_locations,
+            ..
+        } = &mut *tree;
         forget_child_occurrences(
-            &imp.folder_paths.borrow(),
-            &imp.child_paths.borrow(),
-            &mut imp.visible_path_counts.borrow_mut(),
-            &mut imp.item_locations.borrow_mut(),
+            folder_paths,
+            child_paths,
+            visible_path_counts,
+            item_locations,
             parent_dir,
             rows,
         );
@@ -2134,7 +2183,7 @@ impl LushtextWorkspaceSection {
 
     pub(super) fn splice_child_rows_cache(
         &self,
-        store_key: usize,
+        store_key: lushtext_model::values::StoreKey,
         parent_dir: &Path,
         path_start: usize,
         old_path_rows: usize,
@@ -2142,71 +2191,93 @@ impl LushtextWorkspaceSection {
         inserted: &[PathBuf],
     ) {
         let imp = self.imp();
-        let owner = imp.child_cache_owners.borrow().get(parent_dir).copied();
+        let owner = imp
+            .child_stores
+            .borrow()
+            .cache_owners
+            .get(parent_dir)
+            .copied();
         let owned = owner == Some(store_key);
-        let consistent =
-            owned && imp.child_paths.borrow().get(parent_dir).map_or(0, Vec::len) == old_path_rows;
+        let consistent = owned
+            && imp
+                .tree_state
+                .borrow()
+                .child_paths
+                .get(parent_dir)
+                .map_or(0, Vec::len)
+                == old_path_rows;
         if !consistent {
             // A new live store took over (or the caches drifted): project
             // this store's whole mirror once, then follow it per batch.
             let rows = imp
-                .child_row_mirrors
+                .child_stores
                 .borrow()
+                .slots
                 .get(&store_key)
-                .cloned()
+                .and_then(|s| s.row_mirror.clone())
                 .unwrap_or_default();
             self.recache_child_rows_from_mirror(parent_dir, &rows);
-            imp.child_cache_owners
+            imp.child_stores
                 .borrow_mut()
+                .cache_owners
                 .insert(parent_dir.to_path_buf(), store_key);
-            let refresh = &imp.refresh_runtime;
-            if owned {
-                refresh
-                    .cache_full_rebuilds
-                    .set(refresh.cache_full_rebuilds.get().saturating_add(1));
-            } else if owner.is_some() {
-                refresh
-                    .cache_owner_resets
-                    .set(refresh.cache_owner_resets.get().saturating_add(1));
-            }
+            imp.refresh_runtime.update_metrics(|m| {
+                if owned {
+                    m.cache_full_rebuilds = m.cache_full_rebuilds.saturating_add(1);
+                } else if owner.is_some() {
+                    m.cache_owner_resets = m.cache_owner_resets.saturating_add(1);
+                }
+            });
             return;
         }
-        let operations = splice_child_cache(
-            &imp.folder_paths.borrow(),
-            &mut imp.child_paths.borrow_mut(),
-            &mut imp.visible_path_counts.borrow_mut(),
-            &mut imp.item_locations.borrow_mut(),
-            parent_dir,
-            path_start,
-            removed,
-            inserted,
-        );
-        let refresh = &imp.refresh_runtime;
-        refresh.cache_batch_operations_high_water.set(
-            refresh
-                .cache_batch_operations_high_water
-                .get()
-                .max(operations),
-        );
+        let operations = {
+            let mut tree = imp.tree_state.borrow_mut();
+            let super::imp::SectionTreeState {
+                folder_paths,
+                child_paths,
+                visible_path_counts,
+                item_locations,
+                ..
+            } = &mut *tree;
+            splice_child_cache(
+                folder_paths,
+                child_paths,
+                visible_path_counts,
+                item_locations,
+                parent_dir,
+                path_start,
+                removed,
+                inserted,
+            )
+        };
+        imp.refresh_runtime.update_metrics(|m| {
+            m.cache_batch_operations_high_water =
+                m.cache_batch_operations_high_water.max(operations);
+        });
     }
 
     pub(super) fn rename_cached_item(&self, old_path: &Path, new_path: &Path) {
-        let Some(location) = self.imp().item_locations.borrow_mut().remove(old_path) else {
+        let Some(location) = self
+            .imp()
+            .tree_state
+            .borrow_mut()
+            .item_locations
+            .remove(old_path)
+        else {
             return;
         };
 
-        match location.parent_dir.as_deref() {
-            None => {
-                if let Some(cached) = self.imp().folder_paths.borrow_mut().get_mut(location.index) {
-                    *cached = new_path.to_path_buf();
-                }
-            }
-            Some(parent_dir) => {
-                if let Some(siblings) = self.imp().child_paths.borrow_mut().get_mut(parent_dir)
-                    && let Some(cached) = siblings.get_mut(location.index)
-                {
-                    *cached = new_path.to_path_buf();
-                }
+        {
+            let mut tree = self.imp().tree_state.borrow_mut();
+            let slot = match location.parent_dir.as_deref() {
+                None => tree.folder_paths.get_mut(location.index),
+                Some(parent_dir) => tree
+                    .child_paths
+                    .get_mut(parent_dir)
+                    .and_then(|siblings| siblings.get_mut(location.index)),
+            };
+            if let Some(cached) = slot {
+                *cached = new_path.to_path_buf();
             }
         }
 
@@ -2215,8 +2286,9 @@ impl LushtextWorkspaceSection {
         {
             record_child_store_path_update(self, &store, location.index, new_path);
         }
-        self.forget_visible_path_occurrence(old_path);
-        self.cache_item_location(new_path.to_path_buf(), location);
+        let mut tree = self.imp().tree_state.borrow_mut();
+        tree.forget_visible_path_occurrence(old_path);
+        tree.cache_item_location(new_path.to_path_buf(), location);
     }
 
     pub(super) fn append_item_preserving_placeholder(
@@ -2247,33 +2319,34 @@ impl LushtextWorkspaceSection {
 
     /// Resolve the live `TreeListRow` for a directory path, reusing the weak cache when possible.
     pub(super) fn find_dir_row(&self, dir_path: &Path) -> Option<gtk4::TreeListRow> {
-        if let Some(row) = self
+        let cached = self
             .imp()
-            .dir_rows
+            .tree_state
             .borrow()
+            .dir_rows
             .get(dir_path)
             .cloned()
-            .and_then(|weak| weak.upgrade())
-        {
-            let matches = row
+            .and_then(|weak| weak.upgrade());
+        if let Some(row) = cached {
+            if row
                 .item()
                 .and_downcast::<FileTreeItem>()
-                .is_some_and(|item| item.is_dir() && item.path().as_deref() == Some(dir_path));
-            if matches {
+                .is_some_and(|item| item.is_dir() && item.path().as_deref() == Some(dir_path))
+            {
                 return Some(row);
             }
-            self.imp().dir_rows.borrow_mut().remove(dir_path);
+            self.imp().tree_state.borrow_mut().dir_rows.remove(dir_path);
         }
 
-        let tree_model = self.imp().tree_model.borrow();
-        let tree_model = tree_model.as_ref()?;
+        let tree_model = self.imp().tree_state.borrow().tree_model.as_ref()?.clone();
         for i in 0..tree_model.n_items() {
             let row = tree_model.item(i).and_downcast::<gtk4::TreeListRow>()?;
             let item = row.item().and_downcast::<FileTreeItem>()?;
             if item.is_dir() && item.path().as_deref() == Some(dir_path) {
                 self.imp()
-                    .dir_rows
+                    .tree_state
                     .borrow_mut()
+                    .dir_rows
                     .insert(dir_path.to_path_buf(), row.downgrade());
                 return Some(row);
             }
@@ -2282,23 +2355,24 @@ impl LushtextWorkspaceSection {
     }
 
     pub(super) fn find_store_for_dir(&self, dir_path: &Path) -> Option<gio::ListStore> {
-        if let Some(store) = self
+        let cached = self
             .imp()
-            .dir_stores
+            .tree_state
             .borrow()
+            .dir_stores
             .get(dir_path)
-            .and_then(glib::WeakRef::upgrade)
-        {
-            return Some(store);
+            .and_then(glib::WeakRef::upgrade);
+        if cached.is_some() {
+            return cached;
         }
-
         let store = self
             .find_dir_row(dir_path)?
             .children()
             .and_then(|m| m.downcast::<gio::ListStore>().ok())?;
         self.imp()
-            .dir_stores
+            .tree_state
             .borrow_mut()
+            .dir_stores
             .insert(dir_path.to_path_buf(), store.downgrade());
         Some(store)
     }
@@ -2309,20 +2383,27 @@ impl LushtextWorkspaceSection {
         let imp = self.imp();
         retire_dir_subtrees(self, &[target_path.to_path_buf()]);
         let mut removed_any = false;
-        let may_have_multiple_visible_rows = self.visible_path_is_ambiguous(target_path);
+        let may_have_multiple_visible_rows = imp
+            .tree_state
+            .borrow()
+            .visible_path_is_ambiguous(target_path);
 
-        if let Some(location) = self.remove_cached_item(target_path) {
+        let removed_location = imp.tree_state.borrow_mut().remove_cached_item(target_path);
+        if let Some(location) = removed_location {
             #[expect(
                 clippy::cast_possible_truncation,
                 reason = "The sidebar child store is bounded to realistic directory sizes before converting to u32"
             )]
             let idx = location.index as u32;
             match location.parent_dir.as_deref() {
-                None if let Some(ref top_level_store) = *imp.top_level_store.borrow()
-                    && idx < top_level_store.n_items() =>
-                {
-                    top_level_store.remove(idx);
-                    removed_any = true;
+                None => {
+                    let top_level_store = imp.tree_state.borrow().top_level_store.clone();
+                    if let Some(top_level_store) = top_level_store
+                        && idx < top_level_store.n_items()
+                    {
+                        top_level_store.remove(idx);
+                        removed_any = true;
+                    }
                 }
                 Some(parent_dir)
                     if let Some(store) = self.find_store_for_dir(parent_dir)
@@ -2337,38 +2418,34 @@ impl LushtextWorkspaceSection {
         }
 
         if may_have_multiple_visible_rows || !removed_any {
-            if let Some(ref top_level_store) = *imp.top_level_store.borrow()
-                && remove_matching_items(self, top_level_store, target_path, false)
+            let top_level_store = imp.tree_state.borrow().top_level_store.clone();
+            if let Some(top_level_store) = top_level_store
+                && remove_matching_items(self, &top_level_store, target_path, false)
             {
-                self.recache_top_level_store(top_level_store);
+                self.recache_top_level_store(&top_level_store);
                 removed_any = true;
             }
 
-            let child_stores = imp
-                .dir_stores
+            let stores: Vec<_> = imp
+                .tree_state
                 .borrow()
+                .dir_stores
                 .iter()
-                .filter_map(|(parent_dir, weak_store)| {
-                    weak_store
-                        .upgrade()
-                        .map(|store| (parent_dir.clone(), store))
-                })
-                .collect::<Vec<_>>();
-
-            for (parent_dir, store) in child_stores {
-                if remove_matching_items(self, &store, target_path, true) {
-                    self.recache_child_store(&parent_dir, &store);
-                    removed_any = true;
-                }
-            }
-
-            if !removed_any {
-                for (parent_dir, store) in self.visible_child_stores() {
+                .filter_map(|(dir, weak)| weak.upgrade().map(|s| (dir.clone(), s)))
+                .collect();
+            let remove_from_stores = |stores: Vec<(PathBuf, gio::ListStore)>| {
+                let mut hit = false;
+                for (parent_dir, store) in stores {
                     if remove_matching_items(self, &store, target_path, true) {
                         self.recache_child_store(&parent_dir, &store);
-                        removed_any = true;
+                        hit = true;
                     }
                 }
+                hit
+            };
+            removed_any |= remove_from_stores(stores);
+            if !removed_any {
+                removed_any |= remove_from_stores(self.visible_child_stores());
             }
         }
 
@@ -2376,7 +2453,7 @@ impl LushtextWorkspaceSection {
     }
 
     fn visible_child_stores(&self) -> Vec<(PathBuf, gio::ListStore)> {
-        let Some(tree_model) = self.imp().tree_model.borrow().as_ref().cloned() else {
+        let Some(tree_model) = self.imp().tree_state.borrow().tree_model.as_ref().cloned() else {
             return Vec::new();
         };
         let mut stores = Vec::new();
@@ -2400,153 +2477,101 @@ impl LushtextWorkspaceSection {
         }
         stores
     }
+}
 
-    fn shift_cached_indices(&self, parent_dir: Option<&Path>, start: usize, delta: isize) {
-        let parent_key = parent_dir.map(Path::to_path_buf);
-        for location in self.imp().item_locations.borrow_mut().values_mut() {
-            if location.parent_dir == parent_key && location.index >= start {
+fn remove_cached_path_at(paths: &mut Vec<PathBuf>, expected: usize, target: &Path) -> usize {
+    if paths.get(expected).is_some_and(|p| p == target) {
+        paths.remove(expected);
+        expected
+    } else if let Some(pos) = paths.iter().position(|p| p == target) {
+        paths.remove(pos);
+        pos
+    } else {
+        expected
+    }
+}
+
+impl super::imp::SectionTreeState {
+    pub(super) fn reset_item_cache(&mut self) {
+        self.folder_paths.clear();
+        self.child_paths.clear();
+        self.visible_path_counts.clear();
+        self.item_locations.clear();
+    }
+
+    fn shift_cached_indices(&mut self, parent_dir: Option<&Path>, start: usize, delta: isize) {
+        for location in self.item_locations.values_mut() {
+            if location.parent_dir.as_deref() == parent_dir && location.index >= start {
                 location.index = location.index.saturating_add_signed(delta);
             }
         }
     }
 
-    fn remove_cached_item(&self, target_path: &Path) -> Option<ItemLocation> {
-        let removed = self.imp().item_locations.borrow_mut().remove(target_path)?;
-        match removed.parent_dir.as_deref() {
-            None => {
-                let mut folder_paths = self.imp().folder_paths.borrow_mut();
-                let removed_index = if folder_paths
-                    .get(removed.index)
-                    .is_some_and(|path| path == target_path)
-                {
-                    folder_paths.remove(removed.index);
-                    removed.index
-                } else if let Some(position) =
-                    folder_paths.iter().position(|path| path == target_path)
-                {
-                    folder_paths.remove(position);
-                    position
-                } else {
-                    removed.index
-                };
-                drop(folder_paths);
-                self.shift_cached_indices(None, removed_index.saturating_add(1), -1);
-                self.forget_visible_path_occurrence(target_path);
-            }
-            Some(parent_dir) => {
-                let mut child_paths = self.imp().child_paths.borrow_mut();
-                let mut remove_parent = false;
-                if let Some(siblings) = child_paths.get_mut(parent_dir) {
-                    let removed_index = if siblings
-                        .get(removed.index)
-                        .is_some_and(|path| path == target_path)
-                    {
-                        siblings.remove(removed.index);
-                        removed.index
-                    } else if let Some(position) =
-                        siblings.iter().position(|path| path == target_path)
-                    {
-                        siblings.remove(position);
-                        position
-                    } else {
-                        removed.index
-                    };
-                    self.shift_cached_indices(
-                        Some(parent_dir),
-                        removed_index.saturating_add(1),
-                        -1,
-                    );
-                    if siblings.is_empty() {
-                        remove_parent = true;
-                    }
+    fn remove_cached_item(&mut self, target_path: &Path) -> Option<ItemLocation> {
+        let removed = self.item_locations.remove(target_path)?;
+        let parent_dir = removed.parent_dir.clone();
+        let removed_index = match parent_dir.as_deref() {
+            None => Some(remove_cached_path_at(
+                &mut self.folder_paths,
+                removed.index,
+                target_path,
+            )),
+            Some(dir) => {
+                let idx = self
+                    .child_paths
+                    .get_mut(dir)
+                    .map(|siblings| remove_cached_path_at(siblings, removed.index, target_path));
+                if self.child_paths.get(dir).is_some_and(Vec::is_empty) {
+                    self.child_paths.remove(dir);
                 }
-                if remove_parent {
-                    child_paths.remove(parent_dir);
-                }
-                drop(child_paths);
-                self.forget_visible_path_occurrence(target_path);
+                idx
             }
+        };
+        if let Some(removed_index) = removed_index {
+            self.shift_cached_indices(parent_dir.as_deref(), removed_index.saturating_add(1), -1);
         }
+        self.forget_visible_path_occurrence(target_path);
         Some(removed)
     }
 
-    fn cache_item_location(&self, path: PathBuf, location: ItemLocation) {
+    fn cache_item_location(&mut self, path: PathBuf, location: ItemLocation) {
         let count = {
-            let mut counts = self.imp().visible_path_counts.borrow_mut();
-            let count = counts.entry(path.clone()).or_insert(0);
+            let count = self.visible_path_counts.entry(path.clone()).or_insert(0);
             *count += 1;
             *count
         };
-
-        let mut locations = self.imp().item_locations.borrow_mut();
         if count == 1 {
-            locations.insert(path, location);
+            self.item_locations.insert(path, location);
         } else {
-            locations.remove(&path);
+            self.item_locations.remove(&path);
         }
     }
 
-    pub(super) fn forget_visible_path_occurrence(&self, path: &Path) {
-        let remaining = {
-            let mut counts = self.imp().visible_path_counts.borrow_mut();
-            let Some(count) = counts.get_mut(path) else {
-                return;
-            };
-            if *count <= 1 {
-                counts.remove(path);
-                0
-            } else {
-                *count -= 1;
-                *count
-            }
-        };
-
-        self.imp().item_locations.borrow_mut().remove(path);
-        if remaining == 1 {
-            self.restore_unique_item_location(path);
-        }
-    }
-
-    fn restore_unique_item_location(&self, path: &Path) {
-        if let Some(index) = self
-            .imp()
-            .folder_paths
-            .borrow()
-            .iter()
-            .position(|folder| folder.as_path() == path)
-        {
-            self.imp().item_locations.borrow_mut().insert(
-                path.to_path_buf(),
-                ItemLocation {
-                    parent_dir: None,
-                    index,
-                },
-            );
+    pub(super) fn forget_visible_path_occurrence(&mut self, path: &Path) {
+        let Some(count) = self.visible_path_counts.get_mut(path) else {
             return;
-        }
-
-        for (parent_dir, siblings) in self.imp().child_paths.borrow().iter() {
-            if let Some(index) = siblings.iter().position(|child| child.as_path() == path) {
-                self.imp().item_locations.borrow_mut().insert(
-                    path.to_path_buf(),
-                    ItemLocation {
-                        parent_dir: Some(parent_dir.clone()),
-                        index,
-                    },
-                );
-                return;
-            }
+        };
+        let remaining = if *count <= 1 {
+            self.visible_path_counts.remove(path);
+            0
+        } else {
+            *count -= 1;
+            *count
+        };
+        self.item_locations.remove(path);
+        if remaining == 1 {
+            resolve_unique_occurrences(
+                &self.folder_paths,
+                &self.child_paths,
+                &self.visible_path_counts,
+                &mut self.item_locations,
+                vec![path.to_path_buf()],
+            );
         }
     }
 
     fn visible_path_is_ambiguous(&self, path: &Path) -> bool {
-        self.imp()
-            .visible_path_counts
-            .borrow()
-            .get(path)
-            .copied()
-            .unwrap_or(0)
-            > 1
+        self.visible_path_counts.get(path).copied().unwrap_or(0) > 1
     }
 }
 
@@ -2939,13 +2964,15 @@ mod index_tests {
         }
         let scan = lushtext_services::workspace::file_tree::scan_sidebar_directory(
             dir.path(),
-            crate::ui::sidebar::policy::sidebar_scan_budget(retained_bytes),
+            crate::ui::sidebar::policy::sidebar_scan_budget(
+                lushtext_model::values::Bytes::from_bytes(retained_bytes),
+            ),
             8,
             || false,
             &lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility::default(),
         );
         let limited = scan
-            .truncated
+            .is_truncated()
             .then_some((scan.entries.len(), scan.examined_entries));
         let rows = desired_child_rows(scan.entries, limited);
         let budget = rows.iter().find_map(|row| match row.placeholder() {

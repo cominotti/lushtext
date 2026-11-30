@@ -729,15 +729,20 @@ impl LushtextWindow {
     fn track_note_save_snapshot(&self, snapshot: Option<buffer_snapshot::BufferSnapshotHandle>) {
         self.prune_note_save_snapshots();
         if let Some(snapshot) = snapshot {
-            self.imp().note_save_snapshots.borrow_mut().push(snapshot);
+            self.imp()
+                .shell_runtime
+                .borrow_mut()
+                .note_save_snapshots
+                .push(snapshot);
         }
     }
 
     /// Drop terminal weak handles without disturbing other concurrent note saves.
     fn prune_note_save_snapshots(&self) {
         self.imp()
-            .note_save_snapshots
+            .shell_runtime
             .borrow_mut()
+            .note_save_snapshots
             .retain(buffer_snapshot::BufferSnapshotHandle::is_active);
     }
 }

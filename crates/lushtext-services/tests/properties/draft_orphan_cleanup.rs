@@ -7,6 +7,7 @@
 //! failures must preserve their evidence for a later trusted pass.
 
 use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
+use lushtext_model::values::{DraftId, UnixSecs};
 use lushtext_services::filesystem::{fixture, metadata as fs_metadata};
 use lushtext_services::persistence::draft_service::{
     self, DraftOrphanCleanupFailure, DraftOrphanCleanupFault, DraftOrphanCleanupRetentionReason,
@@ -23,12 +24,7 @@ enum GeneratedCleanupCase {
 }
 
 fn entry(id: &str) -> DraftEntry {
-    DraftEntry {
-        draft_id: id.to_string(),
-        original_path: None,
-        original_mtime_secs: None,
-        saved_at_secs: 1,
-    }
+    DraftEntry::untitled(id, UnixSecs::new(1))
 }
 
 #[test]
@@ -46,7 +42,7 @@ fn cleanup_never_reports_failed_evidence_as_removed() {
 
         let (plan, expected_failure, fault) = match case {
             GeneratedCleanupCase::ConfirmedDelete => {
-                draft_service::fixture::write_body(data_dir, "orphan", "body")
+                draft_service::fixture::write_body(data_dir, &DraftId::from("orphan"), "body")
                     .expect("write orphan");
                 (
                     draft_service::inspect_orphan_cleanup(data_dir, &DraftManifest::default())
@@ -71,7 +67,7 @@ fn cleanup_never_reports_failed_evidence_as_removed() {
                 )
             }
             GeneratedCleanupCase::DeleteFailure => {
-                draft_service::fixture::write_body(data_dir, "blocked", "body")
+                draft_service::fixture::write_body(data_dir, &DraftId::from("blocked"), "body")
                     .expect("write body");
                 let plan =
                     draft_service::inspect_orphan_cleanup(data_dir, &DraftManifest::default())

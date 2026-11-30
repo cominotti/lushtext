@@ -160,16 +160,13 @@ impl RetiredSearchGtkState {
             let removed = self.file_rows.pop_first();
             debug_assert!(removed.is_some());
         }
-        let accepted_charged =
-            !budget.exhausted() && self.accepted_matches.is_some() && budget.take_one();
-        if accepted_charged {
-            let accepted = self.accepted_matches.take();
-            debug_assert!(accepted.is_some());
-            let accepted = accepted.expect("accepted snapshot checked before retirement charge");
-            if Arc::strong_count(&accepted) == 1 {
-                self.accepted_match_rows =
-                    Arc::try_unwrap(accepted).expect("unique accepted search snapshot");
-            }
+        if !budget.exhausted()
+            && self.accepted_matches.is_some()
+            && budget.take_one()
+            && let Some(accepted) = self.accepted_matches.take()
+            && let Ok(rows) = Arc::try_unwrap(accepted)
+        {
+            self.accepted_match_rows = rows;
         }
         retire_vec_tail(&mut self.search_matches, &mut budget);
         retire_vec_tail(&mut self.accepted_match_rows, &mut budget);
@@ -241,15 +238,34 @@ pub(super) enum SearchRetirementPhase {
     },
 }
 
+/// Scalar retirement high-water metrics and active generation.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SearchRetirementMetrics {
+    pub(super) generation: RetirementGeneration,
+    pub(super) rows_per_slice_high_water: usize,
+    pub(super) generations_high_water: usize,
+}
+
 /// State owned by `retirement` for bounded result-generation disposal.
 #[derive(Default)]
 pub(super) struct SearchRetirementState {
     pub(super) phase: RefCell<SearchRetirementPhase>,
-    pub(super) generation: Cell<RetirementGeneration>,
-    pub(super) rows_per_slice_high_water: Cell<usize>,
-    pub(super) generations_high_water: Cell<usize>,
+    pub(super) metrics: Cell<SearchRetirementMetrics>,
     #[cfg(feature = "test-utils")]
     pub(super) observations: RefCell<Vec<SearchRetirementSliceObservation>>,
+}
+
+impl SearchRetirementState {
+    pub(super) fn metrics(&self) -> SearchRetirementMetrics {
+        self.metrics.get()
+    }
+
+    pub(super) fn update_metrics<R>(&self, f: impl FnOnce(&mut SearchRetirementMetrics) -> R) -> R {
+        let mut metrics = self.metrics.get();
+        let out = f(&mut metrics);
+        self.metrics.set(metrics);
+        out
+    }
 }
 
 impl LushtextSearchPanel {
@@ -309,23 +325,30 @@ impl LushtextSearchPanel {
     /// partially retired generation.
     pub(super) fn detach_visible_results(&self) {
         let imp = self.imp();
-        let retirement_generation = imp.retirement.generation.get().next();
-        imp.retirement.generation.set(retirement_generation);
-        let old_root = imp
-            .runtime
-            .root_store
-            .replace(gtk4::gio::ListStore::new::<SearchResultItem>());
-        let retired = RetiredSearchGtkState {
-            generation: retirement_generation,
-            root_store: old_root,
-            file_groups: std::mem::take(&mut *imp.runtime.file_groups.borrow_mut()),
-            match_rows: std::mem::take(&mut *imp.navigation.match_rows.borrow_mut()),
-            file_rows: std::mem::take(&mut *imp.navigation.file_rows.borrow_mut()),
-            search_matches: std::mem::take(&mut *imp.runtime.search_matches.borrow_mut()),
-            accepted_matches: imp.runtime.take_accepted_matches(),
-            accepted_match_rows: Vec::new(),
-            match_positions: std::mem::take(&mut *imp.navigation.match_positions.borrow_mut()),
+        let retirement_generation = imp.retirement.update_metrics(|metrics| {
+            metrics.generation = metrics.generation.next();
+            metrics.generation
+        });
+        let retired = {
+            let mut results = imp.runtime.results.borrow_mut();
+            let mut nav_maps = imp.navigation.maps.borrow_mut();
+            let old_root = std::mem::replace(
+                &mut results.root_store,
+                gtk4::gio::ListStore::new::<SearchResultItem>(),
+            );
+            RetiredSearchGtkState {
+                generation: retirement_generation,
+                root_store: old_root,
+                file_groups: std::mem::take(&mut results.file_groups),
+                match_rows: std::mem::take(&mut nav_maps.match_rows),
+                file_rows: std::mem::take(&mut nav_maps.file_rows),
+                search_matches: std::mem::take(&mut results.search_matches),
+                accepted_matches: results.accepted_matches.take(),
+                accepted_match_rows: Vec::new(),
+                match_positions: std::mem::take(&mut nav_maps.match_positions),
+            }
         };
+        let _ = imp.runtime.take_accepted_matches();
         imp.install_results_model();
         self.retire_detached_results(retired);
     }
@@ -352,9 +375,9 @@ impl LushtextSearchPanel {
             if let SearchRetirementPhase::Retiring { session, .. } = &*phase {
                 let retained = session.states.len();
                 debug_assert!(retained <= MAX_SEARCH_RETIREMENT_GENERATIONS + 1);
-                imp.retirement
-                    .generations_high_water
-                    .set(imp.retirement.generations_high_water.get().max(retained));
+                imp.retirement.update_metrics(|metrics| {
+                    metrics.generations_high_water = metrics.generations_high_water.max(retained);
+                });
             }
         }
         let should_arm = match &mut *phase {
@@ -389,7 +412,7 @@ impl LushtextSearchPanel {
                 panel.refresh_accessibility_state();
                 return glib::ControlFlow::Break;
             };
-            debug_assert!(state.generation <= imp.retirement.generation.get());
+            debug_assert!(state.generation <= imp.retirement.metrics().generation);
             #[cfg(feature = "test-utils")]
             let before = state.ownership();
             #[cfg(feature = "test-utils")]
@@ -416,12 +439,10 @@ impl LushtextSearchPanel {
                         duration_us,
                     });
             }
-            imp.retirement.rows_per_slice_high_water.set(
-                imp.retirement
-                    .rows_per_slice_high_water
-                    .get()
-                    .max(retired_rows),
-            );
+            imp.retirement.update_metrics(|metrics| {
+                metrics.rows_per_slice_high_water =
+                    metrics.rows_per_slice_high_water.max(retired_rows);
+            });
             if state.is_empty() {
                 session.states.pop_front();
             }

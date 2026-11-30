@@ -140,67 +140,132 @@ impl DecodeConfidence {
     }
 }
 
-/// Line-ending styles detected on load or selected for save.
+/// Whether saving a document may silently replace characters unrepresentable in
+/// the target [`DocumentEncoding`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LossyEncodingPolicy {
+    /// Reject lossy conversion without blocking only when explicitly overridden.
+    #[default]
+    Reject,
+    /// Allow encoding replacement characters without blocking the save.
+    Allow,
+}
+
+impl LossyEncodingPolicy {
+    /// Whether this policy permits lossy transcoding without rejection.
+    #[must_use]
+    pub const fn allows_lossy(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
+/// Line-ending styles that can be selected for save and written to disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LineEnding {
+pub enum SaveLineEnding {
     /// Unix-style line feed.
     Lf,
     /// Windows-style carriage-return + line-feed.
     Crlf,
     /// Legacy carriage-return-only line endings.
     Cr,
-    /// Multiple line-ending styles were present in the loaded document.
-    Mixed,
 }
 
-impl LineEnding {
+impl SaveLineEnding {
+    /// All save-capable line-ending styles shown in the picker.
+    pub const ALL: [Self; 3] = [Self::Lf, Self::Crlf, Self::Cr];
+
     /// Stable identifier used by settings and GTK callbacks.
     #[must_use]
-    pub fn id(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         match self {
             Self::Lf => "lf",
             Self::Crlf => "crlf",
             Self::Cr => "cr",
-            Self::Mixed => "mixed",
         }
     }
 
     /// Compact user-facing label for status-bar controls.
     #[must_use]
-    pub fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Self::Lf => "LF",
             Self::Crlf => "CRLF",
             Self::Cr => "CR",
-            Self::Mixed => "Mixed",
         }
     }
 
-    /// The textual separator written to disk for save-capable variants.
+    /// The textual separator written to disk.
     #[must_use]
-    pub fn separator(self) -> Option<&'static str> {
+    pub const fn separator(self) -> &'static str {
         match self {
-            Self::Lf => Some("\n"),
-            Self::Crlf => Some("\r\n"),
-            Self::Cr => Some("\r"),
-            Self::Mixed => None,
+            Self::Lf => "\n",
+            Self::Crlf => "\r\n",
+            Self::Cr => "\r",
         }
     }
 
-    /// Parse a stable identifier back into a line-ending variant.
+    /// Parse a stable identifier back into a save line-ending variant.
     #[must_use]
     pub fn from_id(id: &str) -> Option<Self> {
         match id {
             "lf" => Some(Self::Lf),
             "crlf" => Some(Self::Crlf),
             "cr" => Some(Self::Cr),
-            "mixed" => Some(Self::Mixed),
             _ => None,
         }
     }
+}
 
-    /// Save-capable line-ending options shown in the picker.
-    pub const SAVE_CHOICES: [Self; 3] = [Self::Lf, Self::Crlf, Self::Cr];
+/// Line-ending classification detected when loading a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectedLineEnding {
+    /// Every line break in the loaded document shares one consistent style.
+    Uniform(SaveLineEnding),
+    /// Multiple line-ending styles were present in the loaded document.
+    Mixed,
+}
+
+impl DetectedLineEnding {
+    /// All line-ending classifications.
+    pub const ALL: [Self; 4] = [
+        Self::Uniform(SaveLineEnding::Lf),
+        Self::Uniform(SaveLineEnding::Crlf),
+        Self::Uniform(SaveLineEnding::Cr),
+        Self::Mixed,
+    ];
+
+    /// Stable identifier used by settings and GTK callbacks.
+    #[must_use]
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Uniform(style) => style.id(),
+            Self::Mixed => "mixed",
+        }
+    }
+
+    /// Compact user-facing label for status-bar and dialog surfaces.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Uniform(style) => style.label(),
+            Self::Mixed => "Mixed",
+        }
+    }
+
+    /// Parse a stable identifier back into a detected line-ending state.
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "mixed" => Some(Self::Mixed),
+            _ => SaveLineEnding::from_id(id).map(Self::Uniform),
+        }
+    }
+
+    /// Whether multiple line-ending styles were observed on load.
+    #[must_use]
+    pub const fn is_mixed(self) -> bool {
+        matches!(self, Self::Mixed)
+    }
 }
 
 /// Per-tab invisible-character rendering mode.
@@ -307,9 +372,9 @@ pub struct DocumentEncodingState {
     /// Encoding to use for the next save.
     pub save_encoding: DocumentEncoding,
     /// Line-ending style observed during the last load.
-    pub detected_line_ending: LineEnding,
+    pub detected_line_ending: DetectedLineEnding,
     /// Line-ending style the next save should write.
-    pub save_line_ending: LineEnding,
+    pub save_line_ending: SaveLineEnding,
     /// How certain the load pipeline was about the chosen decoding.
     pub decode_confidence: DecodeConfidence,
 }
@@ -319,8 +384,8 @@ impl Default for DocumentEncodingState {
         Self {
             opened_encoding: DocumentEncoding::Utf8,
             save_encoding: DocumentEncoding::Utf8,
-            detected_line_ending: LineEnding::Lf,
-            save_line_ending: LineEnding::Lf,
+            detected_line_ending: DetectedLineEnding::Uniform(SaveLineEnding::Lf),
+            save_line_ending: SaveLineEnding::Lf,
             decode_confidence: DecodeConfidence::Exact,
         }
     }
@@ -400,21 +465,40 @@ mod tests {
 
     #[test]
     fn line_endings_round_trip_ids_and_save_separators() {
-        let expected = [
-            (LineEnding::Lf, "lf", "LF", Some("\n")),
-            (LineEnding::Crlf, "crlf", "CRLF", Some("\r\n")),
-            (LineEnding::Cr, "cr", "CR", Some("\r")),
-            (LineEnding::Mixed, "mixed", "Mixed", None),
+        let expected_save = [
+            (SaveLineEnding::Lf, "lf", "LF", "\n"),
+            (SaveLineEnding::Crlf, "crlf", "CRLF", "\r\n"),
+            (SaveLineEnding::Cr, "cr", "CR", "\r"),
         ];
 
-        for (line_ending, id, label, separator) in expected {
-            assert_eq!(line_ending.id(), id);
-            assert_eq!(line_ending.label(), label);
-            assert_eq!(line_ending.separator(), separator);
-            assert_eq!(LineEnding::from_id(id), Some(line_ending));
+        for (save_ending, id, label, separator) in expected_save {
+            assert_eq!(save_ending.id(), id);
+            assert_eq!(save_ending.label(), label);
+            assert_eq!(save_ending.separator(), separator);
+            assert_eq!(SaveLineEnding::from_id(id), Some(save_ending));
         }
 
-        assert_eq!(LineEnding::from_id("unknown"), None);
+        assert_eq!(SaveLineEnding::from_id("mixed"), None);
+        assert_eq!(SaveLineEnding::from_id("unknown"), None);
+
+        let expected_detected = [
+            (DetectedLineEnding::Uniform(SaveLineEnding::Lf), "lf", "LF"),
+            (
+                DetectedLineEnding::Uniform(SaveLineEnding::Crlf),
+                "crlf",
+                "CRLF",
+            ),
+            (DetectedLineEnding::Uniform(SaveLineEnding::Cr), "cr", "CR"),
+            (DetectedLineEnding::Mixed, "mixed", "Mixed"),
+        ];
+
+        for (detected, id, label) in expected_detected {
+            assert_eq!(detected.id(), id);
+            assert_eq!(detected.label(), label);
+            assert_eq!(DetectedLineEnding::from_id(id), Some(detected));
+        }
+
+        assert_eq!(DetectedLineEnding::from_id("unknown"), None);
     }
 
     #[test]

@@ -27,16 +27,111 @@
 //! intent — a base path for relative links plus the workspace folders — reified
 //! so the preview stays a reusable widget instead of reaching into the shell.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 #[cfg(feature = "test-utils")]
 use std::sync::{Mutex, MutexGuard};
 
 use gtk4::prelude::*;
 
-use lushtext_model::values::{RenderGeneration, SharedPath, SharedPaths};
+use lushtext_model::values::{
+    Bytes, CodeBlockRefreshGeneration, EmbedGeneration, RenderGeneration, SharedPath, SharedPaths,
+};
+use lushtext_services::notes::markdown_render::{MarkdownImageAdmission, MarkdownRenderSession};
+
+use crate::ui::buffer_snapshot::BufferSnapshotHandle;
+
+pub(super) type LinkActivationCallback = Rc<dyn Fn(String)>;
+pub(super) type CodeBlockRefreshCompletionCallback = Box<dyn Fn()>;
+
+/// Queued GLib timers for deferred code-block width repair.
+#[derive(Default)]
+pub(super) struct CodeBlockRefreshTimers {
+    pub(super) idle: Option<glib::SourceId>,
+    pub(super) timeout: Option<glib::SourceId>,
+}
+
+/// Code-block width refresh tracking and deferred scheduling state.
+#[derive(Default)]
+pub(super) struct CodeBlockRefreshState {
+    pub(super) generation: CodeBlockRefreshGeneration,
+    pub(super) last_layout: Option<(i32, EmbedGeneration)>,
+    #[cfg(feature = "test-utils")]
+    pub(super) width_traversal_count: u64,
+    pub(super) timers: CodeBlockRefreshTimers,
+    pub(super) width_observer: Option<gtk_lush_viewport::ViewportObserver>,
+    pub(super) completion_callbacks: Vec<CodeBlockRefreshCompletionCallback>,
+}
+
+/// Grouped layout, embed, link, and deferred width-repair state for `LushtextMarkdownPreview`.
+#[derive(Default)]
+pub(super) struct PreviewLayoutState {
+    pub(super) showing_content: bool,
+    pub(super) rendered_embeds: Vec<RenderedEmbed>,
+    pub(super) rendered_embed_generation: EmbedGeneration,
+    pub(super) text_link_targets: Vec<RenderedTextLink>,
+    pub(super) link_activation_callback: Option<LinkActivationCallback>,
+    pub(super) background_opacity: f64,
+    pub(super) code_block_refresh: CodeBlockRefreshState,
+}
+
+/// Grouped snapshot planning and active render-session state for `LushtextMarkdownPreview`.
+#[derive(Default)]
+pub(super) struct PreviewPlanningRuntime {
+    pub(super) source_snapshot: Option<BufferSnapshotHandle>,
+    pub(super) render_session: MarkdownRenderSession,
+    pub(super) planning_worker_running: bool,
+    pub(super) planning_cancel_token: Option<Arc<AtomicBool>>,
+    pub(super) queued_plan: Option<GuardedPendingMarkdownPlan>,
+    #[cfg(feature = "test-utils")]
+    pub(super) projection_dispatch_count: u64,
+    #[cfg(feature = "test-utils")]
+    pub(super) projection_high_water_events: usize,
+}
+
+/// Grouped detached buffer/embed/work retirement state for `LushtextMarkdownPreview`.
+#[derive(Default)]
+pub(super) struct PreviewRetirementRuntime {
+    pub(super) retirement: Option<MarkdownRetirementSession>,
+    pub(super) retirement_armed: bool,
+    pub(super) deferred_work: Option<PendingMarkdownWork>,
+    #[cfg(feature = "test-utils")]
+    pub(super) retirement_generations_high_water: usize,
+    #[cfg(feature = "test-utils")]
+    pub(super) deferred_work_high_water: usize,
+    #[cfg(feature = "test-utils")]
+    pub(super) retirement_chars_high_water: usize,
+    #[cfg(feature = "test-utils")]
+    pub(super) retirement_items_high_water: usize,
+}
+
+/// Grouped local-image async queue and admission state for `LushtextMarkdownPreview`.
+#[derive(Default)]
+pub(super) struct PreviewImageRuntime {
+    pub(super) queue: VecDeque<super::PendingImageWork>,
+    pub(super) active: Option<super::ActiveImageWork>,
+    pub(super) current_work_count: usize,
+    pub(super) admission: Rc<RefCell<MarkdownImageAdmission>>,
+}
+
+/// Shared atomic mirror of the active markdown render generation.
+#[derive(Debug, Default)]
+pub(super) struct AtomicRenderGeneration(std::sync::atomic::AtomicU64);
+
+impl AtomicRenderGeneration {
+    pub(super) fn load(&self) -> RenderGeneration {
+        RenderGeneration::new(self.0.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    pub(super) fn store(&self, generation: RenderGeneration) {
+        self.0
+            .store(generation.get(), std::sync::atomic::Ordering::Release);
+    }
+}
 use lushtext_services::notes::markdown_render::{
     MAX_MARKDOWN_RETAINED_BYTES, MAX_MARKDOWN_SOURCE_BYTES, MarkdownEventBatch, MarkdownPlanLimit,
     MarkdownRenderPlan,
@@ -236,8 +331,8 @@ pub(super) type GuardedMarkdownPlan = crate::ui::plain_disposal::DisposalOwned<M
 pub(super) enum SnapshotMarkdownPlanOutcome {
     Planned(GuardedMarkdownPlan),
     Empty,
-    SourceLimited { source_bytes: usize },
-    CapacityUnavailable { source_bytes: usize },
+    SourceLimited { source_bytes: Bytes },
+    CapacityUnavailable { source_bytes: Bytes },
 }
 
 pub(super) fn try_guard_markdown_source(
@@ -272,7 +367,7 @@ pub(super) enum PendingMarkdownRender {
     /// Compact terminal request that avoids retaining an already over-limit source.
     SourceLimited {
         generation: RenderGeneration,
-        source_bytes: usize,
+        source_bytes: Bytes,
         context: MarkdownPreviewRenderContext,
     },
 }
@@ -305,11 +400,21 @@ impl PendingMarkdownWork {
     }
 }
 
-pub(super) struct PlainRetirementTerminal(pub(super) Arc<AtomicUsize>);
+#[derive(Default)]
+pub(super) struct PreviewTelemetry {
+    pub(super) render_generation: AtomicRenderGeneration,
+    pub(super) plain_retirement_jobs: AtomicU64,
+    pub(super) plain_retirement_pending: AtomicUsize,
+    pub(super) plain_retirement_pending_high_water: AtomicUsize,
+}
+
+pub(super) struct PlainRetirementTerminal(pub(super) Arc<PreviewTelemetry>);
 
 impl Drop for PlainRetirementTerminal {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        self.0
+            .plain_retirement_pending
+            .fetch_sub(1, Ordering::AcqRel);
     }
 }
 

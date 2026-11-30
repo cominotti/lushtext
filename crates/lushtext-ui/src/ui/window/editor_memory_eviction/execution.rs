@@ -51,37 +51,55 @@ pub(super) struct EditorMemoryTestHooks {
     pub(super) after_eviction: Option<Box<dyn FnOnce()>>,
 }
 
+/// Scalar pass lifecycle, generation, and counters consolidated into one `Cell`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct EditorMemoryMeta {
+    /// Algebraic pass lifecycle (`Idle`, `Scheduled`, or `Running`).
+    pub(super) phase: EditorMemoryEvaluationPhase,
+    /// Exceptional lifecycle state requiring a current full reconciliation.
+    pub(super) accounting_uncertain: bool,
+    /// Window-wide generation source used for deterministic least-recent use.
+    pub(super) next_access_generation: AccessGeneration,
+    /// Number of aggregate evaluations, retained for coalescing assertions.
+    pub(super) evaluation_count: u64,
+    /// Full tab scans performed only for enforcement or reconciliation.
+    pub(super) full_scan_count: u64,
+    /// Stable result of the most recently completed aggregate policy pass.
+    pub(super) last_outcome: EditorMemoryBudgetOutcome,
+    /// Idle dispatches used to prove candidate application stays bounded.
+    #[cfg(feature = "test-utils")]
+    pub(super) eviction_dispatch_count: u64,
+}
+
 /// Editor-memory accounting shared by the eviction helpers.
 #[derive(Default)]
 pub struct EditorMemoryState {
-    /// Algebraic pass lifecycle (`Idle`, `Scheduled`, or `Running`).
-    pub(super) phase: Cell<EditorMemoryEvaluationPhase>,
+    /// Consolidated scalar lifecycle, generation, and evaluation counters.
+    pub(super) meta: Cell<EditorMemoryMeta>,
     /// Constant-work per-editor residency records and saturating aggregates.
     pub(in crate::ui::window) ledger: RefCell<EditorResidencyLedger>,
     /// Previously selected editor, retained weakly for O(1) eligibility refresh.
     pub(super) active_editor: RefCell<Option<glib::WeakRef<LushtextEditorPage>>>,
-    /// Exceptional lifecycle state requiring a current full reconciliation.
-    pub(super) accounting_uncertain: Cell<bool>,
-    /// Window-wide generation source used for deterministic least-recent use.
-    pub(super) next_access_generation: Cell<AccessGeneration>,
-    /// Number of aggregate evaluations, retained for coalescing assertions.
-    pub(super) evaluation_count: Cell<u64>,
-    /// Full tab scans performed only for enforcement or reconciliation.
-    pub(super) full_scan_count: Cell<u64>,
-    /// Stable result of the most recently completed aggregate policy pass.
-    pub(super) last_outcome: Cell<EditorMemoryBudgetOutcome>,
-    /// Idle dispatches used to prove that candidate application stays bounded.
-    #[cfg(feature = "test-utils")]
-    pub(super) eviction_dispatch_count: Cell<u64>,
     /// One-shot race injectors for stale-plan tests.
     #[cfg(feature = "test-utils")]
     pub(super) hooks: RefCell<EditorMemoryTestHooks>,
 }
 
 impl EditorMemoryState {
+    pub(super) fn meta(&self) -> EditorMemoryMeta {
+        self.meta.get()
+    }
+
+    pub(super) fn update_meta<R>(&self, f: impl FnOnce(&mut EditorMemoryMeta) -> R) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
+
     pub(super) fn evaluation_running(&self) -> bool {
         matches!(
-            self.phase.get(),
+            self.meta.get().phase,
             EditorMemoryEvaluationPhase::Running { .. }
         )
     }
@@ -89,7 +107,7 @@ impl EditorMemoryState {
     #[cfg(any(test, feature = "test-utils"))]
     pub(super) fn evaluation_armed(&self) -> bool {
         matches!(
-            self.phase.get(),
+            self.meta.get().phase,
             EditorMemoryEvaluationPhase::Scheduled
                 | EditorMemoryEvaluationPhase::Running {
                     rearm_after: true,
@@ -100,7 +118,7 @@ impl EditorMemoryState {
 
     pub(super) fn applying_eviction(&self) -> bool {
         matches!(
-            self.phase.get(),
+            self.meta.get().phase,
             EditorMemoryEvaluationPhase::Running {
                 applying_eviction: true,
                 ..
@@ -109,44 +127,48 @@ impl EditorMemoryState {
     }
 
     pub(super) fn set_rearm_after(&self) {
-        if let EditorMemoryEvaluationPhase::Running {
-            applying_eviction, ..
-        } = self.phase.get()
-        {
-            self.phase.set(EditorMemoryEvaluationPhase::Running {
-                rearm_after: true,
-                applying_eviction,
-            });
-        }
+        self.update_meta(|m| {
+            if let EditorMemoryEvaluationPhase::Running {
+                applying_eviction, ..
+            } = m.phase
+            {
+                m.phase = EditorMemoryEvaluationPhase::Running {
+                    rearm_after: true,
+                    applying_eviction,
+                };
+            }
+        });
     }
 
     pub(super) fn set_applying_eviction(&self, applying: bool) {
-        if let EditorMemoryEvaluationPhase::Running { rearm_after, .. } = self.phase.get() {
-            self.phase.set(EditorMemoryEvaluationPhase::Running {
-                rearm_after,
-                applying_eviction: applying,
-            });
-        }
+        self.update_meta(|m| {
+            if let EditorMemoryEvaluationPhase::Running { rearm_after, .. } = m.phase {
+                m.phase = EditorMemoryEvaluationPhase::Running {
+                    rearm_after,
+                    applying_eviction: applying,
+                };
+            }
+        });
     }
 
     pub(super) fn take_rearm_after(&self) -> bool {
-        match self.phase.get() {
+        self.update_meta(|m| match m.phase {
             EditorMemoryEvaluationPhase::Running {
                 rearm_after: true,
                 applying_eviction,
             } => {
-                self.phase.set(EditorMemoryEvaluationPhase::Running {
+                m.phase = EditorMemoryEvaluationPhase::Running {
                     rearm_after: false,
                     applying_eviction,
-                });
+                };
                 true
             }
             EditorMemoryEvaluationPhase::Scheduled => {
-                self.phase.set(EditorMemoryEvaluationPhase::Idle);
+                m.phase = EditorMemoryEvaluationPhase::Idle;
                 true
             }
             _ => false,
-        }
+        })
     }
 }
 
@@ -178,9 +200,9 @@ pub(super) fn apply_decision(window: &LushtextWindow, decision: EditorMemoryBudg
         };
         let memory = &window.imp().editor_memory;
         #[cfg(feature = "test-utils")]
-        memory
-            .eviction_dispatch_count
-            .set(memory.eviction_dispatch_count.get().wrapping_add(1));
+        memory.update_meta(|m| {
+            m.eviction_dispatch_count = m.eviction_dispatch_count.wrapping_add(1);
+        });
 
         // Any transition outside `evict()` invalidates aggregate totals and
         // candidate ordering. Resnapshot instead of applying a stale plan.
@@ -239,7 +261,10 @@ pub(super) fn apply_decision(window: &LushtextWindow, decision: EditorMemoryBudg
             }
         }
 
-        match policy::continuation_step(actual_projected, !candidates.is_empty()) {
+        match policy::continuation_step(
+            lushtext_model::values::Bytes::from_bytes(actual_projected),
+            !candidates.is_empty(),
+        ) {
             ContinuationStep::Continue => glib::ControlFlow::Continue,
             step => {
                 let outcome = step
@@ -265,9 +290,9 @@ pub(super) fn apply_decision(window: &LushtextWindow, decision: EditorMemoryBudg
 /// residency change could ever start another pass.
 fn finish(window: &LushtextWindow, outcome: EditorMemoryBudgetOutcome) -> bool {
     let memory = &window.imp().editor_memory;
-    memory.last_outcome.set(outcome);
+    memory.update_meta(|m| m.last_outcome = outcome);
     let rearm = memory.take_rearm_after();
-    memory.phase.set(EditorMemoryEvaluationPhase::Idle);
+    memory.update_meta(|m| m.phase = EditorMemoryEvaluationPhase::Idle);
     rearm
 }
 
@@ -287,7 +312,7 @@ fn candidate_pages(
     for index in 0..tab_view.n_pages() {
         let page = tab_view.nth_page(index);
         if let Some(editor) = page.child().downcast_ref::<LushtextEditorPage>() {
-            let editor_id = EditorId::new(editor.as_ptr() as usize);
+            let editor_id = editor.editor_id();
             if candidate_ids.contains(&editor_id) {
                 pages.insert(editor_id, (page.downgrade(), editor.downgrade()));
             }

@@ -98,11 +98,12 @@ impl LushtextCommandPalette {
                     obj.imp().project_list_item(&list_item, view);
                 }
             });
-            if let Some((previous, handler)) = imp
-                .bound_rows
+            let prev = imp
+                .category_state
                 .borrow_mut()
-                .insert(list_item.clone(), (item, handler))
-            {
+                .bound_rows
+                .insert(list_item.clone(), (item, handler));
+            if let Some((previous, handler)) = prev {
                 previous.disconnect(handler);
             }
         });
@@ -112,10 +113,16 @@ impl LushtextCommandPalette {
             let list_item = list_item
                 .downcast_ref::<gtk4::ListItem>()
                 .expect("ListItem");
-            if let Some(obj) = unbind_obj_weak.upgrade()
-                && let Some((item, handler)) = obj.imp().bound_rows.borrow_mut().remove(list_item)
-            {
-                item.disconnect(handler);
+            if let Some(obj) = unbind_obj_weak.upgrade() {
+                let removed = obj
+                    .imp()
+                    .category_state
+                    .borrow_mut()
+                    .bound_rows
+                    .remove(list_item);
+                if let Some((item, handler)) = removed {
+                    item.disconnect(handler);
+                }
             }
             if let Some(row) = list_item.child().and_downcast::<gtk4::Box>() {
                 accessibility::clear_row_accessibility(&row);
@@ -322,7 +329,7 @@ impl LushtextCommandPalette {
             "Command palette mode",
             "Choose which result category to search",
         );
-        accessibility::set_value_text(&*self.mode_dropdown, self.mode.get().label());
+        accessibility::set_value_text(&*self.mode_dropdown, self.search.borrow().mode.label());
         accessibility::set_role(&*self.results_view, gtk4::AccessibleRole::List);
         accessibility::set_labelled_description(
             &*self.results_view,
@@ -349,8 +356,8 @@ impl LushtextCommandPalette {
     /// `query_execution::settle_query_flight` owns stage 4 and calls this once it
     /// has proved the completion is still current.
     pub(super) fn publish_search_rows(&self, rows: Vec<PaletteSearchRow>, query: &str) {
-        let mode = self.mode.get();
-        let workspace_group_label = self.workspace_group_label.borrow().clone();
+        let mode = self.search.borrow().mode;
+        let workspace_group_label = self.sources.borrow().workspace_group_label.clone();
         let categories = grouped_row_categories(&rows, mode);
         let items: Vec<PaletteItem> = rows
             .into_iter()
@@ -373,7 +380,8 @@ impl LushtextCommandPalette {
                 policy::QueryTextState::from_is_empty(query.is_empty()),
             ));
 
-        let selected = match self.leaving_category.take() {
+        let leaving = self.category_state.borrow_mut().leaving_category.take();
+        let selected = match leaving {
             Some(category) => policy::leave_selection(&grouped_row_kinds(&items), category),
             None => self.first_activatable_position(),
         };
@@ -391,7 +399,7 @@ impl LushtextCommandPalette {
     /// view: headers skipped in the grouped view, an O(1) clamp in the
     /// category view.
     pub(super) fn move_selection(&self, delta: i32) {
-        if self.category.get().is_some() {
+        if self.category_state.borrow().category.is_some() {
             let Some(selection) = self.category_selection() else {
                 return;
             };
@@ -441,7 +449,7 @@ impl LushtextCommandPalette {
     /// Presentation-only source headers are ignored before forwarding the row
     /// to the registered activation callback.
     pub fn activate_selected(&self) {
-        if self.category.get().is_some() {
+        if self.category_state.borrow().category.is_some() {
             if let Some(selection) = self.category_selection() {
                 self.activate_category_at(selection.selected());
             }
@@ -491,7 +499,7 @@ impl LushtextCommandPalette {
         if !item.is_activatable() {
             return;
         }
-        let callback = self.activate_callback.borrow().clone();
+        let callback = self.search.borrow().activate_callback.clone();
         if let Some(cb) = callback {
             cb(item);
         }
@@ -524,10 +532,11 @@ impl LushtextCommandPalette {
     /// Read through `try_get`, so the evidence surface stays honest on a
     /// disposed widget.
     pub(super) fn visible_selected_position(&self) -> Option<u32> {
-        if self.category.get().is_some() && !self.category_rows_current() {
+        let in_category = self.category_state.borrow().category.is_some();
+        if in_category && !self.category_rows_current() {
             return None;
         }
-        let view = if self.category.get().is_some() {
+        let view = if in_category {
             self.category_view.try_get()
         } else {
             self.results_view.try_get()
@@ -546,8 +555,8 @@ impl LushtextCommandPalette {
 
     /// Project live palette search state into accessible states and values.
     pub(super) fn refresh_accessibility_state(&self) {
-        let searching = self.searching.get();
-        let in_category = self.category.get().is_some();
+        let searching = self.search.borrow().searching;
+        let in_category = self.category_state.borrow().category.is_some();
         let (result_count, selected_name) = if in_category {
             // The model's length and the selection's own item: no walk.
             // Before the view's first publish it lists no rows of its own.

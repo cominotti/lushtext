@@ -68,6 +68,8 @@ pub struct FileIndexMutationLedger {
     batch: Batch,
 }
 
+pub use self::storage::FileIndexMutationBatch;
+
 /// Per-batch scratch: the directory map, the dead directories, and the
 /// records added or re-keyed, whose keys the finish merges.
 #[derive(Default)]
@@ -704,9 +706,8 @@ impl FileIndex {
     ///
     /// Callers must keep this operation on a background worker.
     pub fn add_path(&mut self, path: &Path, workspace_folder: &SharedPath) {
-        let mut ledger = self.incremental_mutation_ledger();
-        self.add_path_for_bounded_batch(path, workspace_folder, &mut ledger);
-        self.finish_mutation_batch(&mut ledger);
+        let mut batch = self.begin_mutation_batch();
+        batch.add_path(path, workspace_folder);
     }
 
     pub fn add_path_for_bounded_batch(
@@ -848,9 +849,8 @@ impl FileIndex {
 
     /// Remove a file (or all files under a directory) from the index.
     pub fn remove_path(&mut self, path: &Path) {
-        let mut ledger = self.incremental_mutation_ledger();
-        self.remove_path_for_bounded_batch(path, &mut ledger);
-        self.finish_mutation_batch(&mut ledger);
+        let mut batch = self.begin_mutation_batch();
+        batch.remove_path(path);
     }
 
     pub fn remove_path_for_bounded_batch(
@@ -901,19 +901,27 @@ impl FileIndex {
 
     /// Every live directory in `dir`'s subtree, `dir` included.
     fn subtree(&self, dir: u32, ledger: &FileIndexMutationLedger) -> Vec<bool> {
-        let mut state = vec![0u8; self.dirs.len()];
-        state[dir as usize] = 2;
+        #[repr(u8)]
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum SubtreeVisit {
+            Unvisited = 0,
+            Outside = 1,
+            Below = 2,
+        }
+
+        let mut state = vec![SubtreeVisit::Unvisited; self.dirs.len()];
+        state[dir as usize] = SubtreeVisit::Below;
         for start in 0..self.dirs.len() {
-            if state[start] != 0 {
+            if state[start] != SubtreeVisit::Unvisited {
                 continue;
             }
             let mut chain = Vec::new();
             let mut current = start;
             let below = loop {
                 match state[current] {
-                    2 => break true,
-                    1 => break false,
-                    _ => {}
+                    SubtreeVisit::Below => break true,
+                    SubtreeVisit::Outside => break false,
+                    SubtreeVisit::Unvisited => {}
                 }
                 chain.push(current);
                 let parent = self.dirs[current].parent;
@@ -922,15 +930,21 @@ impl FileIndex {
                 }
                 current = parent as usize;
             };
+            let resolved = if below {
+                SubtreeVisit::Below
+            } else {
+                SubtreeVisit::Outside
+            };
             for id in chain {
-                state[id] = if below { 2 } else { 1 };
+                state[id] = resolved;
             }
         }
         state
             .iter()
             .enumerate()
             .map(|(id, state)| {
-                *state == 2 && !Self::dir_dead(u32::try_from(id).unwrap_or(u32::MAX), ledger)
+                *state == SubtreeVisit::Below
+                    && !Self::dir_dead(u32::try_from(id).unwrap_or(u32::MAX), ledger)
             })
             .collect()
     }

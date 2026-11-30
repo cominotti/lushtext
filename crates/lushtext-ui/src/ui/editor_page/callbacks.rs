@@ -106,7 +106,7 @@ impl LushtextEditorPage {
 
     /// Settle the current alert for a successful load.
     pub(crate) fn settle_inline_notification_after_load(&self) -> bool {
-        let superseded = self.imp().document_metadata.alert.get().lifetime
+        let superseded = self.imp().document_metadata.facts.get().alert.lifetime
             == InlineAlertLifetime::SupersededByLoad;
         let callback = self
             .imp()

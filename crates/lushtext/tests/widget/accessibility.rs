@@ -277,13 +277,14 @@ fn test_announcing_through_a_realized_test_context_is_skipped_not_fatal() {
 
 #[test]
 fn test_bounded_announcement_text_preserves_utf8_and_caps_length() {
-    let bounded = accessibility::bounded_announcement_text("abcde", 4);
+    use lushtext_model::values::CharCount;
+    let bounded = accessibility::bounded_announcement_text("abcde", CharCount::new(4));
     assert_eq!(bounded, "a...");
 
-    let bounded = accessibility::bounded_announcement_text("åßçde", 4);
+    let bounded = accessibility::bounded_announcement_text("åßçde", CharCount::new(4));
     assert_eq!(bounded, "å...");
 
-    let tiny = accessibility::bounded_announcement_text("abcdef", 2);
+    let tiny = accessibility::bounded_announcement_text("abcdef", CharCount::new(2));
     assert_eq!(tiny, "..");
 }
 

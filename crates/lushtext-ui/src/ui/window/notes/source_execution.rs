@@ -36,7 +36,6 @@
 //! reservation to it, so a rejected or stale result is retired off the GTK thread
 //! rather than freed inside a completion turn.
 
-use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -61,17 +60,14 @@ use lushtext_services::palette::{
 use lushtext_services::persistence::recovery_metadata::RecoveryDiagnostic;
 use lushtext_services::{palette as palette_service, persistence::json_store};
 
-use super::browser::{
-    NotesBrowserEntry, NotesBrowserState, NotesListPhase, NotesSourcePhase,
-    OpenEditorSnapshotEvidence,
-};
+use super::browser::{NotesBrowserEntry, NotesBrowserState, OpenEditorSnapshotEvidence};
 use super::policy;
 use super::policy::{
     CaptureSliceDecision, NOTES_OPEN_EDITOR_SNAPSHOT_RETAINED_BYTE_LIMIT, NotesBrowserListedCount,
     NotesBrowserModeExt as _, capture_slice_decision, capture_slice_rows,
 };
 use super::query_execution::{submit_notes_browser_query, update_notes_browser_limit_label};
-use super::seams::{NotesBrowserFacts, NotesBrowserTicket, SourceFlight};
+use super::seams::{NotesBrowserFacts, NotesBrowserTicket, OpenEditorCaptureOwner, SourceFlight};
 use super::{LushtextWindow, notes_browser_source_limits};
 
 enum GuardedNoteSourceOutcome {
@@ -97,16 +93,19 @@ fn guard_note_source_on_worker(
             let entries = std::mem::take(&mut load.entries).into_boxed_slice();
             debug_assert_eq!(
                 metrics.retained_bytes,
-                lushtext_model::workspace::palette::palette_note_entries_retained_byte_weight(
-                    &entries
+                lushtext_model::values::Bytes::from_bytes(
+                    lushtext_model::workspace::palette::palette_note_entries_retained_byte_weight(
+                        &entries
+                    )
                 )
             );
             debug_assert!(
-                metrics.retained_bytes <= palette_service::MAX_PALETTE_NOTE_RETAINED_BYTES
+                metrics.retained_bytes.as_bytes()
+                    <= palette_service::MAX_PALETTE_NOTE_RETAINED_BYTES
             );
             GuardedNoteSourceOutcome::Complete {
                 load,
-                entries: reservation.shrink_to_and_own(metrics.retained_bytes, entries),
+                entries: reservation.shrink_to_and_own(metrics.retained_bytes.as_bytes(), entries),
                 had_recovery_diagnostics,
             }
         }
@@ -135,7 +134,7 @@ impl LushtextWindow {
         let state_weak = Rc::downgrade(state);
         state.snapshot_capture.start(capture, move |capture| {
             if let Some(state) = state_weak.upgrade()
-                && !state.disposed.get()
+                && !state.meta.get().disposed
             {
                 submit_captured_notes_browser_source(&state, capture);
             }
@@ -246,8 +245,9 @@ impl LushtextWindow {
         };
         let start = self
             .imp()
-            .command_palette_note_refreshes
+            .palette_runtime
             .borrow_mut()
+            .command_palette_note_refreshes
             .submit(request);
         if let Some(start) = start {
             self.start_command_palette_note_refresh(start);
@@ -285,10 +285,11 @@ impl LushtextWindow {
                 },
             );
         let Some(reservation) = reservation else {
-            debug_assert!(self.imp().command_palette_note_admission.borrow().is_none());
-            self.imp()
-                .command_palette_note_admission
-                .replace(Some(start));
+            {
+                let mut palette_runtime = self.imp().palette_runtime.borrow_mut();
+                debug_assert!(palette_runtime.command_palette_note_admission.is_none());
+                palette_runtime.command_palette_note_admission = Some(start);
+            }
             let window_weak = self.downgrade();
             self.imp()
                 .command_palette_note_capacity_wakeup
@@ -342,8 +343,9 @@ impl LushtextWindow {
     fn retry_command_palette_note_admission(&self) {
         let Some(start) = self
             .imp()
-            .command_palette_note_admission
+            .palette_runtime
             .borrow_mut()
+            .command_palette_note_admission
             .take()
         else {
             return;
@@ -354,8 +356,9 @@ impl LushtextWindow {
     fn finish_cancelled_command_palette_note_admission(&self) {
         let cancelled = self
             .imp()
-            .command_palette_note_admission
+            .palette_runtime
             .borrow()
+            .command_palette_note_admission
             .as_ref()
             .is_some_and(|start| start.cancellation.is_cancelled());
         if !cancelled {
@@ -364,8 +367,9 @@ impl LushtextWindow {
         self.imp().command_palette_note_capacity_wakeup.cancel();
         let start = self
             .imp()
-            .command_palette_note_admission
+            .palette_runtime
             .borrow_mut()
+            .command_palette_note_admission
             .take();
         if let Some(start) = start {
             self.finish_command_palette_note_refresh(
@@ -381,9 +385,13 @@ impl LushtextWindow {
         result: GuardedNoteSourceOutcome,
     ) {
         let (accepted, next) = {
-            let mut refreshes = self.imp().command_palette_note_refreshes.borrow_mut();
-            let accepted = refreshes.is_current(generation);
-            let next = refreshes.finish(generation);
+            let mut palette_runtime = self.imp().palette_runtime.borrow_mut();
+            let accepted = palette_runtime
+                .command_palette_note_refreshes
+                .is_current(generation);
+            let next = palette_runtime
+                .command_palette_note_refreshes
+                .finish(generation);
             (accepted, next)
         };
 
@@ -440,14 +448,11 @@ impl LushtextWindow {
 
     fn invalidate_command_palette_note_source(&self) {
         self.imp().command_palette_note_capture.stop();
-        self.imp()
-            .command_palette_note_refreshes
-            .borrow_mut()
-            .invalidate();
-        self.imp()
-            .command_palette_note_admission
-            .borrow_mut()
-            .take();
+        {
+            let mut palette_runtime = self.imp().palette_runtime.borrow_mut();
+            palette_runtime.command_palette_note_refreshes.invalidate();
+            palette_runtime.command_palette_note_admission.take();
+        }
         self.imp().command_palette_note_capacity_wakeup.cancel();
         self.imp().command_palette.clear_note_entries();
     }
@@ -484,12 +489,14 @@ pub(super) fn start_notes_browser_source_load(
     let Some(reservation) = reservation else {
         let mode = start.request.mode;
         debug_assert!(!matches!(
-            *state.source_phase.borrow(),
-            NotesSourcePhase::AwaitingAdmission(_)
+            state.source.borrow().source_phase,
+            super::row_model::NotesSourcePhase::AwaitingAdmission(_)
         ));
-        state
-            .source_phase
-            .replace(NotesSourcePhase::AwaitingAdmission(Box::new(start)));
+        let prev = std::mem::replace(
+            &mut state.source.borrow_mut().source_phase,
+            super::row_model::NotesSourcePhase::AwaitingAdmission(Box::new(start)),
+        );
+        drop(prev);
         let state_weak = Rc::downgrade(state);
         state.source_capacity_wakeup.arm(observed_epoch, move || {
             if let Some(state) = state_weak.upgrade() {
@@ -539,16 +546,21 @@ pub(super) fn start_notes_browser_source_load(
 }
 
 pub(super) fn retry_notes_browser_source_admission(state: &Rc<NotesBrowserState>) {
-    if !matches!(
-        *state.source_phase.borrow(),
-        NotesSourcePhase::AwaitingAdmission(_)
-    ) {
-        return;
-    }
-    let NotesSourcePhase::AwaitingAdmission(start) =
-        state.source_phase.replace(NotesSourcePhase::Loading)
-    else {
-        return;
+    let start = {
+        let mut src = state.source.borrow_mut();
+        if !matches!(
+            src.source_phase,
+            super::row_model::NotesSourcePhase::AwaitingAdmission(_)
+        ) {
+            return;
+        }
+        let super::row_model::NotesSourcePhase::AwaitingAdmission(start) = std::mem::replace(
+            &mut src.source_phase,
+            super::row_model::NotesSourcePhase::Loading,
+        ) else {
+            return;
+        };
+        start
     };
     start_notes_browser_source_load(state, *start);
 }
@@ -560,14 +572,17 @@ fn finish_notes_browser_source_load(
     result: GuardedNoteSourceOutcome,
 ) {
     let ticket = NotesBrowserTicket::<SourceFlight>::new(generation, mode);
+    let meta = state.meta.get();
     let (accepted, next) = {
-        let mut refreshes = state.source_refreshes.borrow_mut();
+        let mut src = state.source.borrow_mut();
         let accepted = ticket.may_publish(&NotesBrowserFacts::new(
-            super::seams::CoordinatorCurrency::from_is_current(refreshes.is_current(generation)),
-            state.mode.get(),
-            super::seams::BrowserDisposal::from_disposed(state.disposed.get()),
+            super::seams::CoordinatorCurrency::from_is_current(
+                src.source_refreshes.is_current(generation),
+            ),
+            meta.mode,
+            super::seams::BrowserDisposal::from_disposed(meta.disposed),
         ));
-        let next = refreshes.finish(generation);
+        let next = src.source_refreshes.finish(generation);
         (accepted, next)
     };
     if accepted {
@@ -583,16 +598,19 @@ fn finish_notes_browser_source_load(
                     .all_entries
                     .replace(Arc::new(entries.into_retained_current()));
                 drop(previous);
-                *state.source_truncation.borrow_mut() = source_truncation;
-                state
-                    .source_generation
-                    .set(state.source_generation.get().next());
-                state.listed_count.set(NotesBrowserListedCount {
-                    listed,
-                    found: load.rows_found.max(listed),
-                    found_is_lower_bound: load.found_is_lower_bound,
+                {
+                    let mut src = state.source.borrow_mut();
+                    src.source_truncation = source_truncation;
+                    src.source_phase = super::row_model::NotesSourcePhase::Ready;
+                }
+                state.update_meta(|m| {
+                    m.source_generation = m.source_generation.next();
+                    m.listed_count = NotesBrowserListedCount {
+                        listed,
+                        found: load.rows_found.max(listed),
+                        found_is_lower_bound: load.found_is_lower_bound,
+                    };
                 });
-                state.source_phase.replace(NotesSourcePhase::Ready);
                 // The limit notice and its one announcement follow the query
                 // publish; a byte cut is no longer a status-bar warning.
                 if had_recovery_diagnostics {
@@ -625,42 +643,53 @@ fn finish_notes_browser_source_load(
 impl NotesBrowserState {
     pub(super) fn begin_mode(&self, mode: palette_service::NotesBrowserMode) {
         let _ = self.search_debounce.invalidate();
-        self.query_runtime.borrow_mut().invalidate();
-        self.source_phase.replace(NotesSourcePhase::Loading);
-        self.source_truncation.borrow_mut().clear();
-        self.listed_count.set(NotesBrowserListedCount::default());
-        let previous = self.list_phase.replace(NotesListPhase::Idle);
-        drop(previous);
+        let old_phase = {
+            let mut src = self.source.borrow_mut();
+            src.query_runtime.invalidate();
+            src.source_truncation.clear();
+            src.preview_loads.invalidate();
+            std::mem::replace(
+                &mut src.source_phase,
+                super::row_model::NotesSourcePhase::Loading,
+            )
+        };
+        drop(old_phase);
+        self.update_meta(|m| m.listed_count = NotesBrowserListedCount::default());
+        let prev_list = std::mem::take(&mut self.list.borrow_mut().list_phase);
+        drop(prev_list);
         self.rows.clear();
         update_notes_browser_limit_label(self);
         self.split_view.set_show_content(false);
-        self.preview_loads.borrow_mut().invalidate();
         self.configure_mode(mode);
     }
 
-    /// Cancel source/query publication and release retained browser payloads.
-    ///
-    /// Runs inside the dialog's `closed`, which `AdwDialog::close()` emits in
-    /// the close input's own dispatch (`lighten-notes-browser-rows` task 1.3).
-    /// Emptying the model there tore the about 205 realized rows down in that
-    /// dispatch (13–15 ms); the rows are instead retired in slices once the
-    /// close animation has unmapped the list, and the source is released when
-    /// the list is empty. The retirement holds this state (and through it the
-    /// dialog and its list) until then.
     pub(super) fn dispose_runtime(self: &Rc<Self>) {
-        if self.disposed.replace(true) {
+        if self.update_meta(|m| std::mem::replace(&mut m.disposed, true)) {
             return;
         }
         let _ = self.search_debounce.invalidate();
-        self.source_refreshes.borrow_mut().invalidate();
-        self.source_phase.replace(NotesSourcePhase::Loading);
+        let old_phase = {
+            let mut src = self.source.borrow_mut();
+            src.source_refreshes.invalidate();
+            src.query_runtime.invalidate();
+            src.preview_loads.invalidate();
+            std::mem::replace(
+                &mut src.source_phase,
+                super::row_model::NotesSourcePhase::Loading,
+            )
+        };
+        drop(old_phase);
         self.source_capacity_wakeup.cancel();
-        self.query_runtime.borrow_mut().invalidate();
-        self.preview_loads.borrow_mut().invalidate();
         stop_open_editor_capture(self);
-        let previous = self.list_phase.replace(NotesListPhase::Idle);
-        drop(previous);
-        self.bound_rows.take().clear();
+        let (prev_list, mut bound) = {
+            let mut list = self.list.borrow_mut();
+            (
+                std::mem::take(&mut list.list_phase),
+                std::mem::take(&mut list.bound_rows),
+            )
+        };
+        drop(prev_list);
+        bound.clear();
         let state = Rc::clone(self);
         let retirement = crate::ui::list_retirement::RowRetirement::start(
             Box::new(self.rows.clone()),
@@ -668,7 +697,8 @@ impl NotesBrowserState {
             Box::new(Rc::clone(self)),
             Box::new(move || state.release_source()),
         );
-        let mut retirements = self.window.imp().notes_row_retirements.borrow_mut();
+        let mut runtime = self.window.imp().shell_runtime.borrow_mut();
+        let retirements = &mut runtime.notes_row_retirements;
         retirements.retain(crate::ui::list_retirement::RowRetirement::is_retiring);
         retirements.push(retirement);
     }
@@ -727,60 +757,6 @@ impl OpenEditorSnapshotCapture {
     }
 }
 
-type CaptureDone = Box<dyn FnOnce(OpenEditorSnapshotCapture)>;
-
-/// The owner of one consumer's capture: the capture in progress, the idle
-/// source running its turns, what to do with it once every editor is
-/// captured, and its evidence. A new start replaces a running capture.
-#[derive(Default)]
-pub(crate) struct OpenEditorCaptureOwner {
-    capture: RefCell<Option<OpenEditorSnapshotCapture>>,
-    source: RefCell<Option<glib::SourceId>>,
-    on_done: RefCell<Option<CaptureDone>>,
-    evidence: Cell<OpenEditorSnapshotEvidence>,
-}
-
-impl OpenEditorCaptureOwner {
-    /// Start `capture` in sliced `G_PRIORITY_DEFAULT_IDLE` turns; `on_done`
-    /// runs after the last one.
-    pub(super) fn start(
-        self: &Rc<Self>,
-        capture: OpenEditorSnapshotCapture,
-        on_done: impl FnOnce(OpenEditorSnapshotCapture) + 'static,
-    ) {
-        self.stop();
-        self.capture.replace(Some(capture));
-        self.on_done.replace(Some(Box::new(on_done)));
-        let owner = Rc::downgrade(self);
-        let source = glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
-            let Some(owner) = owner.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            run_open_editor_capture_turn(&owner)
-        });
-        self.source.replace(Some(source));
-    }
-
-    /// Stop a running capture and remove its turn source.
-    pub(in crate::ui::window) fn stop(&self) {
-        if let Some(source) = self.source.borrow_mut().take() {
-            source.remove();
-        }
-        self.capture.borrow_mut().take();
-        self.on_done.borrow_mut().take();
-    }
-
-    /// Whether a capture is in progress.
-    pub(crate) fn is_capturing(&self) -> bool {
-        self.capture.borrow().is_some()
-    }
-
-    /// Turns, restarts, rows counted but not copied, and the longest turn.
-    pub(super) fn evidence(&self) -> OpenEditorSnapshotEvidence {
-        self.evidence.get()
-    }
-}
-
 /// One editor's capture in progress.
 struct EditorCapture {
     editor: LushtextEditorPage,
@@ -824,20 +800,23 @@ const fn capture_turn_capped_for_test(_units: usize) -> bool {
 }
 
 /// Run one capture turn; after the last, hand the capture to its consumer.
-fn run_open_editor_capture_turn(owner: &Rc<OpenEditorCaptureOwner>) -> glib::ControlFlow {
+pub(super) fn run_open_editor_capture_turn(
+    owner: &Rc<OpenEditorCaptureOwner>,
+) -> glib::ControlFlow {
     let start = std::time::Instant::now();
     let mut units = 0usize;
     let mut done = false;
     {
-        let mut slot = owner.capture.borrow_mut();
-        let Some(capture) = slot.as_mut() else {
-            drop(slot);
-            owner.source.borrow_mut().take();
+        let mut slot = owner.active.borrow_mut();
+        let Some(active) = slot.as_mut() else {
             return glib::ControlFlow::Break;
         };
+        let capture = &mut active.capture;
         let mut evidence = owner.evidence.get();
         while turn_continues(
-            u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX),
+            lushtext_model::values::Micros::from_us(
+                u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX),
+            ),
             units,
         ) && !capture_turn_capped_for_test(units)
         {
@@ -857,11 +836,10 @@ fn run_open_editor_capture_turn(owner: &Rc<OpenEditorCaptureOwner>) -> glib::Con
     if !done {
         return glib::ControlFlow::Continue;
     }
-    owner.source.borrow_mut().take();
-    let capture = owner.capture.borrow_mut().take();
-    let on_done = owner.on_done.borrow_mut().take();
-    if let (Some(capture), Some(on_done)) = (capture, on_done) {
-        on_done(capture);
+    let active = owner.active.borrow_mut().take();
+    if let Some(mut active) = active {
+        let _ = active.source.take();
+        (active.on_done)(active.capture);
     }
     glib::ControlFlow::Break
 }
@@ -947,12 +925,24 @@ fn start_next_editor(capture: &mut OpenEditorSnapshotCapture) -> CaptureUnit {
             .unwrap_or(u64::MAX)
             .saturating_add(policy::open_editor_snapshot_heap_bytes(
                 path.capacity(),
-                open_tab_source
-                    .as_ref()
-                    .and_then(|source| source.workspace_name.as_ref().map(String::capacity)),
-                open_tab_source
-                    .as_ref()
-                    .and_then(|source| source.workspace_folder.as_ref().map(PathBuf::capacity)),
+                open_tab_source.as_ref().and_then(|source| match source {
+                    lushtext_model::workspace::palette::PaletteOpenTabSource::InWorkspace {
+                        workspace_name,
+                        ..
+                    } => Some(workspace_name.capacity()),
+                    lushtext_model::workspace::palette::PaletteOpenTabSource::OutsideWorkspace => {
+                        None
+                    }
+                }),
+                open_tab_source.as_ref().and_then(|source| match source {
+                    lushtext_model::workspace::palette::PaletteOpenTabSource::InWorkspace {
+                        workspace_folder,
+                        ..
+                    } => workspace_folder.as_ref().map(PathBuf::capacity),
+                    lushtext_model::workspace::palette::PaletteOpenTabSource::OutsideWorkspace => {
+                        None
+                    }
+                }),
             ));
         if !capture.counting_only && capture.budget.admit(charge) == Admission::Limited {
             capture.counting_only = true;
@@ -1016,7 +1006,7 @@ fn submit_captured_notes_browser_source(
         mode: capture.mode,
         limits: notes_browser_source_limits(),
     };
-    let start = state.source_refreshes.borrow_mut().submit(request);
+    let start = state.source.borrow_mut().source_refreshes.submit(request);
     if let Some(start) = start {
         start_notes_browser_source_load(state, start);
     }

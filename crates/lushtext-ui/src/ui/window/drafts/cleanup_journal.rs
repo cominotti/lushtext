@@ -44,7 +44,7 @@ impl LushtextWindow {
             return;
         }
         let drafts = &self.imp().drafts;
-        drafts.orphan_cleanup_failure_streak.set(0);
+        drafts.update_flags(|f| f.orphan_cleanup_failure_streak = 0);
         drafts.clear_orphan_cleanup_pending_offset();
         drafts.orphan_cleanup_timer.arm(
             self,
@@ -68,7 +68,7 @@ impl LushtextWindow {
     /// Run one inspect/execute pass off the GTK thread and merge exact commits.
     pub(super) fn run_orphan_cleanup_pass(&self, manifest_offset: usize) {
         let drafts = &self.imp().drafts;
-        if !drafts.manifest_authority.get().is_trusted() {
+        if !drafts.flags().manifest_authority.is_trusted() {
             drafts.dispose_orphan_cleanup();
             return;
         }
@@ -94,17 +94,10 @@ impl LushtextWindow {
             return;
         }
         drafts.begin_orphan_cleanup_worker();
-        {
-            drafts.orphan_cleanup_workers_started.set(
-                drafts
-                    .orphan_cleanup_workers_started
-                    .get()
-                    .saturating_add(1),
-            );
-            drafts
-                .orphan_cleanup_workers_high_water
-                .set(drafts.orphan_cleanup_workers_high_water.get().max(1));
-        }
+        drafts.update_flags(|f| {
+            f.orphan_cleanup_workers_started = f.orphan_cleanup_workers_started.saturating_add(1);
+            f.orphan_cleanup_workers_high_water = f.orphan_cleanup_workers_high_water.max(1);
+        });
         let data_dir = json_store::data_dir();
         spawn_blocking_then(
             self.clone(),
@@ -172,7 +165,7 @@ impl LushtextWindow {
                                 } else {
                                     OrphanCleanupFailureKind::Retryable
                                 },
-                                window.imp().drafts.orphan_cleanup_failure_streak.get(),
+                                window.imp().drafts.flags().orphan_cleanup_failure_streak,
                             )
                         }
                     }
@@ -184,7 +177,7 @@ impl LushtextWindow {
                             OrphanCleanupWork::More,
                             None,
                             OrphanCleanupFailureKind::Retryable,
-                            window.imp().drafts.orphan_cleanup_failure_streak.get(),
+                            window.imp().drafts.flags().orphan_cleanup_failure_streak,
                         )
                     }
                 };
@@ -200,7 +193,9 @@ impl LushtextWindow {
         pending_offset: Option<usize>,
     ) {
         if let Some(manifest_offset) = pending_offset {
-            self.imp().drafts.orphan_cleanup_failure_streak.set(0);
+            self.imp()
+                .drafts
+                .update_flags(|f| f.orphan_cleanup_failure_streak = 0);
             self.arm_orphan_cleanup_follow_up(
                 manifest_offset,
                 orphan_cleanup_followup_delay(policy::ORPHAN_CLEANUP_FOLLOWUP_DELAY),
@@ -210,7 +205,9 @@ impl LushtextWindow {
 
         match follow_up {
             OrphanCleanupFollowUp::Stop => {
-                self.imp().drafts.orphan_cleanup_failure_streak.set(0);
+                self.imp()
+                    .drafts
+                    .update_flags(|f| f.orphan_cleanup_failure_streak = 0);
                 // Any pending offset was drained above, so this only stops the timer.
                 self.imp().drafts.dispose_orphan_cleanup();
             }
@@ -221,8 +218,7 @@ impl LushtextWindow {
             } => {
                 self.imp()
                     .drafts
-                    .orphan_cleanup_failure_streak
-                    .set(next_failure_streak);
+                    .update_flags(|f| f.orphan_cleanup_failure_streak = next_failure_streak);
                 self.arm_orphan_cleanup_follow_up(
                     manifest_offset,
                     orphan_cleanup_followup_delay(delay),

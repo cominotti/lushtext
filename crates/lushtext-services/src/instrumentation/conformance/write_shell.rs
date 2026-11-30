@@ -42,8 +42,8 @@ use crate::filesystem::write_protocol::disk_model::{
     Content, Disk, MoveDisk, RenameNamespace, Shell,
 };
 use crate::filesystem::write_protocol::{
-    MoveAction, MoveProtocol, RenameAction, RenameClass, RenameProtocol, StepOutcome, WriteAction,
-    WriteClass, WriteProtocol,
+    MoveAction, MoveOutcome, MoveProtocol, RenameAction, RenameClass, RenameProtocol, StepOutcome,
+    WriteAction, WriteClass, WriteProtocol,
 };
 use crate::filesystem::{WriteLabel, fixture, temp_name, write as fs_write};
 
@@ -1124,8 +1124,8 @@ impl<'a> Replay<'a> {
                 }
             },
             (WritePrimitive::Move, Some(run)) => match self.move_cores[run] {
-                Some((_, MoveAction::Finish(true))) => Ended::Ok,
-                Some((_, MoveAction::Finish(false))) => Ended::Failed,
+                Some((_, MoveAction::Finish(MoveOutcome::Completed))) => Ended::Ok,
+                Some((_, MoveAction::Finish(MoveOutcome::Incomplete))) => Ended::Failed,
                 other => {
                     return Err(WriteShellConformanceError::CoreDidNotFinish {
                         kind: "move",
@@ -1234,10 +1234,11 @@ impl<'a> Replay<'a> {
             let path = directory.join(name);
             let modified = crate::filesystem::metadata::file_stat(&path)
                 .ok()
-                .and_then(|facts| facts.modified_at_nanos)
-                .map(|nanos| {
+                .and_then(|facts| facts.modified_at())
+                .map(|ts| {
                     std::time::UNIX_EPOCH
-                        + Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+                        + Duration::from_secs(ts.secs.get())
+                        + Duration::from_nanos(u64::from(ts.nanos))
                 });
             let Some(modified) = modified else {
                 return Err(WriteShellConformanceError::LeftoverMissingMtime {

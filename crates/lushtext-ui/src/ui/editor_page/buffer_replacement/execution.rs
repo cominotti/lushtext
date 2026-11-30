@@ -79,7 +79,7 @@ fn trace_terminal(
         cancel_reason = ?cancel_reason,
         slice_count = metrics.slice_count,
         cleared_characters = metrics.cleared_characters,
-        inserted_bytes = metrics.inserted_bytes,
+        inserted_bytes = metrics.inserted_bytes.as_bytes(),
         peak_retained_bodies = metrics.peak_retained_bodies,
         source_released = source_release.as_bool(),
         guard_released = guard_release.as_bool(),
@@ -222,14 +222,17 @@ pub(super) fn begin(editor: &LushtextEditorPage, request: BufferReplacementReque
             editor.syntax_language(),
             profile.summary().total_bytes,
             editor.scale_for_incoming_profile(profile).syntax_enabled,
-            lushtext_model::document::document_scale::markdown_chunked_cap(),
+            lushtext_model::document::document_scale::markdown_chunked_cap()
+                .map(lushtext_model::values::Bytes::from_bytes),
         )
         .is_chunked()
         .then(|| crate::ui::editor_page::language_attach::HighlightChunks::new(budget))
     });
     let plan = BufferReplacementPlan::for_text(
-        editor.buffer().char_count(),
-        request.body.len(),
+        lushtext_model::values::CharCount::from_usize_saturating(
+            usize::try_from(editor.buffer().char_count().max(0)).unwrap_or(0),
+        ),
+        lushtext_model::values::Bytes::from_usize_saturating(request.body.len()),
         budget == SliceBudget::PACED
             || highlight.is_some()
             || super::policy::protected_install_is_sliced(fold_plan.as_deref()),
@@ -293,13 +296,11 @@ pub(super) fn begin(editor: &LushtextEditorPage, request: BufferReplacementReque
             if matches!(&active.step, ActiveStep::Clearing { payload, .. } if payload.highlight.is_some())
     );
     editor.set_replacement_chunked_owner(is_highlighted);
-    editor.imp().replacement.slice_count.set(0);
-    editor
-        .imp()
-        .replacement
-        .protected_install
-        .set(crate::ui::protected_fold::FoldedInstallMetrics::default());
-    editor.imp().replacement.protected_clear_turns.set(0);
+    editor.imp().replacement.update_metrics(|m| {
+        m.slice_count = 0;
+        m.protected_install = crate::ui::protected_fold::FoldedInstallMetrics::default();
+        m.protected_clear_turns = 0;
+    });
     match plan.mode {
         BufferReplacementMode::Direct => run_direct(&session),
         BufferReplacementMode::Sliced => schedule_turn(&session),
@@ -310,6 +311,10 @@ fn begin_guard(editor: &LushtextEditorPage, keep_highlight: bool) -> Replacement
     let imp = editor.imp();
     let view = editor.source_view();
     let buffer = editor.buffer();
+    let mut previous_projection_suspended = false;
+    imp.replacement.update_metrics(|m| {
+        previous_projection_suspended = std::mem::replace(&mut m.projection_suspended, true);
+    });
     let guard = ReplacementGuard {
         // The buffer-level lock, not `set_editable(false)`: restoring
         // `editable` would invalidate every line of the replaced document
@@ -319,7 +324,7 @@ fn begin_guard(editor: &LushtextEditorPage, keep_highlight: bool) -> Replacement
         highlight_syntax: buffer.is_highlight_syntax(),
         minimap_tracking_suspended: imp.minimap.tracking_suspended.replace(true),
         history_capture_suppressed: editor.suspend_local_history_capture(),
-        projection_suspended: imp.replacement.projection_suspended.replace(true),
+        projection_suspended: previous_projection_suspended,
         monitor_active: imp.monitor.file_monitor.borrow().is_some(),
     };
     editor.stop_file_monitor();
@@ -348,8 +353,7 @@ fn restore_guard(
 ) {
     let imp = editor.imp();
     imp.replacement
-        .projection_suspended
-        .set(guard.projection_suspended);
+        .update_metrics(|m| m.projection_suspended = guard.projection_suspended);
     editor.set_local_history_capture_suppressed(guard.history_capture_suppressed);
     editor.set_minimap_tracking_suspended(guard.minimap_tracking_suspended);
     editor.unlock_edits(guard.lock, release);
@@ -429,11 +433,15 @@ fn run_turn_now(session: &Rc<RefCell<BufferReplacementSession>>) {
             && editor
                 .imp()
                 .replacement
-                .stale_after_slices
+                .metrics
                 .get()
+                .stale_after_slices
                 .is_some_and(|limit| state.metrics.slice_count >= limit)
         {
-            editor.imp().replacement.stale_after_slices.set(None);
+            editor
+                .imp()
+                .replacement
+                .update_metrics(|m| m.stale_after_slices = None);
             false
         } else {
             current
@@ -482,17 +490,12 @@ fn delete_one_slice(
             ledger.clear_turn(buffer.upcast_ref())
         });
         if let Some(turn) = turn {
-            editor.imp().replacement.protected_clear_turns.set(
-                editor
-                    .imp()
-                    .replacement
-                    .protected_clear_turns
-                    .get()
-                    .saturating_add(1),
-            );
+            editor.imp().replacement.update_metrics(|m| {
+                m.protected_clear_turns = m.protected_clear_turns.saturating_add(1);
+            });
             return (
                 buffer.char_count() == 0 && ledger.is_empty(),
-                turn.deleted_bytes,
+                turn.deleted_bytes.as_bytes(),
             );
         }
     }
@@ -557,19 +560,26 @@ fn run_clear_turn(session: &Rc<RefCell<BufferReplacementSession>>) {
     take_language_off_before_clearing(session);
     let (editor, buffer, count) = {
         let mut state = session.borrow_mut();
-        let count = next_clear_char_count(state.buffer.char_count());
+        let remaining = lushtext_model::values::CharCount::from_usize_saturating(
+            usize::try_from(state.buffer.char_count().max(0)).unwrap_or(0),
+        );
+        let count = next_clear_char_count(remaining);
         if let SessionPhase::Active(active) = &mut state.phase
             && let ActiveStep::Clearing {
                 mutation_started, ..
             } = &mut active.step
-            && count > 0
+            && !count.is_zero()
         {
             // GtkTextBuffer emits `changed` synchronously. Establish ownership
             // before the call so a reentrant superseding request takes the
             // partial-mutation cleanup path.
             *mutation_started = true;
         }
-        (state.editor.upgrade(), state.buffer.clone(), count)
+        (
+            state.editor.upgrade(),
+            state.buffer.clone(),
+            i32::try_from(count.as_chars()).unwrap_or(i32::MAX),
+        )
     };
     let (cleared, deleted) = delete_one_slice(editor.as_ref(), &buffer, count);
     let progress = {
@@ -666,8 +676,7 @@ fn run_install_turn(session: &Rc<RefCell<BufferReplacementSession>>) {
             editor
                 .imp()
                 .replacement
-                .protected_install
-                .set(install.metrics());
+                .update_metrics(|m| m.protected_install = install.metrics());
             end.ok()
         } else {
             let end = next_slice_boundary(&body, start, budget);
@@ -711,7 +720,9 @@ fn run_install_turn(session: &Rc<RefCell<BufferReplacementSession>>) {
             body.return_on_cancel();
             return;
         }
-        state.metrics.record_inserted_slice(end);
+        state
+            .metrics
+            .record_inserted_slice(lushtext_model::values::Bytes::from_usize_saturating(end));
         let SessionPhase::Active(active) = &mut state.phase else {
             drop(state);
             body.return_on_cancel();
@@ -950,7 +961,7 @@ fn run_direct(session: &Rc<RefCell<BufferReplacementSession>>) {
                 ActiveStep::Clearing { body: slot, .. } => {
                     state.metrics.record_direct_replacement(
                         u64::try_from(old_chars.max(0)).unwrap_or(0),
-                        body.len(),
+                        lushtext_model::values::Bytes::from_usize_saturating(body.len()),
                     );
                     *slot = Some(body);
                     None
@@ -1043,7 +1054,10 @@ fn run_cancelled_clear_turn(session: &Rc<RefCell<BufferReplacementSession>>) {
         let state = session.borrow();
         (state.editor.upgrade(), state.buffer.clone())
     };
-    let count = next_clear_char_count(buffer.char_count());
+    let remaining = lushtext_model::values::CharCount::from_usize_saturating(
+        usize::try_from(buffer.char_count().max(0)).unwrap_or(0),
+    );
+    let count = i32::try_from(next_clear_char_count(remaining).as_chars()).unwrap_or(i32::MAX);
     let (cleared, deleted) = delete_one_slice(editor.as_ref(), &buffer, count);
     let finish_reason = {
         let mut state = session.borrow_mut();
@@ -1171,13 +1185,19 @@ fn finish_session(
         editor.join_installed_profile(profile);
     }
     match cancellation {
-        None => editor.imp().replacement.left_partial.set(false),
+        None => editor
+            .imp()
+            .replacement
+            .update_metrics(|m| m.left_partial = false),
         Some(reason) if mutated && reason != BufferReplacementCancelReason::Disposed => {
             // The cancelled clear emptied the buffer: the emptiness is the
             // workflow's, not an edit of the user's, so the tab is not
             // modified, and a save may not write it over the file.
             buffer.set_modified(false);
-            editor.imp().replacement.left_partial.set(true);
+            editor
+                .imp()
+                .replacement
+                .update_metrics(|m| m.left_partial = true);
         }
         Some(_) => {}
     }
@@ -1199,8 +1219,7 @@ fn finish_session(
     editor
         .imp()
         .replacement
-        .slice_count
-        .set(metrics.slice_count);
+        .update_metrics(|m| m.slice_count = metrics.slice_count);
     release_owner_and_start_pending(&editor, session);
 }
 
@@ -1295,6 +1314,8 @@ impl LushtextEditorPage {
 
     /// Make the caller's freshness check fail after `slices` completed turns.
     pub fn make_buffer_replacement_stale_after_slices_for_test(&self, slices: u64) {
-        self.imp().replacement.stale_after_slices.set(Some(slices));
+        self.imp()
+            .replacement
+            .update_metrics(|m| m.stale_after_slices = Some(slices));
     }
 }

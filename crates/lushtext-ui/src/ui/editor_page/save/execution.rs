@@ -32,7 +32,7 @@ use sourceview5::prelude::*;
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::{
     BufferReplacementOutcome, BufferReplacementRequest, BufferReplacementTicket,
-    BufferReplacementWorkflow, EditorLoadState, EditorSaveError, LushtextEditorPage,
+    BufferReplacementWorkflow, EditorSaveError, LushtextEditorPage,
 };
 use lushtext_model::document::encoding::{
     DocumentEncoding, FileHealthFinding, FileHealthFindingKind, FileHealthSeverity,
@@ -96,21 +96,23 @@ pub(super) struct SaveCompletionTicket {
 
 impl SaveCompletionTicket {
     fn capture(editor: &LushtextEditorPage, close_session_identity: Option<u64>) -> Self {
+        let hist = editor.imp().local_history.meta();
         Self {
-            save_generation: editor.imp().save.generation.get(),
-            path_generation: editor.imp().local_history.path_generation.get(),
+            save_generation: editor.imp().save.meta.get().generation,
+            path_generation: hist.path_generation,
             load_generation: editor.imp().load_tracking.generation.get(),
-            edit_generation: editor.imp().local_history.edit_generation.get(),
+            edit_generation: hist.edit_generation,
             close_session_identity,
         }
     }
 
     fn is_current(self, editor: &LushtextEditorPage) -> bool {
+        let hist = editor.imp().local_history.meta();
         editor.is_saving()
-            && editor.imp().save.generation.get() == self.save_generation
-            && editor.imp().local_history.path_generation.get() == self.path_generation
+            && editor.imp().save.meta.get().generation == self.save_generation
+            && hist.path_generation == self.path_generation
             && editor.imp().load_tracking.generation.get() == self.load_generation
-            && editor.imp().local_history.edit_generation.get() == self.edit_generation
+            && hist.edit_generation == self.edit_generation
             && self
                 .close_session_identity
                 .is_none_or(|identity| admission::close_save_session_is_current(editor, identity))
@@ -120,24 +122,35 @@ impl SaveCompletionTicket {
 /// Request-bound state that must survive snapshotting until the write consumes it.
 struct AdmittedSaveContext {
     ticket: SaveCompletionTicket,
-    allow_lossy: bool,
+    lossy_policy: editor_io::LossyEncodingPolicy,
     permit: SavePayloadPermit,
 }
 
-struct SaveWriteOutcome {
+struct SaveWriteFacts {
     size: u64,
-    mtime: Option<u64>,
+    mtime: Option<lushtext_model::values::UnixSecs>,
     canonical_path: Option<PathBuf>,
-    clean_text: Option<crate::ui::plain_disposal::DisposalOwned<String>>,
-    formatted_text: Option<crate::ui::plain_disposal::DisposalOwned<String>>,
-    /// The mirrored-back text's paragraph profile, computed on the worker.
-    formatted_profile: Option<DocumentProfile>,
-    retain_formatted_as_clean: bool,
-    permit: Option<SavePayloadPermit>,
+    permit: SavePayloadPermit,
     /// The save wrote a byte-exact copy of the file the document was loaded
     /// from, so the loaded bytes' decode facts (an inexact decode, the health
     /// findings) still describe the saved file.
     byte_exact_copy: bool,
+}
+
+enum SavedBodyDisposition {
+    Unchanged {
+        clean_text: Option<crate::ui::plain_disposal::DisposalOwned<String>>,
+    },
+    MirrorFormatted {
+        formatted_text: crate::ui::plain_disposal::DisposalOwned<String>,
+        formatted_profile: DocumentProfile,
+        retain_as_clean: bool,
+    },
+}
+
+struct SaveWriteOutcome {
+    facts: SaveWriteFacts,
+    body: SavedBodyDisposition,
 }
 
 /// Begin one admitted save: revalidate, suspend the view, then capture text.
@@ -149,7 +162,7 @@ struct SaveWriteOutcome {
 pub(super) fn begin_admitted_save(
     editor: &LushtextEditorPage,
     ticket: QueuedSaveTicket,
-    allow_lossy: bool,
+    lossy_policy: editor_io::LossyEncodingPolicy,
     permit: SavePayloadPermit,
     callback: SaveCallback,
 ) {
@@ -183,7 +196,7 @@ pub(super) fn begin_admitted_save(
     evidence::record_admitted_ticket(editor, ticket);
     let admitted = AdmittedSaveContext {
         ticket: SaveCompletionTicket::capture(editor, close_session_identity),
-        allow_lossy,
+        lossy_policy,
         permit,
     };
     let restore_state = SaveViewInteractivity::suspend(editor);
@@ -218,7 +231,14 @@ pub(super) fn begin_admitted_save(
         let snapshot = buffer_snapshot::snapshot_buffer_text_async_for_test(
             editor.buffer().upcast::<gtk4::TextBuffer>(),
             None,
-            editor.imp().save.snapshot_test_mutation.take(),
+            {
+                let mut mutation = None;
+                editor
+                    .imp()
+                    .save
+                    .update_meta(|m| mutation = m.snapshot_test_mutation.take());
+                mutation
+            },
             snapshot_callback,
         );
         #[cfg(not(feature = "test-utils"))]
@@ -251,7 +271,7 @@ fn write_protected_source_async(
 ) {
     let AdmittedSaveContext {
         ticket,
-        allow_lossy,
+        lossy_policy,
         permit,
     } = admitted;
     editor.prepare_local_history_for_save();
@@ -292,7 +312,7 @@ fn write_protected_source_async(
                     &path,
                     source.text(),
                     encoding,
-                    allow_lossy,
+                    lossy_policy,
                 )?,
             };
             let canonical_path = fs_metadata::canonical_path(&path).ok();
@@ -312,15 +332,14 @@ fn write_protected_source_async(
                 }
             }
             Ok::<_, EditorSaveError>(SaveWriteOutcome {
-                size: write_result.bytes_written,
-                mtime: write_result.modified_at_secs,
-                canonical_path,
-                clean_text: None,
-                formatted_text: None,
-                formatted_profile: None,
-                retain_formatted_as_clean: false,
-                permit: Some(permit),
-                byte_exact_copy,
+                facts: SaveWriteFacts {
+                    size: write_result.bytes_written,
+                    mtime: write_result.modified_at_secs,
+                    canonical_path,
+                    permit,
+                    byte_exact_copy,
+                },
+                body: SavedBodyDisposition::Unchanged { clean_text: None },
             })
         },
         move |editor, result| {
@@ -331,7 +350,18 @@ fn write_protected_source_async(
             match result {
                 Ok(outcome) => {
                     evidence::record_formatting_rewrite(&editor, false);
-                    finish_accepted_save(&editor, outcome, restore_view_state, None, callback);
+                    let clean_text = match outcome.body {
+                        SavedBodyDisposition::Unchanged { clean_text } => clean_text,
+                        SavedBodyDisposition::MirrorFormatted { .. } => None,
+                    };
+                    finish_accepted_save(
+                        &editor,
+                        outcome.facts,
+                        clean_text,
+                        restore_view_state,
+                        None,
+                        callback,
+                    );
                 }
                 Err(error) => {
                     evidence::record_write_classification(&editor, classify_write_error(&error));
@@ -377,7 +407,7 @@ fn write_snapshot_async(
 ) {
     let AdmittedSaveContext {
         ticket,
-        allow_lossy,
+        lossy_policy,
         permit,
     } = admitted;
     editor.prepare_local_history_for_save();
@@ -400,7 +430,7 @@ fn write_snapshot_async(
                 formatted_text.as_ref(),
                 metadata.save_encoding,
                 metadata.save_line_ending,
-                allow_lossy,
+                lossy_policy,
             )?;
             let size = write_result.bytes_written;
             let mtime = write_result.modified_at_secs;
@@ -428,42 +458,37 @@ fn write_snapshot_async(
                 super::policy::HistoryCaptureAvailability::Unavailable
             };
             let disposition = classify_saved_text(formatting_changed, history_capture);
-            let retain_formatted_as_clean = matches!(
-                disposition,
-                SaveTextDisposition::MirrorFormattedIntoBuffer {
-                    retain_as_clean: true
-                }
-            );
-            let (clean_text, formatted_text, formatted_profile) = match disposition {
-                SaveTextDisposition::MirrorFormattedIntoBuffer { .. } => {
+            let body = match disposition {
+                SaveTextDisposition::MirrorFormattedIntoBuffer { retain_as_clean } => {
                     let formatted_text = formatted_text.into_owned();
-                    let profile = DocumentProfile::of_text(&formatted_text);
-                    (
-                        None,
-                        Some(text.map_preserving_reservation(|_| formatted_text)),
-                        Some(profile),
-                    )
+                    let formatted_profile = DocumentProfile::of_text(&formatted_text);
+                    SavedBodyDisposition::MirrorFormatted {
+                        formatted_text: text.map_preserving_reservation(|_| formatted_text),
+                        formatted_profile,
+                        retain_as_clean,
+                    }
                 }
                 SaveTextDisposition::RetainCapturedAsClean => {
                     drop(formatted_text);
-                    (Some(text), None, None)
+                    SavedBodyDisposition::Unchanged {
+                        clean_text: Some(text),
+                    }
                 }
                 SaveTextDisposition::RetireCaptured => {
                     drop(formatted_text);
                     drop(text.into_inner_on_worker());
-                    (None, None, None)
+                    SavedBodyDisposition::Unchanged { clean_text: None }
                 }
             };
             Ok::<_, EditorSaveError>(SaveWriteOutcome {
-                size,
-                mtime,
-                canonical_path,
-                clean_text,
-                formatted_text,
-                formatted_profile,
-                retain_formatted_as_clean,
-                permit: Some(permit),
-                byte_exact_copy: false,
+                facts: SaveWriteFacts {
+                    size,
+                    mtime,
+                    canonical_path,
+                    permit,
+                    byte_exact_copy: false,
+                },
+                body,
             })
         },
         move |editor, result| {
@@ -473,21 +498,33 @@ fn write_snapshot_async(
                 return;
             }
             match result {
-                Ok(mut outcome) => {
-                    let Some(formatted_text) = outcome.formatted_text.take() else {
-                        evidence::record_formatting_rewrite(&editor, false);
-                        finish_accepted_save(&editor, outcome, restore_view_state, None, callback);
-                        return;
-                    };
+                Ok(outcome) => {
+                    let facts = outcome.facts;
+                    let (formatted_text, formatted_profile, retain_formatted_as_clean) =
+                        match outcome.body {
+                            SavedBodyDisposition::Unchanged { clean_text } => {
+                                evidence::record_formatting_rewrite(&editor, false);
+                                finish_accepted_save(
+                                    &editor,
+                                    facts,
+                                    clean_text,
+                                    restore_view_state,
+                                    None,
+                                    callback,
+                                );
+                                return;
+                            }
+                            SavedBodyDisposition::MirrorFormatted {
+                                formatted_text,
+                                formatted_profile,
+                                retain_as_clean,
+                            } => (formatted_text, formatted_profile, retain_as_clean),
+                        };
                     evidence::record_formatting_rewrite(&editor, true);
                     let cursor_offset = editor
                         .buffer()
                         .iter_at_mark(&editor.buffer().get_insert())
                         .offset();
-                    let formatted_profile = outcome
-                        .formatted_profile
-                        .take()
-                        .unwrap_or(DocumentProfile::EMPTY);
                     let freshness_editor = editor.downgrade();
                     let terminal_editor = editor.downgrade();
                     let completed_body = Rc::new(RefCell::new(None));
@@ -522,14 +559,16 @@ fn write_snapshot_async(
                                     } if generation.get() == ticket.save_generation.get()
                                         && ticket.is_current(&editor) =>
                                     {
-                                        if outcome.retain_formatted_as_clean {
-                                            outcome.clean_text =
-                                                completed_body_for_terminal.borrow_mut().take();
-                                        }
+                                        let clean_text = if retain_formatted_as_clean {
+                                            completed_body_for_terminal.borrow_mut().take()
+                                        } else {
+                                            None
+                                        };
                                         evidence::record_mirror_back_completed(&editor);
                                         finish_accepted_save(
                                             &editor,
-                                            outcome,
+                                            facts,
+                                            clean_text,
                                             restore_view_state,
                                             Some(cursor_offset),
                                             callback,
@@ -596,7 +635,8 @@ fn finish_save_formatting_without_acceptance(
 
 fn finish_accepted_save(
     editor: &LushtextEditorPage,
-    mut outcome: SaveWriteOutcome,
+    mut facts: SaveWriteFacts,
+    clean_text: Option<crate::ui::plain_disposal::DisposalOwned<String>>,
     restore: SaveViewInteractivity,
     cursor_offset: Option<i32>,
     callback: SaveCallback,
@@ -609,25 +649,24 @@ fn finish_accepted_save(
         buffer.place_cursor(&iter);
     }
     buffer.set_modified(false);
-    editor.imp().file_size.set(Some(outcome.size));
     // The byte tiers follow the saved bytes as before; the presentation
     // features only join, so a save never turns a gated feature back on.
-    editor.join_saved_document_scale(outcome.size);
-    editor.imp().load_state.set(EditorLoadState::Loaded);
-    editor.imp().latest_load_failed.set(false);
+    editor.join_saved_document_scale(lushtext_model::values::Bytes::from_bytes(facts.size));
     editor
         .imp()
-        .canonical_file_path
-        .replace(outcome.canonical_path.take());
-    if outcome.byte_exact_copy {
+        .backing
+        .borrow_mut()
+        .record_save_success(facts.canonical_path.take(), facts.size);
+    if facts.byte_exact_copy {
         // The saved file holds the loaded bytes: every decode fact about them
         // (encoding, BOM, an inexact decode, the health findings) still holds.
-        finish_accepted_save_facts(editor, &mut outcome, callback);
+        finish_accepted_save_facts(editor, facts, clean_text, callback);
         return;
     }
     let mut state = editor.document_encoding_state();
     state.opened_encoding = state.save_encoding;
-    state.detected_line_ending = state.save_line_ending;
+    state.detected_line_ending =
+        lushtext_model::document::encoding::DetectedLineEnding::Uniform(state.save_line_ending);
     state.decode_confidence = lushtext_model::document::encoding::DecodeConfidence::Exact;
     editor.set_document_encoding_state(state);
     let has_bom = state.save_encoding.writes_bom();
@@ -657,27 +696,28 @@ fn finish_accepted_save(
         );
     }
     editor.set_file_health(findings);
-    finish_accepted_save_facts(editor, &mut outcome, callback);
+    finish_accepted_save_facts(editor, facts, clean_text, callback);
 }
 
 /// The accepted save's terminal facts, shared by an encoded save and a
 /// byte-exact copy.
 fn finish_accepted_save_facts(
     editor: &LushtextEditorPage,
-    outcome: &mut SaveWriteOutcome,
+    facts: SaveWriteFacts,
+    clean_text: Option<crate::ui::plain_disposal::DisposalOwned<String>>,
     callback: SaveCallback,
 ) {
     editor.notify_memory_policy_changed();
-    editor.imp().monitor.last_known_mtime.set(outcome.mtime);
+    editor.imp().monitor.last_known_mtime.set(facts.mtime);
     editor.clear_modified_line_marks();
     editor.refresh_minimap();
-    editor.complete_local_history_after_save_success(outcome.clean_text.take());
+    editor.complete_local_history_after_save_success(clean_text);
     editor.refresh_accessibility_metadata();
     evidence::record_write_classification(editor, SaveWriteClassification::Accepted);
     // Close-save progression may synchronously queue the next editor. The
     // consumed payload must leave shared accounting before that callback
     // can trigger another admission pass.
-    drop(outcome.permit.take());
+    drop(facts.permit);
     callback(Ok(()));
 }
 
@@ -713,12 +753,12 @@ impl LushtextEditorPage {
     /// Preserved actuation seam: the pause point is inside a main-loop slice
     /// that no user gesture can land on deterministically.
     pub fn pause_next_save_snapshot_for_test(&self) {
-        self.imp().save.snapshot_test_mutation.set(Some(
-            buffer_snapshot::BufferSnapshotTestMutation {
+        self.imp().save.update_meta(|m| {
+            m.snapshot_test_mutation = Some(buffer_snapshot::BufferSnapshotTestMutation {
                 trigger: buffer_snapshot::BufferSnapshotTestTrigger::AfterSlice(1),
                 edit: buffer_snapshot::BufferSnapshotTestEdit::Pause,
-            },
-        ));
+            });
+        });
     }
 
     /// Resume a save snapshot paused by [`Self::pause_next_save_snapshot_for_test`].

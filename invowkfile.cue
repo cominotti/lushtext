@@ -373,6 +373,16 @@ cmds: [
 		}]
 	},
 	{
+		name:        "check rust-ast-policy"
+		category:    "check"
+		description: "Run deterministic syn AST policy linter and ratchet verification"
+		implementations: [{
+			script: {content: "./scripts/check-policy.sh only rust-ast-policy"}
+			runtimes:  _rt_native
+			platforms: _plat_linux
+		}]
+	},
+	{
 		name:        "check temp-scope"
 		category:    "check"
 		description: "Check temporary-file scope and bounded widget log scan self-tests"
