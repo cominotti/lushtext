@@ -17,7 +17,8 @@ LushText migrated from GNU `make` to Invowk `0.19.0` cleanly (`invowk validate` 
 - Split `_env_allow` into least-privilege runtime profiles via `list.Concat`:
   - `_rt_native` (`_env_allow_base`, excluding SSH/GPG/Flathub/Sonar credentials and retired `ARGS`),
   - `_rt_release` (adds `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY` — read by `scripts/release.sh` dry-run plan output — for `release` and `release bump`),
-  - `_rt_packaging` (adds `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR`, `FLATHUB_VERIFICATION_TOKEN` for `flathub verify-domain` and `cominotti-flatpak *`),
+  - `_rt_cominotti_signing` (adds `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR` for `cominotti-flatpak repo`),
+  - `_rt_flathub_domain` (adds `FLATHUB_VERIFICATION_TOKEN` for `flathub verify-domain`),
   - `_rt_sonar` (adds `SONAR_TOKEN` for `sonar local`).
 - Convert `snap verify-identity` to `passthrough: true` in `invowkfile.cue` and update `scripts/flatpak-tasks.sh` to forward `"$@"` directly (removing `ARGS` and `# shellcheck disable=SC2086`).
 - Convert numeric flags to `type: "int"` (`test prop-deep --cases`, `smoke responsiveness-build --jobs`, `kani --build-jobs`) and add regex `validation` on closed-enum flags (`smoke performance --group`, `smoke responsiveness --tier`, `kani proof-strength --tier`, `kani proof-strength-list --tier`, `kani proof-strength --arm`, `release bump --prerelease`, `gtk-axioms sample --axiom`), preserving legacy env-var fallbacks (`PKG`, `VERSION`, `TYPE`, `AXIOM`, `RESPONSIVENESS_TIER`, etc.) by not adding `default_value` or `required: true` where drivers fall back to legacy env vars.

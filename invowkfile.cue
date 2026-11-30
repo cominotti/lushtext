@@ -6,7 +6,7 @@ default_shell:  "/bin/bash"
 _plat_linux: [{name: "linux"}]
 
 _watch_rust: {
-	patterns: ["crates/**/*.rs", "Cargo.toml", "Cargo.lock"]
+	patterns: ["crates/**/*.rs", "crates/**/Cargo.toml", "Cargo.toml", "Cargo.lock"]
 	ignore: ["target/**", "build/**"]
 	debounce: "500ms"
 }
@@ -109,10 +109,16 @@ _rt_release: [{
 	env_inherit_allow: list.Concat([_env_allow_base, ["SSH_AUTH_SOCK", "GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY"]])
 }]
 
-_rt_packaging: [{
+_rt_cominotti_signing: [{
 	name:              "native"
 	env_inherit_mode:  "allow"
-	env_inherit_allow: list.Concat([_env_allow_base, ["GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY", "COMINOTTI_FLATPAK_GPG_HOMEDIR", "FLATHUB_VERIFICATION_TOKEN"]])
+	env_inherit_allow: list.Concat([_env_allow_base, ["GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY", "COMINOTTI_FLATPAK_GPG_HOMEDIR"]])
+}]
+
+_rt_flathub_domain: [{
+	name:              "native"
+	env_inherit_mode:  "allow"
+	env_inherit_allow: list.Concat([_env_allow_base, ["FLATHUB_VERIFICATION_TOKEN"]])
 }]
 
 _rt_sonar: [{
@@ -923,7 +929,7 @@ cmds: [
 		category:    "test"
 		description: "Run deeper opt-in property tests with configurable case count"
 		flags: [
-			{name: "cases", type: "int", description: "Generated cases per property (default: 512)"},
+			{name: "cases", type: "int", validation: "^[1-9][0-9]*$", description: "Generated cases per property (default: 512)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/test-tasks.sh prop-deep"}
@@ -1022,7 +1028,7 @@ cmds: [
 		category:    "smoke"
 		description: "Build release responsiveness-probes measurement binary"
 		flags: [
-			{name: "jobs", type: "int", description: "Parallel Cargo build jobs override (capped at 16 by default)"},
+			{name: "jobs", type: "int", validation: "^[1-9][0-9]*$", description: "Parallel Cargo build jobs override (capped at 16 by default)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/smoke-ui.sh responsiveness-build"}
@@ -1222,7 +1228,7 @@ cmds: [
 			{name: "shard", type: "string", description: "Shard name or all (default: all)"},
 			{name: "target-dir", type: "string", description: "Kani cargo target dir (default: target/kani)"},
 			{name: "measure", type: "string", description: "Measurement JSON output path"},
-			{name: "build-jobs", type: "int", description: "Kani Cargo build jobs (default: 4)"},
+			{name: "build-jobs", type: "int", validation: "^[1-9][0-9]*$", description: "Kani Cargo build jobs (default: 4)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/mutants-bench-fuzz.sh kani"}
@@ -1741,7 +1747,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh flathub-verify-domain"}
-			runtimes:  _rt_packaging
+			runtimes:  _rt_flathub_domain
 			platforms: _plat_linux
 		}]
 	},
@@ -1766,7 +1772,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-repo"}
-			runtimes:  _rt_packaging
+			runtimes:  _rt_cominotti_signing
 			platforms: _plat_linux
 		}]
 	},
@@ -1776,7 +1782,7 @@ fi
 		description: "Verify generated Cominotti Flatpak repository metadata and refs"
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-verify"}
-			runtimes:  _rt_packaging
+			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]
 	},
@@ -1786,7 +1792,7 @@ fi
 		description: "Verify generated Cominotti Flatpak artifacts fit Cloudflare Pages limits"
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-limits"}
-			runtimes:  _rt_packaging
+			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]
 	},
@@ -1796,7 +1802,7 @@ fi
 		description: "Strict smoke check for installable refs in generated Cominotti repo"
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-smoke"}
-			runtimes:  _rt_packaging
+			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]
 	},
@@ -1806,7 +1812,7 @@ fi
 		description: "Run unit-style checks for Cominotti Flatpak repo tooling"
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-test"}
-			runtimes:  _rt_packaging
+			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]
 	},

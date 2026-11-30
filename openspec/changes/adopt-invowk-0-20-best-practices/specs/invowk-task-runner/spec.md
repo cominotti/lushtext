@@ -35,8 +35,8 @@ Every command implementation in `invowkfile.cue` SHALL configure an explicit `en
 - **THEN** `SONAR_TOKEN`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR`, and `FLATHUB_VERIFICATION_TOKEN` are not inherited
 
 #### Scenario: Specialized runtime profiles grant only required credentials
-- **WHEN** `release`/`release bump` (`_rt_release`), `flathub verify-domain`/`cominotti-flatpak *` (`_rt_packaging`), or `sonar local` (`_rt_sonar`) execute
-- **THEN** each command inherits only the additional credential variables required by its workflow (`SSH_AUTH_SOCK`/`GNUPGHOME`/`GPG_TTY`/`COMINOTTI_FLATPAK_GPG_KEY` for release; GPG/Flathub vars for packaging; `SONAR_TOKEN` for Sonar)
+- **WHEN** `release`/`release bump` (`_rt_release`), `cominotti-flatpak repo` (`_rt_cominotti_signing`), `flathub verify-domain` (`_rt_flathub_domain`), or `sonar local` (`_rt_sonar`) execute
+- **THEN** each command inherits only the additional credential variables required by its workflow (`SSH_AUTH_SOCK`/`GNUPGHOME`/`GPG_TTY`/`COMINOTTI_FLATPAK_GPG_KEY` for release; GPG vars for `cominotti-flatpak repo`; `FLATHUB_VERIFICATION_TOKEN` for `flathub verify-domain`; `SONAR_TOKEN` for Sonar)
 
 ### Requirement: Tool versions, checksums, and GTK Lush crate lists live in scripts/tooling-pins.toml
 `scripts/tooling-pins.toml` SHALL centralize external archive URLs and SHA-256 digests (`[tools.invowk]` `0.20.0`, `[tools.ruff]`, `[tools.ty]`), Rust/Kani pins (`[rust]`), and GTK Lush pins (`[gtk_lush]`), bootstrapped by `scripts/install-ci-tool.sh` and `.github/actions/setup-tooling/action.yml` without passing dead `KANI_VERSION` env vars in `.github/workflows/kani.yml`.

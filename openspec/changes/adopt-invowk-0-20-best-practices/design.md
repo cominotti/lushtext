@@ -20,10 +20,11 @@ Kani: none (no proven module touched)
 
 ### D3: Least-privilege environment inheritance profiles
 - Factor `_env_allow` into `_env_allow_base` (excluding `SONAR_TOKEN`, `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR`, `FLATHUB_VERIFICATION_TOKEN`, and retired `ARGS`).
-- Provide four runtime templates via `list.Concat`:
-  - `_rt_native`: `_env_allow_base` (general build, check, test, smoke, dev, meson, snap, flatpak local build).
+- Provide five runtime templates via `list.Concat`:
+  - `_rt_native`: `_env_allow_base` (general build, check, test, smoke, dev, meson, snap, flatpak local build, and non-signing `cominotti-flatpak verify|limits|smoke|test`).
   - `_rt_release`: adds `SSH_AUTH_SOCK`, `GNUPGHOME`, `GPG_TTY`, and `COMINOTTI_FLATPAK_GPG_KEY` (read by `scripts/release.sh` dry-run plan output) for `release` and `release bump`.
-  - `_rt_packaging`: adds `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR`, `FLATHUB_VERIFICATION_TOKEN` for `flathub verify-domain` and `cominotti-flatpak repo|verify|limits|smoke|test`.
+  - `_rt_cominotti_signing`: adds `GNUPGHOME`, `GPG_TTY`, `COMINOTTI_FLATPAK_GPG_KEY`, `COMINOTTI_FLATPAK_GPG_HOMEDIR` for `cominotti-flatpak repo`.
+  - `_rt_flathub_domain`: adds `FLATHUB_VERIFICATION_TOKEN` for `flathub verify-domain`.
   - `_rt_sonar`: adds `SONAR_TOKEN` for `sonar local`.
 - **Alternative rejected:** Keeping all credentials in a single global `_env_allow` list.
 
