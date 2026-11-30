@@ -727,6 +727,8 @@ mod tests {
         assert!(!held.delete_surrounding(-1, 0));
         assert!(!held.delete_surrounding(i32::MIN, 1));
         assert_eq!(held.as_str(), "e");
+        assert!(RefuseNotice::NotifyUser.should_notify());
+        assert!(!RefuseNotice::Silent.should_notify());
     }
 }
 

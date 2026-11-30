@@ -494,6 +494,9 @@ mod tests {
     fn lower_edge_epsilon_matches_adjustment_policy() {
         assert!(super::rests_at_lower(0.49, 0.0));
         assert!(!super::rests_at_lower(0.51, 0.0));
+        assert!(super::rests_at_lower(10.0, 10.0));
+        assert!(!super::rests_at_lower(f64::NAN, 0.0));
+        assert!(!super::rests_at_lower(f64::INFINITY, 0.0));
     }
 
     #[test]

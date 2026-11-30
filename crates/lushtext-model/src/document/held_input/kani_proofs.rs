@@ -108,10 +108,13 @@ const NEAR_CAP_PREFIX: &str = match core::str::from_utf8(&NEAR_CAP_BYTES) {
 #[kani::proof]
 #[kani::unwind(12)]
 fn held_text_hold_respects_cap_atomically() {
+    assert_eq!(HELD_TEXT_CAP_BYTES, 4096);
+
     // Small UTF-8 appends from empty and non-empty buffers (1..=4 byte scalars).
     let mut from_empty = HeldText::default();
     assert_eq!(from_empty.hold(""), HoldOutcome::Held);
     assert!(from_empty.is_empty());
+    assert_eq!(from_empty.char_count(), 0);
 
     let mut small = HeldText::default();
     assert_eq!(small.hold("a"), HoldOutcome::Held);
@@ -119,8 +122,13 @@ fn held_text_hold_respects_cap_atomically() {
     assert_eq!(small.hold("€"), HoldOutcome::Held);
     assert_eq!(small.hold("𝄞"), HoldOutcome::Held);
     assert_eq!(small.len_bytes(), 10);
+    assert_eq!(small.char_count(), 4);
     assert!(bytes_eq(small.as_str().as_bytes(), "aé€𝄞".as_bytes()));
     assert!(is_valid_utf8(small.as_str().as_bytes()));
+    let taken = small.take();
+    assert!(bytes_eq(taken.as_bytes(), "aé€𝄞".as_bytes()));
+    assert!(small.is_empty());
+    assert_eq!(small.char_count(), 0);
 
     // Concrete near-cap boundary: 4095 bytes + symbolic 1..=4 byte scalar.
     let mut text = String::with_capacity(HELD_TEXT_CAP_BYTES + 4);
@@ -301,6 +309,9 @@ fn held_episode_and_dispositions_satisfy_contracts() {
     kani::cover!(insert_out == InsertDisposition::Refuse(RefuseNotice::Silent));
     kani::cover!(insert_out == InsertDisposition::Refuse(RefuseNotice::NotifyUser));
 
+    assert!(RefuseNotice::NotifyUser.should_notify());
+    assert!(!RefuseNotice::Silent.should_notify());
+
     // removal_disposition over all 16 combinations.
     let removal_facts: RemovalFacts = kani::any();
     let removal_out = removal_disposition(removal_facts);
@@ -308,6 +319,19 @@ fn held_episode_and_dispositions_satisfy_contracts() {
     if removal_facts.locked && !removal_facts.own_edit {
         assert_ne!(removal_out, InsertDisposition::Pass);
     }
+    let expected_removal = if removal_facts.own_edit {
+        InsertDisposition::Pass
+    } else if removal_facts.held && removal_facts.user_edit {
+        InsertDisposition::Refuse(RefuseNotice::NotifyUser)
+    } else if removal_facts.locked {
+        InsertDisposition::Refuse(RefuseNotice::Silent)
+    } else {
+        InsertDisposition::Pass
+    };
+    assert_eq!(removal_out, expected_removal);
+    kani::cover!(removal_out == InsertDisposition::Pass);
+    kani::cover!(removal_out == InsertDisposition::Refuse(RefuseNotice::Silent));
+    kani::cover!(removal_out == InsertDisposition::Refuse(RefuseNotice::NotifyUser));
 
     // settle_verdict over all 512 combinations: never discards held text.
     let settle_facts: SettleFacts = kani::any();
