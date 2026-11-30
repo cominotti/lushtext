@@ -142,24 +142,22 @@ impl LushtextWindow {
         let imp = self.imp();
 
         let browser = {
-            let active = imp.active_notes_browser.borrow();
-            let snapshot = active
+            let runtime = imp.shell_runtime.borrow();
+            runtime
+                .active_notes_browser
                 .as_ref()
-                .and_then(ActiveNotesBrowser::runtime_snapshot);
-            drop(active);
-            snapshot
+                .and_then(ActiveNotesBrowser::runtime_snapshot)
         };
 
         let active_note_save_captures = {
-            let captures = imp.note_save_snapshots.borrow();
+            let runtime = imp.shell_runtime.borrow();
             // Counted, never pruned: pruning here would make the observation
             // change the thing observed.
-            let count = captures
+            runtime
+                .note_save_snapshots
                 .iter()
                 .filter(|handle| BufferSnapshotHandle::is_active(handle))
-                .count();
-            drop(captures);
-            count
+                .count()
         };
 
         // A disposed window has already cleared its template children.
@@ -188,9 +186,15 @@ impl LushtextWindow {
         let active_line_has_bookmark = editor
             .as_ref()
             .is_some_and(|editor| editor.current_bookmark().is_some());
-        let active_document_sidecar_resolved = editor
-            .as_ref()
-            .is_some_and(|editor| editor.imp().bookmarks.persistence.sidecar_resolved.get());
+        let active_document_sidecar_resolved = editor.as_ref().is_some_and(|editor| {
+            editor
+                .imp()
+                .bookmarks
+                .persistence
+                .flags
+                .get()
+                .sidecar_resolved
+        });
         drop(editor);
 
         let document_note_available = active_document_file_backed;
@@ -203,18 +207,16 @@ impl LushtextWindow {
             .is_some_and(|sidebar| !sidebar.current_scope_folder_paths().is_empty());
 
         let (palette_note_source_busy, palette_note_source_awaiting_admission) = {
-            let refreshes = imp.command_palette_note_refreshes.borrow();
-            let busy = refreshes.has_work();
-            drop(refreshes);
-            let admission = imp.command_palette_note_admission.borrow();
-            let parked = admission.is_some();
-            drop(admission);
+            let palette_runtime = imp.palette_runtime.borrow();
+            let busy = palette_runtime.command_palette_note_refreshes.has_work();
+            let parked = palette_runtime.command_palette_note_admission.is_some();
             (busy, parked)
         };
 
         let (retiring_rows, longest_row_retirement_turn_us) = {
-            let retirements = imp.notes_row_retirements.borrow();
-            let folded = retirements
+            let shell_runtime = imp.shell_runtime.borrow();
+            shell_runtime
+                .notes_row_retirements
                 .iter()
                 .map(crate::ui::list_retirement::RowRetirement::evidence)
                 .fold((0u32, 0u64), |(rows, longest), evidence| {
@@ -222,9 +224,7 @@ impl LushtextWindow {
                         rows.saturating_add(evidence.retiring_rows),
                         longest.max(evidence.longest_turn_us),
                     )
-                });
-            drop(retirements);
-            folded
+                })
         };
 
         NotesEvidence {

@@ -175,7 +175,7 @@ impl LushtextEditorPage {
     /// from every buffer signal handler.
     #[must_use]
     pub(crate) fn buffer_replacement_projection_suspended(&self) -> bool {
-        self.imp().replacement.projection_suspended.get()
+        self.imp().replacement.metrics.get().projection_suspended
     }
 
     /// Whether a memory eviction is emptying the buffer right now: its
@@ -191,9 +191,9 @@ impl LushtextEditorPage {
     }
 
     /// Whether a cancelled replacement emptied the buffer and nothing whole
-    /// was published since (`BufferReplacementState::left_partial`).
+    /// was published since (`BufferReplacementMetrics::left_partial`).
     #[must_use]
     pub(crate) fn replacement_left_buffer_partial(&self) -> bool {
-        self.imp().replacement.left_partial.get()
+        self.imp().replacement.metrics.get().left_partial
     }
 }

@@ -367,13 +367,57 @@ impl CompactSurfaceWrite {
     }
 }
 
+/// Write planned for one boolean widget property.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(in crate::ui::window) enum BoolPropertyWrite {
+    #[default]
+    Unchanged,
+    Set(bool),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FlagState {
+    Off,
+    On,
+}
+
+impl FlagState {
+    const fn from_bool(value: bool) -> Self {
+        if value { Self::On } else { Self::Off }
+    }
+
+    const fn as_bool(self) -> bool {
+        matches!(self, Self::On)
+    }
+}
+
+impl BoolPropertyWrite {
+    const fn from_change(current: FlagState, target: FlagState) -> Self {
+        if matches!(
+            (current, target),
+            (FlagState::Off, FlagState::Off) | (FlagState::On, FlagState::On)
+        ) {
+            Self::Unchanged
+        } else {
+            Self::Set(target.as_bool())
+        }
+    }
+
+    fn as_write(self, build: impl FnOnce(bool) -> ShellWrite) -> Option<ShellWrite> {
+        match self {
+            Self::Unchanged => None,
+            Self::Set(value) => Some(build(value)),
+        }
+    }
+}
+
 /// The writes that bring the rendered shell to one derived layout.
 ///
-/// Each field is `Some` only when the rendered value differs from the target,
-/// so a settled shell yields an empty plan. The breakpoint threshold is part of
-/// the same decision: `reinstall_threshold` is `Some` only when the integer
-/// threshold moved, which is what keeps `AdwBreakpoint::set_condition` off the
-/// animation-frame path.
+/// Each field requests a write only when the rendered value differs from the
+/// target, so a settled shell yields an empty plan. The breakpoint threshold is
+/// part of the same decision: `reinstall_threshold` is `Some` only when the
+/// integer threshold moved, which is what keeps `AdwBreakpoint::set_condition`
+/// off the animation-frame path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::ui::window) struct ShellReconciliation {
     /// New `layout-name`, when the presentation changes.
@@ -381,11 +425,11 @@ pub(in crate::ui::window) struct ShellReconciliation {
     /// New compact slot write, when it changes.
     pub(in crate::ui::window) compact_surface: CompactSurfaceWrite,
     /// New workspace `show-sidebar`.
-    pub(in crate::ui::window) workspace_show_sidebar: Option<bool>,
+    pub(in crate::ui::window) workspace_show_sidebar: BoolPropertyWrite,
     /// New properties-pane `show-sidebar`.
-    pub(in crate::ui::window) properties_show_sidebar: Option<bool>,
+    pub(in crate::ui::window) properties_show_sidebar: BoolPropertyWrite,
     /// New sheet `open`.
-    pub(in crate::ui::window) sheet_open: Option<bool>,
+    pub(in crate::ui::window) sheet_open: BoolPropertyWrite,
     /// New breakpoint threshold, when the installed one is stale.
     pub(in crate::ui::window) reinstall_threshold: Option<Sp>,
     /// The target presentation, which fixes the order of the two properties writes.
@@ -400,8 +444,8 @@ impl ShellReconciliation {
     pub(in crate::ui::window) fn surface_writes(&self) -> [Option<ShellWrite>; 5] {
         let pane = self
             .properties_show_sidebar
-            .map(ShellWrite::PropertiesShowSidebar);
-        let sheet = self.sheet_open.map(ShellWrite::SheetOpen);
+            .as_write(ShellWrite::PropertiesShowSidebar);
+        let sheet = self.sheet_open.as_write(ShellWrite::SheetOpen);
         let (first, second) = match self.presentation {
             PropertiesPresentation::Sheet => (pane, sheet),
             PropertiesPresentation::Pane => (sheet, pane),
@@ -410,7 +454,7 @@ impl ShellReconciliation {
             self.layout_name.map(ShellWrite::LayoutName),
             self.compact_surface.as_shell_write(),
             self.workspace_show_sidebar
-                .map(ShellWrite::WorkspaceShowSidebar),
+                .as_write(ShellWrite::WorkspaceShowSidebar),
             first,
             second,
         ]
@@ -437,7 +481,6 @@ pub(in crate::ui::window) fn plan_shell_reconciliation(
     installed_threshold: Sp,
 ) -> ShellReconciliation {
     let sheet = layout.properties_presentation == PropertiesPresentation::Sheet;
-    let changed = |current: bool, target: bool| (current != target).then_some(target);
     ShellReconciliation {
         layout_name: (rendered.presentation != layout.properties_presentation)
             .then_some(layout.properties_presentation),
@@ -445,12 +488,18 @@ pub(in crate::ui::window) fn plan_shell_reconciliation(
             rendered.compact_surface,
             layout.compact_surface,
         ),
-        workspace_show_sidebar: changed(rendered.workspace_shows_sidebar, layout.render_workspace),
-        properties_show_sidebar: changed(
-            rendered.properties_shows_sidebar,
-            !sheet && layout.render_properties,
+        workspace_show_sidebar: BoolPropertyWrite::from_change(
+            FlagState::from_bool(rendered.workspace_shows_sidebar),
+            FlagState::from_bool(layout.render_workspace),
         ),
-        sheet_open: changed(rendered.sheet_open, sheet && layout.render_properties),
+        properties_show_sidebar: BoolPropertyWrite::from_change(
+            FlagState::from_bool(rendered.properties_shows_sidebar),
+            FlagState::from_bool(!sheet && layout.render_properties),
+        ),
+        sheet_open: BoolPropertyWrite::from_change(
+            FlagState::from_bool(rendered.sheet_open),
+            FlagState::from_bool(sheet && layout.render_properties),
+        ),
         reinstall_threshold: (installed_threshold != layout.properties_breakpoint_max_width)
             .then_some(layout.properties_breakpoint_max_width),
         presentation: layout.properties_presentation,

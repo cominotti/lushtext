@@ -121,7 +121,7 @@ pub(super) fn setup(imp: &imp::LushtextWorkspaceSection) {
             icon_presentation::icon_for_file_item(&file_item).apply_to(&icon);
             let display_name = file_item.name();
 
-            if file_item.is_empty() == Some(true) {
+            if file_item.emptiness().is_empty() {
                 label.set_markup(&format!(
                     "{} <span alpha=\"60%\"><i>(Empty)</i></span>",
                     glib::markup_escape_text(&display_name)
@@ -139,7 +139,7 @@ pub(super) fn setup(imp: &imp::LushtextWorkspaceSection) {
 
             let show_focus = file_item.is_dir()
                 && !file_item.is_placeholder()
-                && file_item.is_empty() != Some(true)
+                && !file_item.emptiness().is_empty()
                 && tree_row.depth() > 0;
             let focus_btn = if show_focus {
                 let focus_btn = ensure_focus_button(&overlay);
@@ -179,8 +179,9 @@ pub(super) fn setup(imp: &imp::LushtextWorkspaceSection) {
             {
                 section
                     .imp()
-                    .dir_rows
+                    .tree_state
                     .borrow_mut()
+                    .dir_rows
                     .insert(path, tree_row.downgrade());
             }
 
@@ -200,8 +201,7 @@ pub(super) fn setup(imp: &imp::LushtextWorkspaceSection) {
             if file_item.is_pending_rename() {
                 file_item.set_pending_rename(false);
                 if let Some(section) = &section {
-                    let imp = section.imp();
-                    *imp.context_target.borrow_mut() =
+                    section.imp().tree_state.borrow_mut().context_menus.target =
                         FileContextTarget::from_item(&expander, &file_item);
                     let sw = section.downgrade();
                     glib::idle_add_local_once(move || {
@@ -315,14 +315,14 @@ pub(super) fn setup(imp: &imp::LushtextWorkspaceSection) {
             }
 
             if let Some(section) = section_weak.upgrade() {
-                let context_matches = section
-                    .imp()
-                    .context_target
-                    .borrow()
+                let mut tree = section.imp().tree_state.borrow_mut();
+                let context_matches = tree
+                    .context_menus
+                    .target
                     .as_ref()
                     .is_some_and(|target| target.expander == expander);
                 if context_matches {
-                    section.imp().context_target.borrow_mut().take();
+                    tree.context_menus.target = None;
                 }
             }
         }
@@ -336,7 +336,12 @@ pub(super) fn setup(imp: &imp::LushtextWorkspaceSection) {
             && let Some(section) = section_weak.upgrade()
             && let Some(ref path) = file_item.path()
         {
-            section.imp().dir_rows.borrow_mut().remove(path.as_path());
+            section
+                .imp()
+                .tree_state
+                .borrow_mut()
+                .dir_rows
+                .remove(path.as_path());
         }
     });
 

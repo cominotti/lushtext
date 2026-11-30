@@ -104,6 +104,18 @@ pub(crate) struct VisibleTabOverflowControls {
     pub(crate) popover: Option<all_tabs_popover::LushtextAllTabsPopover>,
 }
 
+/// Whether the strip currently displays the whole selected tab.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SelectedTabVisibility {
+    /// The strip is hidden, no tab or a pinned tab is selected, or bounds are unavailable.
+    #[default]
+    NotApplicable,
+    /// The selected unpinned tab extends outside the strip's visible viewport.
+    OutOfView,
+    /// The selected unpinned tab fits wholly within the strip's visible viewport.
+    InView,
+}
+
 /// The strip's overflow flags, read from the workflow's production state.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct TabStripOverflowFacts {
@@ -114,7 +126,7 @@ pub(crate) struct TabStripOverflowFacts {
     /// Whether Forward may move.
     pub(crate) scroll_forward_enabled: bool,
     /// Whether the strip shows the whole selected tab, when that applies.
-    pub(crate) selected_tab_in_view: Option<bool>,
+    pub(crate) selected_tab_in_view: SelectedTabVisibility,
 }
 
 impl LushtextWindow {

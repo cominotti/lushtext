@@ -35,8 +35,8 @@ use crate::filesystem::backend_tap::{Address, Injected, Injection};
 use crate::coordination::protocol_drive::{Protocol, drive};
 use crate::filesystem::backend_tap::{self as tap, ProtocolKind};
 use crate::filesystem::write_protocol::{
-    MoveAction, MoveProtocol, RenameAction, RenameClass, RenameProtocol, StepOutcome, WriteAction,
-    WriteClass, WriteProtocol,
+    MoveAction, MoveOutcome, MoveProtocol, RenameAction, RenameClass, RenameProtocol, StepOutcome,
+    WriteAction, WriteClass, WriteProtocol,
 };
 use crate::filesystem::{WriteLabel, sys, temp_name};
 
@@ -63,16 +63,16 @@ impl Protocol for WriteProtocol {
 }
 
 /// The durable move by copy as [`drive`] runs it: an outcome is whether the
-/// action succeeded, and the end is whether the move completed.
+/// action succeeded, and the end is the [`MoveOutcome`].
 impl Protocol for MoveProtocol {
     const KIND: ProtocolKind = ProtocolKind::Move;
     type Action = MoveAction;
     type Outcome = bool;
-    type End = bool;
+    type End = MoveOutcome;
 
-    fn end(action: MoveAction) -> Option<bool> {
+    fn end(action: MoveAction) -> Option<MoveOutcome> {
         match action {
-            MoveAction::Finish(done) => Some(done),
+            MoveAction::Finish(outcome) => Some(outcome),
             _ => None,
         }
     }
@@ -733,10 +733,11 @@ pub fn move_durable(from: &Path, to: &Path, label: WriteLabel) -> std::io::Resul
         };
         succeeded_keeping_error(result, &mut last_error)
     });
-    if moved {
-        Ok(())
-    } else {
-        Err(last_error.unwrap_or_else(|| std::io::Error::other("move failed")))
+    match moved {
+        MoveOutcome::Completed => Ok(()),
+        MoveOutcome::Incomplete => {
+            Err(last_error.unwrap_or_else(|| std::io::Error::other("move failed")))
+        }
     }
 }
 

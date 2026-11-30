@@ -155,34 +155,49 @@ impl LushtextWindow {
         // Every borrow is taken, read, and dropped before the struct literal, so
         // no `Ref` outlives the value it produced.
         let manifest_entries = drafts.manifest.borrow().drafts.len();
-        let pending_delete_count = drafts.pending_deletes.borrow().len();
-        let delete_tombstone_count = drafts.delete_tombstones.borrow().len();
-        let close_discard_count = drafts.close_discard_ids.borrow().len();
-        let stale_preservations_pending = drafts.stale_preservations.borrow().len();
-        let restore_held_draft_ids = drafts.restore_pending_ids.borrow().len();
-        let (unrestored_copy_retries, unrestored_copy_failures, unrestored_copy_next_due_ticks) = {
-            let retries = drafts.unrestored_copy_retries.borrow();
-            let mut failures: Vec<(String, u32)> = retries
+        let (
+            pending_delete_count,
+            delete_tombstone_count,
+            close_discard_count,
+            stale_preservations_pending,
+            restore_held_draft_ids,
+            unrestored_copy_retries,
+            unrestored_copy_failures,
+            unrestored_copy_next_due_ticks,
+            lazy_restore_queued,
+        ) = {
+            let rt = drafts.runtime.borrow();
+            let mut failures: Vec<(String, u32)> = rt
+                .unrestored_copy_retries
                 .iter()
-                .map(|(draft_id, (_, failures, _))| (draft_id.as_str().to_owned(), *failures))
+                .map(|(draft_id, retry)| (draft_id.as_str().to_owned(), retry.failures))
                 .collect();
             failures.sort_unstable();
-            let mut next_due: Vec<(String, u64)> = retries
+            let mut next_due: Vec<(String, u64)> = rt
+                .unrestored_copy_retries
                 .iter()
-                .map(|(draft_id, (_, _, next_due_tick))| {
-                    (draft_id.as_str().to_owned(), *next_due_tick)
-                })
+                .map(|(draft_id, retry)| (draft_id.as_str().to_owned(), retry.next_due_tick))
                 .collect();
             next_due.sort_unstable();
-            (retries.len(), failures, next_due)
+            (
+                rt.pending_deletes.len(),
+                rt.delete_tombstones.len(),
+                rt.close_discard_ids.len(),
+                rt.stale_preservations.len(),
+                rt.restore_pending_ids.len(),
+                rt.unrestored_copy_retries.len(),
+                failures,
+                next_due,
+                rt.lazy_restore_queue.len(),
+            )
         };
         let (preloaded_entries, preloaded_reservation_weight) = {
             let preloaded = drafts.preloaded.borrow();
             (preloaded.len(), preloaded.reservation_weight())
         };
-        let lazy_restore_queued = drafts.lazy_restore_queue.borrow().len();
-        let authority = drafts.manifest_authority.get();
-        let restores_inflight = drafts.restore_inflight_count.get();
+        let flags = drafts.flags();
+        let authority = flags.manifest_authority;
+        let restores_inflight = flags.restore_inflight_count;
         let autosave_inflight = drafts.is_autosave_inflight();
         let mutation_inflight = drafts.is_mutation_inflight();
         let lazy_restore_inflight = drafts.is_lazy_restore_inflight();
@@ -202,12 +217,12 @@ impl LushtextWindow {
             unrestored_copy_retries,
             unrestored_copy_failures,
             unrestored_copy_next_due_ticks,
-            autosave_timer_ticks: drafts.autosave_timer_ticks.get(),
+            autosave_timer_ticks: flags.autosave_timer_ticks,
             autosave_inflight,
             autosave_pending: drafts.is_autosave_pending(),
             first_dirty_timer_pending: drafts.is_first_dirty_autosave_pending(),
-            retained_complete_bodies: drafts.retained_complete_bodies.get(),
-            max_retained_complete_bodies: drafts.max_retained_complete_bodies.get(),
+            retained_complete_bodies: flags.retained_complete_bodies,
+            max_retained_complete_bodies: flags.max_retained_complete_bodies,
             preloaded_entries,
             preloaded_reservation_weight,
             lazy_restore_inflight,
@@ -215,10 +230,10 @@ impl LushtextWindow {
             restores_inflight,
             cleanup_timer_pending: drafts.is_orphan_cleanup_timer_pending(),
             cleanup_worker_active: drafts.is_orphan_cleanup_inflight(),
-            cleanup_workers_started: drafts.orphan_cleanup_workers_started.get(),
-            cleanup_workers_high_water: drafts.orphan_cleanup_workers_high_water.get(),
+            cleanup_workers_started: flags.orphan_cleanup_workers_started,
+            cleanup_workers_high_water: flags.orphan_cleanup_workers_high_water,
             cleanup_pending_offset: drafts.orphan_cleanup_pending_offset(),
-            cleanup_failure_streak: drafts.orphan_cleanup_failure_streak.get(),
+            cleanup_failure_streak: flags.orphan_cleanup_failure_streak,
             blocks_readiness: super::policy::draft_workflow_blocks_readiness(
                 super::policy::DraftReadinessFacts {
                     autosave_inflight,
@@ -244,8 +259,9 @@ impl LushtextWindow {
     pub fn draft_delete_is_tombstoned(&self, draft_id: &lushtext_model::values::DraftId) -> bool {
         self.imp()
             .drafts
-            .delete_tombstones
+            .runtime
             .borrow()
+            .delete_tombstones
             .contains_key(draft_id)
     }
 }

@@ -10,7 +10,7 @@ use crate::persistence::app_data_layout::{AppDataLayout, AppDataLocation};
 use crate::persistence::json_format::KIND_SEARCH_HISTORY;
 use crate::persistence::recovery_metadata::{
     RecoveryLoad, RecoveryLoadConfig, RecoveryMetadataClass, RecoveryMetadataError,
-    load_enveloped_json_or_default, save_enveloped_json_path,
+    load_enveloped_json_or_default, save_enveloped_json_path_as,
 };
 use lushtext_model::workspace::content_search::SearchHistoryEntry;
 use std::path::Path;
@@ -61,8 +61,11 @@ pub fn load_recovering(data_dir: &Path) -> RecoveryLoad<Vec<SearchHistoryEntry>>
 pub fn save(data_dir: &Path, entries: &[SearchHistoryEntry]) -> Result<(), SearchHistoryError> {
     let path = search_history_path(data_dir);
     let config = RecoveryLoadConfig::new(data_dir, &path, RecoveryMetadataClass::SearchHistory);
-    let entries = entries.to_vec();
-    let diagnostics = save_enveloped_json_path(&config, KIND_SEARCH_HISTORY, &entries)?;
+    let diagnostics = save_enveloped_json_path_as::<Vec<SearchHistoryEntry>, _>(
+        &config,
+        KIND_SEARCH_HISTORY,
+        entries,
+    )?;
     for diagnostic in diagnostics {
         tracing::warn!("{}", diagnostic.summary());
     }

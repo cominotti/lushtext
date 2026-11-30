@@ -140,6 +140,25 @@ impl DecodeConfidence {
     }
 }
 
+/// Whether saving a document may silently replace characters unrepresentable in
+/// the target [`DocumentEncoding`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LossyEncodingPolicy {
+    /// Reject lossy conversion without blocking only when explicitly overridden.
+    #[default]
+    Reject,
+    /// Allow encoding replacement characters without blocking the save.
+    Allow,
+}
+
+impl LossyEncodingPolicy {
+    /// Whether this policy permits lossy transcoding without rejection.
+    #[must_use]
+    pub const fn allows_lossy(self) -> bool {
+        matches!(self, Self::Allow)
+    }
+}
+
 /// Line-ending styles that can be selected for save and written to disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SaveLineEnding {

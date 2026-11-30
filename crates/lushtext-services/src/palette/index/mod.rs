@@ -52,8 +52,9 @@ use super::fuzzy::{
 };
 use super::runtime::{PaletteSearchCancellation, PaletteSearchOutcome};
 
-pub use self::mutation::FileIndexMutationLedger;
-pub use self::mutation::INDEX_INCREMENTAL_GROWTH_DIVISOR;
+pub use self::mutation::{
+    FileIndexMutationBatch, FileIndexMutationLedger, INDEX_INCREMENTAL_GROWTH_DIVISOR,
+};
 #[cfg(any(test, feature = "test-utils"))]
 pub use self::owned::OwnedIndexedFile;
 

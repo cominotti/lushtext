@@ -29,7 +29,7 @@ use gtk4::prelude::*;
 use crate::ui::accessibility;
 use lushtext_services::palette as palette_service;
 
-use super::browser::{NotesBrowserState, NotesListPhase};
+use super::browser::NotesBrowserState;
 use super::policy::{
     GroupedNoteRows, NOTES_BROWSER_SEARCH_DEBOUNCE_MS, NotesEmptyStateFacts, group_note_rows,
     notes_browser_empty_label, notes_browser_limit_message, should_announce_limit,
@@ -40,7 +40,7 @@ use super::seams::{
 
 /// Debounce browser search so large note sets do not rebuild on every keystroke.
 pub(super) fn schedule_notes_browser_search(state: &Rc<NotesBrowserState>, query: String) {
-    if !state.is_source_ready() || state.disposed.get() {
+    if !state.is_source_ready() || state.meta.get().disposed {
         return;
     }
     if query.is_empty() {
@@ -64,9 +64,9 @@ pub(super) fn schedule_notes_browser_search(state: &Rc<NotesBrowserState>, query
 pub(super) fn submit_notes_browser_query(state: &Rc<NotesBrowserState>, query: String) {
     let request = palette_service::NotesBrowserQueryRequest {
         query,
-        mode: state.mode.get(),
+        mode: state.meta.get().mode,
     };
-    let start = state.query_runtime.borrow_mut().submit(request);
+    let start = state.source.borrow_mut().query_runtime.submit(request);
     if let Some(start) = start {
         start_notes_browser_query(state, start);
     }
@@ -117,12 +117,13 @@ fn finish_notes_browser_query(
     outcome: palette_service::PaletteSearchOutcome<GroupedNoteRows>,
 ) {
     let ticket = NotesBrowserTicket::<QueryFlight>::new(generation, mode);
+    let meta = state.meta.get();
     let (accepted, next) = {
-        let mut runtime = state.query_runtime.borrow_mut();
+        let runtime = &mut state.source.borrow_mut().query_runtime;
         let accepted = ticket.may_publish(&NotesBrowserFacts::new(
             CoordinatorCurrency::from_is_current(runtime.is_current(ticket.generation())),
-            state.mode.get(),
-            BrowserDisposal::from_disposed(state.disposed.get()),
+            meta.mode,
+            BrowserDisposal::from_disposed(meta.disposed),
         ));
         let next = runtime.finish(ticket.generation());
         (accepted, next)
@@ -156,16 +157,17 @@ fn retire_notes_browser_query_result(
 /// `u32`s (`bound-notes-browser-by-budget` D2, measured in task 1.1).
 fn publish_notes_browser_query(state: &Rc<NotesBrowserState>, grouped: GroupedNoteRows) {
     let previously_selected = state.selected_source_index();
+    let meta = state.meta.get();
     let empty_message = notes_browser_empty_label(
-        state.mode.get(),
+        meta.mode,
         NotesEmptyStateFacts {
             source_is_empty: state.all_entries.borrow().is_empty(),
             searching: !state.search_entry.text().is_empty(),
-            limited: state.listed_count.get().is_limited(),
+            limited: meta.listed_count.is_limited(),
         },
     );
-    state.list_phase.replace(NotesListPhase::Publishing);
-    state.rows.publish(grouped, state.source_generation.get());
+    state.list.borrow_mut().list_phase = super::row_model::NotesListPhase::Publishing;
+    state.rows.publish(grouped, meta.source_generation);
     let selected = if state.rows.is_empty() {
         None
     } else {
@@ -181,7 +183,7 @@ fn publish_notes_browser_query(state: &Rc<NotesBrowserState>, grouped: GroupedNo
     if let Some(position) = selected {
         state.selection.set_selected(position);
     }
-    state.list_phase.replace(NotesListPhase::Idle);
+    state.list.borrow_mut().list_phase = super::row_model::NotesListPhase::Idle;
     state.show_results(empty_message);
     // After `show_results`: the list is realized once its stack page shows.
     state.track_row_growth();
@@ -199,9 +201,10 @@ fn publish_notes_browser_query(state: &Rc<NotesBrowserState>, grouped: GroupedNo
 /// Project the source's "showing X of Y" onto the limit label, and raise the
 /// one polite announcement the first time a limited source generation shows.
 pub(super) fn update_notes_browser_limit_label(state: &NotesBrowserState) {
-    let count = state.listed_count.get();
+    let meta = state.meta.get();
+    let count = meta.listed_count;
     let searching = !state.search_entry.text().trim().is_empty();
-    let Some(message) = notes_browser_limit_message(state.mode.get(), count, searching) else {
+    let Some(message) = notes_browser_limit_message(meta.mode, count, searching) else {
         state.limit_label.set_visible(false);
         state.limit_label.set_label("");
         accessibility::set_label(&state.limit_label, "Notes result limit");
@@ -210,19 +213,18 @@ pub(super) fn update_notes_browser_limit_label(state: &NotesBrowserState) {
     state.limit_label.set_label(&message);
     accessibility::set_label(&state.limit_label, &message);
     state.limit_label.set_visible(true);
-    let generation = state.source_generation.get();
+    let generation = meta.source_generation;
     if should_announce_limit(
-        state.limit_announced_generation.get(),
+        meta.limit_announced_generation,
         generation,
         count.is_limited(),
     ) {
-        state.limit_announced_generation.set(Some(generation));
-        state
-            .limit_announcements
-            .set(state.limit_announcements.get().saturating_add(1));
+        state.update_meta(|m| {
+            m.limit_announced_generation = Some(generation);
+            m.limit_announcements = m.limit_announcements.saturating_add(1);
+        });
         // The announcement is the "showing" sentence, not the query form.
-        let announcement =
-            notes_browser_limit_message(state.mode.get(), count, false).unwrap_or(message);
+        let announcement = notes_browser_limit_message(meta.mode, count, false).unwrap_or(message);
         accessibility::announce_with_lane(
             &state.limit_label,
             &announcement,

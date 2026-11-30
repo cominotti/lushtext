@@ -70,7 +70,7 @@ impl LushtextWindow {
             window.periodic_autosave_tick();
             glib::ControlFlow::Continue
         });
-        *self.imp().drafts.autosave_source_id.borrow_mut() = Some(source_id);
+        self.imp().drafts.runtime.borrow_mut().autosave_source_id = Some(source_id);
     }
 
     /// One tick of the 5 s timer: count it, retry the unrestored copies whose
@@ -80,8 +80,9 @@ impl LushtextWindow {
     /// pending rerun call `autosave_tick` directly, because neither has
     /// anything to do with the copy's failure cause.
     fn periodic_autosave_tick(&self) {
-        let ticks = &self.imp().drafts.autosave_timer_ticks;
-        ticks.set(ticks.get().saturating_add(1));
+        self.imp()
+            .drafts
+            .update_flags(|f| f.autosave_timer_ticks = f.autosave_timer_ticks.saturating_add(1));
         self.retry_unrestored_copies();
         self.autosave_tick();
     }
@@ -146,7 +147,7 @@ impl LushtextWindow {
     where
         F: FnOnce(&Self, Vec<WritableDraftCandidate>, Vec<DraftId>) + 'static,
     {
-        let trusted = self.imp().drafts.manifest_authority.get().is_trusted();
+        let trusted = self.imp().drafts.flags().manifest_authority.is_trusted();
         // The journal core mints the body-write token directly when no
         // registration is needed; otherwise only a committed registration
         // below may. Candidates keep their collection order.
@@ -195,7 +196,7 @@ impl LushtextWindow {
         }
         let data_dir = json_store::data_dir();
         let session = self.collect_session_for_draft_reconciliation();
-        let authority = self.imp().drafts.manifest_authority.get();
+        let authority = self.imp().drafts.flags().manifest_authority;
         let window_weak = self.downgrade();
         spawn_blocking_then(
             (),
@@ -322,7 +323,7 @@ impl LushtextWindow {
     /// Also returns how many tabs were held back by a pending draft restore;
     /// the close reports them as unconfirmed so it stays retryable.
     pub(super) fn collect_close_draft_candidates(&self) -> (Vec<DirtyDraftCandidate>, usize) {
-        let discarded_draft_ids = self.imp().drafts.close_discard_ids.borrow().clone();
+        let discarded_draft_ids = self.imp().drafts.runtime.borrow().close_discard_ids.clone();
         self.collect_draft_candidates(false, &discarded_draft_ids)
     }
 
@@ -382,12 +383,7 @@ impl LushtextWindow {
                 restore_blocked += 1;
                 continue;
             }
-            let intent = self
-                .imp()
-                .drafts
-                .mutation_order
-                .borrow_mut()
-                .advance(&draft_id);
+            let intent = self.imp().drafts.advance_mutation(&draft_id);
             dirty_tabs.push(DirtyDraftCandidate {
                 draft_id,
                 original_path: editor.file_path(),
@@ -548,12 +544,7 @@ impl LushtextWindow {
                 && editor.draft_generation() == completion.dirty_generation
                 && editor.is_modified()
                 && !editor.is_evicted()
-                && self
-                    .imp()
-                    .drafts
-                    .mutation_order
-                    .borrow()
-                    .is_current(&completion.intent)
+                && self.imp().drafts.is_mutation_current(&completion.intent)
             {
                 accepted_entries.push(accepted.entry);
             } else {
@@ -562,7 +553,7 @@ impl LushtextWindow {
         }
         let data_dir = json_store::data_dir();
         let session = self.collect_session_for_draft_reconciliation();
-        let authority = self.imp().drafts.manifest_authority.get();
+        let authority = self.imp().drafts.flags().manifest_authority;
         let window_weak = self.downgrade();
 
         spawn_blocking_then(
@@ -645,8 +636,8 @@ impl LushtextWindow {
         if close_flush_must_wait(CloseFlushWaitFacts {
             mutation_inflight: self.imp().drafts.is_mutation_inflight(),
             cleanup_inflight: false,
-            pending_deletes: !self.imp().drafts.pending_deletes.borrow().is_empty(),
-            restores_inflight: self.imp().drafts.restore_inflight_count.get() > 0,
+            pending_deletes: self.imp().drafts.has_pending_deletes(),
+            restores_inflight: self.imp().drafts.flags().restore_inflight_count > 0,
         }) {
             let window_weak = self.downgrade();
             glib::timeout_add_local_once(policy::DRAFT_MUTATION_WAIT_POLL_INTERVAL, move || {
@@ -810,7 +801,7 @@ impl LushtextWindow {
         let window_weak = self.downgrade();
         let entries: Vec<DraftEntry> = accepted.iter().map(|item| item.entry.clone()).collect();
         let session = self.collect_session_for_draft_reconciliation();
-        let authority = self.imp().drafts.manifest_authority.get();
+        let authority = self.imp().drafts.flags().manifest_authority;
 
         spawn_blocking_then(
             (),
@@ -843,12 +834,7 @@ impl LushtextWindow {
                                 // a newer edit must remain dirty for a later pass.
                                 if editor.has_draft_id(&completion.draft_id)
                                     && editor.draft_generation() == completion.dirty_generation
-                                    && window
-                                        .imp()
-                                        .drafts
-                                        .mutation_order
-                                        .borrow()
-                                        .is_current(&completion.intent)
+                                    && window.imp().drafts.is_mutation_current(&completion.intent)
                                 {
                                     editor.set_draft_dirty(false);
                                     window.clear_automatic_recovery_limit(&editor);
@@ -886,20 +872,19 @@ impl LushtextWindow {
     /// its high-water mark, and the boundedness invariant they prove — never more
     /// than one complete body in flight — holds in production too.
     pub(super) fn note_complete_draft_body_admitted(&self) {
-        let retained = self.imp().drafts.retained_complete_bodies.get() + 1;
-        self.imp().drafts.retained_complete_bodies.set(retained);
-        self.imp().drafts.max_retained_complete_bodies.set(
-            self.imp()
-                .drafts
+        self.imp().drafts.update_flags(|f| {
+            f.retained_complete_bodies += 1;
+            f.max_retained_complete_bodies = f
                 .max_retained_complete_bodies
-                .get()
-                .max(retained),
-        );
+                .max(f.retained_complete_bodies);
+        });
     }
 
     /// Record that the worker released the complete draft body.
     pub(super) fn note_complete_draft_body_released(&self) {
-        self.imp().drafts.retained_complete_bodies.set(0);
+        self.imp()
+            .drafts
+            .update_flags(|f| f.retained_complete_bodies = 0);
     }
 
     /// Remember that a fresh autosave pass is needed after the active batch.
@@ -922,8 +907,8 @@ impl LushtextWindow {
         if close_flush_must_wait(CloseFlushWaitFacts {
             mutation_inflight: self.journal_mutation_busy(),
             cleanup_inflight: self.imp().drafts.is_orphan_cleanup_inflight(),
-            pending_deletes: !self.imp().drafts.pending_deletes.borrow().is_empty(),
-            restores_inflight: self.imp().drafts.restore_inflight_count.get() > 0,
+            pending_deletes: self.imp().drafts.has_pending_deletes(),
+            restores_inflight: self.imp().drafts.flags().restore_inflight_count > 0,
         }) {
             let window_weak = self.downgrade();
             glib::timeout_add_local_once(policy::DRAFT_MUTATION_WAIT_POLL_INTERVAL, move || {

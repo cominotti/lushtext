@@ -39,10 +39,16 @@
 //! per flight rather than applied by accident — the shape slot 3b used for
 //! `installation_is_current`.
 
+use std::cell::{Cell, RefCell};
 use std::marker::PhantomData;
+use std::rc::Rc;
 
+use gtk4::glib;
 use lushtext_model::values::FlightGeneration;
 use lushtext_services::palette::NotesBrowserMode;
+
+use super::browser::OpenEditorSnapshotEvidence;
+use super::source_execution::{OpenEditorSnapshotCapture, run_open_editor_capture_turn};
 
 /// One of the browser's three independent background flights.
 ///
@@ -180,6 +186,72 @@ impl<F: NotesBrowserFlight> NotesBrowserFacts<F> {
             disposed: matches!(disposal, BrowserDisposal::Disposed),
             flight: PhantomData,
         }
+    }
+}
+
+pub(super) type CaptureDone = Box<dyn FnOnce(OpenEditorSnapshotCapture)>;
+
+pub(super) struct ActiveOpenEditorCapture {
+    pub(super) capture: OpenEditorSnapshotCapture,
+    pub(super) source: Option<glib::SourceId>,
+    pub(super) on_done: CaptureDone,
+}
+
+/// The owner of one consumer's capture: the capture in progress, the idle
+/// source running its turns, what to do with it once every editor is
+/// captured, and its evidence. A new start replaces a running capture.
+#[derive(Default)]
+pub(crate) struct OpenEditorCaptureOwner {
+    pub(super) active: RefCell<Option<ActiveOpenEditorCapture>>,
+    pub(super) evidence: Cell<OpenEditorSnapshotEvidence>,
+}
+
+impl OpenEditorCaptureOwner {
+    /// Start `capture` in sliced `G_PRIORITY_DEFAULT_IDLE` turns; `on_done`
+    /// runs after the last one.
+    pub(super) fn start(
+        self: &Rc<Self>,
+        capture: OpenEditorSnapshotCapture,
+        on_done: impl FnOnce(OpenEditorSnapshotCapture) + 'static,
+    ) {
+        self.stop();
+        self.active.replace(Some(ActiveOpenEditorCapture {
+            capture,
+            source: None,
+            on_done: Box::new(on_done),
+        }));
+        let owner = Rc::downgrade(self);
+        let source = glib::idle_add_local_full(glib::Priority::DEFAULT_IDLE, move || {
+            let Some(owner) = owner.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            run_open_editor_capture_turn(&owner)
+        });
+        if let Some(active) = self.active.borrow_mut().as_mut() {
+            active.source = Some(source);
+        } else {
+            source.remove();
+        }
+    }
+
+    /// Stop a running capture and remove its turn source.
+    pub(in crate::ui::window) fn stop(&self) {
+        let active = self.active.borrow_mut().take();
+        if let Some(mut active) = active
+            && let Some(source) = active.source.take()
+        {
+            source.remove();
+        }
+    }
+
+    /// Whether a capture is in progress.
+    pub(crate) fn is_capturing(&self) -> bool {
+        self.active.borrow().is_some()
+    }
+
+    /// Turns, restarts, rows counted but not copied, and the longest turn.
+    pub(super) fn evidence(&self) -> OpenEditorSnapshotEvidence {
+        self.evidence.get()
     }
 }
 

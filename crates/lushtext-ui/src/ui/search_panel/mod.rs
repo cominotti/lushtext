@@ -285,10 +285,7 @@ impl LushtextSearchPanel {
 
     /// Update the workspace folders to search. Called when workspaces change.
     pub fn set_workspace_folders(&self, folders: Vec<PathBuf>) {
-        self.imp()
-            .runtime
-            .workspace_folders
-            .replace(SharedPaths::from(folders));
+        self.imp().runtime.control.borrow_mut().workspace_folders = SharedPaths::from(folders);
         self.refresh_accessibility_state();
     }
 

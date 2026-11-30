@@ -10,10 +10,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
-use crate::filesystem::{metadata, read};
-use crate::palette::{
-    PaletteSearchCoordinator, PaletteSearchCoordinatorSnapshot, PaletteSearchStart,
+use crate::coordination::single_flight::{
+    SingleFlightCoordinator, SingleFlightSnapshot, SingleFlightStart,
 };
+use crate::filesystem::{metadata, read};
 
 use lushtext_model::document::document_scale::DocumentScale;
 use lushtext_model::values::{Bytes, LineIndex};
@@ -215,14 +215,13 @@ pub struct BookmarkExcerptPreviewRequest {
 }
 
 /// One request admitted as the sole active closed-file excerpt load.
-pub type BookmarkExcerptPreviewStart = PaletteSearchStart<BookmarkExcerptPreviewRequest>;
+pub type BookmarkExcerptPreviewStart = SingleFlightStart<BookmarkExcerptPreviewRequest>;
 
 /// Scalar one-active/one-latest ownership evidence.
-pub type BookmarkExcerptPreviewCoordinatorSnapshot = PaletteSearchCoordinatorSnapshot;
+pub type BookmarkExcerptPreviewCoordinatorSnapshot = SingleFlightSnapshot;
 
 /// Serialize excerpt loads while retaining only the latest superseding selection.
-pub type BookmarkExcerptPreviewCoordinator =
-    PaletteSearchCoordinator<BookmarkExcerptPreviewRequest>;
+pub type BookmarkExcerptPreviewCoordinator = SingleFlightCoordinator<BookmarkExcerptPreviewRequest>;
 
 /// Infer whether a path should render bookmark context as Markdown.
 #[must_use]

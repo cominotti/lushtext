@@ -106,16 +106,17 @@ pub fn editor_memory_eviction_evidence(window: &LushtextWindow) -> EditorMemoryE
         )
     };
 
+    let meta = memory.meta();
     EditorMemoryEvictionEvidence {
-        evaluation_count: memory.evaluation_count.get(),
-        full_scan_count: memory.full_scan_count.get(),
+        evaluation_count: meta.evaluation_count,
+        full_scan_count: meta.full_scan_count,
         incremental_total_bytes,
         ledger_reconciles,
-        last_outcome: memory.last_outcome.get(),
+        last_outcome: meta.last_outcome,
         evaluation_running: memory.evaluation_running(),
         evaluation_armed: memory.evaluation_armed(),
-        accounting_uncertain: memory.accounting_uncertain.get(),
-        eviction_dispatch_count: memory.eviction_dispatch_count.get(),
+        accounting_uncertain: meta.accounting_uncertain,
+        eviction_dispatch_count: meta.eviction_dispatch_count,
         resident_pages: resident_pages(window),
     }
 }

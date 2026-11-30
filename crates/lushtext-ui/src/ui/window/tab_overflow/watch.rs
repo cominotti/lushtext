@@ -118,33 +118,47 @@ pub(super) enum AllTabsFocusPhase {
     },
 }
 
+/// Consolidated scalar flags and monotonic focus-restore generation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TabOverflowFlags {
+    /// Last-published control flags and counters.
+    pub(super) published: PublishedControlsSnapshot,
+    /// A reconcile that found the tab model in a projection batch and waits
+    /// for its terminal.
+    pub(super) waiting_for_terminal: bool,
+    /// The generation of the latest focus restore; a reopened popup or
+    /// disposal advances it, so an older restore's idle does nothing.
+    pub(super) focus_restore_generation: FocusRestoreGeneration,
+}
+
+/// Consolidated runtime handles for overflow controls, popup focus, and page watches.
+#[derive(Debug, Default)]
+pub(super) struct TabOverflowRuntime {
+    /// Whether the observers and end-group controls are installed.
+    pub(super) install: OverflowInstallPhase,
+    /// Focus restore lifecycle for the All Tabs popup.
+    pub(super) all_tabs_focus: AllTabsFocusPhase,
+    /// Each tab page's title and pinned handlers, by page address.
+    pub(super) page_watches:
+        std::collections::HashMap<lushtext_model::values::WidgetPtrKey, PageWatch>,
+}
+
 /// The workflow's one production state, held by the window. The readiness
 /// blocker, the automation snapshot and the evidence surface all read it.
 #[derive(Debug, Default)]
 pub(crate) struct TabOverflowState {
-    /// Whether the observers and end-group controls are installed.
-    pub(super) install: RefCell<OverflowInstallPhase>,
-    /// Last-published control flags and counters.
-    pub(super) published: Cell<PublishedControlsSnapshot>,
+    /// Consolidated scalar flags and focus-restore generation.
+    pub(super) flags: Cell<TabOverflowFlags>,
+    /// Consolidated install phase, popup focus lifecycle, and page watches.
+    pub(super) runtime: RefCell<TabOverflowRuntime>,
     /// The scheduled reconcile.
     pub(super) reconcile: SettleBurst,
-    /// A reconcile that found the tab model in a projection batch and waits
-    /// for its terminal.
-    pub(super) waiting_for_terminal: Cell<bool>,
     /// Playing step animation, hold-to-repeat timer, and guard cancellations.
     pub(super) scroll: RefCell<TabScrollController>,
     /// Selection reveal lifecycle (`Idle`, `Owed` on next map, or `Running`).
     pub(super) reveal: RefCell<SelectionRevealPhase>,
-    /// Focus restore lifecycle for the All Tabs popup.
-    pub(super) all_tabs_focus: RefCell<AllTabsFocusPhase>,
-    /// The generation of the latest focus restore; a reopened popup or
-    /// disposal advances it, so an older restore's idle does nothing.
-    pub(super) focus_restore_generation: Cell<FocusRestoreGeneration>,
     /// The re-snapshot of an open popup after a tab change.
     pub(super) resnapshot: gtk_lush_settle::Debounce,
-    /// Each tab page's title and pinned handlers, by page address.
-    pub(super) page_watches:
-        RefCell<std::collections::HashMap<lushtext_model::values::WidgetPtrKey, PageWatch>>,
 }
 
 /// Disconnect a page's title and pinned handlers, if the page is still alive.
@@ -157,10 +171,21 @@ pub(super) fn release_page_watch((page, handlers): PageWatch) {
 }
 
 impl TabOverflowState {
+    pub(super) fn flags(&self) -> TabOverflowFlags {
+        self.flags.get()
+    }
+
+    pub(super) fn update_flags<R>(&self, f: impl FnOnce(&mut TabOverflowFlags) -> R) -> R {
+        let mut flags = self.flags.get();
+        let out = f(&mut flags);
+        self.flags.set(flags);
+        out
+    }
+
     /// Whether the observers and controls have been installed.
     pub(super) fn is_installed(&self) -> bool {
         matches!(
-            *self.install.borrow(),
+            self.runtime.borrow().install,
             OverflowInstallPhase::Installed { .. }
         )
     }
@@ -168,7 +193,7 @@ impl TabOverflowState {
     /// The end group, once the install stage built it (a clone, so no borrow
     /// is held while a caller drives GTK).
     pub(super) fn controls(&self) -> Option<OverflowControls> {
-        match &*self.install.borrow() {
+        match &self.runtime.borrow().install {
             OverflowInstallPhase::Installed { controls, .. } => Some(controls.clone()),
             OverflowInstallPhase::Uninstalled => None,
         }
@@ -176,7 +201,7 @@ impl TabOverflowState {
 
     /// The unpinned tab scroller, when installed and found.
     pub(super) fn unpinned(&self) -> Option<gtk4::ScrolledWindow> {
-        match &*self.install.borrow() {
+        match &self.runtime.borrow().install {
             OverflowInstallPhase::Installed { unpinned, .. } => unpinned.clone(),
             OverflowInstallPhase::Uninstalled => None,
         }
@@ -184,7 +209,7 @@ impl TabOverflowState {
 
     /// The pinned tab scroller, when installed and found.
     pub(super) fn pinned(&self) -> Option<gtk4::ScrolledWindow> {
-        match &*self.install.borrow() {
+        match &self.runtime.borrow().install {
             OverflowInstallPhase::Installed { pinned, .. } => pinned.clone(),
             OverflowInstallPhase::Uninstalled => None,
         }
@@ -192,14 +217,12 @@ impl TabOverflowState {
 
     /// Snapshot of last-published control flags and counters.
     pub(super) fn published(&self) -> PublishedControlsSnapshot {
-        self.published.get()
+        self.flags.get().published
     }
 
     /// Update the published controls snapshot in place.
     pub(super) fn update_published(&self, update: impl FnOnce(&mut PublishedControlsSnapshot)) {
-        let mut published = self.published.get();
-        update(&mut published);
-        self.published.set(published);
+        self.update_flags(|flags| update(&mut flags.published));
     }
 
     /// Whether our step animation is playing.
@@ -244,7 +267,7 @@ impl TabOverflowState {
     /// Whether a popup focus restore idle is currently pending.
     pub(super) fn focus_restore_pending(&self) -> bool {
         matches!(
-            *self.all_tabs_focus.borrow(),
+            self.runtime.borrow().all_tabs_focus,
             AllTabsFocusPhase::RestorePending { .. }
         )
     }
@@ -261,7 +284,7 @@ impl TabOverflowState {
             SelectionRevealPhase::Idle | SelectionRevealPhase::Owed(_) => false,
         };
         self.reconcile.pending()
-            || self.waiting_for_terminal.get()
+            || self.flags.get().waiting_for_terminal
             || self.repeat_active()
             || self.focus_restore_pending()
             || reveal_blocks
@@ -319,11 +342,11 @@ impl LushtextWindow {
                 }
             });
         }
-        state.install.replace(OverflowInstallPhase::Installed {
+        state.runtime.borrow_mut().install = OverflowInstallPhase::Installed {
             controls: built,
             unpinned,
             pinned,
-        });
+        };
 
         let window_weak = self.downgrade();
         bar.connect_is_overflowing_notify(move |_| {
@@ -486,14 +509,17 @@ impl LushtextWindow {
     /// allocation that notified).
     pub(crate) fn schedule_tab_overflow_reconcile(&self) {
         let state = &self.imp().tab_overflow;
-        if !state.is_installed() || self.imp().disposing.get() {
+        if !state.is_installed() || self.imp().shell_flags().is_disposing() {
             return;
         }
         let _handle = state
             .reconcile
             .schedule(self, Duration::ZERO, |window, handle| {
                 if window.tab_projection_refresh_deferred() {
-                    window.imp().tab_overflow.waiting_for_terminal.set(true);
+                    window
+                        .imp()
+                        .tab_overflow
+                        .update_flags(|f| f.waiting_for_terminal = true);
                 } else {
                     window.reconcile_tab_overflow();
                 }
@@ -506,7 +532,7 @@ impl LushtextWindow {
     /// cancelled by a superseding empty session), so the reconcile resumes
     /// here instead of at `refresh_tab_model_projections`.
     pub(crate) fn resume_tab_overflow_after_unpublished_batch(&self) {
-        if self.imp().tab_overflow.waiting_for_terminal.get() {
+        if self.imp().tab_overflow.flags().waiting_for_terminal {
             self.schedule_tab_overflow_reconcile();
         }
     }
@@ -523,7 +549,7 @@ impl LushtextWindow {
     pub(super) fn reconcile_tab_overflow(&self) {
         let imp = self.imp();
         let state = &imp.tab_overflow;
-        state.waiting_for_terminal.set(false);
+        state.update_flags(|f| f.waiting_for_terminal = false);
         let Some(controls) = state.controls() else {
             return;
         };
@@ -649,12 +675,15 @@ impl LushtextWindow {
         self.forget_owed_selection_reveal();
         let _stopped = self.stop_tab_scroll();
         let state = &self.imp().tab_overflow;
-        state.waiting_for_terminal.set(false);
+        state.update_flags(|f| f.waiting_for_terminal = false);
         let _ = state.reconcile.clear();
         let _ = state.resnapshot.invalidate();
         self.cancel_all_tabs_focus_restore();
-        state.all_tabs_focus.replace(AllTabsFocusPhase::Idle);
-        let watches: Vec<_> = state.page_watches.borrow_mut().drain().collect();
+        let watches: Vec<_> = {
+            let mut runtime = state.runtime.borrow_mut();
+            runtime.all_tabs_focus = AllTabsFocusPhase::Idle;
+            runtime.page_watches.drain().collect()
+        };
         for (_, watch) in watches {
             release_page_watch(watch);
         }

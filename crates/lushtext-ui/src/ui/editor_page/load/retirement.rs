@@ -53,7 +53,7 @@ pub(crate) fn cancel_load(editor: &LushtextEditorPage) {
         admission::discard_pending_request(editor);
         return;
     }
-    let was_loading = editor.imp().load_state.get() == EditorLoadState::Loading;
+    let was_loading = editor.load_state() == EditorLoadState::Loading;
     let installation_active = editor.imp().load.installation().is_some();
     admission::discard_pending_request(editor);
     let slot_occupancy = if installation_active {
@@ -61,13 +61,14 @@ pub(crate) fn cancel_load(editor: &LushtextEditorPage) {
     } else {
         policy::InstallSlotOccupancy::Idle
     };
-    editor.imp().load.user_cancel_pending.set(
-        if policy::publishes_user_cancellation(was_loading, slot_occupancy) {
-            super::watch::UserCancelPending::PublishTerminal
-        } else {
-            super::watch::UserCancelPending::No
-        },
-    );
+    editor.imp().load.update_facts(|facts| {
+        facts.user_cancel_pending =
+            if policy::publishes_user_cancellation(was_loading, slot_occupancy) {
+                super::watch::UserCancelPending::PublishTerminal
+            } else {
+                super::watch::UserCancelPending::No
+            };
+    });
     cancel_current_load_resources(editor, AbortDisposition::Cancel);
     admission::retire_load_identity(editor);
     if was_loading && !installation_active {
@@ -77,8 +78,11 @@ pub(crate) fn cancel_load(editor: &LushtextEditorPage) {
 
 /// Publish the user-visible terminal state for a cancelled load.
 pub(super) fn finish_user_cancelled_load(editor: &LushtextEditorPage) {
-    editor.imp().load_state.set(EditorLoadState::Failed);
-    editor.imp().latest_load_failed.set(true);
+    editor
+        .imp()
+        .backing
+        .borrow_mut()
+        .mark_load_failed(EditorLoadState::Failed);
     evidence::record_outcome(editor, LoadOutcome::Cancelled);
     editor.emit_inline_notification(
         InlineActionNotification {
@@ -104,8 +108,7 @@ pub(crate) fn dispose_load_resources(editor: &LushtextEditorPage) {
     editor
         .imp()
         .load
-        .user_cancel_pending
-        .set(super::watch::UserCancelPending::No);
+        .update_facts(|facts| facts.user_cancel_pending = super::watch::UserCancelPending::No);
     cancel_current_load_resources(editor, AbortDisposition::Dispose);
     admission::retire_load_identity(editor);
 }
@@ -136,11 +139,11 @@ pub(super) fn abort_installation(
 ) {
     let (editor, buffer, mark, source, loaded, permit) = {
         let mut state = session.borrow_mut();
-        match policy::abort_action(disposition, state.phase(), state.terminal) {
+        match policy::abort_action(disposition, state.phase(), state.is_terminal()) {
             AbortAction::Ignore => return,
-            AbortAction::Dispose => state.terminal = true,
+            AbortAction::Dispose => state.lifecycle.terminate(),
             AbortAction::BeginCancelledClear => {
-                state.phase = LoadInstallPhase::ClearingCancelled;
+                state.lifecycle.advance(LoadInstallPhase::ClearingCancelled);
             }
         }
         let permit = if matches!(disposition, AbortDisposition::Dispose) {
@@ -206,10 +209,10 @@ pub(super) fn run_cancelled_clear_slice(session: &Rc<RefCell<ChunkedLoadInstall>
 
     let (restore, permit, slice_count) = {
         let mut state = session.borrow_mut();
-        if state.terminal || state.phase() != LoadInstallPhase::ClearingCancelled {
+        if state.is_terminal() || state.phase() != LoadInstallPhase::ClearingCancelled {
             return;
         }
-        state.terminal = true;
+        state.lifecycle.terminate();
         (state.restore.take(), state.permit.take(), state.slice_count)
     };
     execution::clear_installation_owner(&editor, session);
@@ -231,11 +234,10 @@ pub(super) fn run_cancelled_clear_slice(session: &Rc<RefCell<ChunkedLoadInstall>
         );
     }
     let publish_cancelled = matches!(
-        editor
-            .imp()
-            .load
-            .user_cancel_pending
-            .replace(super::watch::UserCancelPending::No),
+        editor.imp().load.update_facts(|facts| std::mem::replace(
+            &mut facts.user_cancel_pending,
+            super::watch::UserCancelPending::No
+        )),
         super::watch::UserCancelPending::PublishTerminal
     );
     if publish_cancelled {

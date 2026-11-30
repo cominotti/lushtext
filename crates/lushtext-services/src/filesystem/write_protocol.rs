@@ -176,8 +176,25 @@ pub enum MoveAction {
     RemoveSource,
     /// Sync the source's parent directory.
     SyncSourceDir,
-    /// The move is over; `true` when it completed.
-    Finish(bool),
+    /// The move is over.
+    Finish(MoveOutcome),
+}
+
+/// Terminal disposition of a durable move protocol run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveOutcome {
+    /// Copy, source removal, and source-directory sync all succeeded.
+    Completed,
+    /// One step failed; any pre-remove failure leaves the source intact.
+    Incomplete,
+}
+
+impl MoveOutcome {
+    /// Whether the durable move completed end-to-end.
+    #[must_use]
+    pub const fn is_completed(self) -> bool {
+        matches!(self, Self::Completed)
+    }
 }
 
 /// A durable move by copy: the source is removed only after the destination
@@ -207,9 +224,9 @@ impl MoveProtocol {
         let next = match self.pending {
             MoveAction::Copy if succeeded => MoveAction::RemoveSource,
             MoveAction::RemoveSource if succeeded => MoveAction::SyncSourceDir,
-            MoveAction::SyncSourceDir if succeeded => MoveAction::Finish(true),
+            MoveAction::SyncSourceDir if succeeded => MoveAction::Finish(MoveOutcome::Completed),
             MoveAction::Copy | MoveAction::RemoveSource | MoveAction::SyncSourceDir => {
-                MoveAction::Finish(false)
+                MoveAction::Finish(MoveOutcome::Incomplete)
             }
             MoveAction::Finish(done) => MoveAction::Finish(done),
         };
@@ -398,13 +415,22 @@ mod tests {
     fn a_move_removes_its_source_only_after_a_successful_copy() {
         let (protocol, first) = MoveProtocol::start();
         assert_eq!(first, MoveAction::Copy);
-        assert_eq!(protocol.step(false).1, MoveAction::Finish(false));
+        assert_eq!(
+            protocol.step(false).1,
+            MoveAction::Finish(MoveOutcome::Incomplete)
+        );
         let (protocol, next) = protocol.step(true);
         assert_eq!(next, MoveAction::RemoveSource);
         let (protocol, next) = protocol.step(true);
         assert_eq!(next, MoveAction::SyncSourceDir);
-        assert_eq!(protocol.step(true).1, MoveAction::Finish(true));
-        assert_eq!(protocol.step(false).1, MoveAction::Finish(false));
+        assert_eq!(
+            protocol.step(true).1,
+            MoveAction::Finish(MoveOutcome::Completed)
+        );
+        assert_eq!(
+            protocol.step(false).1,
+            MoveAction::Finish(MoveOutcome::Incomplete)
+        );
     }
 
     #[test]

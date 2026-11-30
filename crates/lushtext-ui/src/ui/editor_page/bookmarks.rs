@@ -39,15 +39,29 @@ impl AtomicBookmarkGeneration {
     }
 }
 
+/// Consolidated save/dirty/resolved flags for `NotesPersistenceState`.
+#[derive(Clone, Copy, Default)]
+pub struct NotesPersistenceFlags {
+    pub save_inflight: bool,
+    pub save_dirty: bool,
+    pub save_failure_streak: u32,
+    pub sidecar_resolved: bool,
+}
+
 /// Debounced persistence state shared by note-sidecar projections.
 #[derive(Default)]
 pub struct NotesPersistenceState {
     pub save_debounce: Debounce,
-    pub save_inflight: Cell<bool>,
-    pub save_dirty: Cell<bool>,
+    pub flags: Cell<NotesPersistenceFlags>,
     pub save_generation: std::sync::Arc<AtomicBookmarkGeneration>,
-    pub save_failure_streak: Cell<u32>,
-    pub sidecar_resolved: Cell<bool>,
+}
+
+impl NotesPersistenceState {
+    pub fn update_flags(&self, f: impl FnOnce(&mut NotesPersistenceFlags)) {
+        let mut flags = self.flags.get();
+        f(&mut flags);
+        self.flags.set(flags);
+    }
 }
 
 /// One live bookmark projected into a `GtkSourceMark`.

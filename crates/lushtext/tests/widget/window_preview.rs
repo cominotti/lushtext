@@ -65,7 +65,7 @@ fn preview_window(action: &str, flag: fn(&LushtextWindow) -> bool) -> LushtextWi
 /// [`preview_window`] in preview-only mode.
 fn preview_only_window() -> LushtextWindow {
     preview_window("toggle-preview-mode", |window| {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
     })
 }
 
@@ -113,13 +113,13 @@ fn test_opening_markdown_in_preview_only_renders_it_after_load() {
         action_state_bool(&window, "toggle-preview-mode"),
         "opening an existing document must keep preview-only mode"
     );
-    assert!(window.imp().preview_mode.get());
+    assert!(window.imp().preview().is_preview_only());
 }
 
 #[test]
 fn test_opening_markdown_with_side_by_side_preview_renders_it_after_load() {
     let window = preview_window("toggle-preview-pane", |window| {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
     });
     let dir = tempfile::tempdir().expect("side-by-side open tempdir");
     let path = write_markdown(dir.path(), "side.md", "Side Heading");
@@ -411,12 +411,16 @@ fn markdown_in_preview_only(path: &Path) -> (LushtextWindow, LushtextEditorPage)
 
 fn enter_preview_only(window: &LushtextWindow) {
     set_bool_action(window, "set-preview-mode", true);
-    wait_until(Duration::from_secs(2), || window.imp().preview_mode.get());
+    wait_until(Duration::from_secs(2), || {
+        window.imp().preview().is_preview_only()
+    });
 }
 
 fn leave_preview_only(window: &LushtextWindow) {
     set_bool_action(window, "set-preview-mode", false);
-    wait_until(Duration::from_secs(2), || !window.imp().preview_mode.get());
+    wait_until(Duration::from_secs(2), || {
+        !window.imp().preview().is_preview_only()
+    });
 }
 
 fn set_bool_action(window: &LushtextWindow, name: &str, value: bool) {
@@ -540,7 +544,7 @@ fn test_side_by_side_and_editor_only_show_exactly_one_alert() {
     // Side-by-side.
     set_bool_action(&window, "set-preview-pane-visible", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
     });
     flush_events();
     assert!(bar_shows(editor.info_bar(), CHANGED_ON_DISK));
@@ -662,7 +666,7 @@ fn test_tab_switch_and_close_reproject_the_preview_surface() {
         .tab_view
         .close_page(&window.imp().tab_view.page(&alerted));
     flush_events();
-    assert!(!window.imp().preview_mode.get() || bar_hidden(&alert));
+    assert!(!window.imp().preview().is_preview_only() || bar_hidden(&alert));
 }
 
 /// A copy projected for one tab acts on nothing once the selection moved
@@ -698,12 +702,11 @@ fn test_stale_preview_surface_forward_runs_no_handler() {
     assert_eq!(projected_for, first.notification_owner_id());
 
     // A session-restore batch or bulk close defers tab-derived projections.
-    let depth = &window.imp().tab_projection_refresh_defer_depth;
-    depth.set(depth.get() + 1);
+    let batch = lushtext_ui::ui::window::TabProjectionBatchGuard::new(&window);
     select(&window, &second);
     alert.imp().discard_button.emit_clicked();
     flush_after_delay(Duration::from_millis(300));
-    depth.set(depth.get() - 1);
+    batch.cancel();
 
     for editor in [&first, &second] {
         assert!(editor.is_modified(), "no reload ran");

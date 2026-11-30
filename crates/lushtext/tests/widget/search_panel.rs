@@ -122,17 +122,16 @@ fn panel_with_one_search_match() -> LushtextSearchPanel {
     );
     let child_store = gtk4::gio::ListStore::new::<SearchResultItem>();
     child_store.append(&match_item);
-    panel.imp().runtime.root_store.borrow().append(&file_item);
-    panel.imp().runtime.file_groups.borrow_mut().insert(
-        std::path::PathBuf::from("/test.rs").into(),
-        SearchFileGroup::new(file_item, child_store),
-    );
-    panel
-        .imp()
-        .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(vec![search_match])));
-    panel.imp().runtime.total_matches.set(1);
+    panel.imp().runtime.root_store().append(&file_item);
+    {
+        let mut results = panel.imp().runtime.results.borrow_mut();
+        results.file_groups.insert(
+            std::path::PathBuf::from("/test.rs").into(),
+            SearchFileGroup::new(file_item, child_store),
+        );
+        results.accepted_matches = Some(Arc::new(vec![search_match]));
+    }
+    panel.imp().runtime.update_counters(|c| c.total_matches = 1);
     panel
 }
 
@@ -166,30 +165,25 @@ fn populate_large_result_generation(panel: &LushtextSearchPanel, path: &str, mat
             .with_id(match_id),
         );
     }
-    panel.imp().runtime.root_store.borrow().append(&header);
-    panel
-        .imp()
-        .runtime
-        .file_groups
-        .borrow_mut()
-        .insert(path.into(), SearchFileGroup::new(header, child_store));
-    panel
-        .imp()
-        .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(accepted)));
+    panel.imp().runtime.root_store().append(&header);
+    {
+        let mut results = panel.imp().runtime.results.borrow_mut();
+        results
+            .file_groups
+            .insert(path.into(), SearchFileGroup::new(header, child_store));
+        results.accepted_matches = Some(Arc::new(accepted));
+    }
     panel
         .imp()
         .navigation
-        .match_rows
+        .maps
         .borrow_mut()
+        .match_rows
         .resize(match_count, None);
-    panel
-        .imp()
-        .runtime
-        .total_matches
-        .set(u32::try_from(match_count).unwrap_or(u32::MAX));
-    panel.imp().runtime.total_files.set(1);
+    panel.imp().runtime.update_counters(|c| {
+        c.total_matches = u32::try_from(match_count).unwrap_or(u32::MAX);
+        c.total_files = 1;
+    });
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -237,19 +231,19 @@ fn populate_retirement_category(
 ) {
     match category {
         RetirementFixtureCategory::RootRows => {
-            let store = panel.imp().runtime.root_store.borrow();
+            let store = panel.imp().runtime.root_store();
             for index in 0..count {
                 let path = format!("/retired-root-{index}.txt");
                 store.append(&SearchResultItem::new_file(&path, &path, 0));
             }
         }
         RetirementFixtureCategory::FileGroups => {
-            let mut groups = panel.imp().runtime.file_groups.borrow_mut();
+            let mut results = panel.imp().runtime.results.borrow_mut();
             for index in 0..count {
                 let path = PathBuf::from(format!("/retired-group-{index}.txt"));
                 let display = path.display().to_string();
                 let header = SearchResultItem::new_file(&display, &display, 0);
-                groups.insert(
+                results.file_groups.insert(
                     path.into(),
                     SearchFileGroup::new(header, gtk4::gio::ListStore::new::<SearchResultItem>()),
                 );
@@ -272,45 +266,51 @@ fn populate_retirement_category(
             panel
                 .imp()
                 .runtime
-                .file_groups
+                .results
                 .borrow_mut()
+                .file_groups
                 .insert(path.into(), SearchFileGroup::new(header, children));
         }
         RetirementFixtureCategory::CachedMatchRows => panel
             .imp()
             .navigation
-            .match_rows
+            .maps
             .borrow_mut()
+            .match_rows
             .extend(retirement_fixture_tree_rows(count).into_iter().map(Some)),
         RetirementFixtureCategory::CachedFileRows => {
-            let mut file_rows = panel.imp().navigation.file_rows.borrow_mut();
+            let mut maps = panel.imp().navigation.maps.borrow_mut();
             for (index, row) in retirement_fixture_tree_rows(count).into_iter().enumerate() {
-                file_rows.insert(
+                maps.file_rows.insert(
                     PathBuf::from(format!("/cached-file-{index}.txt")).into(),
                     row,
                 );
             }
         }
         RetirementFixtureCategory::StreamedMatches => {
-            panel.imp().runtime.search_matches.borrow_mut().extend(
-                (0..count).map(|index| retirement_fixture_match("/retired-streamed.txt", index)),
-            );
+            panel
+                .imp()
+                .runtime
+                .results
+                .borrow_mut()
+                .search_matches
+                .extend(
+                    (0..count)
+                        .map(|index| retirement_fixture_match("/retired-streamed.txt", index)),
+                );
         }
         RetirementFixtureCategory::AcceptedMatches => {
             let matches = (0..count)
                 .map(|index| retirement_fixture_match("/retired-accepted.txt", index))
                 .collect();
-            panel
-                .imp()
-                .runtime
-                .accepted_matches
-                .replace(Some(Arc::new(matches)));
+            panel.imp().runtime.results.borrow_mut().accepted_matches = Some(Arc::new(matches));
         }
         RetirementFixtureCategory::Positions => panel
             .imp()
             .navigation
-            .match_positions
+            .maps
             .borrow_mut()
+            .match_positions
             .extend((0..count).map(|index| {
                 SearchMatchLocation::new(
                     PathBuf::from("/retired-position.txt"),
@@ -626,7 +626,13 @@ fn test_search_panel_set_workspace_folders() {
     ];
     panel.set_workspace_folders(workspace_folders.clone());
     assert_eq!(
-        panel.imp().runtime.workspace_folders.borrow().as_ref(),
+        panel
+            .imp()
+            .runtime
+            .control
+            .borrow()
+            .workspace_folders
+            .as_ref(),
         lushtext_model::values::SharedPaths::from(workspace_folders).as_ref()
     );
 }
@@ -647,7 +653,7 @@ fn test_start_search_uses_passed_query_spec_instead_of_live_widget_state() {
     });
 
     assert_eq!(panel.query(), "absent");
-    assert_eq!(panel.imp().runtime.total_matches.get(), 1);
+    assert_eq!(panel.imp().runtime.counters().total_matches, 1);
 }
 
 #[test]
@@ -734,22 +740,24 @@ fn test_search_panel_clear_results_resets_state() {
     let panel = glib::Object::builder::<LushtextSearchPanel>().build();
 
     // Simulate some state.
-    panel.imp().runtime.total_matches.set(42);
-    panel.imp().runtime.total_files.set(5);
+    panel.imp().runtime.update_counters(|c| {
+        c.total_matches = 42;
+        c.total_files = 5;
+    });
     panel.imp().runtime.set_result_capped(true);
 
     // Add a file group to root_store.
     let file_item = SearchResultItem::new_file("/test.rs", "test.rs", 3);
-    panel.imp().runtime.root_store.borrow().append(&file_item);
+    panel.imp().runtime.root_store().append(&file_item);
 
     // Trigger clear via start_search with empty query.
     panel.start_search(&search_spec(""));
 
-    assert_eq!(panel.imp().runtime.total_matches.get(), 0);
-    assert_eq!(panel.imp().runtime.total_files.get(), 0);
+    assert_eq!(panel.imp().runtime.counters().total_matches, 0);
+    assert_eq!(panel.imp().runtime.counters().total_files, 0);
     assert!(!panel.imp().runtime.is_result_capped());
-    assert_eq!(panel.imp().runtime.root_store.borrow().n_items(), 0);
-    assert!(panel.imp().runtime.file_groups.borrow().is_empty());
+    assert_eq!(panel.imp().runtime.root_store().n_items(), 0);
+    assert!(panel.imp().runtime.results.borrow().file_groups.is_empty());
 }
 
 #[test]
@@ -817,12 +825,20 @@ fn test_large_result_retirement_is_sliced_and_cannot_clear_new_generation() {
 
     panel.close();
     assert!(!panel.imp().replace_execution.is_preview_pending());
-    assert!(panel.imp().runtime.accepted_matches.borrow().is_none());
+    assert!(
+        panel
+            .imp()
+            .runtime
+            .results
+            .borrow()
+            .accepted_matches
+            .is_none()
+    );
 
     populate_large_result_generation(&panel, "/second-generation.txt", 10_000);
     panel.start_search(&search_spec(""));
     let live_header = SearchResultItem::new_file("/live.txt", "live.txt", 1);
-    panel.imp().runtime.root_store.borrow().append(&live_header);
+    panel.imp().runtime.root_store().append(&live_header);
 
     assert!(panel.is_searching());
     wait_until(Duration::from_secs(10), || {
@@ -851,12 +867,11 @@ fn test_large_result_retirement_is_sliced_and_cannot_clear_new_generation() {
     eprintln!(
         "search-live-retirement-evidence results=10000 rows_per_slice_high_water={retirement_high_water} generation_high_water={generation_high_water} generation_limit={generation_limit}"
     );
-    assert_eq!(panel.imp().runtime.root_store.borrow().n_items(), 1);
+    assert_eq!(panel.imp().runtime.root_store().n_items(), 1);
     let current = panel
         .imp()
         .runtime
-        .root_store
-        .borrow()
+        .root_store()
         .item(0)
         .and_downcast::<SearchResultItem>()
         .expect("new generation header remains mounted");
@@ -1177,7 +1192,7 @@ fn test_has_results_true_after_matches() {
     ensure_gtk_init();
     let panel = glib::Object::builder::<LushtextSearchPanel>().build();
     // Simulate matches arriving (set internal state directly).
-    panel.imp().runtime.total_matches.set(5);
+    panel.imp().runtime.update_counters(|c| c.total_matches = 5);
     assert!(panel.has_results());
 }
 
@@ -1190,8 +1205,9 @@ fn test_current_match_index_resets_on_clear() {
     panel
         .imp()
         .navigation
-        .match_positions
+        .maps
         .borrow_mut()
+        .match_positions
         .push(SearchMatchLocation::new(
             std::path::PathBuf::from("/test.rs"),
             lushtext_model::values::LineNumber::from_usize_clamped(10),
@@ -1201,7 +1217,15 @@ fn test_current_match_index_resets_on_clear() {
     panel.start_search(&search_spec(""));
 
     assert!(panel.imp().navigation.current_match_index.get().is_none());
-    assert!(panel.imp().navigation.match_positions.borrow().is_empty());
+    assert!(
+        panel
+            .imp()
+            .navigation
+            .maps
+            .borrow()
+            .match_positions
+            .is_empty()
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1371,17 +1395,14 @@ fn test_enter_preview_mode_uses_cached_search_matches_without_gtk_rows() {
     panel.set_query("hello");
     flush_after_delay(Duration::from_millis(200));
     let _ = panel.imp().runtime.search_debounce.invalidate();
-    panel.imp().runtime.total_matches.set(1);
-    panel
-        .imp()
-        .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(vec![SearchMatch::new(
+    panel.imp().runtime.update_counters(|c| c.total_matches = 1);
+    panel.imp().runtime.results.borrow_mut().accepted_matches =
+        Some(Arc::new(vec![SearchMatch::new(
             std::path::PathBuf::from("/test.rs"),
             lushtext_model::values::LineNumber::ONE,
             "let hello = 1;",
             4..9,
-        )])));
+        )]));
 
     panel.enter_preview_mode("goodbye");
 
@@ -1543,20 +1564,16 @@ fn test_new_search_cancels_active_preview_before_latest_request_runs() {
 
     panel.enter_preview_mode("stale");
     panel.start_search(&search_spec(""));
-    panel
-        .imp()
-        .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(vec![
-            SearchMatch::new(
-                std::path::PathBuf::from("/test.rs"),
-                lushtext_model::values::LineNumber::ONE,
-                "let hello = 1;",
-                4..9,
-            )
-            .with_id(SearchMatchId::from_index(0)),
-        ])));
-    panel.imp().runtime.total_matches.set(1);
+    panel.imp().runtime.results.borrow_mut().accepted_matches = Some(Arc::new(vec![
+        SearchMatch::new(
+            std::path::PathBuf::from("/test.rs"),
+            lushtext_model::values::LineNumber::ONE,
+            "let hello = 1;",
+            4..9,
+        )
+        .with_id(SearchMatchId::from_index(0)),
+    ]));
+    panel.imp().runtime.update_counters(|c| c.total_matches = 1);
     panel.enter_preview_mode("latest");
 
     wait_until(Duration::from_secs(10), || {
@@ -1605,13 +1622,9 @@ fn test_bounded_preview_reports_omitted_and_confirms_only_generated_checked_rows
         )
         .with_id(SearchMatchId::from_index(2)),
     ];
-    panel
-        .imp()
-        .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(matches)));
-    panel.imp().runtime.total_matches.set(3);
-    panel.imp().runtime.total_files.set(3);
+    panel.imp().runtime.results.borrow_mut().accepted_matches = Some(Arc::new(matches));
+    panel.imp().runtime.update_counters(|c| c.total_matches = 3);
+    panel.imp().runtime.update_counters(|c| c.total_files = 3);
     SearchPanelTestPolicy::current()
         .with_replace_preview_budget(2, u64::MAX)
         .install();
@@ -1663,28 +1676,24 @@ fn test_invalid_preview_rows_report_private_free_reason_counts_and_never_confirm
     panel.imp().regex_toggle.set_active(true);
     flush_after_delay(Duration::from_millis(200));
     let _ = panel.imp().runtime.search_debounce.invalidate();
-    panel
-        .imp()
-        .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(vec![
-            SearchMatch::new(
-                PathBuf::from("/project/valid.rs"),
-                lushtext_model::values::LineNumber::ONE,
-                "abc",
-                0..3,
-            )
-            .with_id(SearchMatchId::from_index(0)),
-            SearchMatch::new(
-                PathBuf::from("/project/stale.rs"),
-                lushtext_model::values::LineNumber::try_new(2).expect("non-zero line number"),
-                &format!("123 {SOURCE_SENTINEL}"),
-                0..3,
-            )
-            .with_id(SearchMatchId::from_index(1)),
-        ])));
-    panel.imp().runtime.total_matches.set(2);
-    panel.imp().runtime.total_files.set(2);
+    panel.imp().runtime.results.borrow_mut().accepted_matches = Some(Arc::new(vec![
+        SearchMatch::new(
+            PathBuf::from("/project/valid.rs"),
+            lushtext_model::values::LineNumber::ONE,
+            "abc",
+            0..3,
+        )
+        .with_id(SearchMatchId::from_index(0)),
+        SearchMatch::new(
+            PathBuf::from("/project/stale.rs"),
+            lushtext_model::values::LineNumber::try_new(2).expect("non-zero line number"),
+            &format!("123 {SOURCE_SENTINEL}"),
+            0..3,
+        )
+        .with_id(SearchMatchId::from_index(1)),
+    ]));
+    panel.imp().runtime.update_counters(|c| c.total_matches = 2);
+    panel.imp().runtime.update_counters(|c| c.total_files = 2);
 
     let confirmed = Rc::new(RefCell::new(Vec::<Replacement>::new()));
     let captured = Rc::clone(&confirmed);
@@ -1830,13 +1839,9 @@ fn test_no_eligible_preview_has_explicit_feedback_and_disabled_confirmation() {
         5000..5006,
     )
     .with_id(SearchMatchId::from_index(0));
-    panel
-        .imp()
-        .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(vec![search_match])));
-    panel.imp().runtime.total_matches.set(1);
-    panel.imp().runtime.total_files.set(1);
+    panel.imp().runtime.results.borrow_mut().accepted_matches = Some(Arc::new(vec![search_match]));
+    panel.imp().runtime.update_counters(|c| c.total_matches = 1);
+    panel.imp().runtime.update_counters(|c| c.total_files = 1);
 
     panel.enter_preview_mode("");
 
@@ -2427,7 +2432,12 @@ fn test_search_navigation_actions_enabled_lifecycle() {
     assert!(!next.is_enabled(), "disabled: no results yet");
 
     // 4. Simulate results arriving (set internal state directly).
-    window.imp().search_panel.imp().runtime.total_matches.set(5);
+    window
+        .imp()
+        .search_panel
+        .imp()
+        .runtime
+        .update_counters(|c| c.total_matches = 5);
     window.update_search_navigation_actions();
     assert!(next.is_enabled(), "enabled: tabs + panel visible + results");
 
@@ -2757,7 +2767,7 @@ fn test_search_panel_no_results_keeps_results_body_hidden() {
     let imp = panel.imp();
     assert!(imp.results_feedback_revealer.reveals_child());
     assert!(!imp.results_body_revealer.reveals_child());
-    assert_eq!(imp.runtime.total_matches.get(), 0);
+    assert_eq!(imp.runtime.counters().total_matches, 0);
     assert_eq!(imp.count_label.text().as_str(), "No results found");
 }
 
@@ -2776,13 +2786,13 @@ fn test_search_panel_first_result_reveals_fixed_max_height_results_body() {
     panel.start_search(&search_spec("needle"));
 
     wait_until(Duration::from_secs(2), || {
-        panel.imp().runtime.total_matches.get() > 0
+        panel.imp().runtime.counters().total_matches > 0
     });
 
     let imp = panel.imp();
     assert!(imp.results_feedback_revealer.reveals_child());
     assert!(imp.results_body_revealer.reveals_child());
-    assert!(imp.runtime.total_matches.get() >= 1);
+    assert!(imp.runtime.counters().total_matches >= 1);
     assert_eq!(imp.results_scroll.max_content_height(), 240);
     assert_eq!(imp.results_scroll.height_request(), 240);
 }
@@ -2799,7 +2809,7 @@ fn test_search_panel_clearing_query_hides_results_revealers_after_results() {
     panel.start_search(&search_spec("needle"));
 
     wait_until(Duration::from_secs(2), || {
-        panel.imp().runtime.total_matches.get() > 0
+        panel.imp().runtime.counters().total_matches > 0
     });
 
     panel.start_search(&search_spec(""));
@@ -2808,7 +2818,7 @@ fn test_search_panel_clearing_query_hides_results_revealers_after_results() {
     let imp = panel.imp();
     assert!(!imp.results_feedback_revealer.reveals_child());
     assert!(!imp.results_body_revealer.reveals_child());
-    assert_eq!(imp.runtime.total_matches.get(), 0);
+    assert_eq!(imp.runtime.counters().total_matches, 0);
     assert!(imp.count_label.text().is_empty());
 }
 
@@ -2824,7 +2834,7 @@ fn test_search_panel_followup_search_keeps_results_body_open_until_new_outcome()
     panel.start_search(&search_spec("needle"));
 
     wait_until(Duration::from_secs(2), || {
-        panel.imp().runtime.total_matches.get() > 0
+        panel.imp().runtime.counters().total_matches > 0
     });
     assert!(panel.imp().results_body_revealer.reveals_child());
 
@@ -2877,12 +2887,12 @@ fn test_search_panel_single_result_reports_one_result_in_one_file() {
     panel.start_search(&search_spec("needle"));
 
     wait_until(Duration::from_secs(10), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_matches.get() == 1
+        !panel.imp().runtime.is_searching() && panel.imp().runtime.counters().total_matches == 1
     });
 
     let imp = panel.imp();
-    assert_eq!(imp.runtime.total_matches.get(), 1);
-    assert_eq!(imp.runtime.total_files.get(), 1);
+    assert_eq!(imp.runtime.counters().total_matches, 1);
+    assert_eq!(imp.runtime.counters().total_files, 1);
     assert_eq!(imp.count_label.text().as_str(), "1 results in 1 files");
     assert!(!imp.count_label.has_css_class("warning"));
     assert!(imp.results_body_revealer.reveals_child());
@@ -2912,18 +2922,18 @@ fn test_search_panel_many_results_group_by_file_and_scroll_within_clamp() {
     panel.start_search(&search_spec("needle"));
 
     wait_until(Duration::from_secs(15), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_files.get() == 12
+        !panel.imp().runtime.is_searching() && panel.imp().runtime.counters().total_files == 12
     });
 
     let imp = panel.imp();
-    assert_eq!(imp.runtime.total_matches.get(), 24);
-    assert_eq!(imp.runtime.total_files.get(), 12);
+    assert_eq!(imp.runtime.counters().total_matches, 24);
+    assert_eq!(imp.runtime.counters().total_files, 12);
     assert_eq!(imp.count_label.text().as_str(), "24 results in 12 files");
     assert!(!imp.count_label.has_css_class("warning"));
     assert!(imp.results_body_revealer.reveals_child());
     // One grouped root row per file, each owning its own child store.
-    assert_eq!(imp.runtime.root_store.borrow().n_items(), 12);
-    assert_eq!(imp.runtime.file_groups.borrow().len(), 12);
+    assert_eq!(imp.runtime.root_store().n_items(), 12);
+    assert_eq!(imp.runtime.results.borrow().file_groups.len(), 12);
     // Dense results scroll the item region only; the clamp is unchanged and the
     // panel never offers horizontal scrolling.
     assert_eq!(imp.results_scroll.max_content_height(), 240);
@@ -2968,7 +2978,7 @@ fn test_search_panel_narrow_window_ellipsizes_rows_without_horizontal_scrolling(
     panel.start_search(&search_spec("needle"));
 
     wait_until(Duration::from_secs(15), || {
-        panel.imp().runtime.total_matches.get() > 0
+        panel.imp().runtime.counters().total_matches > 0
     });
     flush_after_delay(Duration::from_millis(120));
 
@@ -3051,9 +3061,9 @@ fn test_replace_all_then_undo_restores_original_file_bytes() {
     panel.start_search(&search_spec("needle"));
 
     wait_until(Duration::from_secs(15), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_matches.get() == 2
+        !panel.imp().runtime.is_searching() && panel.imp().runtime.counters().total_matches == 2
     });
-    assert_eq!(panel.imp().runtime.total_matches.get(), 2);
+    assert_eq!(panel.imp().runtime.counters().total_matches, 2);
 
     panel.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {
@@ -3195,7 +3205,7 @@ fn replace_all_over_with(
     panel.start_search(&search_spec("needle"));
     wait_until(plan.budget, || {
         !panel.imp().runtime.is_searching()
-            && panel.imp().runtime.total_matches.get() == plan.search_matches
+            && panel.imp().runtime.counters().total_matches == plan.search_matches
     });
 
     panel.enter_preview_mode(replacement);
@@ -3435,7 +3445,7 @@ fn test_replace_all_applies_only_checked_rows_and_records_apply_counts() {
     panel.set_workspace_folders(vec![dir.path().to_path_buf()]);
     panel.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_matches.get() == 2
+        !panel.imp().runtime.is_searching() && panel.imp().runtime.counters().total_matches == 2
     });
 
     panel.enter_preview_mode("thread");
@@ -3696,8 +3706,8 @@ fn test_search_panel_capped_results_warn_and_keep_every_delivered_match() {
             imp.runtime.is_result_capped(),
             "reaching the retained-byte budget must set the limited state, not stop silently",
         );
-        let total = imp.runtime.total_matches.get();
-        let files = imp.runtime.total_files.get();
+        let total = imp.runtime.counters().total_matches;
+        let files = imp.runtime.counters().total_files;
         let evidence = panel.evidence();
         assert_eq!(
             evidence.matches_found, 18_000,
@@ -3731,7 +3741,7 @@ fn test_search_panel_capped_results_warn_and_keep_every_delivered_match() {
                 .all(|(index, search_match)| search_match.id.index() == index)
         );
         assert_eq!(
-            imp.navigation.match_positions.borrow().len(),
+            imp.navigation.maps.borrow().match_positions.len(),
             total as usize
         );
         assert!(imp.save_button.property::<bool>("visible"));
@@ -3971,7 +3981,7 @@ fn test_search_panel_superseding_a_capped_search_discards_it_immediately() {
     // Supersede while the capped search is still streaming into the panel.
     wait_until(Duration::from_secs(30), || {
         let imp = panel.imp();
-        imp.runtime.is_searching() && imp.runtime.total_matches.get() > 250
+        imp.runtime.is_searching() && imp.runtime.counters().total_matches > 250
     });
     assert!(
         panel.imp().runtime.is_searching(),
@@ -3985,14 +3995,14 @@ fn test_search_panel_superseding_a_capped_search_discards_it_immediately() {
 
     wait_until(Duration::from_secs(60), || {
         let imp = panel.imp();
-        !imp.runtime.is_searching() && imp.runtime.total_matches.get() == 1
+        !imp.runtime.is_searching() && imp.runtime.counters().total_matches == 1
     });
 
     let imp = panel.imp();
     // A budget cut stops nothing; a user supersede still discards
     // everything the old flight had buffered.
-    assert_eq!(imp.runtime.total_matches.get(), 1);
-    assert_eq!(imp.runtime.total_files.get(), 1);
+    assert_eq!(imp.runtime.counters().total_matches, 1);
+    assert_eq!(imp.runtime.counters().total_files, 1);
     assert_eq!(imp.count_label.text().as_str(), "1 results in 1 files");
     assert!(!imp.runtime.is_result_capped());
     assert!(!imp.count_label.has_css_class("warning"));
@@ -4740,7 +4750,7 @@ fn cancel_mid_run_restores_every_file(cancel: impl FnOnce(&LushtextWindow, &Lush
     panel.set_workspace_folders(vec![dir.path().to_path_buf()]);
     panel.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_matches.get() == 5
+        !panel.imp().runtime.is_searching() && panel.imp().runtime.counters().total_matches == 5
     });
     panel.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {
@@ -4819,7 +4829,7 @@ fn replace_all_held_at_second_file_with(
     panel.set_workspace_folders(vec![dir.to_path_buf()]);
     panel.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_matches.get() == 3
+        !panel.imp().runtime.is_searching() && panel.imp().runtime.counters().total_matches == 3
     });
     panel.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {
@@ -4858,17 +4868,26 @@ fn settle_file_index_builds(window: &LushtextWindow) {
         .collect();
     let started: Vec<usize> = windows
         .iter()
-        .map(|window| window.imp().file_index_builds.borrow().snapshot().started)
+        .map(|window| {
+            window
+                .imp()
+                .palette_runtime
+                .borrow()
+                .file_index_builds
+                .snapshot()
+                .started
+        })
         .collect();
     for window in &windows {
         window.rebuild_file_index();
     }
     wait_until(Duration::from_secs(30), || {
         windows.iter().zip(&started).all(|(window, started)| {
-            let builds = window.imp().file_index_builds.borrow();
+            let palette_runtime = window.imp().palette_runtime.borrow();
+            let builds = &palette_runtime.file_index_builds;
             builds.snapshot().started > *started
                 && !builds.has_work()
-                && window.imp().file_index_admission.borrow().is_none()
+                && palette_runtime.file_index_admission.is_none()
         })
     });
 }
@@ -5098,7 +5117,8 @@ fn search_through_fields(panel: &LushtextSearchPanel, query: &str, regex: bool, 
     panel.imp().regex_toggle.set_active(regex);
     panel.set_query(query);
     wait_until(Duration::from_secs(15), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_matches.get() == matches
+        !panel.imp().runtime.is_searching()
+            && panel.imp().runtime.counters().total_matches == matches
     });
 }
 
@@ -5429,7 +5449,7 @@ fn test_an_apply_while_another_window_runs_is_refused() {
     panel_a.set_workspace_folders(vec![dir_a.path().to_path_buf()]);
     panel_a.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel_a.imp().runtime.is_searching() && panel_a.imp().runtime.total_matches.get() == 1
+        !panel_a.imp().runtime.is_searching() && panel_a.imp().runtime.counters().total_matches == 1
     });
     panel_a.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {
@@ -5566,7 +5586,7 @@ fn preview_named_files(
     panel.set_workspace_folders(vec![dir.to_path_buf()]);
     panel.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_matches.get() == 3
+        !panel.imp().runtime.is_searching() && panel.imp().runtime.counters().total_matches == 3
     });
     panel.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {
@@ -5746,7 +5766,7 @@ fn test_a_waiting_run_refuses_another_windows_apply_and_undo() {
     fixture::write_text(&second_a, "needle\n");
     panel_a.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel_a.imp().runtime.is_searching() && panel_a.imp().runtime.total_matches.get() == 1
+        !panel_a.imp().runtime.is_searching() && panel_a.imp().runtime.counters().total_matches == 1
     });
     panel_a.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {
@@ -5827,7 +5847,7 @@ fn test_an_apply_while_another_window_runs_is_refused_across_an_index_build() {
     panel_a.set_workspace_folders(vec![dir_a.path().to_path_buf()]);
     panel_a.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel_a.imp().runtime.is_searching() && panel_a.imp().runtime.total_matches.get() == 1
+        !panel_a.imp().runtime.is_searching() && panel_a.imp().runtime.counters().total_matches == 1
     });
     panel_a.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {
@@ -5838,10 +5858,23 @@ fn test_an_apply_while_another_window_runs_is_refused_across_an_index_build() {
     let dir_b = tempfile::tempdir().expect("expected operation to succeed");
     let (panel_b, files_b) =
         replace_all_held_at_second_file_with(&window_b, dir_b.path(), |panel| {
-            let started = window_b.imp().file_index_builds.borrow().snapshot().started;
+            let started = window_b
+                .imp()
+                .palette_runtime
+                .borrow()
+                .file_index_builds
+                .snapshot()
+                .started;
             window_b.rebuild_file_index();
             wait_until(Duration::from_secs(20), || {
-                window_b.imp().file_index_builds.borrow().snapshot().started > started
+                window_b
+                    .imp()
+                    .palette_runtime
+                    .borrow()
+                    .file_index_builds
+                    .snapshot()
+                    .started
+                    > started
             });
             panel.activate_confirm_replacements();
         });
@@ -5897,7 +5930,7 @@ fn test_cancel_while_waiting_keeps_the_earlier_undo_and_skip_report() {
     fixture::write_text(&later, "needle\n");
     panel.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel.imp().runtime.is_searching() && panel.imp().runtime.total_matches.get() == 2
+        !panel.imp().runtime.is_searching() && panel.imp().runtime.counters().total_matches == 2
     });
     panel.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {
@@ -6227,7 +6260,7 @@ fn test_destroying_a_waiting_window_writes_nothing_and_frees_the_transaction() {
     panel_a.set_workspace_folders(vec![dir_a.path().to_path_buf()]);
     panel_a.start_search(&search_spec("needle"));
     wait_until(Duration::from_secs(15), || {
-        !panel_a.imp().runtime.is_searching() && panel_a.imp().runtime.total_matches.get() == 1
+        !panel_a.imp().runtime.is_searching() && panel_a.imp().runtime.counters().total_matches == 1
     });
     panel_a.enter_preview_mode("thread");
     wait_until(Duration::from_secs(15), || {

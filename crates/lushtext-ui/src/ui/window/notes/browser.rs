@@ -40,10 +40,8 @@ use crate::ui::markdown_preview::{LushtextMarkdownPreview, MarkdownPreviewRender
 use crate::ui::row_text::LushtextRowText;
 use crate::ui::status_bar::MessageKind;
 use crate::ui::widget_ptr_key;
-use lushtext_model::values::{NotesSourceGeneration, WidgetPtrKey};
 use lushtext_model::workspace::palette::{PaletteNoteEntry, PaletteNoteTarget};
 use lushtext_services::palette as palette_service;
-use std::collections::HashMap;
 
 use super::LushtextWindow;
 use super::bookmark_execution::{ensure_raw_preview_target_tag, open_editor_at_line};
@@ -51,10 +49,10 @@ use super::chrome::{
     build_dialog_close_button, empty_browser_label, focus_after_present,
     install_dialog_escape_close,
 };
-use super::policy::{NotesBrowserListedCount, NotesBrowserModeExt as _};
+use super::policy::NotesBrowserModeExt as _;
 use super::query_execution::schedule_notes_browser_search;
 use super::row_model::{NotesBrowserRow, NotesBrowserRowModel};
-use super::source_execution::OpenEditorCaptureOwner;
+use super::seams::OpenEditorCaptureOwner;
 
 /// Stack child name for Markdown/status bookmark and note previews.
 pub(super) const NOTES_PREVIEW_MARKDOWN_CHILD: &str = "markdown";
@@ -123,98 +121,20 @@ pub(super) struct NotesBrowserState {
     /// Complete set of notes covered by this browser session.
     pub(super) all_entries:
         RefCell<Arc<crate::ui::plain_disposal::DisposalOwned<Box<[NotesBrowserEntry]>>>>,
-    /// Generation of the published source; rows carry it, so a row of a
-    /// replaced source can neither render nor open.
-    pub(super) source_generation: Cell<NotesSourceGeneration>,
-    /// Rows listed against rows found for the published source.
-    pub(super) listed_count: Cell<NotesBrowserListedCount>,
-    /// Source generation whose limit was last announced.
-    pub(super) limit_announced_generation: Cell<Option<NotesSourceGeneration>>,
-    /// Limit announcements raised by this dialog (evidence).
-    pub(super) limit_announcements: Cell<u64>,
+    /// Consolidated scalar generations, counters, disposal flag, and mode.
+    pub(super) meta: Cell<super::row_model::NotesBrowserMeta>,
     /// The sliced open-editor capture: the capture in progress, its turn
     /// source, and its evidence (turns, restarts, rows counted but not copied,
     /// the longest turn).
     pub(super) snapshot_capture: Rc<OpenEditorCaptureOwner>,
-    /// The `content-changed` handler each bound row and header holds on its
-    /// row object, keyed by the list item or header, so a retargeted row
-    /// rebinds in place and an unbound one stops listening. Bounded by the
-    /// realized rows (A1).
-    pub(super) bound_rows: RefCell<BoundRowHandlers>,
-    /// Row publication / staged-growth phase for the list view.
-    pub(super) list_phase: RefCell<NotesListPhase>,
+    /// Consolidated bound row handlers and staged list growth lifecycle.
+    pub(super) list: RefCell<super::row_model::NotesBrowserListState>,
     /// Debounce used to rebuild browser search rows after typing settles.
     pub(super) search_debounce: Debounce,
-    /// One-active/one-latest ownership for background full-source matching.
-    pub(super) query_runtime: RefCell<palette_service::NotesBrowserQueryCoordinator>,
-    /// Generation owner for the initial bounded source construction.
-    pub(super) source_refreshes: RefCell<palette_service::NoteSourceRefreshCoordinator>,
-    /// Lifecycle phase of bounded source construction and admission.
-    pub(super) source_phase: RefCell<NotesSourcePhase>,
+    /// Consolidated source, query, and bookmark-preview coordinators.
+    pub(super) source: RefCell<super::row_model::NotesBrowserSourceState>,
     /// One paced capacity wakeup for the browser source.
     pub(super) source_capacity_wakeup: crate::ui::plain_disposal::ProgressDisposalCapacityWakeup,
-    /// Typed source omissions (content-free evidence).
-    pub(super) source_truncation: RefCell<Vec<palette_service::NoteSourceTruncationReason>>,
-    /// Whether dialog teardown has invalidated all source and query publication.
-    pub(super) disposed: Cell<bool>,
-    /// Inventory mode that owns the current source/query generations.
-    pub(super) mode: Cell<palette_service::NotesBrowserMode>,
-    /// One-active/one-latest ownership for closed-file bookmark excerpt loads.
-    pub(super) preview_loads:
-        RefCell<lushtext_services::notes::bookmark_excerpt::BookmarkExcerptPreviewCoordinator>,
-}
-
-/// Lifecycle phase of the browser's bounded source construction.
-#[derive(Default)]
-pub(super) enum NotesSourcePhase {
-    #[default]
-    Loading,
-    AwaitingAdmission(Box<palette_service::NoteSourceRefreshStart>),
-    Ready,
-}
-
-/// Lifecycle phase of publishing and growing rows in the browser list view.
-#[derive(Default)]
-pub(super) enum NotesListPhase {
-    #[default]
-    Idle,
-    Publishing,
-    Growing(
-        #[expect(dead_code, reason = "RAII growth handle kept alive while growing")]
-        crate::ui::list_growth::RowGrowth,
-    ),
-}
-
-/// `content-changed` handlers of bound rows and headers, by the address of
-/// the `GtkListItem` or `GtkListHeader` that binds them.
-#[derive(Default)]
-pub(super) struct BoundRowHandlers {
-    handlers: HashMap<WidgetPtrKey, (NotesBrowserRow, glib::SignalHandlerId)>,
-}
-
-impl BoundRowHandlers {
-    fn insert(
-        &mut self,
-        owner: WidgetPtrKey,
-        row: NotesBrowserRow,
-        handler: glib::SignalHandlerId,
-    ) {
-        if let Some((old_row, old_handler)) = self.handlers.insert(owner, (row, handler)) {
-            old_row.disconnect(old_handler);
-        }
-    }
-
-    fn remove(&mut self, owner: WidgetPtrKey) {
-        if let Some((row, handler)) = self.handlers.remove(&owner) {
-            row.disconnect(handler);
-        }
-    }
-
-    pub(super) fn clear(&mut self) {
-        for (_, (row, handler)) in self.handlers.drain() {
-            row.disconnect(handler);
-        }
-    }
 }
 
 /// Content-free evidence of the sliced open-editor capture.
@@ -352,18 +272,25 @@ impl ActiveNotesBrowser {
         // would panic — the evidence-surface reentrancy constraint, applied to the
         // nested snapshot this surface folds in.
         let source_entries = state.all_entries.borrow().len();
-        let source_truncated = !state.source_truncation.borrow().is_empty();
-        let query = state.query_runtime.borrow().snapshot();
-        let source = state.source_refreshes.borrow().snapshot();
-        let preview = state.preview_loads.borrow().snapshot();
+        let (source_truncated, query, source, preview, source_ready) = {
+            let src = state.source.borrow();
+            (
+                !src.source_truncation.is_empty(),
+                src.query_runtime.snapshot(),
+                src.source_refreshes.snapshot(),
+                src.preview_loads.snapshot(),
+                matches!(src.source_phase, super::row_model::NotesSourcePhase::Ready),
+            )
+        };
         let snapshot_capturing = state.snapshot_capture.is_capturing();
-        let count = state.listed_count.get();
+        let meta = state.meta.get();
+        let count = meta.listed_count;
         let selected_source_index = state.selected_source_index();
         Some(NotesBrowserRuntimeSnapshot {
             source_entries,
             source_truncated,
-            source_ready: state.is_source_ready(),
-            mode: state.mode.get(),
+            source_ready,
+            mode: meta.mode,
             query,
             source,
             preview,
@@ -373,7 +300,7 @@ impl ActiveNotesBrowser {
             rows_found: count.found,
             found_is_lower_bound: count.found_is_lower_bound,
             limited: count.is_limited(),
-            limit_announcements: state.limit_announcements.get(),
+            limit_announcements: meta.limit_announcements,
             snapshot: state.snapshot_capture.evidence(),
             snapshot_capturing,
             realized_row_widgets: realized_row_widgets(&state.list_view),
@@ -398,7 +325,7 @@ impl LushtextWindow {
         if let Some(browser) = self.current_notes_browser()
             && let Some(state) = browser.state()
         {
-            let mode_changed = state.mode.get() != mode;
+            let mode_changed = state.meta.get().mode != mode;
             state.dialog.present(Some(self));
             focus_after_present(&state.search_entry);
             if mode_changed {
@@ -609,28 +536,21 @@ impl LushtextWindow {
             raw_preview_buffer,
             open_button,
             back_button,
-            source_generation: Cell::new(NotesSourceGeneration::ZERO),
-            listed_count: Cell::new(NotesBrowserListedCount::default()),
-            limit_announced_generation: Cell::new(None),
-            limit_announcements: Cell::new(0),
+            meta: Cell::new(super::row_model::NotesBrowserMeta {
+                mode,
+                ..super::row_model::NotesBrowserMeta::default()
+            }),
             snapshot_capture: Rc::default(),
-            bound_rows: RefCell::default(),
-            list_phase: RefCell::default(),
+            list: RefCell::default(),
             search_debounce: Debounce::default(),
-            preview_loads: RefCell::default(),
+            source: RefCell::default(),
             all_entries: RefCell::new(Arc::new(
                 crate::ui::plain_disposal::DisposalOwned::small_unreserved(
                     entries.into_boxed_slice(),
                 ),
             )),
-            query_runtime: RefCell::default(),
-            source_refreshes: RefCell::default(),
-            source_phase: RefCell::default(),
             source_capacity_wakeup:
                 crate::ui::plain_disposal::ProgressDisposalCapacityWakeup::default(),
-            source_truncation: RefCell::new(Vec::new()),
-            disposed: Cell::new(false),
-            mode: Cell::new(mode),
         });
 
         state.configure_mode(mode);
@@ -656,7 +576,7 @@ impl LushtextWindow {
                 // model: neither is the user's navigation.
                 if let Some(state) = state.upgrade()
                     && !state.is_publishing()
-                    && !state.disposed.get()
+                    && !state.meta.get().disposed
                 {
                     NotesBrowserState::refresh_preview(
                         &state,
@@ -721,7 +641,7 @@ impl LushtextWindow {
             .build();
 
         let active_browser = ActiveNotesBrowser::new(&state);
-        *self.imp().active_notes_browser.borrow_mut() = Some(active_browser.clone());
+        self.imp().shell_runtime.borrow_mut().active_notes_browser = Some(active_browser.clone());
         self.set_notes_browser_actions_enabled(true);
 
         // The dialog owns this holder while it is visible, keeping browser
@@ -741,7 +661,8 @@ impl LushtextWindow {
                     return;
                 };
                 let should_disable = {
-                    let mut slot = window.imp().active_notes_browser.borrow_mut();
+                    let mut runtime = window.imp().shell_runtime.borrow_mut();
+                    let slot = &mut runtime.active_notes_browser;
                     if slot
                         .as_ref()
                         .is_some_and(|current| current.same_target(&active_browser))
@@ -845,11 +766,20 @@ impl LushtextWindow {
 
     /// Return the current browser handle, clearing stale state left by a closed dialog.
     fn current_notes_browser(&self) -> Option<ActiveNotesBrowser> {
-        let browser = self.imp().active_notes_browser.borrow().clone();
+        let browser = self
+            .imp()
+            .shell_runtime
+            .borrow()
+            .active_notes_browser
+            .clone();
         if browser.as_ref().is_some_and(ActiveNotesBrowser::is_alive) {
             return browser;
         }
-        self.imp().active_notes_browser.borrow_mut().take();
+        self.imp()
+            .shell_runtime
+            .borrow_mut()
+            .active_notes_browser
+            .take();
         self.set_notes_browser_actions_enabled(false);
         None
     }
@@ -1010,12 +940,28 @@ impl NotesBrowserEntryExt for NotesBrowserEntry {
 }
 
 impl NotesBrowserState {
+    pub(super) fn update_meta<R>(
+        &self,
+        f: impl FnOnce(&mut super::row_model::NotesBrowserMeta) -> R,
+    ) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
+
     pub(super) fn is_source_ready(&self) -> bool {
-        matches!(*self.source_phase.borrow(), NotesSourcePhase::Ready)
+        matches!(
+            self.source.borrow().source_phase,
+            super::row_model::NotesSourcePhase::Ready
+        )
     }
 
     pub(super) fn is_publishing(&self) -> bool {
-        matches!(*self.list_phase.borrow(), NotesListPhase::Publishing)
+        matches!(
+            self.list.borrow().list_phase,
+            super::row_model::NotesListPhase::Publishing
+        )
     }
 
     /// Follow a publish: grow a staged first publish one step per frame, or
@@ -1026,14 +972,14 @@ impl NotesBrowserState {
             self.rows.finish_growth();
         }
         let next = if self.rows.growing_rows() > 0 {
-            NotesListPhase::Growing(crate::ui::list_growth::RowGrowth::start(
+            super::row_model::NotesListPhase::Growing(crate::ui::list_growth::RowGrowth::start(
                 Box::new(self.rows.clone()),
                 &self.list_view,
             ))
         } else {
-            NotesListPhase::Idle
+            super::row_model::NotesListPhase::Idle
         };
-        let previous = self.list_phase.replace(next);
+        let previous = std::mem::replace(&mut self.list.borrow_mut().list_phase, next);
         drop(previous);
     }
 
@@ -1042,15 +988,23 @@ impl NotesBrowserState {
         if self.rows.growing_rows() == 0 {
             return;
         }
-        if matches!(*self.list_phase.borrow(), NotesListPhase::Growing(_)) {
-            let previous = self.list_phase.replace(NotesListPhase::Idle);
-            drop(previous);
-        }
+        let previous = {
+            let mut list = self.list.borrow_mut();
+            if matches!(
+                list.list_phase,
+                super::row_model::NotesListPhase::Growing(_)
+            ) {
+                std::mem::take(&mut list.list_phase)
+            } else {
+                super::row_model::NotesListPhase::Idle
+            }
+        };
+        drop(previous);
         self.rows.finish_growth();
     }
 
     pub(super) fn configure_mode(&self, mode: palette_service::NotesBrowserMode) {
-        self.mode.set(mode);
+        self.update_meta(|m| m.mode = mode);
         self.dialog.set_title(mode.title());
         self.sidebar_page.set_title(mode.title());
         self.search_entry
@@ -1084,7 +1038,7 @@ impl NotesBrowserState {
     pub(super) fn refresh_preview(state: &Rc<Self>, index: Option<u32>, user_selected: bool) {
         // Any newly rendered selection supersedes older closed-file excerpt
         // work; a closed-file bookmark branch resubmits below.
-        state.preview_loads.borrow_mut().invalidate();
+        state.source.borrow_mut().preview_loads.invalidate();
 
         let Some(index) = index else {
             state.show_unselected_preview();
@@ -1134,7 +1088,7 @@ impl NotesBrowserState {
 
     /// Reset the preview pane to the initial no-selection state.
     fn show_unselected_preview(&self) {
-        let mode = self.mode.get();
+        let mode = self.meta.get().mode;
         self.preview_title.set_label(mode.unselected_title());
         self.preview_meta.set_label(mode.unselected_meta());
         self.show_markdown_placeholder(mode.unselected_placeholder());
@@ -1218,7 +1172,8 @@ impl NotesBrowserState {
     /// Open the entry a listed row names, if the row still belongs to the
     /// published source (a row of a replaced source opens nothing).
     fn open_listed_row(&self, row: &NotesBrowserRow) {
-        if row.generation() != self.source_generation.get() || self.disposed.get() {
+        let meta = self.meta.get();
+        if row.generation() != meta.source_generation || meta.disposed {
             return;
         }
         if let Ok(index) = usize::try_from(row.source_index()) {
@@ -1374,7 +1329,7 @@ fn build_notes_row_factory(state: &Rc<NotesBrowserState>) -> gtk4::SignalListIte
                 }
             });
             let key = widget_ptr_key(list_item);
-            state.bound_rows.borrow_mut().insert(key, row, handler);
+            state.list.borrow_mut().bound_rows.insert(key, row, handler);
         }
     });
     factory.connect_unbind({
@@ -1385,8 +1340,9 @@ fn build_notes_row_factory(state: &Rc<NotesBrowserState>) -> gtk4::SignalListIte
             };
             if let Some(state) = state.upgrade() {
                 state
-                    .bound_rows
+                    .list
                     .borrow_mut()
+                    .bound_rows
                     .remove(widget_ptr_key(list_item));
             }
             accessibility::clear_row_accessibility_for_list_item(list_item);
@@ -1409,7 +1365,8 @@ fn bind_notes_row(
     row: &NotesBrowserRow,
     widgets: &NotesRowWidgets,
 ) {
-    if row.generation() != state.source_generation.get() {
+    let meta = state.meta.get();
+    if row.generation() != meta.source_generation {
         return;
     }
     let all_entries = state.all_entries.borrow();
@@ -1425,7 +1382,7 @@ fn bind_notes_row(
             .strip_prefix("Bookmark · ")
             .unwrap_or(&entry.title)
     });
-    let title = if state.mode.get() == palette_service::NotesBrowserMode::Bookmarks {
+    let title = if meta.mode == palette_service::NotesBrowserMode::Bookmarks {
         bookmark_label.unwrap_or_else(|| entry.row_title())
     } else {
         entry.row_title()
@@ -1499,8 +1456,9 @@ fn build_notes_header_factory(state: &Rc<NotesBrowserState>) -> gtk4::SignalList
                     }
                 });
                 state
-                    .bound_rows
+                    .list
                     .borrow_mut()
+                    .bound_rows
                     .insert(widget_ptr_key(header), row, handler);
             }
         }
@@ -1511,7 +1469,11 @@ fn build_notes_header_factory(state: &Rc<NotesBrowserState>) -> gtk4::SignalList
             if let (Some(state), Some(header)) =
                 (state.upgrade(), object.downcast_ref::<gtk4::ListHeader>())
             {
-                state.bound_rows.borrow_mut().remove(widget_ptr_key(header));
+                state
+                    .list
+                    .borrow_mut()
+                    .bound_rows
+                    .remove(widget_ptr_key(header));
             }
         }
     });

@@ -207,7 +207,7 @@ impl LushtextEditorPage {
     /// the main editor surface.
     #[must_use]
     pub fn content_background_opacity(&self) -> f64 {
-        self.imp().document_surface_opacity.get()
+        self.imp().style.get().document_surface_opacity
     }
 
     /// Return the opacity used for the minimap surface.
@@ -226,42 +226,54 @@ impl LushtextEditorPage {
 
     #[must_use]
     pub fn file_path(&self) -> Option<std::path::PathBuf> {
-        self.imp().file_path.borrow().clone()
+        self.imp().backing.borrow().path().cloned()
     }
 
     /// Background-resolved canonical path for duplicate-tab reconciliation.
     #[must_use]
     pub(crate) fn canonical_file_path(&self) -> Option<std::path::PathBuf> {
-        self.imp().canonical_file_path.borrow().clone()
+        self.imp().backing.borrow().canonical_path().cloned()
     }
 
     /// On-disk size in bytes, populated after async load completes.
     #[must_use]
     pub fn file_size(&self) -> Option<u64> {
-        self.imp().file_size.get()
+        self.imp().backing.borrow().file_size()
     }
 
     /// Current file-load lifecycle state for this tab.
     #[must_use]
     pub fn load_state(&self) -> EditorLoadState {
-        self.imp().load_state.get()
+        self.imp().backing.borrow().load_state()
     }
 
     /// Whether the newest accepted load attempt failed for this visible buffer.
     #[must_use]
     pub(crate) fn latest_load_failed(&self) -> bool {
-        self.imp().latest_load_failed.get()
+        self.imp().backing.borrow().latest_load_failed()
+    }
+
+    #[cfg(feature = "test-utils")]
+    pub fn set_file_path_for_test(&self, path: std::path::PathBuf) {
+        self.imp().backing.borrow_mut().set_file_path_for_test(path);
+    }
+
+    #[cfg(feature = "test-utils")]
+    pub fn set_file_size_for_test(&self, size: Option<u64>) {
+        self.imp().backing.borrow_mut().set_file_size_for_test(size);
     }
 
     /// Current encoding and line-ending facts for this tab.
     #[must_use]
     pub fn document_encoding_state(&self) -> DocumentEncodingState {
-        self.imp().document_metadata.encoding_state.get()
+        self.imp().document_metadata.facts.get().encoding_state
     }
 
     /// Replace the current encoding and line-ending facts for this tab.
     pub fn set_document_encoding_state(&self, state: DocumentEncodingState) {
-        self.imp().document_metadata.encoding_state.set(state);
+        self.imp()
+            .document_metadata
+            .update_facts(|facts| facts.encoding_state = state);
     }
 
     /// Current "opened as" encoding for the active buffer content.
@@ -288,23 +300,22 @@ impl LushtextEditorPage {
         if let Some(snapshot) = self.imp().document_metadata.lossy_analysis_snapshot.take() {
             snapshot.dispose();
         }
-        let generation = self
-            .imp()
-            .document_metadata
-            .lossy_analysis_generation
-            .get()
-            .next();
-        self.imp()
-            .document_metadata
-            .lossy_analysis_generation
-            .set(generation);
+        let mut generation = LossyAnalysisGeneration::default();
+        self.imp().document_metadata.update_facts(|facts| {
+            facts.lossy_analysis_generation = facts.lossy_analysis_generation.next();
+            generation = facts.lossy_analysis_generation;
+        });
         generation
     }
 
     /// Current generation for lossy-encoding analysis requests.
     #[must_use]
     pub(crate) fn lossy_analysis_generation(&self) -> LossyAnalysisGeneration {
-        self.imp().document_metadata.lossy_analysis_generation.get()
+        self.imp()
+            .document_metadata
+            .facts
+            .get()
+            .lossy_analysis_generation
     }
 
     /// Current line-ending state detected during the last load.
@@ -329,12 +340,14 @@ impl LushtextEditorPage {
     /// Whether the loaded on-disk representation carried a byte-order mark.
     #[must_use]
     pub fn has_bom(&self) -> bool {
-        self.imp().document_metadata.has_bom.get()
+        self.imp().document_metadata.facts.get().has_bom
     }
 
     /// Record whether the active on-disk representation carries a byte-order mark.
     pub fn set_has_bom(&self, has_bom: bool) {
-        self.imp().document_metadata.has_bom.set(has_bom);
+        self.imp()
+            .document_metadata
+            .update_facts(|facts| facts.has_bom = has_bom);
     }
 
     /// Whether saving the document unmodified would not write back the bytes
@@ -353,7 +366,7 @@ impl LushtextEditorPage {
     ) -> Option<lushtext_services::editor_io::LoadedFileIdentity> {
         Some(lushtext_services::editor_io::LoadedFileIdentity {
             path: self.file_path()?,
-            byte_size: self.imp().file_size.get()?,
+            byte_size: self.file_size()?,
             modified_at_secs: self.imp().monitor.last_known_mtime.get(),
         })
     }
@@ -372,26 +385,31 @@ impl LushtextEditorPage {
     /// Current invisible-character visibility mode for this tab.
     #[must_use]
     pub fn invisible_characters_mode(&self) -> InvisibleCharactersMode {
-        self.imp().document_metadata.invisible_mode.get()
+        self.imp().document_metadata.facts.get().invisible_mode
     }
 
     /// Update the per-tab invisible-character visibility mode.
     pub fn set_invisible_characters_mode(&self, mode: InvisibleCharactersMode) {
-        self.imp().document_metadata.invisible_mode.set(mode);
+        self.imp()
+            .document_metadata
+            .update_facts(|facts| facts.invisible_mode = mode);
     }
 
     /// Allow exactly one lossy save attempt to proceed for this tab.
     pub fn arm_lossy_save_once(&self) {
-        self.imp().document_metadata.allow_lossy_save_once.set(true);
+        self.imp()
+            .document_metadata
+            .update_facts(|facts| facts.allow_lossy_save_once = true);
     }
 
     /// Consume the one-shot lossy-save permission for this tab.
     #[must_use]
     pub fn take_lossy_save_once(&self) -> bool {
-        self.imp()
-            .document_metadata
-            .allow_lossy_save_once
-            .replace(false)
+        let mut allowed = false;
+        self.imp().document_metadata.update_facts(|facts| {
+            allowed = std::mem::replace(&mut facts.allow_lossy_save_once, false);
+        });
+        allowed
     }
 
     /// Route the shared warning-bar primary action to one editor-specific workflow.
@@ -409,15 +427,20 @@ impl LushtextEditorPage {
     /// button, which dropped unsaved edits.
     #[must_use]
     pub fn pending_warning_action(&self) -> Option<PendingWarningAction> {
-        self.imp().document_metadata.alert.get().warning_action
+        self.imp()
+            .document_metadata
+            .facts
+            .get()
+            .alert
+            .warning_action
     }
 
     #[must_use]
     pub fn title(&self) -> String {
         self.imp()
-            .file_path
+            .backing
             .borrow()
-            .as_ref()
+            .path()
             .and_then(|path| path.file_name())
             .map_or_else(
                 || "Untitled".to_string(),
@@ -454,7 +477,7 @@ impl LushtextEditorPage {
     #[must_use]
     pub(crate) fn buffer_holds_no_whole_document(&self) -> bool {
         !matches!(
-            self.imp().load.buffer_status.get(),
+            self.imp().load.facts().buffer_status,
             load::LoadBufferStatus::Whole
         ) || self.buffer_is_being_replaced_by_a_workflow()
             || self.is_evicted()
@@ -480,7 +503,7 @@ impl LushtextEditorPage {
                     && !editor.is_evicted()
                     && !editor.is_saving()
                     && editor.load_state() == EditorLoadState::Loaded
-                    && !editor.imp().latest_load_failed.get()
+                    && !editor.latest_load_failed()
             },
             move |outcome| {
                 let Some(editor) = editor_weak.upgrade() else {
@@ -675,22 +698,21 @@ impl LushtextEditorPage {
 
     #[must_use]
     pub fn draft_dirty(&self) -> bool {
-        self.imp().draft.draft_dirty.get()
+        self.imp().draft.flags.get().draft_dirty
     }
 
     pub fn set_draft_dirty(&self, dirty: bool) {
-        if dirty {
-            self.imp()
-                .draft
-                .dirty_generation
-                .set(self.imp().draft.dirty_generation.get().next());
-        }
-        self.imp().draft.draft_dirty.set(dirty);
+        self.imp().draft.update_flags(|flags| {
+            if dirty {
+                flags.dirty_generation = flags.dirty_generation.next();
+            }
+            flags.draft_dirty = dirty;
+        });
     }
 
     #[must_use]
     pub(crate) fn draft_generation(&self) -> DraftGeneration {
-        self.imp().draft.dirty_generation.get()
+        self.imp().draft.flags.get().dirty_generation
     }
 
     #[must_use]
@@ -710,26 +732,30 @@ impl LushtextEditorPage {
 
     #[must_use]
     pub fn is_draft_restored(&self) -> bool {
-        self.imp().draft.draft_restored.get()
+        self.imp().draft.flags.get().draft_restored
     }
 
     pub fn set_draft_restored(&self, restored: bool) {
-        self.imp().draft.draft_restored.set(restored);
+        self.imp()
+            .draft
+            .update_flags(|flags| flags.draft_restored = restored);
     }
 
     /// Whether automatic crash recovery is currently behind this dirty buffer.
     #[must_use]
     pub(crate) fn automatic_recovery_limited(&self) -> bool {
-        self.imp().draft.recovery_status.get()
+        self.imp().draft.flags.get().recovery_status
             == document_identity::DraftRecoveryStatus::AutomaticLimited
     }
 
     /// Track the document-scoped automatic-recovery limit warning state.
     pub(crate) fn set_automatic_recovery_limited(&self, limited: bool) {
-        self.imp().draft.recovery_status.set(if limited {
-            document_identity::DraftRecoveryStatus::AutomaticLimited
-        } else {
-            document_identity::DraftRecoveryStatus::Normal
+        self.imp().draft.update_flags(|flags| {
+            flags.recovery_status = if limited {
+                document_identity::DraftRecoveryStatus::AutomaticLimited
+            } else {
+                document_identity::DraftRecoveryStatus::Normal
+            };
         });
     }
 
@@ -747,7 +773,9 @@ impl LushtextEditorPage {
         if let Some(save_encoding) = overrides.save_encoding {
             self.set_save_encoding(save_encoding);
         }
-        self.imp().formatting_overrides.set(overrides);
+        let mut style = self.imp().style.get();
+        style.formatting_overrides = overrides;
+        self.imp().style.set(style);
         // After an install, a re-resolution (Save As, rename, the
         // `use-editorconfig` toggle) is paced on a dense document
         // (`bound-post-open-settle`, D6.2 and D9); during an install the
@@ -769,7 +797,7 @@ impl LushtextEditorPage {
     /// Current formatting overrides (for status-bar indicator).
     #[must_use]
     pub fn formatting_overrides(&self) -> FormattingOverrides {
-        self.imp().formatting_overrides.get()
+        self.imp().style.get().formatting_overrides
     }
 
     /// Register a callback fired when bookmark state changes and should be persisted.

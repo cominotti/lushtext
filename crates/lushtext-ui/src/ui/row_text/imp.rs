@@ -61,38 +61,52 @@ pub(super) struct ShapedText {
     pub(super) min_width: i32,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum FontCoverage {
+    #[default]
+    Unknown,
+    Uncovered,
+    Covered,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct RowTextMetrics {
+    pub(super) ellipsize: Option<pango::EllipsizeMode>,
+    pub(super) xalign: f32,
+    pub(super) natural_width_from_text: bool,
+    /// Whether the primary font covers every character of the text: `Unknown`
+    /// until resolved for the current text and font.
+    pub(super) covered: FontCoverage,
+    /// The exact measure of the current text, when one was needed.
+    pub(super) shaped: Option<ShapedText>,
+    /// Whether `layout` holds an older text.
+    pub(super) layout_stale: bool,
+    /// Serial of the widget's Pango context when the font state was last read.
+    pub(super) context_serial: Option<u32>,
+    /// Evidence for tests: exact measures taken (shapings of the row text).
+    pub(super) exact_measures: u64,
+}
+
+#[derive(Default)]
+pub(super) struct RowTextFontState {
+    /// The primary font's line metrics, resolved on the first measure and
+    /// again whenever the widget's font changes.
+    pub(super) metrics: Option<Rc<FontLineMetrics>>,
+    /// The CSS classes the font state was read under (a class can change the
+    /// line height without changing the font).
+    pub(super) classes: Vec<glib::GString>,
+    /// The CSS text attributes for those classes, once read.
+    pub(super) css_attributes: CssAttributesState,
+}
+
 #[derive(Default)]
 pub struct LushtextRowText {
     pub(super) text: RefCell<String>,
-    pub(super) ellipsize: Cell<Option<pango::EllipsizeMode>>,
-    pub(super) xalign: Cell<f32>,
-    pub(super) natural_width_from_text: Cell<bool>,
-    /// The primary font's line metrics, resolved on the first measure and
-    /// again whenever the widget's font changes.
-    pub(super) metrics: RefCell<Option<Rc<FontLineMetrics>>>,
-    /// Whether the primary font covers every character of the text: `None`
-    /// until known for the current text and font.
-    pub(super) covered: Cell<Option<bool>>,
-    /// The exact measure of the current text, when one was needed.
-    pub(super) shaped: Cell<Option<ShapedText>>,
+    pub(super) metrics: Cell<RowTextMetrics>,
     /// The drawing layout, created on the first snapshot (or the first exact
     /// measure) and kept; its text follows the widget's.
     pub(super) layout: RefCell<Option<pango::Layout>>,
-    /// Whether `layout` holds an older text.
-    pub(super) layout_stale: Cell<bool>,
-    /// Serial of the widget's Pango context when the font state was last
-    /// read: GTK updates the context (font, size, resolution) on a style
-    /// change and queues a resize, so a new serial at measure or draw time
-    /// invalidates everything font-dependent. A state change (hover,
-    /// selection) keeps the serial and costs a redraw only.
-    pub(super) context_serial: Cell<Option<u32>>,
-    /// The CSS classes the font state was read under (a class can change the
-    /// line height without changing the font).
-    pub(super) classes: RefCell<Vec<glib::GString>>,
-    /// The CSS text attributes for those classes, once read.
-    pub(super) css_attributes: RefCell<CssAttributesState>,
-    /// Evidence for tests: exact measures taken (shapings of the row text).
-    pub(super) exact_measures: Cell<u64>,
+    pub(super) font: RefCell<RowTextFontState>,
 }
 
 #[glib::object_subclass]
@@ -113,7 +127,7 @@ impl ObjectSubclass for LushtextRowText {
 impl ObjectImpl for LushtextRowText {
     fn constructed(&self) {
         self.parent_constructed();
-        self.ellipsize.set(Some(pango::EllipsizeMode::End));
+        self.update_metrics(|m| m.ellipsize = Some(pango::EllipsizeMode::End));
     }
 }
 
@@ -134,12 +148,13 @@ impl WidgetImpl for LushtextRowText {
             } else {
                 self.shaped_text().min_width
             };
-            let natural =
-                if ellipsize != pango::EllipsizeMode::None && self.natural_width_from_text.get() {
-                    self.shaped_text().width.max(minimum)
-                } else {
-                    minimum
-                };
+            let natural = if ellipsize != pango::EllipsizeMode::None
+                && self.metrics.get().natural_width_from_text
+            {
+                self.shaped_text().width.max(minimum)
+            } else {
+                minimum
+            };
             return (minimum, natural, -1, -1);
         }
         let (height, baseline) = if self.is_covered()
@@ -170,7 +185,7 @@ impl WidgetImpl for LushtextRowText {
             width.saturating_mul(pango::SCALE)
         });
         let (_, logical) = layout.pixel_extents();
-        let mut xalign = self.xalign.get();
+        let mut xalign = self.metrics.get().xalign;
         if widget.direction() == gtk4::TextDirection::Rtl {
             xalign = 1.0 - xalign;
         }
@@ -202,27 +217,43 @@ impl WidgetImpl for LushtextRowText {
 }
 
 impl LushtextRowText {
+    pub(super) fn update_metrics(&self, f: impl FnOnce(&mut RowTextMetrics)) {
+        let mut metrics = self.metrics.get();
+        f(&mut metrics);
+        self.metrics.set(metrics);
+    }
+
     pub(super) fn ellipsize_mode(&self) -> pango::EllipsizeMode {
-        self.ellipsize.get().unwrap_or(pango::EllipsizeMode::End)
+        self.metrics
+            .get()
+            .ellipsize
+            .unwrap_or(pango::EllipsizeMode::End)
     }
 
     /// Forget the font state when the widget's Pango context changed.
     fn revalidate_font(&self) {
         let serial = self.obj().pango_context().serial();
         let classes = self.obj().css_classes();
-        let classes_changed = *self.classes.borrow() != classes;
-        if self.context_serial.replace(Some(serial)) != Some(serial) || classes_changed {
-            self.classes.replace(classes);
+        let classes_changed = self.font.borrow().classes != classes;
+        let prev_serial = self.metrics.get().context_serial;
+        self.update_metrics(|m| m.context_serial = Some(serial));
+        if prev_serial != Some(serial) || classes_changed {
+            self.font.borrow_mut().classes = classes;
             self.invalidate_font();
         }
     }
 
     /// Forget everything that depends on the font.
     pub(super) fn invalidate_font(&self) {
-        self.metrics.replace(None);
-        self.css_attributes.replace(CssAttributesState::Unresolved);
-        self.covered.set(None);
-        self.shaped.set(None);
+        {
+            let mut font = self.font.borrow_mut();
+            font.metrics = None;
+            font.css_attributes = CssAttributesState::Unresolved;
+        }
+        self.update_metrics(|m| {
+            m.covered = FontCoverage::Unknown;
+            m.shaped = None;
+        });
         self.layout.replace(None);
     }
 
@@ -234,7 +265,7 @@ impl LushtextRowText {
 
     /// The primary font's line metrics, from the per-thread cache.
     pub(super) fn line_metrics(&self) -> Option<Rc<FontLineMetrics>> {
-        if let Some(metrics) = self.metrics.borrow().as_ref() {
+        if let Some(metrics) = self.font.borrow().metrics.as_ref() {
             return Some(Rc::clone(metrics));
         }
         let font = self.load_primary_font()?;
@@ -265,7 +296,7 @@ impl LushtextRowText {
             });
             metrics
         };
-        self.metrics.replace(Some(Rc::clone(&metrics)));
+        self.font.borrow_mut().metrics = Some(Rc::clone(&metrics));
         Some(metrics)
     }
 
@@ -274,23 +305,30 @@ impl LushtextRowText {
     /// lookup, no shaping. A line separator or a character the font lacks
     /// (a fallback font changes the line's height) needs the exact measure.
     pub(super) fn is_covered(&self) -> bool {
-        if let Some(covered) = self.covered.get() {
-            return covered;
+        match self.metrics.get().covered {
+            FontCoverage::Covered => return true,
+            FontCoverage::Uncovered => return false,
+            FontCoverage::Unknown => {}
         }
         let covered = self
             .line_metrics()
             .is_some_and(|metrics| covers(&metrics.font, &self.text.borrow()));
-        self.covered.set(Some(covered));
+        self.update_metrics(|m| {
+            m.covered = if covered {
+                FontCoverage::Covered
+            } else {
+                FontCoverage::Uncovered
+            };
+        });
         covered
     }
 
     /// The text measured exactly, as `GtkLabel` measures it.
     pub(super) fn shaped_text(&self) -> ShapedText {
-        if let Some(shaped) = self.shaped.get() {
+        if let Some(shaped) = self.metrics.get().shaped {
             return shaped;
         }
-        self.exact_measures
-            .set(self.exact_measures.get().saturating_add(1));
+        self.update_metrics(|m| m.exact_measures = m.exact_measures.saturating_add(1));
         let layout = self.measuring_layout();
         layout.set_text(&self.text.borrow());
         layout.set_width(-1);
@@ -310,7 +348,9 @@ impl LushtextRowText {
             baseline,
             min_width,
         };
-        self.shaped.set(Some(shaped));
+        let mut metrics = self.metrics.get();
+        metrics.shaped = Some(shaped);
+        self.metrics.set(metrics);
         shaped
     }
 
@@ -356,8 +396,9 @@ impl LushtextRowText {
     /// The sorted CSS classes, as a cache key.
     fn classes_key(&self) -> String {
         let mut classes: Vec<String> = self
-            .classes
+            .font
             .borrow()
+            .classes
             .iter()
             .map(ToString::to_string)
             .collect();
@@ -369,7 +410,7 @@ impl LushtextRowText {
     /// read once per class set from an unparented `GtkLabel` probe (the rules
     /// that set them, such as `.caption`, select on the label alone).
     fn css_text_attributes(&self) -> Option<pango::AttrList> {
-        match &*self.css_attributes.borrow() {
+        match &self.font.borrow().css_attributes {
             CssAttributesState::Unresolved => {}
             state @ (CssAttributesState::None | CssAttributesState::Some(_)) => {
                 return state.as_attr_list();
@@ -384,7 +425,7 @@ impl LushtextRowText {
         let cached = CSS_ATTRIBUTES.with(|cache| cache.borrow().get(&key).cloned());
         let state = cached.unwrap_or_else(|| {
             let probe = gtk4::Label::new(Some(LINE_PROBE));
-            for class in self.classes.borrow().iter() {
+            for class in &self.font.borrow().classes {
                 probe.add_css_class(class);
             }
             // The probe is unparented, so CSS sizes its font, and with it a
@@ -423,7 +464,7 @@ impl LushtextRowText {
             state
         });
         let result = state.as_attr_list();
-        self.css_attributes.replace(state);
+        self.font.borrow_mut().css_attributes = state;
         result
     }
 
@@ -431,13 +472,14 @@ impl LushtextRowText {
     fn drawing_layout(&self) -> pango::Layout {
         let mut slot = self.layout.borrow_mut();
         if let Some(layout) = slot.as_ref() {
-            if self.layout_stale.replace(false) {
+            if self.metrics.get().layout_stale {
+                self.update_metrics(|m| m.layout_stale = false);
                 layout.set_text(&self.text.borrow());
             }
             return layout.clone();
         }
         let layout = self.new_layout(&self.text.borrow());
-        self.layout_stale.set(false);
+        self.update_metrics(|m| m.layout_stale = false);
         *slot = Some(layout.clone());
         layout
     }

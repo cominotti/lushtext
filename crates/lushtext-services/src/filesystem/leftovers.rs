@@ -700,7 +700,10 @@ mod tests {
         sweep_directory(dir.path(), LeftoverScope::AppData, &mut budget, &mut report);
 
         assert_eq!(report.removed, 0);
-        assert!(metadata::is_symlink(&link).expect("link stays"));
+        assert_eq!(
+            metadata::symlink_status(&link).expect("link stays"),
+            metadata::SymlinkStatus::Symlink
+        );
         assert!(metadata::exists(&directory));
         fixture::assert_text(&precious, "keep");
     }

@@ -12,37 +12,53 @@ use std::path::{Path, PathBuf};
 
 use lushtext_model::values::SharedPath;
 use lushtext_model::workspace::WorkspaceFolderId;
+pub use lushtext_services::workspace::file_tree::DirectoryEmptiness;
 use lushtext_services::workspace::file_tree::DirectoryPlaceholder;
+
+enum FileTreeNodeKind {
+    File,
+    Directory {
+        emptiness: DirectoryEmptiness,
+        workspace_folder_id: Option<WorkspaceFolderId>,
+    },
+}
+
+enum FileTreeEntryData {
+    Entry {
+        path: SharedPath,
+        display_name: String,
+        kind: FileTreeNodeKind,
+    },
+    Placeholder {
+        display_name: String,
+        placeholder: DirectoryPlaceholder,
+    },
+}
+
+impl Default for FileTreeEntryData {
+    fn default() -> Self {
+        Self::Placeholder {
+            display_name: String::new(),
+            placeholder: DirectoryPlaceholder::Loading,
+        }
+    }
+}
 
 // Private implementation module. In GTK's GObject system, every type has
 // a private struct (imp) holding data and a public wrapper providing the API.
 mod imp {
-    use super::{
-        Cell, DirectoryPlaceholder, ObjectImpl, ObjectSubclass, RefCell, SharedPath,
-        WorkspaceFolderId, glib,
-    };
+    use super::{Cell, FileTreeEntryData, ObjectImpl, ObjectSubclass, RefCell, glib};
 
     // GObject methods take &self (not &mut self) because GTK's list model
     // infrastructure holds multiple references to each item. Interior
     // mutability via Cell/RefCell allows mutation through shared references.
     #[derive(Default)]
     pub struct FileTreeItem {
-        /// Absolute path on disk. `None` for placeholder rows.
-        pub path: RefCell<Option<SharedPath>>,
-        /// Display name shown in the tree row (file name component of the path).
-        pub display_name: RefCell<String>,
-        /// Whether this entry is a directory (affects icon and expand behavior).
-        pub is_dir: Cell<bool>,
-        /// The synthetic row this is, if it is one: the budget row that ends
-        /// a listing the retained-byte budget cut, or the loading row.
-        pub placeholder: Cell<Option<DirectoryPlaceholder>>,
+        /// Consolidated variant payload (entry vs placeholder) for this tree row.
+        pub(super) data: RefCell<FileTreeEntryData>,
         /// Flag set on freshly created items (New File/Folder) to trigger
         /// inline rename in `connect_bind`. Cleared after rename begins.
         pub pending_rename: Cell<bool>,
-        /// Whether the directory was confirmed empty during scan (peeking).
-        pub is_empty: Cell<Option<bool>>,
-        /// Stable workspace-folder id for persisted top-level folder rows.
-        pub workspace_folder_id: RefCell<Option<WorkspaceFolderId>>,
     }
 
     // ObjectSubclass registers this struct with GLib's runtime type system.
@@ -68,17 +84,31 @@ glib::wrapper! {
 
 impl FileTreeItem {
     #[must_use]
-    pub fn new(path: PathBuf, is_dir: bool, is_empty: Option<bool>) -> Self {
-        Self::from_shared(SharedPath::from(path), is_dir, is_empty)
+    pub fn new(path: PathBuf, is_dir: bool, emptiness: DirectoryEmptiness) -> Self {
+        Self::from_shared(SharedPath::from(path), is_dir, emptiness)
     }
 
     #[must_use]
-    pub(super) fn from_shared(path: SharedPath, is_dir: bool, is_empty: Option<bool>) -> Self {
+    pub(super) fn from_shared(
+        path: SharedPath,
+        is_dir: bool,
+        emptiness: DirectoryEmptiness,
+    ) -> Self {
         let obj: Self = glib::Object::builder().build();
-        obj.imp().display_name.replace(display_name_for_path(&path));
-        obj.imp().path.replace(Some(path));
-        obj.imp().is_dir.set(is_dir);
-        obj.imp().is_empty.set(is_empty);
+        let display_name = display_name_for_path(&path);
+        let kind = if is_dir {
+            FileTreeNodeKind::Directory {
+                emptiness,
+                workspace_folder_id: None,
+            }
+        } else {
+            FileTreeNodeKind::File
+        };
+        obj.imp().data.replace(FileTreeEntryData::Entry {
+            path,
+            display_name,
+            kind,
+        });
         obj
     }
 
@@ -86,10 +116,19 @@ impl FileTreeItem {
     pub fn new_workspace_folder(
         path: PathBuf,
         folder_id: WorkspaceFolderId,
-        is_empty: Option<bool>,
+        emptiness: DirectoryEmptiness,
     ) -> Self {
-        let obj = Self::new(path, true, is_empty);
-        obj.imp().workspace_folder_id.replace(Some(folder_id));
+        let obj: Self = glib::Object::builder().build();
+        let shared = SharedPath::from(path);
+        let display_name = display_name_for_path(&shared);
+        obj.imp().data.replace(FileTreeEntryData::Entry {
+            path: shared,
+            display_name,
+            kind: FileTreeNodeKind::Directory {
+                emptiness,
+                workspace_folder_id: Some(folder_id),
+            },
+        });
         obj
     }
 
@@ -99,39 +138,54 @@ impl FileTreeItem {
         placeholder: DirectoryPlaceholder,
     ) -> Self {
         let obj: Self = glib::Object::builder().build();
-        obj.imp().display_name.replace(display_name.into());
-        obj.imp().placeholder.set(Some(placeholder));
+        obj.imp().data.replace(FileTreeEntryData::Placeholder {
+            display_name: display_name.into(),
+            placeholder,
+        });
         obj
     }
 
     /// The synthetic row this is, if it is one.
     #[must_use]
     pub fn placeholder(&self) -> Option<DirectoryPlaceholder> {
-        self.imp().placeholder.get()
+        match &*self.imp().data.borrow() {
+            FileTreeEntryData::Placeholder { placeholder, .. } => Some(*placeholder),
+            FileTreeEntryData::Entry { .. } => None,
+        }
     }
 
     /// Relabel a placeholder row (the loading row's progress).
     pub fn set_placeholder_label(&self, display_name: impl Into<String>) {
-        self.imp().display_name.replace(display_name.into());
+        if let FileTreeEntryData::Placeholder {
+            display_name: name, ..
+        } = &mut *self.imp().data.borrow_mut()
+        {
+            *name = display_name.into();
+        }
     }
 
     #[must_use]
     pub fn path(&self) -> Option<PathBuf> {
-        self.imp()
-            .path
-            .borrow()
-            .as_ref()
-            .map(SharedPath::to_path_buf)
+        match &*self.imp().data.borrow() {
+            FileTreeEntryData::Entry { path, .. } => Some(path.to_path_buf()),
+            FileTreeEntryData::Placeholder { .. } => None,
+        }
     }
 
     #[must_use]
     pub(super) fn shared_path(&self) -> Option<SharedPath> {
-        self.imp().path.borrow().clone()
+        match &*self.imp().data.borrow() {
+            FileTreeEntryData::Entry { path, .. } => Some(path.clone()),
+            FileTreeEntryData::Placeholder { .. } => None,
+        }
     }
 
     #[must_use]
     pub fn name(&self) -> String {
-        self.imp().display_name.borrow().clone()
+        match &*self.imp().data.borrow() {
+            FileTreeEntryData::Entry { display_name, .. }
+            | FileTreeEntryData::Placeholder { display_name, .. } => display_name.clone(),
+        }
     }
 
     pub fn set_path(&self, new_path: PathBuf) {
@@ -139,31 +193,68 @@ impl FileTreeItem {
     }
 
     pub(super) fn set_shared_path(&self, new_path: SharedPath) {
-        self.imp()
-            .display_name
-            .replace(display_name_for_path(&new_path));
-        self.imp().path.replace(Some(new_path));
-        self.imp().placeholder.set(None);
+        let new_name = display_name_for_path(&new_path);
+        let mut data = self.imp().data.borrow_mut();
+        match &mut *data {
+            FileTreeEntryData::Entry {
+                path, display_name, ..
+            } => {
+                *path = new_path;
+                *display_name = new_name;
+            }
+            FileTreeEntryData::Placeholder { .. } => {
+                *data = FileTreeEntryData::Entry {
+                    path: new_path,
+                    display_name: new_name,
+                    kind: FileTreeNodeKind::File,
+                };
+            }
+        }
     }
 
     #[must_use]
     pub fn is_dir(&self) -> bool {
-        self.imp().is_dir.get()
+        matches!(
+            &*self.imp().data.borrow(),
+            FileTreeEntryData::Entry {
+                kind: FileTreeNodeKind::Directory { .. },
+                ..
+            }
+        )
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> Option<bool> {
-        self.imp().is_empty.get()
+    pub fn emptiness(&self) -> DirectoryEmptiness {
+        match &*self.imp().data.borrow() {
+            FileTreeEntryData::Entry {
+                kind: FileTreeNodeKind::Directory { emptiness, .. },
+                ..
+            } => *emptiness,
+            FileTreeEntryData::Entry {
+                kind: FileTreeNodeKind::File,
+                ..
+            }
+            | FileTreeEntryData::Placeholder { .. } => DirectoryEmptiness::Unchecked,
+        }
     }
 
     /// Update the empty-directory hint after an async top-level or child scan finishes.
-    pub fn set_is_empty(&self, is_empty: Option<bool>) {
-        self.imp().is_empty.set(is_empty);
+    pub fn set_emptiness(&self, new_emptiness: DirectoryEmptiness) {
+        if let FileTreeEntryData::Entry {
+            kind: FileTreeNodeKind::Directory { emptiness, .. },
+            ..
+        } = &mut *self.imp().data.borrow_mut()
+        {
+            *emptiness = new_emptiness;
+        }
     }
 
     #[must_use]
     pub fn is_placeholder(&self) -> bool {
-        self.imp().placeholder.get().is_some()
+        matches!(
+            &*self.imp().data.borrow(),
+            FileTreeEntryData::Placeholder { .. }
+        )
     }
 
     #[must_use]
@@ -177,7 +268,17 @@ impl FileTreeItem {
 
     #[must_use]
     pub fn workspace_folder_id(&self) -> Option<WorkspaceFolderId> {
-        self.imp().workspace_folder_id.borrow().clone()
+        match &*self.imp().data.borrow() {
+            FileTreeEntryData::Entry {
+                kind:
+                    FileTreeNodeKind::Directory {
+                        workspace_folder_id,
+                        ..
+                    },
+                ..
+            } => workspace_folder_id.clone(),
+            _ => None,
+        }
     }
 }
 

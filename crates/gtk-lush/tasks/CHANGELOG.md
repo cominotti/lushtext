@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replaced `CompletionRun` default/zero sentinels with
+  `Option<ActiveCompletionRun>`.
 - Kept non-`Send` `(state, then)` closures on the calling GTK thread in a
   thread-local slab keyed by task id instead of moving `ThreadGuard`s onto
   worker threads: worker panics now deliver cleanup back to the main loop and

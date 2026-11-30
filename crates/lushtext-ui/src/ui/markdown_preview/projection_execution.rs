@@ -44,7 +44,13 @@ impl LushtextMarkdownPreview {
         plan: GuardedMarkdownPlan,
         context: MarkdownPreviewRenderContext,
     ) {
-        if !self.imp().render_session.borrow().is_current(generation) {
+        if !self
+            .imp()
+            .planning
+            .borrow()
+            .render_session
+            .is_current(generation)
+        {
             self.retire_guarded_markdown(plan);
             return;
         }
@@ -59,8 +65,9 @@ impl LushtextMarkdownPreview {
         self.show_content_view();
         self.detach_rendered_buffer(false);
         self.imp()
-            .render_session
+            .planning
             .borrow_mut()
+            .render_session
             .transition(generation, MarkdownRenderState::Projecting);
 
         let user_visible_omissions = plan.user_visible_omissions();
@@ -119,7 +126,13 @@ impl LushtextMarkdownPreview {
                 drop(projection.take());
                 return glib::ControlFlow::Break;
             };
-            if !preview.imp().render_session.borrow().is_current(generation) {
+            if !preview
+                .imp()
+                .planning
+                .borrow()
+                .render_session
+                .is_current(generation)
+            {
                 if let Some(retired) = projection.take() {
                     preview.retire_guarded_markdown(retired);
                 }
@@ -181,16 +194,21 @@ impl LushtextMarkdownPreview {
         generation: RenderGeneration,
         batch: &MarkdownEventBatch,
     ) {
-        debug_assert!(self.imp().render_session.borrow().is_current(generation));
+        debug_assert!(
+            self.imp()
+                .planning
+                .borrow()
+                .render_session
+                .is_current(generation)
+        );
         #[cfg(not(feature = "test-utils"))]
         let _ = batch;
         #[cfg(feature = "test-utils")]
         {
-            let imp = self.imp();
-            imp.projection_dispatch_count
-                .set(imp.projection_dispatch_count.get().wrapping_add(1));
-            imp.projection_high_water_events
-                .set(imp.projection_high_water_events.get().max(batch.len()));
+            let mut planning = self.imp().planning.borrow_mut();
+            planning.projection_dispatch_count = planning.projection_dispatch_count.wrapping_add(1);
+            planning.projection_high_water_events =
+                planning.projection_high_water_events.max(batch.len());
         }
     }
 
@@ -207,7 +225,7 @@ impl LushtextMarkdownPreview {
         terminal: MarkdownProjectionTerminal,
     ) {
         let imp = self.imp();
-        if !imp.render_session.borrow().is_current(generation) {
+        if !imp.planning.borrow().render_session.is_current(generation) {
             return;
         }
         let (state, description) = match terminal.limit {
@@ -235,8 +253,9 @@ impl LushtextMarkdownPreview {
             }
             None => accessibility::set_description(&*imp.text_view, "Rendered Markdown preview"),
         }
-        imp.render_session
+        imp.planning
             .borrow_mut()
+            .render_session
             .transition(generation, state);
         self.queue_code_block_width_refresh();
     }
@@ -248,7 +267,7 @@ impl LushtextMarkdownPreview {
         breach: ContinuationBreach,
     ) {
         let imp = self.imp();
-        if !imp.render_session.borrow().is_current(generation) {
+        if !imp.planning.borrow().render_session.is_current(generation) {
             return;
         }
         let description = breach.description();
@@ -259,8 +278,9 @@ impl LushtextMarkdownPreview {
         }
         buffer.insert(&mut end, description);
         accessibility::set_description(&*imp.text_view, description);
-        imp.render_session
+        imp.planning
             .borrow_mut()
+            .render_session
             .transition(generation, MarkdownRenderState::Failed);
         self.queue_code_block_width_refresh();
     }
@@ -270,8 +290,8 @@ impl LushtextMarkdownPreview {
         self.cancel_pending_markdown_planning();
         self.cancel_deferred_markdown_work();
         self.cancel_queued_image_work();
-        let generation = self.imp().render_session.borrow_mut().cancel();
-        self.imp().render_generation.store(generation);
+        let generation = self.imp().planning.borrow_mut().render_session.cancel();
+        self.imp().telemetry.render_generation.store(generation);
     }
 }
 

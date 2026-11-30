@@ -101,7 +101,7 @@ impl LushtextMarkdownPreview {
         accessibility::set_hidden(&*imp.text_view, true);
         accessibility::set_hidden(&*imp.placeholder, false);
         self.detach_rendered_buffer(true);
-        imp.showing_content.set(false);
+        imp.layout_ui.borrow_mut().showing_content = false;
     }
 
     /// Show placeholder copy inside the rendered text surface.
@@ -130,15 +130,17 @@ impl LushtextMarkdownPreview {
         self.detach_rendered_buffer(true);
         self.imp().text_view.buffer().set_text(description);
         accessibility::set_description(&*self.imp().text_view, description);
-        let mut session = self.imp().render_session.borrow_mut();
-        let generation = session.generation();
-        session.transition(generation, MarkdownRenderState::Failed);
+        let mut planning = self.imp().planning.borrow_mut();
+        let generation = planning.render_session.generation();
+        planning
+            .render_session
+            .transition(generation, MarkdownRenderState::Failed);
     }
 
     /// Whether the widget is currently showing rendered Markdown content.
     #[must_use]
     pub fn is_showing_content(&self) -> bool {
-        self.imp().showing_content.get()
+        self.imp().layout_ui.borrow().showing_content
     }
 
     /// The placeholder currently shown instead of content, if any.
@@ -196,13 +198,14 @@ impl LushtextMarkdownPreview {
     /// Switch to content mode: text view visible, placeholder hidden.
     pub(super) fn show_content_view(&self) {
         let imp = self.imp();
-        if !imp.showing_content.get() {
+        let needs_show = !imp.layout_ui.borrow().showing_content;
+        if needs_show {
             imp.scrolled_window.set_visible(true);
             imp.placeholder.set_visible(false);
             accessibility::set_hidden(&*imp.scrolled_window, false);
             accessibility::set_hidden(&*imp.text_view, false);
             accessibility::set_hidden(&*imp.placeholder, true);
-            imp.showing_content.set(true);
+            imp.layout_ui.borrow_mut().showing_content = true;
         }
     }
 
@@ -217,16 +220,16 @@ impl LushtextMarkdownPreview {
         let anchor = buffer.create_child_anchor(iter);
         self.imp().text_view.add_child_at_anchor(widget, &anchor);
         self.imp()
-            .rendered_embeds
+            .layout_ui
             .borrow_mut()
+            .rendered_embeds
             .push(RenderedEmbed::new(widget.clone(), layout));
         self.advance_rendered_embed_generation();
     }
 
     pub(super) fn advance_rendered_embed_generation(&self) {
-        let imp = self.imp();
-        imp.rendered_embed_generation
-            .set(imp.rendered_embed_generation.get().next());
+        let mut layout = self.imp().layout_ui.borrow_mut();
+        layout.rendered_embed_generation = layout.rendered_embed_generation.next();
     }
 }
 

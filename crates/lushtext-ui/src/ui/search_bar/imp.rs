@@ -12,6 +12,45 @@ use gtk4::{self, CompositeTemplate, glib};
 use sourceview5::prelude::*;
 use std::cell::{Cell, RefCell};
 
+/// Active GtkSourceView search handles while attached to a document view.
+pub(super) struct AttachedSearchView {
+    /// GtkSourceView SearchContext — owns the search state and highlighting.
+    pub(super) search_context: sourceview5::SearchContext,
+    /// GtkSourceView SearchSettings — shared by the SearchContext.
+    pub(super) search_settings: sourceview5::SearchSettings,
+    /// Weak reference to the source view for scroll_mark_onscreen after match navigation.
+    pub(super) view_ref: glib::WeakRef<sourceview5::View>,
+}
+
+/// Consolidated per-session GTK search handles owned while attached.
+#[derive(Default)]
+pub(super) struct SearchBarSession {
+    /// Active attached search context/settings/view handles.
+    pub(super) attached: Option<AttachedSearchView>,
+    /// The "search-options" action group for regex/case/word toggles.
+    pub(super) options_group: Option<gtk4::gio::SimpleActionGroup>,
+}
+
+/// Consolidated navigation and scale-gate boolean state for [`LushtextSearchBar`].
+#[derive(Clone, Copy, Default)]
+pub(super) struct SearchBarNavState {
+    /// Whether the document scale policy gates off automatic match highlighting.
+    pub(super) highlight_gated_off: bool,
+    /// Whether the user navigated to a match (next/prev).
+    pub(super) navigated: bool,
+}
+
+/// Consolidated user callbacks and external find override for [`LushtextSearchBar`].
+#[derive(Default)]
+pub(super) struct SearchBarCallbacks {
+    /// Worker find override used while Protected View is active.
+    pub(super) external_find: Option<super::ExternalFindHandler>,
+    /// Closure called when the search bar should be hidden.
+    pub(super) close_callback: Option<std::rc::Rc<dyn Fn()>>,
+    /// Callback fired when any search state affecting live highlights changes.
+    pub(super) search_state_changed_callback: Option<std::rc::Rc<dyn Fn()>>,
+}
+
 /// Private GTK implementation for `LushtextSearchBar`.
 ///
 /// Holds the composite-template children and per-attachment search state used
@@ -19,10 +58,6 @@ use std::cell::{Cell, RefCell};
 #[derive(Default, CompositeTemplate)]
 #[template(resource = "/dev/cominotti/lushtext/ui/search-bar.ui")]
 pub struct LushtextSearchBar {
-    /// While set, find runs outside the search context (Protected View's
-    /// worker find, `long-line-protected-view` design D5): the query, option
-    /// toggles and next/previous go to this handler.
-    pub(crate) external_find: std::cell::RefCell<Option<super::ExternalFindHandler>>,
     // --- Template children ---
     /// Search entry that owns the query typed by the user.
     #[template_child]
@@ -64,43 +99,17 @@ pub struct LushtextSearchBar {
     #[template_child]
     pub replace_all_revealer: TemplateChild<gtk4::Revealer>,
 
-    // --- Search state (populated during attach, cleared on detach) ---
-    /// GtkSourceView SearchContext — owns the search state and highlighting.
-    /// Created in attach() with the active buffer + settings.
-    pub search_context: RefCell<Option<sourceview5::SearchContext>>,
-    /// GtkSourceView SearchSettings — shared by the SearchContext.
-    /// Controls search text, regex, case sensitivity, word boundaries.
-    pub search_settings: RefCell<Option<sourceview5::SearchSettings>>,
-    /// Weak reference to the source view for scroll_mark_onscreen after match navigation.
-    pub view_ref: RefCell<Option<glib::WeakRef<sourceview5::View>>>,
+    // --- Consolidated workflow state (at most 3 cells) ---
+    /// Active SearchContext, SearchSettings, weak View ref, and options action group.
+    pub(super) session: RefCell<SearchBarSession>,
+    /// Highlight-gate and match-navigation booleans.
+    pub(super) nav: Cell<SearchBarNavState>,
+    /// External find handler, close callback, and state-change listener.
+    pub(super) callbacks: RefCell<SearchBarCallbacks>,
     /// SearchContext signal lifetimes for the current attachment.
     pub occurrences_signals: SignalBag,
     /// Debounces screen-reader announcements for changing result counts.
     pub match_announcement_throttler: accessibility::AnnouncementThrottler,
-
-    // --- Navigation state ---
-    /// Whether the document scale policy still allows automatic match
-    /// highlighting for the attached editor's document (set by the editor;
-    /// `false` keeps navigation and counts but draws no highlight).
-    pub highlight_gated_off: Cell<bool>,
-    /// Whether the user navigated to a match (next/prev). When true, Escape
-    /// keeps the cursor at the navigated position instead of restoring.
-    pub navigated: Cell<bool>,
-
-    // --- Options action group ---
-    /// The "search-options" action group for regex/case/word toggles.
-    /// Stored here for direct access during attach() without widget lookup.
-    pub options_group: RefCell<Option<gtk4::gio::SimpleActionGroup>>,
-
-    // --- Close callback ---
-    /// Closure called when the search bar should be hidden. Set by the
-    /// EditorPage when wiring the bar; fires on close button and Escape.
-    pub close_callback: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
-    /// Callback fired when any search state affecting live highlights changes.
-    ///
-    /// The minimap uses this to refresh its search markers when the query,
-    /// toggles, or attach/detach lifecycle changes.
-    pub search_state_changed_callback: RefCell<Option<std::rc::Rc<dyn Fn()>>>,
 }
 
 #[glib::object_subclass]
@@ -203,7 +212,7 @@ impl LushtextSearchBar {
         }
         self.obj()
             .insert_action_group("search-options", Some(&group));
-        self.options_group.replace(Some(group));
+        self.session.borrow_mut().options_group = Some(group);
     }
 
     /// Assign stable names to icon-only search controls for screen readers and
@@ -316,7 +325,7 @@ impl LushtextSearchBar {
         replace_key_controller.connect_key_pressed(move |_, keyval, _keycode, _state| {
             if keyval == gtk4::gdk::Key::Escape
                 && let Some(bar) = bar_weak.upgrade()
-                && let Some(close_cb) = bar.imp().close_callback.borrow().clone()
+                && let Some(close_cb) = bar.imp().callbacks.borrow().close_callback.clone()
             {
                 close_cb();
                 return glib::Propagation::Stop;

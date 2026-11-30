@@ -26,6 +26,52 @@ use std::rc::Rc;
 
 use super::workspace_section::LushtextWorkspaceSection;
 
+/// Scalar boolean guards for workspace adoption and scope-filter transitions.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SidebarFlags {
+    /// Whether any workspace **load** has been adopted into `workspaces_file` yet.
+    ///
+    /// **Only the load-adoption path may set this.**
+    pub(super) load_adopted: bool,
+    /// Guard to suppress selector callbacks while the dropdown is being rebuilt.
+    pub(super) syncing_workspace_filter: bool,
+    /// Guard tracking the fade-out/fade-in sequence for selector changes.
+    pub(super) workspace_filter_animation_active: bool,
+}
+
+/// Workspace configuration, active scope filter, and row-projection snapshot.
+pub(super) struct SidebarWorkspaceState {
+    /// Current in-memory workspace configuration.
+    pub(super) workspaces_file: WorkspacesFile,
+    /// Window-owned tab projection forwarded into every workspace section.
+    pub(super) file_row_state_snapshot: Rc<SidebarFileRowStateSnapshot>,
+    /// Current workspace scope mirrored into the selector row and section visibility.
+    pub(super) current_scope: WorkspaceScope,
+    /// Maps dropdown positions to concrete scope values.
+    pub(super) filter_options: Vec<WorkspaceScope>,
+    /// Scope currently applied to the visible workspace list.
+    pub(super) applied_filter: WorkspaceScope,
+}
+
+impl Default for SidebarWorkspaceState {
+    fn default() -> Self {
+        Self {
+            workspaces_file: WorkspacesFile::default(),
+            file_row_state_snapshot: Rc::default(),
+            current_scope: WorkspaceScope::All,
+            filter_options: Vec::default(),
+            applied_filter: WorkspaceScope::All,
+        }
+    }
+}
+
+/// Workspace persistence state paired with close-flush completion waiters.
+#[derive(Default)]
+pub struct SidebarPersistenceRuntime {
+    pub state: WorkspacePersistenceState,
+    pub(super) flush_waiters: Vec<super::persist_execution::WorkspacePersistenceFlushCallback>,
+}
+
 /// Private template implementation for the multi-workspace sidebar.
 ///
 /// Owns the fixed selector row, scrollable workspace-section list, persistence
@@ -52,37 +98,10 @@ pub struct LushtextSidebar {
     #[template_child]
     pub new_workspace_button: TemplateChild<gtk4::Button>,
 
-    /// Current in-memory workspace configuration. Cloned out of `RefCell`
-    /// for background save operations.
-    pub workspaces_file: RefCell<WorkspacesFile>,
-    /// Whether any workspace **load** has been adopted into `workspaces_file` yet.
-    ///
-    /// Distinguishes "this workspace is absent because the user deleted it" from
-    /// "absent because nothing has been loaded yet" — which is the only thing that
-    /// makes a superseded load safe to merge. See `merge_superseded_workspace_load`.
-    ///
-    /// **Only the load-adoption path may set this.** An earlier version set it inside
-    /// `build_sections_from_file`, which every mutation reaches through
-    /// `rebuild_sections_from_state` — so creating a workspace before the first load
-    /// completed already flipped the bit, the superseded load then chose
-    /// `KeepMemory`, and the pending write committed the one new workspace over every
-    /// workspace on disk. The bit means "a load was adopted", so nothing but a load
-    /// adoption may write it.
-    pub(super) load_adopted: Cell<bool>,
+    pub(super) flags: Cell<SidebarFlags>,
+    pub(super) workspace_state: RefCell<SidebarWorkspaceState>,
     /// Live workspace section widgets in display order.
     pub sections: RefCell<Vec<LushtextWorkspaceSection>>,
-    /// Window-owned tab projection forwarded into every workspace section.
-    pub(super) file_row_state_snapshot: RefCell<Rc<SidebarFileRowStateSnapshot>>,
-    /// Current workspace scope mirrored into the selector row and section visibility.
-    pub current_scope: RefCell<WorkspaceScope>,
-    /// Maps dropdown positions to concrete scope values.
-    pub workspace_filter_options: RefCell<Vec<WorkspaceScope>>,
-    /// Guard to suppress selector callbacks while the dropdown is being rebuilt.
-    pub syncing_workspace_filter: Cell<bool>,
-    /// Scope currently applied to the visible workspace list.
-    pub applied_workspace_filter: RefCell<WorkspaceScope>,
-    /// Guard tracking the fade-out/fade-in sequence for selector changes.
-    pub workspace_filter_animation_active: Cell<bool>,
     /// Safety-net timer that reapplies the workspace filter if the revealer's
     /// child-revealed notification does not fire (test/headless frame clocks).
     /// Superseding semantics remove a stale arm when the animation re-arms.
@@ -90,11 +109,7 @@ pub struct LushtextSidebar {
 
     /// Debounce for workspace persistence (150ms).
     pub persist_debounce: Debounce,
-    /// Requested, in-flight, durable, and failed workspace-save generations.
-    pub persistence: RefCell<WorkspacePersistenceState>,
-    /// Close-flush completions waiting for the newest requested durable terminal.
-    pub(super) persistence_flush_waiters:
-        RefCell<Vec<super::persist_execution::WorkspacePersistenceFlushCallback>>,
+    pub persistence: RefCell<SidebarPersistenceRuntime>,
     /// Application settings for feature toggles.
     pub settings: gio::Settings,
     /// Settings handlers for the visibility keys, released on dispose so a
@@ -113,23 +128,29 @@ impl Default for LushtextSidebar {
             workspace_filter_dropdown: TemplateChild::default(),
             workspace_list_revealer: TemplateChild::default(),
             new_workspace_button: TemplateChild::default(),
-            workspaces_file: RefCell::default(),
-            load_adopted: Cell::new(false),
+            flags: Cell::default(),
+            workspace_state: RefCell::default(),
             sections: RefCell::default(),
-            file_row_state_snapshot: RefCell::default(),
-            current_scope: RefCell::new(WorkspaceScope::All),
-            workspace_filter_options: RefCell::default(),
-            syncing_workspace_filter: Cell::default(),
-            applied_workspace_filter: RefCell::new(WorkspaceScope::All),
-            workspace_filter_animation_active: Cell::default(),
             workspace_filter_settle_timer: SupersedingTimer::default(),
             persist_debounce: Debounce::default(),
             persistence: RefCell::default(),
-            persistence_flush_waiters: RefCell::default(),
             settings: crate::ui::settings_writes::shared(),
             visibility_signals: gtk_lush_signals::SignalBag::new(),
             reveal: super::reveal_execution::RevealState::default(),
         }
+    }
+}
+
+impl LushtextSidebar {
+    pub(super) fn flags(&self) -> SidebarFlags {
+        self.flags.get()
+    }
+
+    pub(super) fn update_flags<R>(&self, f: impl FnOnce(&mut SidebarFlags) -> R) -> R {
+        let mut flags = self.flags.get();
+        let out = f(&mut flags);
+        self.flags.set(flags);
+        out
     }
 }
 
@@ -204,18 +225,19 @@ impl ObjectImpl for LushtextSidebar {
                 let Some(sidebar) = sidebar_weak.upgrade() else {
                     return;
                 };
-                if sidebar.imp().syncing_workspace_filter.get() {
+                if sidebar.imp().flags().syncing_workspace_filter {
                     return;
                 }
                 let index = dropdown.selected() as usize;
-                let scope = sidebar
-                    .imp()
-                    .workspace_filter_options
-                    .borrow()
-                    .get(index)
-                    .cloned()
-                    .unwrap_or(WorkspaceScope::All);
-                let current_scope = sidebar.imp().current_scope.borrow().clone();
+                let (scope, current_scope) = {
+                    let ws = sidebar.imp().workspace_state.borrow();
+                    let scope = ws
+                        .filter_options
+                        .get(index)
+                        .cloned()
+                        .unwrap_or(WorkspaceScope::All);
+                    (scope, ws.current_scope.clone())
+                };
                 if current_scope == scope {
                     return;
                 }
@@ -228,7 +250,7 @@ impl ObjectImpl for LushtextSidebar {
                 let Some(sidebar) = sidebar_weak.upgrade() else {
                     return;
                 };
-                if !sidebar.imp().workspace_filter_animation_active.get() {
+                if !sidebar.imp().flags().workspace_filter_animation_active {
                     return;
                 }
 
@@ -239,10 +261,14 @@ impl ObjectImpl for LushtextSidebar {
                 }
 
                 if revealer.reveals_child() && revealer.is_child_revealed() {
-                    sidebar.imp().workspace_filter_animation_active.set(false);
-                    if sidebar.imp().applied_workspace_filter.borrow().clone()
-                        != sidebar.imp().current_scope.borrow().clone()
-                    {
+                    sidebar
+                        .imp()
+                        .update_flags(|flags| flags.workspace_filter_animation_active = false);
+                    let needs_reanimate = {
+                        let ws = sidebar.imp().workspace_state.borrow();
+                        ws.applied_filter != ws.current_scope
+                    };
+                    if needs_reanimate {
                         sidebar.animate_workspace_filter_change();
                     }
                 }

@@ -248,15 +248,21 @@ impl LushtextSearchPanel {
     }
 }
 
+/// Coherent navigation index and row caches populated by search results.
+#[derive(Default)]
+pub struct SearchNavigationMaps {
+    /// Flat navigation index in match arrival order.
+    pub match_positions: Vec<SearchMatchLocation>,
+    /// Visible tree rows for each navigation target, captured when rows are appended.
+    pub match_rows: Vec<Option<gtk4::TreeListRow>>,
+    /// File-header rows keyed by absolute file path for direct child-row lookup.
+    pub file_rows: BTreeMap<SharedPath, gtk4::TreeListRow>,
+}
+
 /// Match-navigation state used by F4 / Shift+F4.
 #[derive(Default)]
 pub struct SearchNavigationState {
-    /// Flat navigation index in match arrival order.
-    pub match_positions: RefCell<Vec<SearchMatchLocation>>,
-    /// Visible tree rows for each navigation target, captured when rows are appended.
-    pub match_rows: RefCell<Vec<Option<gtk4::TreeListRow>>>,
-    /// File-header rows keyed by absolute file path for direct child-row lookup.
-    pub file_rows: RefCell<BTreeMap<SharedPath, gtk4::TreeListRow>>,
+    pub maps: RefCell<SearchNavigationMaps>,
     /// Current position in `match_positions` for wraparound navigation.
     pub current_match_index: Cell<Option<usize>>,
 }
@@ -282,28 +288,28 @@ impl LushtextSearchPanel {
     /// Whether the panel has any search results.
     #[must_use]
     pub fn has_results(&self) -> bool {
-        self.imp().runtime.total_matches.get() > 0
+        self.imp().runtime.counters().total_matches > 0
     }
 
     /// Navigate to the next match (F4). Wraps around at the end.
     pub fn navigate_next_match(&self) {
         let imp = self.imp();
-        let positions = imp.navigation.match_positions.borrow();
-        let len = positions.len();
-        if len == 0 {
-            return;
-        }
+        let next_location = {
+            let maps = imp.navigation.maps.borrow();
+            let len = maps.match_positions.len();
+            if len == 0 {
+                return;
+            }
+            let next = imp
+                .navigation
+                .current_match_index
+                .get()
+                .map_or(0, |i| (i + 1) % len);
+            imp.navigation.current_match_index.set(Some(next));
+            (next, maps.match_positions[next].clone())
+        };
 
-        let next = imp
-            .navigation
-            .current_match_index
-            .get()
-            .map_or(0, |i| (i + 1) % len);
-        imp.navigation.current_match_index.set(Some(next));
-
-        let SearchMatchLocation { path, line_number } = positions[next].clone();
-        drop(positions);
-
+        let (next, SearchMatchLocation { path, line_number }) = next_location;
         self.select_match_in_results(next);
         self.emit_navigate(&path, u32::try_from(line_number.get()).unwrap_or(u32::MAX));
     }
@@ -311,22 +317,22 @@ impl LushtextSearchPanel {
     /// Navigate to the previous match (Shift+F4). Wraps around at the beginning.
     pub fn navigate_prev_match(&self) {
         let imp = self.imp();
-        let positions = imp.navigation.match_positions.borrow();
-        let len = positions.len();
-        if len == 0 {
-            return;
-        }
+        let prev_location = {
+            let maps = imp.navigation.maps.borrow();
+            let len = maps.match_positions.len();
+            if len == 0 {
+                return;
+            }
+            let prev = imp
+                .navigation
+                .current_match_index
+                .get()
+                .map_or(len - 1, |i| if i == 0 { len - 1 } else { i - 1 });
+            imp.navigation.current_match_index.set(Some(prev));
+            (prev, maps.match_positions[prev].clone())
+        };
 
-        let prev = imp
-            .navigation
-            .current_match_index
-            .get()
-            .map_or(len - 1, |i| if i == 0 { len - 1 } else { i - 1 });
-        imp.navigation.current_match_index.set(Some(prev));
-
-        let SearchMatchLocation { path, line_number } = positions[prev].clone();
-        drop(positions);
-
+        let (prev, SearchMatchLocation { path, line_number }) = prev_location;
         self.select_match_in_results(prev);
         self.emit_navigate(&path, u32::try_from(line_number.get()).unwrap_or(u32::MAX));
     }
@@ -395,9 +401,9 @@ impl LushtextSearchPanel {
         let imp = self.imp();
         let accepted = imp.runtime.accepted_matches_snapshot();
         if accepted.is_some() {
-            imp.runtime
-                .shared_snapshot_handoffs
-                .set(imp.runtime.shared_snapshot_handoffs.get().wrapping_add(1));
+            imp.runtime.update_counters(|c| {
+                c.shared_snapshot_handoffs = c.shared_snapshot_handoffs.wrapping_add(1);
+            });
         }
         accepted
     }
@@ -411,8 +417,9 @@ impl LushtextSearchPanel {
     /// after leaving or cancelling preview mode.
     pub(super) fn restore_search_summary(&self) {
         let imp = self.imp();
-        let total = imp.runtime.total_matches.get();
-        let files = imp.runtime.total_files.get();
+        let counters = imp.runtime.counters();
+        let total = counters.total_matches;
+        let files = counters.total_files;
         if total == 0 {
             imp.count_label.set_text("No results found");
         } else if imp.runtime.is_result_capped() {
@@ -420,7 +427,7 @@ impl LushtextSearchPanel {
                 .set_text(&super::policy::limited_count_label(
                     total as usize,
                     files as usize,
-                    imp.runtime.matches_found.get(),
+                    counters.matches_found,
                 ));
             imp.count_label.add_css_class("warning");
         } else {
@@ -446,19 +453,16 @@ impl LushtextSearchPanel {
     /// in the `SingleSelection` model, and scroll to make it visible.
     fn select_match_in_results(&self, match_index: usize) {
         let imp = self.imp();
-        let positions = imp.navigation.match_positions.borrow();
-        let Some(target) = positions.get(match_index).cloned() else {
-            return;
+        let (target_path_str, target_line, row) = {
+            let maps = imp.navigation.maps.borrow();
+            let Some(target) = maps.match_positions.get(match_index) else {
+                return;
+            };
+            let Some(Some(row)) = maps.match_rows.get(match_index).cloned() else {
+                return;
+            };
+            (target.path.display().to_string(), target.line_number, row)
         };
-        let target_path_str = target.path.display().to_string();
-        let target_line = target.line_number;
-        drop(positions);
-
-        let rows = imp.navigation.match_rows.borrow();
-        let Some(Some(row)) = rows.get(match_index).cloned() else {
-            return;
-        };
-        drop(rows);
 
         let Some(model) = imp.results_list.model() else {
             return;

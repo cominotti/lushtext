@@ -23,8 +23,8 @@
 
 use super::{
     CurrentContent, EntryRetirement, FileAction, FileEnd, FileOutcome, ReplaceFileProtocol,
-    ReplaceUndoProtocol, RunJournalState, ShrinkAction, UndoAction, UndoEnd, UndoOutcome,
-    shrink_step,
+    ReplaceUndoProtocol, RunJournalState, ShrinkAction, ShrinkBodyDisposition, UndoAction, UndoEnd,
+    UndoOutcome, shrink_step,
 };
 
 /// Files in one modelled run.
@@ -149,10 +149,7 @@ fn an_apply_run_keeps_every_target_recoverable() {
         armed: false,
         previous_journal: kani::any(),
     };
-    let mut journal = RunJournalState {
-        prepared: false,
-        armed: false,
-    };
+    let mut journal = RunJournalState::Unprepared;
     for index in 0..FILES {
         let (mut protocol, mut action) = ReplaceFileProtocol::start(journal);
         let mut finished = None;
@@ -209,7 +206,7 @@ fn an_apply_run_keeps_every_target_recoverable() {
         }
         journal = protocol.journal();
         // The protocol's journal facts agree with the disk.
-        assert_eq!(journal.armed, disk.armed);
+        assert_eq!(journal.is_armed(), disk.armed);
     }
 }
 
@@ -327,8 +324,8 @@ fn shrink_removes_the_entry_before_the_body() {
                     body = false;
                 }
             }
-            ShrinkAction::Finish { body_kept } => {
-                assert_eq!(body_kept, entry);
+            ShrinkAction::Finish(disposition) => {
+                assert_eq!(disposition == ShrinkBodyDisposition::Kept, entry);
                 break;
             }
         }

@@ -1026,10 +1026,10 @@ fn collect_pending_directories(
             .metrics
             .peak_retained_directory_entries
             .max(pending.len().saturating_add(scan.peak_retained_entries));
-        if scan.cancelled {
+        if scan.is_cancelled() {
             return false;
         }
-        if scan.truncated {
+        if scan.is_truncated() {
             traversal
                 .metrics
                 .truncation
@@ -1043,7 +1043,7 @@ fn collect_pending_directories(
             return true;
         }
         let scan_charge = scan.retained_bytes.as_bytes();
-        let scan_byte_truncated = scan.byte_truncated;
+        let scan_byte_truncated = scan.is_byte_truncated();
 
         // The entry loop signals a whole-traversal exit through `early_return`
         // rather than releasing scan scratch on each exit path: `scan_charge`

@@ -14,7 +14,10 @@ use std::sync::atomic::AtomicBool;
 
 use crate::ui::editor_page::{MinimapAnalysisAccumulator, MinimapAnalysisPolicy};
 use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
-use lushtext_model::document::formatting_overrides::{FormattingOverrides, IndentWidthSetting};
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, FormattingOverrides, IndentStyleSetting, IndentWidthSetting,
+    TrailingWhitespacePolicy,
+};
 use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 use lushtext_model::workspace::content_search::{ContentSearchOptions, SearchMatch};
@@ -327,7 +330,11 @@ fn run_formatting_operation(reader: &mut ScriptReader<'_>, report: &mut Operatio
         tab_width: Some(lushtext_model::values::TabWidth::from_u32_clamped(
             u32::from(reader.take_byte() % 12) + 1,
         )),
-        insert_spaces: Some(reader.take_byte() & 1 == 1),
+        insert_spaces: Some(if reader.take_byte() & 1 == 1 {
+            IndentStyleSetting::Spaces
+        } else {
+            IndentStyleSetting::Tabs
+        }),
         indent_width: Some(match reader.take_byte() % 13 {
             0 => IndentWidthSetting::InheritTabWidth,
             value => IndentWidthSetting::Spaces(
@@ -336,8 +343,16 @@ fn run_formatting_operation(reader: &mut ScriptReader<'_>, report: &mut Operatio
         }),
         line_ending: Some(line_ending_from_byte(reader.take_byte())),
         save_encoding: Some(encoding_from_byte(reader.take_byte())),
-        trim_trailing_whitespace: Some(reader.take_byte() & 1 == 1),
-        insert_final_newline: Some(reader.take_byte() & 1 == 1),
+        trim_trailing_whitespace: Some(if reader.take_byte() & 1 == 1 {
+            TrailingWhitespacePolicy::Trim
+        } else {
+            TrailingWhitespacePolicy::Preserve
+        }),
+        insert_final_newline: Some(if reader.take_byte() & 1 == 1 {
+            FinalNewlinePolicy::Ensure
+        } else {
+            FinalNewlinePolicy::Strip
+        }),
     };
 
     let once = apply_save_formatting_overrides(&text, overrides);

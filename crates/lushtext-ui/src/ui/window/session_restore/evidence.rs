@@ -137,27 +137,28 @@ impl LushtextWindow {
 
         // Every borrow is taken, read, and dropped before the struct literal, so
         // no `Ref` outlives the value it produced.
+        let flags = session.flags();
         let (active, scheduled_source, metrics, restoring, startup_load_cancellable) = {
             let phase = session.restore_phase.borrow();
             match &*phase {
                 SessionRestorePhase::Idle => (
                     false,
                     false,
-                    session.last_restore_outcome.get().unwrap_or_default(),
+                    flags.last_restore_outcome.unwrap_or_default(),
                     false,
                     false,
                 ),
                 SessionRestorePhase::ReadingStartup { .. } => (
                     false,
                     false,
-                    session.last_restore_outcome.get().unwrap_or_default(),
+                    flags.last_restore_outcome.unwrap_or_default(),
                     true,
                     true,
                 ),
                 SessionRestorePhase::AwaitingActivationOpens => (
                     false,
                     false,
-                    session.last_restore_outcome.get().unwrap_or_default(),
+                    flags.last_restore_outcome.unwrap_or_default(),
                     true,
                     false,
                 ),
@@ -176,7 +177,7 @@ impl LushtextWindow {
                 SessionSaveFailurePhase::Failed { generation, .. } => (true, *generation, true),
             }
         };
-        let close_safety = session.close_safety.get();
+        let close_safety = flags.close_safety;
         let startup_descriptors_pending = self.startup_session_descriptors_pending();
         let projection_deferred = self.tab_projection_refresh_deferred();
         // A disposed window has no tab view, so this is the honest `None` rather
@@ -205,9 +206,9 @@ impl LushtextWindow {
             pending_descriptors: metrics.pending_descriptors,
             active_file_plans: metrics.active_file_plans,
             terminal_projection_publications: metrics.terminal_projection_publications,
-            aggregate_projection_publications: session.tab_projection_publications.get(),
+            aggregate_projection_publications: flags.tab_projection_publications,
             cancelled: metrics.cancelled,
-            selection_generation: session.selection_generation.get(),
+            selection_generation: flags.selection_generation,
             mounted_pages,
         }
     }
@@ -221,5 +222,8 @@ impl LushtextWindow {
 /// restore that just finished behaved. The surface *projects* this field; it does
 /// not read a cache of itself.
 pub(super) fn record_restore_outcome(window: &LushtextWindow, metrics: SessionRestoreTurnMetrics) {
-    window.imp().session.last_restore_outcome.set(Some(metrics));
+    window
+        .imp()
+        .session
+        .update_flags(|f| f.last_restore_outcome = Some(metrics));
 }

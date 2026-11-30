@@ -11,14 +11,12 @@
 //! (`geometry::evidence`) projects the result.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk_lush_settle::{Debounce, SettleBurst};
 use gtk4::prelude::*;
 use gtk4::{TemplateChild, glib};
-use lushtext_model::workspace::WorkspaceScope;
 use lushtext_services::coordination::notifications::NotificationBus;
 
 use super::LushtextWindow;
@@ -81,36 +79,25 @@ impl Default for super::imp::LushtextWindow {
             search_panel_revealer: TemplateChild::default(),
             search_panel: TemplateChild::default(),
             settings: crate::ui::settings_writes::shared(),
-            construction: RefCell::default(),
+            palette_runtime: RefCell::default(),
+            preview: Cell::new(super::preview::PreviewPresentation {
+                surface: super::preview::PreviewSurface::Hidden,
+                preferred_width: PREVIEW_DEFAULT_WIDTH_SP,
+            }),
+            shell_flags: Cell::new(super::WindowShellFlags::default()),
+            shell_runtime: RefCell::default(),
             composition: super::composition::CompositionState::default(),
-            #[cfg(feature = "responsiveness-probes")]
-            layout_probe_spans: Cell::new(0),
             secondary_surfaces: SecondarySurfaceState::default(),
-            preview_visible: Cell::new(false),
-            preview_mode: Cell::new(false),
-            preferred_preview_width: Cell::new(PREVIEW_DEFAULT_WIDTH_SP),
-            preview_sidebar_show_deferred: Cell::new(false),
             preview_transition_settle: SettleBurst::default(),
             preview_render_debounce: Debounce::default(),
             index_rebuild_debounce: Debounce::default(),
-            file_index_builds: RefCell::default(),
-            file_index_admission: RefCell::default(),
             file_index_capacity_wakeup: crate::ui::plain_disposal::DisposalCapacityWakeup::default(
             ),
             command_palette_notes_refresh_debounce: Debounce::default(),
-            command_palette_note_refreshes: RefCell::default(),
-            command_palette_note_admission: RefCell::default(),
             command_palette_note_capacity_wakeup:
                 crate::ui::plain_disposal::DisposalCapacityWakeup::default(),
             command_palette_note_capture: std::rc::Rc::default(),
-            saved_focus: RefCell::new(None),
-            transient_child_escape_handled: Cell::new(false),
-            user_input_since_map: Cell::new(false),
-            opened_document_handoff_pending: Cell::new(false),
-            open_paths: RefCell::new(HashSet::new()),
-            tab_projection_refresh_defer_depth: Cell::new(0),
             editor_memory: EditorMemoryState::default(),
-            disposing: Cell::new(false),
             session: SessionState::default(),
             focus_mode: FocusModeState::default(),
             drafts: DraftState::default(),
@@ -118,17 +105,10 @@ impl Default for super::imp::LushtextWindow {
             recent_documents: RecentDocumentsState::default(),
             tab_management: TabManagementState::default(),
             tab_overflow: super::tab_overflow::TabOverflowState::default(),
-            active_notes_browser: RefCell::new(None),
-            notes_row_retirements: RefCell::new(Vec::new()),
-            note_save_snapshots: RefCell::new(Vec::new()),
-            search_saved_focus: RefCell::new(None),
             notification_bus: NotificationBus::default(),
-            notification_sweep_source_id: RefCell::new(None),
             notification_projection: super::notifications::NotificationProjectionState::default(),
             search_progress: SearchProgressState::default(),
-            workspace_scope: RefCell::new(WorkspaceScope::All),
             split_layout: SplitLayoutHandles::default(),
-            split_width_synced_for_width: Cell::new(0),
         }
     }
 }
@@ -185,8 +165,9 @@ impl LushtextWindow {
         end_us: lushtext_model::values::MonotonicMicros,
     ) {
         self.imp()
-            .construction
+            .shell_runtime
             .borrow_mut()
+            .construction
             .record_stage(name, start_us, end_us);
         construction_spans::emit(name, start_us, end_us);
     }
@@ -199,9 +180,13 @@ impl LushtextWindow {
         started_us: lushtext_model::values::MonotonicMicros,
     ) {
         let template_end_us = {
-            let mut construction = self.imp().construction.borrow_mut();
-            construction.begin(started_us);
-            construction.stages().first().map(|stage| stage.started_at)
+            let mut runtime = self.imp().shell_runtime.borrow_mut();
+            runtime.construction.begin(started_us);
+            runtime
+                .construction
+                .stages()
+                .first()
+                .map(|stage| stage.started_at)
         };
         // `constructed` recorded its stages while the object was being built;
         // the time before its first stage is template instantiation.
@@ -218,8 +203,9 @@ impl LushtextWindow {
                 let end_us = construction_spans::now_us();
                 window
                     .imp()
-                    .construction
+                    .shell_runtime
                     .borrow_mut()
+                    .construction
                     .finish_construction(end_us);
                 construction_spans::emit("window_construction", started_us, end_us);
             }
@@ -240,7 +226,13 @@ impl LushtextWindow {
     /// is never presented (ledger A51), so it is not the first frame: neither
     /// the evidence nor the settings writer's gate may rest on it.
     fn watch_first_frame(&self, started_us: lushtext_model::values::MonotonicMicros) {
-        if self.imp().construction.borrow().first_frame_painted() {
+        if self
+            .imp()
+            .shell_runtime
+            .borrow()
+            .construction
+            .first_frame_painted()
+        {
             return;
         }
         let Some(clock) = self.frame_clock() else {
@@ -261,8 +253,9 @@ impl LushtextWindow {
             let painted_us = construction_spans::now_us();
             window
                 .imp()
-                .construction
+                .shell_runtime
                 .borrow_mut()
+                .construction
                 .record_first_frame(painted_us, construction_spans::largest_dispatch_so_far_us());
             construction_spans::emit("first_frame", started_us, painted_us);
             // The settings writer persists nothing before the first frame
@@ -331,7 +324,8 @@ impl LushtextWindow {
         let startup = construction_spans::startup_spans();
         let writer = settings_writes::evidence();
         let composition = self.composition_evidence();
-        let construction = self.imp().construction.borrow();
+        let shell_runtime = self.imp().shell_runtime.borrow();
+        let construction = &shell_runtime.construction;
         WindowConstructionEvidence {
             startup_toolkit_us: startup.toolkit.map(lushtext_model::values::Micros::as_us),
             startup_lushtext_us: startup.lushtext.map(lushtext_model::values::Micros::as_us),
@@ -474,12 +468,10 @@ impl LushtextWindow {
         });
 
         settings_writes::connect_changed_for(self, keys::PREVIEW_PANE_POSITION, |window, s| {
-            window
-                .imp()
-                .preferred_preview_width
-                .set(lushtext_model::values::Sp::new(
-                    s.int(keys::PREVIEW_PANE_POSITION),
-                ));
+            let width = lushtext_model::values::Sp::new(s.int(keys::PREVIEW_PANE_POSITION));
+            window.imp().update_preview(|preview| {
+                preview.preferred_width = width;
+            });
             window.sync_preview_width_constraints(current_window_width(window));
             window.queue_preview_layout_settle();
         });
@@ -749,12 +741,11 @@ impl LushtextWindow {
                     if window.tab_overflow_reveals_selection() {
                         return;
                     }
-                    let session = &window.imp().session;
-                    if !session.applying_restore_selection.get() {
-                        session
-                            .selection_generation
-                            .set(session.selection_generation.get().next());
-                    }
+                    window.imp().session.update_flags(|f| {
+                        if !f.applying_restore_selection {
+                            f.selection_generation = f.selection_generation.next();
+                        }
+                    });
                     window.follow_selection_in_unmapped_window();
                     if window.tab_projection_refresh_deferred() {
                         return;
@@ -772,7 +763,7 @@ impl LushtextWindow {
         let window_weak = self.downgrade();
         imp.tab_view.connect_page_attached(move |_, page, _| {
             if let Some(window) = window_weak.upgrade()
-                && !window.imp().disposing.get()
+                && !window.imp().shell_flags().is_disposing()
             {
                 window.handle_tab_attached(page);
             }
@@ -781,7 +772,7 @@ impl LushtextWindow {
         let window_weak = self.downgrade();
         imp.tab_view.connect_page_detached(move |_, page, _| {
             if let Some(window) = window_weak.upgrade()
-                && !window.imp().disposing.get()
+                && !window.imp().shell_flags().is_disposing()
             {
                 window.handle_tab_detached(page);
             }
@@ -794,7 +785,7 @@ impl LushtextWindow {
         let imp = self.imp();
         // A retirement holds its browser state, which holds this window:
         // release it here, outside the borrow (the rest of its rows go now).
-        let retirements = imp.notes_row_retirements.take();
+        let retirements = std::mem::take(&mut imp.shell_runtime.borrow_mut().notes_row_retirements);
         drop(retirements);
         // Normally already done when the window left its application
         // (`window-removed`); idempotent either way.
@@ -802,11 +793,14 @@ impl LushtextWindow {
         imp.session.cancel_startup_read_for_dispose();
         imp.drafts.lazy_restore_capacity_wakeup.cancel();
         self.cancel_session_restore_for_dispose();
-        imp.file_index_builds.borrow_mut().invalidate();
-        imp.file_index_admission.borrow_mut().take();
+        {
+            let mut palette_runtime = imp.palette_runtime.borrow_mut();
+            palette_runtime.file_index_builds.invalidate();
+            palette_runtime.file_index_admission.take();
+            palette_runtime.command_palette_note_refreshes.invalidate();
+            palette_runtime.command_palette_note_admission.take();
+        }
         imp.file_index_capacity_wakeup.cancel();
-        imp.command_palette_note_refreshes.borrow_mut().invalidate();
-        imp.command_palette_note_admission.borrow_mut().take();
         imp.command_palette_note_capacity_wakeup.cancel();
         imp.command_palette_note_capture.stop();
         imp.drafts.dispose_timers();
@@ -817,10 +811,17 @@ impl LushtextWindow {
         // Chunked snapshots have later GTK slices queued. Cancel before the
         // window's workflow state is torn down so none can resume after dispose.
         imp.drafts.dispose_snapshots();
-        for snapshot in imp.note_save_snapshots.take() {
+        let note_save_snapshots =
+            std::mem::take(&mut imp.shell_runtime.borrow_mut().note_save_snapshots);
+        for snapshot in note_save_snapshots {
             snapshot.dispose();
         }
-        if let Some(source_id) = imp.notification_sweep_source_id.take() {
+        let sweep_source_id = imp
+            .shell_runtime
+            .borrow_mut()
+            .notification_sweep_source_id
+            .take();
+        if let Some(source_id) = sweep_source_id {
             source_id.remove();
         }
         imp.search_progress.dispose();

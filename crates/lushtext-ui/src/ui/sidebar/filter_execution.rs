@@ -35,27 +35,26 @@ impl LushtextSidebar {
     /// Refresh the top-row workspace selector from the current in-memory state.
     pub(super) fn refresh_workspace_filter_dropdown(&self) {
         let imp = self.imp();
-        let workspaces = imp.workspaces_file.borrow();
+        let (options, model, selected_index) = {
+            let ws = imp.workspace_state.borrow();
+            let mut options = Vec::with_capacity(ws.workspaces_file.workspaces.len() + 1);
+            let model = gtk4::StringList::new(&[]);
+            model.append("All workspaces");
+            options.push(WorkspaceScope::All);
 
-        let mut options = Vec::with_capacity(workspaces.workspaces.len() + 1);
-        let model = gtk4::StringList::new(&[]);
-        model.append("All workspaces");
-        options.push(WorkspaceScope::All);
+            for workspace in &ws.workspaces_file.workspaces {
+                model.append(&workspace.name);
+                options.push(WorkspaceScope::workspace(workspace.id.clone()));
+            }
 
-        for workspace in &workspaces.workspaces {
-            model.append(&workspace.name);
-            options.push(WorkspaceScope::workspace(workspace.id.clone()));
-        }
+            let selected_index = options
+                .iter()
+                .position(|candidate| *candidate == ws.current_scope)
+                .unwrap_or(0);
+            (options, model, selected_index)
+        };
 
-        let current_scope = imp.current_scope.borrow().clone();
-        let selected_index = options
-            .iter()
-            .position(|candidate| *candidate == current_scope)
-            .unwrap_or(0);
-
-        drop(workspaces);
-
-        imp.syncing_workspace_filter.set(true);
+        imp.update_flags(|flags| flags.syncing_workspace_filter = true);
         imp.workspace_filter_dropdown.set_model(Some(&model));
         #[expect(
             clippy::cast_possible_truncation,
@@ -63,9 +62,9 @@ impl LushtextSidebar {
         )]
         imp.workspace_filter_dropdown
             .set_selected(selected_index as u32);
-        imp.syncing_workspace_filter.set(false);
+        imp.update_flags(|flags| flags.syncing_workspace_filter = false);
 
-        *imp.workspace_filter_options.borrow_mut() = options;
+        imp.workspace_state.borrow_mut().filter_options = options;
 
         let tooltip = if selected_index == 0 {
             "All workspaces".to_string()
@@ -86,7 +85,7 @@ impl LushtextSidebar {
 
     /// Show either every workspace section or only the selected one.
     pub(super) fn apply_workspace_filter_visibility(&self) {
-        let current_scope = self.imp().current_scope.borrow().clone();
+        let current_scope = self.imp().workspace_state.borrow().current_scope.clone();
         for section in self.imp().sections.borrow().iter() {
             let section_visible = current_scope.includes_workspace(&section.workspace_id());
             section.set_visible(section_visible);
@@ -95,20 +94,24 @@ impl LushtextSidebar {
                 section.sync_file_row_states();
             }
         }
-        *self.imp().applied_workspace_filter.borrow_mut() = current_scope;
+        self.imp().workspace_state.borrow_mut().applied_filter = current_scope;
     }
 
     /// Fade the scrollable workspace list out, swap the filter, then fade it back in.
     pub(super) fn animate_workspace_filter_change(&self) {
         let imp = self.imp();
-        if imp.workspace_filter_animation_active.get()
+        let filters_equal = {
+            let ws = imp.workspace_state.borrow();
+            ws.applied_filter == ws.current_scope
+        };
+        if imp.flags().workspace_filter_animation_active
             || imp.sections.borrow().is_empty()
-            || imp.applied_workspace_filter.borrow().clone() == imp.current_scope.borrow().clone()
+            || filters_equal
         {
             return;
         }
 
-        imp.workspace_filter_animation_active.set(true);
+        imp.update_flags(|flags| flags.workspace_filter_animation_active = true);
         imp.workspace_list_revealer.set_reveal_child(false);
 
         imp.workspace_filter_settle_timer.arm(
@@ -116,10 +119,11 @@ impl LushtextSidebar {
             Duration::from_millis(300),
             move |sidebar, _token| {
                 let imp = sidebar.imp();
-                if !imp.workspace_filter_animation_active.get()
-                    || imp.applied_workspace_filter.borrow().clone()
-                        == imp.current_scope.borrow().clone()
-                {
+                let filters_equal = {
+                    let ws = imp.workspace_state.borrow();
+                    ws.applied_filter == ws.current_scope
+                };
+                if !imp.flags().workspace_filter_animation_active || filters_equal {
                     return;
                 }
 
@@ -130,29 +134,28 @@ impl LushtextSidebar {
                 // relying on the boolean guard to neuter it.
                 sidebar.apply_workspace_filter_visibility();
                 imp.workspace_list_revealer.set_reveal_child(true);
-                imp.workspace_filter_animation_active.set(false);
+                imp.update_flags(|flags| flags.workspace_filter_animation_active = false);
             },
         );
     }
 
     /// Notify the window that the current workspace scope changed.
     pub(super) fn notify_workspace_scope_changed(&self) {
-        let scope = self.imp().current_scope.borrow().clone();
+        let scope = self.imp().workspace_state.borrow().current_scope.clone();
         self.emit_sidebar_event(super::callbacks::SidebarEvent::WorkspaceScopeChanged(scope));
     }
 
     /// Apply a selector-driven scope change, persist it, and refresh visible sections.
     pub(super) fn change_scope_from_selector(&self, scope: WorkspaceScope) {
-        let mut workspaces = self.imp().workspaces_file.borrow_mut();
-        workspaces.set_current_scope(scope);
-        let normalized_scope = workspaces.current_scope();
-        drop(workspaces);
-
-        if self.imp().current_scope.borrow().clone() == normalized_scope {
-            return;
+        {
+            let mut ws = self.imp().workspace_state.borrow_mut();
+            ws.workspaces_file.set_current_scope(scope);
+            let normalized_scope = ws.workspaces_file.current_scope();
+            if ws.current_scope == normalized_scope {
+                return;
+            }
+            ws.current_scope = normalized_scope;
         }
-
-        *self.imp().current_scope.borrow_mut() = normalized_scope;
         self.animate_workspace_filter_change();
         self.persist();
         self.notify_workspace_scope_changed();

@@ -99,11 +99,15 @@ impl LushtextWindow {
     /// The inversion named in the module doc: control resumes in the idle
     /// callback that clears the latch, one main-loop turn later.
     pub(super) fn mark_child_transient_escape_handled(&self) {
-        self.imp().transient_child_escape_handled.set(true);
+        self.imp().update_shell_flags(|flags| {
+            flags.transient_child_escape_handled = true;
+        });
         let window_weak = self.downgrade();
         glib::idle_add_local_once(move || {
             if let Some(window) = window_weak.upgrade() {
-                window.imp().transient_child_escape_handled.set(false);
+                window.imp().update_shell_flags(|flags| {
+                    flags.transient_child_escape_handled = false;
+                });
             }
         });
     }
@@ -160,7 +164,9 @@ impl LushtextWindow {
     fn apply_transient_escape(&self) -> bool {
         // Stage 1. The latch is *consumed* here, unlike the evidence surface's
         // read: one Escape may spend it, and only one.
-        let child_already_handled = self.imp().transient_child_escape_handled.replace(false);
+        let child_already_handled = self.imp().update_shell_flags(|flags| {
+            std::mem::replace(&mut flags.transient_child_escape_handled, false)
+        });
         let surfaces = surfaces::observed_surface_state(self);
         // Stage 2.
         let outcome = policy::escape_outcome(

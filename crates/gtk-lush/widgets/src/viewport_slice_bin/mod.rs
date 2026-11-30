@@ -101,7 +101,7 @@ impl ViewportSliceBin {
     /// and the outer scroller.
     #[must_use]
     pub fn allocation_count(&self) -> u64 {
-        self.imp().allocation_count.get()
+        self.imp().allocation_count()
     }
 
     /// How many times this bin wrote its published offset back over a value
@@ -112,7 +112,7 @@ impl ViewportSliceBin {
     /// still disagrees with what it is given.
     #[must_use]
     pub fn correction_count(&self) -> u64 {
-        self.imp().correction_count.get()
+        self.imp().correction_count()
     }
 
     /// Whether a scroll request the child made has yet to reach the outer

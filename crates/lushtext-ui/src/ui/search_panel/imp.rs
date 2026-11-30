@@ -270,7 +270,9 @@ impl ObjectImpl for LushtextSearchPanel {
     fn dispose(&self) {
         // Cancel any in-flight search thread so it stops promptly after
         // the window closes, instead of running until the walker finishes.
-        if let SearchExecutionPhase::Running { cancel_token, .. } = self.runtime.phase.take() {
+        if let SearchExecutionPhase::Running { cancel_token, .. } =
+            std::mem::take(&mut self.runtime.control.borrow_mut().phase)
+        {
             cancel_token.store(true, std::sync::atomic::Ordering::Relaxed);
         }
         self.replace_execution.preview_capacity_wakeup.cancel();

@@ -78,17 +78,32 @@ const SKIPPED_FILES_HEIGHT_SP: i32 = 520;
 const SKIPPED_FILES_GROWTH_DELAY: std::time::Duration = std::time::Duration::from_millis(512);
 
 mod row_imp {
-    use super::{Cell, PathBuf, RefCell, glib};
+    use super::{PathBuf, RefCell, ReplaceSkipReason, glib};
     use gtk4::subclass::prelude::*;
+
+    pub(super) struct SkippedFileRowData {
+        pub(super) title: String,
+        pub(super) subtitle: String,
+        pub(super) path: PathBuf,
+        pub(super) reason: ReplaceSkipReason,
+        pub(super) actionable: bool,
+    }
+
+    impl Default for SkippedFileRowData {
+        fn default() -> Self {
+            Self {
+                title: String::new(),
+                subtitle: String::new(),
+                path: PathBuf::new(),
+                reason: ReplaceSkipReason::ALL[0],
+                actionable: false,
+            }
+        }
+    }
 
     #[derive(Default)]
     pub struct SkippedFileRow {
-        pub(super) title: RefCell<String>,
-        pub(super) subtitle: RefCell<String>,
-        pub(super) path: RefCell<PathBuf>,
-        pub(super) line: Cell<u32>,
-        pub(super) reason: Cell<usize>,
-        pub(super) actionable: Cell<bool>,
+        pub(super) data: RefCell<SkippedFileRowData>,
     }
 
     #[glib::object_subclass]
@@ -108,25 +123,21 @@ glib::wrapper! {
 impl SkippedFileRow {
     fn new(file: &lushtext_model::workspace::content_search::ReplaceSkippedFile) -> Self {
         let row: Self = glib::Object::new();
-        let imp = row.imp();
-        imp.title.replace(file.path.file_name().map_or_else(
-            || file.path.display().to_string(),
-            |name| name.to_string_lossy().into_owned(),
-        ));
-        imp.subtitle.replace(policy::skipped_file_subtitle(file));
-        imp.path.replace(file.path.clone());
-        imp.line.set(
-            file.first_line
-                .map_or(1, |line| u32::try_from(line).unwrap_or(u32::MAX)),
-        );
-        imp.reason.set(file.reason.index());
-        imp.actionable
-            .set(policy::skipped_file_opens_in_editor(file.reason));
+        row.imp().data.replace(row_imp::SkippedFileRowData {
+            title: file.path.file_name().map_or_else(
+                || file.path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            ),
+            subtitle: policy::skipped_file_subtitle(file),
+            path: file.path.clone(),
+            reason: file.reason,
+            actionable: policy::skipped_file_opens_in_editor(file.reason),
+        });
         row
     }
 
     fn reason(&self) -> ReplaceSkipReason {
-        ReplaceSkipReason::ALL[self.imp().reason.get()]
+        self.imp().data.borrow().reason
     }
 }
 
@@ -139,17 +150,27 @@ mod model_imp {
     use gtk4::subclass::prelude::*;
 
     #[derive(Default)]
-    pub struct SkippedFilesModel {
-        pub(super) report: RefCell<Option<Arc<ReplaceSkipReport>>>,
-        pub(super) sections: RefCell<Vec<(ReplaceSkipReason, u32, u32)>>,
-        pub(super) live: RefCell<HashMap<u32, glib::WeakRef<SkippedFileRow>>>,
+    pub(super) struct SkippedFilesPlan {
+        pub(super) report: Arc<ReplaceSkipReport>,
+        pub(super) sections: Vec<(ReplaceSkipReason, u32, u32)>,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct SkippedFilesGrowthState {
         /// Row objects built on demand (evidence: only around the realized rows).
-        pub(super) item_requests: Cell<u64>,
+        pub(super) item_requests: u64,
         /// Rows a staged first publish lists so far; `None` once every file
         /// is listed.
-        pub(super) listed: Cell<Option<u32>>,
+        pub(super) listed: Option<u32>,
         /// When the dialog began opening (monotonic µs), for the growth span.
-        pub(super) opened_us: Cell<lushtext_model::values::MonotonicMicros>,
+        pub(super) opened_us: lushtext_model::values::MonotonicMicros,
+    }
+
+    #[derive(Default)]
+    pub struct SkippedFilesModel {
+        pub(super) plan: RefCell<Option<SkippedFilesPlan>>,
+        pub(super) live: RefCell<HashMap<u32, glib::WeakRef<SkippedFileRow>>>,
+        pub(super) growth: Cell<SkippedFilesGrowthState>,
     }
 
     #[glib::object_subclass]
@@ -164,8 +185,8 @@ mod model_imp {
     impl SkippedFilesModel {
         /// Every file the report lists, whether or not GTK is told yet.
         pub(super) fn full_len(&self) -> u32 {
-            self.report.borrow().as_ref().map_or(0, |report| {
-                u32::try_from(report.files().len()).unwrap_or(u32::MAX)
+            self.plan.borrow().as_ref().map_or(0, |plan| {
+                u32::try_from(plan.report.files().len()).unwrap_or(u32::MAX)
             })
         }
 
@@ -173,7 +194,10 @@ mod model_imp {
         /// publish, then every file.
         pub(super) fn len(&self) -> u32 {
             let full = self.full_len();
-            self.listed.get().map_or(full, |listed| listed.min(full))
+            self.growth
+                .get()
+                .listed
+                .map_or(full, |listed| listed.min(full))
         }
     }
 
@@ -194,14 +218,16 @@ mod model_imp {
             if let Some(row) = live.get(&position).and_then(glib::WeakRef::upgrade) {
                 return Some(row.upcast());
             }
-            let report = self.report.borrow();
-            let file = report
+            let plan = self.plan.borrow();
+            let file = plan
                 .as_ref()?
+                .report
                 .files()
                 .get(usize::try_from(position).ok()?)?;
             let row = SkippedFileRow::new(file);
-            self.item_requests
-                .set(self.item_requests.get().saturating_add(1));
+            let mut growth = self.growth.get();
+            growth.item_requests = growth.item_requests.saturating_add(1);
+            self.growth.set(growth);
             if live.len() >= 1_024 {
                 live.retain(|_, row| row.upgrade().is_some());
             }
@@ -216,8 +242,10 @@ mod model_imp {
             if position >= len {
                 return (len, u32::MAX);
             }
-            self.sections
-                .borrow()
+            let Some(plan) = &*self.plan.borrow() else {
+                return (len, u32::MAX);
+            };
+            plan.sections
                 .iter()
                 .find(|(_, start, end)| (*start..*end).contains(&position))
                 // A section is cut at the listed rows while the list grows.
@@ -235,18 +263,18 @@ glib::wrapper! {
 impl SkippedFilesModel {
     fn new(report: Arc<ReplaceSkipReport>) -> Self {
         let model: Self = glib::Object::new();
+        let sections = policy::skip_sections(report.files());
         model
             .imp()
-            .sections
-            .replace(policy::skip_sections(report.files()));
-        model.imp().report.replace(Some(report));
+            .plan
+            .replace(Some(model_imp::SkippedFilesPlan { report, sections }));
         let full = model.imp().full_len();
         let first = lushtext_model::budgets::list_budget::staged_first_rows(full);
-        model.imp().listed.set((first < full).then_some(first));
-        model
-            .imp()
-            .opened_us
-            .set(crate::ui::construction_spans::now_us());
+        model.imp().growth.set(model_imp::SkippedFilesGrowthState {
+            item_requests: 0,
+            listed: (first < full).then_some(first),
+            opened_us: crate::ui::construction_spans::now_us(),
+        });
         model
     }
 
@@ -261,16 +289,19 @@ impl SkippedFilesModel {
 
     fn grow_one_step(&self) -> bool {
         let imp = self.imp();
-        let Some(listed) = imp.listed.get() else {
+        let mut growth = imp.growth.get();
+        let Some(listed) = growth.listed else {
             return false;
         };
         let full = imp.full_len();
         let Some(next) = lushtext_model::budgets::list_budget::next_growth(listed, full) else {
-            imp.listed.set(None);
+            growth.listed = None;
+            imp.growth.set(growth);
             self.record_growth_end();
             return false;
         };
-        imp.listed.set((next < full).then_some(next));
+        growth.listed = (next < full).then_some(next);
+        imp.growth.set(growth);
         self.items_changed(listed, 0, next - listed);
         if next < full {
             true
@@ -283,9 +314,11 @@ impl SkippedFilesModel {
     /// List every file a growing first publish has not listed yet.
     fn finish_growth(&self) {
         let imp = self.imp();
-        let Some(listed) = imp.listed.take() else {
+        let mut growth = imp.growth.get();
+        let Some(listed) = growth.listed.take() else {
             return;
         };
+        imp.growth.set(growth);
         let full = imp.full_len();
         if full > listed {
             self.items_changed(listed, 0, full - listed);
@@ -301,7 +334,7 @@ impl SkippedFilesModel {
     fn record_growth_end(&self) {
         crate::ui::responsiveness_probe::record_span(
             crate::ui::responsiveness_probe::SKIPPED_FILES_GROWTH_SPAN,
-            self.imp().opened_us.get(),
+            self.imp().growth.get().opened_us,
             crate::ui::construction_spans::now_us(),
         );
     }
@@ -309,7 +342,7 @@ impl SkippedFilesModel {
     /// Row objects the model has built: GTK asks only for the rows it realizes.
     #[must_use]
     pub fn item_requests(&self) -> u64 {
-        self.imp().item_requests.get()
+        self.imp().growth.get().item_requests
     }
 
     /// Rows the model lists to GTK.
@@ -386,10 +419,13 @@ impl LushtextSearchPanel {
                 ) else {
                     return;
                 };
-                if !row.imp().actionable.get() {
+                let (actionable, path) = {
+                    let data = row.imp().data.borrow();
+                    (data.actionable, data.path.clone())
+                };
+                if !actionable {
                     return;
                 }
-                let path = row.imp().path.borrow().clone();
                 if let Some(dialog) = dialog.upgrade() {
                     dialog.close();
                 }
@@ -646,26 +682,25 @@ fn build_row_factory() -> gtk4::SignalListItemFactory {
         };
         let mut texts = std::iter::successors(column.first_child(), gtk4::Widget::next_sibling)
             .filter_map(|child| child.downcast::<LushtextRowText>().ok());
-        let title = row.imp().title.borrow();
-        let subtitle = row.imp().subtitle.borrow();
+        let data = row.imp().data.borrow();
         if let Some(text) = texts.next() {
-            text.set_text(&title);
+            text.set_text(&data.title);
         }
         if let Some(text) = texts.next() {
-            text.set_text(&subtitle);
+            text.set_text(&data.subtitle);
         }
-        item.set_activatable(row.imp().actionable.get());
-        let action = if row.imp().actionable.get() {
+        item.set_activatable(data.actionable);
+        let action = if data.actionable {
             "Activate to open it in the editor with the replacement ready"
-        } else if row.reason() == ReplaceSkipReason::Unreadable {
+        } else if data.reason == ReplaceSkipReason::Unreadable {
             "Cannot be read, so it does not open in the editor"
         } else {
             "Too large to open in the editor"
         };
-        let description = format!("{subtitle}. {action}");
+        let description = format!("{}. {action}", data.subtitle);
         accessibility::apply_list_item_row_accessibility(
             item,
-            accessibility::RowAccessibility::new(&title).description(&description),
+            accessibility::RowAccessibility::new(&data.title).description(&description),
         );
     });
     factory.connect_unbind(|_, object| {

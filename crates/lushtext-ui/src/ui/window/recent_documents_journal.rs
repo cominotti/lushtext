@@ -63,6 +63,17 @@ pub(crate) enum RecentDocumentsSavePhase {
     Inflight { pending: bool },
 }
 
+/// Scalar journal flags consolidated into one `Cell`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RecentDocumentsFlags {
+    /// Monotonic version advanced by in-memory user mutations.
+    pub(crate) generation: RecentDocumentsGeneration,
+    /// Whether the popover projection should be rebuilt before the next popup.
+    pub(crate) rows_dirty: bool,
+    /// Worker save lifecycle (`Idle` or `Inflight { pending }`).
+    pub(crate) save: RecentDocumentsSavePhase,
+}
+
 /// Recent-document state owned by the window and projected into the Open popover.
 #[derive(Default)]
 pub struct RecentDocumentsState {
@@ -70,17 +81,24 @@ pub struct RecentDocumentsState {
     pub(crate) entries: RefCell<Vec<RecentDocumentEntry>>,
     /// Startup load phase (`Idle`, `Loading`, or `TestSeeded`).
     pub(crate) load: RefCell<RecentDocumentsLoadPhase>,
-    /// Monotonic version advanced by in-memory user mutations.
-    pub(crate) generation: Cell<RecentDocumentsGeneration>,
-    /// Whether the popover projection should be rebuilt before the next popup.
-    pub(crate) rows_dirty: Cell<bool>,
+    /// Consolidated monotonic generation, dirty-projection flag, and save phase.
+    pub(crate) flags: Cell<RecentDocumentsFlags>,
     /// Debounce for coalescing bursts of recent-document persistence writes.
     pub(crate) save_debounce: Debounce,
-    /// Worker save lifecycle (`Idle` or `Inflight { pending }`).
-    pub(crate) save: Cell<RecentDocumentsSavePhase>,
 }
 
 impl RecentDocumentsState {
+    pub(crate) fn flags(&self) -> RecentDocumentsFlags {
+        self.flags.get()
+    }
+
+    pub(crate) fn update_flags<R>(&self, f: impl FnOnce(&mut RecentDocumentsFlags) -> R) -> R {
+        let mut flags = self.flags.get();
+        let out = f(&mut flags);
+        self.flags.set(flags);
+        out
+    }
+
     /// Whether the startup recent-document load is currently in flight.
     #[must_use]
     pub fn is_loading(&self) -> bool {
@@ -106,14 +124,17 @@ impl RecentDocumentsState {
     /// Whether a worker save is currently in flight.
     #[must_use]
     pub fn is_save_inflight(&self) -> bool {
-        matches!(self.save.get(), RecentDocumentsSavePhase::Inflight { .. })
+        matches!(
+            self.flags.get().save,
+            RecentDocumentsSavePhase::Inflight { .. }
+        )
     }
 
     /// Whether another worker save is owed once the active one completes.
     #[must_use]
     pub fn is_save_pending(&self) -> bool {
         matches!(
-            self.save.get(),
+            self.flags.get().save,
             RecentDocumentsSavePhase::Inflight { pending: true }
         )
     }
@@ -138,7 +159,7 @@ impl LushtextWindow {
         state.load.replace(RecentDocumentsLoadPhase::Loading {
             removed_while_loading: Vec::new(),
         });
-        let load_generation = state.generation.get();
+        let load_generation = state.flags().generation;
         spawn_blocking_then(
             self.clone(),
             move || {
@@ -174,7 +195,7 @@ impl LushtextWindow {
                             .any(|path| entry.matches_path(path))
                     });
                 }
-                let changed_after_load_started = state.generation.get() != load_generation;
+                let changed_after_load_started = state.flags().generation != load_generation;
                 let merged_loaded_rows = if changed_after_load_started {
                     let mut entries = state.entries.borrow_mut();
                     recent_documents::merge_loaded_entries(&mut entries, loaded_entries)
@@ -231,8 +252,9 @@ impl LushtextWindow {
     }
 
     fn mark_recent_documents_changed(&self) {
-        let state = &self.imp().recent_documents;
-        state.generation.set(state.generation.get().next());
+        self.imp()
+            .recent_documents
+            .update_flags(|f| f.generation = f.generation.next());
     }
 
     fn schedule_recent_documents_save(&self) {
@@ -248,14 +270,10 @@ impl LushtextWindow {
     fn start_recent_documents_save(&self) {
         let state = &self.imp().recent_documents;
         if state.is_save_inflight() {
-            state
-                .save
-                .set(RecentDocumentsSavePhase::Inflight { pending: true });
+            state.update_flags(|f| f.save = RecentDocumentsSavePhase::Inflight { pending: true });
             return;
         }
-        state
-            .save
-            .set(RecentDocumentsSavePhase::Inflight { pending: false });
+        state.update_flags(|f| f.save = RecentDocumentsSavePhase::Inflight { pending: false });
         let data_dir = json_store::data_dir();
         let snapshot: Vec<RecentDocumentEntry> =
             self.imp().recent_documents.entries.borrow().clone();
@@ -264,10 +282,12 @@ impl LushtextWindow {
             move || recent_documents::save(&data_dir, &snapshot).map_err(|error| error.to_string()),
             |window, result| {
                 let state = &window.imp().recent_documents;
-                let was_pending = matches!(
-                    state.save.replace(RecentDocumentsSavePhase::Idle),
-                    RecentDocumentsSavePhase::Inflight { pending: true }
-                );
+                let was_pending = state.update_flags(|f| {
+                    matches!(
+                        std::mem::replace(&mut f.save, RecentDocumentsSavePhase::Idle),
+                        RecentDocumentsSavePhase::Inflight { pending: true }
+                    )
+                });
                 if let Err(error) = result {
                     tracing::warn!("failed to save recent documents: {error}");
                 }

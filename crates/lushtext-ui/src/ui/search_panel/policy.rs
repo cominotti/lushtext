@@ -41,7 +41,7 @@ use lushtext_model::workspace::content_search::{
     ReplacePreviewBudget, ReplacePreviewOutcome, ReplaceSkipReason, ReplaceSkipReport,
     ReplaceSkippedFile, Replacement, SearchMatchId, SearchQuerySpec,
 };
-use lushtext_services::coordination::single_flight::SingleFlightCoordinator;
+use lushtext_services::coordination::single_flight::{FlightSubmission, SingleFlightCoordinator};
 
 /// Bytes one generated preview row retains besides its charged source text.
 ///
@@ -300,23 +300,17 @@ impl<F> Default for WorkspaceSearchFlight<F> {
 
 impl<F> WorkspaceSearchFlight<F> {
     /// Start immediately when idle, otherwise replace the compact pending query.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if the shared coordinator rejects a submission while
-    /// reporting no active generation, which its one-active/one-latest contract
-    /// makes impossible.
     pub fn submit(&mut self, request: WorkspaceSearchRequest<F>) -> WorkspaceSearchSubmission<F> {
-        let active_generation = self.coordinator.active_generation();
-        match self.coordinator.submit(request) {
-            Some(start) => WorkspaceSearchSubmission::Start(WorkspaceSearchStart {
-                generation: start.generation,
-                request: start.request,
-            }),
-            None => WorkspaceSearchSubmission::Supersede {
-                active_generation: active_generation
-                    .expect("a superseded submission always has an active generation"),
-            },
+        match self.coordinator.submit_outcome(request) {
+            FlightSubmission::Started(start) => {
+                WorkspaceSearchSubmission::Start(WorkspaceSearchStart {
+                    generation: start.generation,
+                    request: start.request,
+                })
+            }
+            FlightSubmission::Superseded { active_generation } => {
+                WorkspaceSearchSubmission::Supersede { active_generation }
+            }
         }
     }
 

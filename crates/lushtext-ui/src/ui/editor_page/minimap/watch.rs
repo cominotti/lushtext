@@ -72,7 +72,7 @@ impl LushtextEditorPage {
         self.watch_source_map_adjustment(&source_map);
         *imp.minimap.source_map.borrow_mut() = Some(source_map);
         *imp.minimap.render_hold.borrow_mut() = Some(render_hold);
-        *imp.minimap.projection.marker_strip.borrow_mut() = Some(marker_strip);
+        imp.minimap.projection.markers.borrow_mut().strip = Some(marker_strip);
 
         let buffer = self.buffer();
         {
@@ -153,8 +153,9 @@ impl LushtextEditorPage {
             let editor_weak = self.downgrade();
             self.search_bar().connect_search_state_changed(move || {
                 if let Some(editor) = editor_weak.upgrade() {
-                    let generation = &editor.imp().minimap.projection.search_generation;
-                    generation.set(generation.get().next());
+                    editor.imp().minimap.projection.update_meta(|meta| {
+                        meta.search_generation = meta.search_generation.next();
+                    });
                     editor.watch_search_scan();
                     editor.arm_minimap_refresh();
                 }
@@ -313,8 +314,9 @@ impl LushtextEditorPage {
     /// instead of restyling or drawing over the upstream effect.
     fn create_native_source_map(&self) -> sourceview5::Map {
         let source_map = sourceview5::Map::new();
-        let built = &self.imp().minimap.projection.maps_built;
-        built.set(built.get().saturating_add(1));
+        self.imp().minimap.projection.update_meta(|meta| {
+            meta.maps_built = meta.maps_built.saturating_add(1);
+        });
         source_map.set_view(self.source_view());
         source_map.set_editable(false);
         source_map.set_cursor_visible(false);

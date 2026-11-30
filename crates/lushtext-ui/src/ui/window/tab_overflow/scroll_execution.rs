@@ -139,28 +139,42 @@ fn find_page_tab(
 
 impl LushtextWindow {
     /// Whether the strip shows the whole selected tab (`policy::tab_in_view`
-    /// over the tab's bounds in the unpinned scroller). `None` while the
-    /// strip is hidden, with no selected page or a pinned one (the pinned
-    /// tabs do not scroll with the strip), and when the scroller or the tab
-    /// cannot be found or has no bounds yet. A read: it moves nothing.
-    pub(crate) fn selected_tab_in_view(&self) -> Option<bool> {
+    /// over the tab's bounds in the unpinned scroller). [`SelectedTabVisibility::NotApplicable`]
+    /// while the strip is hidden, with no selected page or a pinned one (the
+    /// pinned tabs do not scroll with the strip), and when the scroller or the
+    /// tab cannot be found or has no bounds yet. A read: it moves nothing.
+    pub(crate) fn selected_tab_in_view(&self) -> super::SelectedTabVisibility {
         let imp = self.imp();
-        let bar = imp.tab_bar.try_get()?;
+        let Some(bar) = imp.tab_bar.try_get() else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
         if !bar.is_mapped() {
-            return None;
+            return super::SelectedTabVisibility::NotApplicable;
         }
-        let page = imp.tab_view.selected_page()?;
+        let Some(page) = imp.tab_view.selected_page() else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
         if page.is_pinned() {
-            return None;
+            return super::SelectedTabVisibility::NotApplicable;
         }
-        let scroller = imp.tab_overflow.unpinned()?;
-        let tab = find_page_tab(&scroller, &page)?;
-        let bounds = tab.compute_bounds(&scroller)?;
-        Some(tab_in_view(
+        let Some(scroller) = imp.tab_overflow.unpinned() else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
+        let Some(tab) = find_page_tab(&scroller, &page) else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
+        let Some(bounds) = tab.compute_bounds(&scroller) else {
+            return super::SelectedTabVisibility::NotApplicable;
+        };
+        if tab_in_view(
             whole_px(f64::from(bounds.x())),
             whole_px(f64::from(bounds.width())),
             lushtext_model::values::Sp::new(scroller.width()),
-        ))
+        ) {
+            super::SelectedTabVisibility::InView
+        } else {
+            super::SelectedTabVisibility::OutOfView
+        }
     }
 }
 

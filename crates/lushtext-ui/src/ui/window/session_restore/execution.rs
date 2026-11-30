@@ -34,7 +34,18 @@ impl LushtextWindow {
         admission: SessionRestoreAdmission,
     ) -> Option<SessionRestorePlanPermit> {
         let SessionRestoreAdmission { ordinal, kind } = admission;
-        self.imp().session.applying_restore_selection.set(true);
+        let _restore_guard = crate::ui::ReentrancyGuard::enter(
+            || {
+                self.imp()
+                    .session
+                    .update_flags(|f| f.applying_restore_selection = true);
+            },
+            || {
+                self.imp()
+                    .session
+                    .update_flags(|f| f.applying_restore_selection = false);
+            },
+        );
         let (page, tab, is_untitled, inline_release) = match kind {
             SessionRestoreAdmissionKind::FileBacked { path, tab, permit } => {
                 let window_weak = self.downgrade();
@@ -59,7 +70,7 @@ impl LushtextWindow {
                 (self.imp().tab_view.selected_page(), tab, true, None)
             }
         };
-        self.imp().session.applying_restore_selection.set(false);
+        drop(_restore_guard);
 
         if let Some(page) = page {
             self.restore_tab_pinned_state(&page, tab.pinned);
@@ -93,9 +104,21 @@ impl LushtextWindow {
 /// from advancing, so a restore-owned transient selection cannot be mistaken for
 /// the user choosing a tab.
 pub(super) fn apply_restore_selection(window: &LushtextWindow, page: &libadwaita::TabPage) {
-    window.imp().session.applying_restore_selection.set(true);
+    let _guard = crate::ui::ReentrancyGuard::enter(
+        || {
+            window
+                .imp()
+                .session
+                .update_flags(|f| f.applying_restore_selection = true);
+        },
+        || {
+            window
+                .imp()
+                .session
+                .update_flags(|f| f.applying_restore_selection = false);
+        },
+    );
     window.imp().tab_view.set_selected_page(page);
-    window.imp().session.applying_restore_selection.set(false);
 }
 
 /// Choose the final selected page as the generation reaches its terminal.
@@ -110,7 +133,7 @@ pub(super) fn settle_restore_selection(
     runtime: &mut SessionRestoreRuntime,
 ) {
     let selection_intent_is_current =
-        runtime.selection_generation == window.imp().session.selection_generation.get();
+        runtime.selection_generation == window.imp().session.flags().selection_generation;
     if !selection_intent_is_current {
         return;
     }

@@ -401,87 +401,170 @@ pub(super) enum DraftJournalMembership {
     #[default]
     Unjoined,
     Joined {
-        key: u64,
+        key: super::admission::JournalWindowKey,
         journal: Rc<ProcessDraftJournal>,
     },
+}
+
+/// Retry state for an unrestored recovery draft copy that could not yet be moved aside.
+pub(super) struct UnrestoredCopyRetry {
+    pub(super) entry: DraftEntry,
+    pub(super) failures: u32,
+    pub(super) next_due_tick: u64,
+}
+
+/// Consolidated scalar flags, authorities, phases, and counters for `DraftState`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DraftFlags {
+    /// Periodic autosave ticks run so far: the clock unrestored-copy retries
+    /// are scheduled on. Never persisted.
+    pub autosave_timer_ticks: u64,
+    /// Active orphan-cleanup worker and latest requested manifest offset.
+    pub(super) orphan_cleanup_worker: OrphanCleanupWorkerPhase,
+    /// Consecutive retryable cleanup failures used for bounded backoff.
+    pub orphan_cleanup_failure_streak: u32,
+    /// Number of orphan-cleanup workers started by this window.
+    pub(super) orphan_cleanup_workers_started: usize,
+    /// Peak simultaneous orphan-cleanup workers observed by this window.
+    pub(super) orphan_cleanup_workers_high_water: usize,
+    /// Completeness and durable replacement authority for the in-memory manifest.
+    pub manifest_authority: DraftManifestAuthority,
+    /// Autosave / mutation execution lane and coalesced autosave rerun flag.
+    pub(super) mutation: DraftMutationPhase,
+    /// Whether one lazy draft body is currently crossing the worker boundary.
+    pub(super) lazy_restore: LazyRestorePhase,
+    /// Number of asynchronous draft resolutions not yet delivered to GTK.
+    pub(super) restore_inflight_count: usize,
+    /// Number of complete autosave bodies currently held across a worker handoff.
+    pub(super) retained_complete_bodies: usize,
+    /// Peak complete-body count observed by this window.
+    pub(super) max_retained_complete_bodies: usize,
+}
+
+/// Consolidated GTK-thread draft runtime queues, tombstones, and journal handles.
+#[derive(Default)]
+pub(super) struct DraftRuntime {
+    /// Source ID for the global autosave timer. Removed on dispose.
+    pub(super) autosave_source_id: Option<glib::SourceId>,
+    /// Main-thread intent allocator shared by autosave and deletion workflows.
+    pub(super) mutation_order: DraftMutationOrder,
+    /// Compact deletes waiting behind an earlier draft mutation.
+    pub(super) pending_deletes: VecDeque<DraftMutationIntent>,
+    /// IDs represented in `pending_deletes`, keeping common admission O(1).
+    pub(super) pending_delete_ids: HashSet<DraftId>,
+    /// Current deletion intents whose durable manifest removal may outlive a
+    /// failed body deletion and must remain explicit on a later retry.
+    pub(super) delete_tombstones: HashMap<DraftId, DraftMutationIntent>,
+    /// Stale file-backed drafts whose queued delete must first preserve the body.
+    pub(super) stale_preservations: HashMap<DraftId, PendingPreservation>,
+    /// Draft ids whose recovery body is queued or being read for restore.
+    pub(super) restore_pending_ids: HashMap<DraftId, usize>,
+    /// Unrestored recovery bodies whose set-aside copy failed.
+    pub(super) unrestored_copy_retries: HashMap<DraftId, UnrestoredCopyRetry>,
+    /// Cancellation token for the active chunked autosave or close buffer copy.
+    pub(super) active_snapshot: ActiveDraftSnapshot,
+    /// Draft IDs explicitly discarded during an in-progress close flow.
+    pub(super) close_discard_ids: HashSet<DraftId>,
+    /// Serialized non-preloaded recovery reads, including startup budget skips.
+    pub(super) lazy_restore_queue: VecDeque<DraftRestoreTicket>,
+    /// This window's membership in the application's shared draft journal.
+    pub(super) journal_membership: DraftJournalMembership,
+    /// Draft ids whose autosave this window holds because another window owns them.
+    pub(super) claim_holds_reported: HashSet<DraftId>,
 }
 
 /// Draft persistence and autosave state owned by the window shell.
 #[derive(Default)]
 pub struct DraftState {
-    /// Source ID for the global autosave timer. Removed on dispose.
-    pub autosave_source_id: RefCell<Option<glib::SourceId>>,
-    /// Periodic autosave ticks run so far: the clock unrestored-copy retries
-    /// are scheduled on. Never persisted.
-    pub(super) autosave_timer_ticks: Cell<u64>,
+    /// Consolidated scalar flags, authorities, lifecycle phases, and counters.
+    pub flags: Cell<DraftFlags>,
     /// Superseding one-shot for the first dirty draft after a clean cycle.
     pub first_dirty_autosave_timer: SupersedingTimer,
     /// Superseding startup/follow-up timer for bounded orphan cleanup.
     pub orphan_cleanup_timer: SupersedingTimer,
-    /// Active orphan-cleanup worker and latest requested manifest offset.
-    orphan_cleanup_worker: Cell<OrphanCleanupWorkerPhase>,
-    /// Consecutive retryable cleanup failures used for bounded backoff.
-    pub orphan_cleanup_failure_streak: Cell<u32>,
-    /// Number of orphan-cleanup workers started by this window.
-    pub(super) orphan_cleanup_workers_started: Cell<usize>,
-    /// Peak simultaneous orphan-cleanup workers observed by this window.
-    pub(super) orphan_cleanup_workers_high_water: Cell<usize>,
     /// In-memory draft manifest kept in sync with disk.
     pub manifest: RefCell<DraftManifest>,
-    /// Completeness and durable replacement authority for the in-memory manifest.
-    pub manifest_authority: Cell<DraftManifestAuthority>,
     /// Draft restore outcomes preloaded during session restore and consumed once.
     pub preloaded: RefCell<DisposalOwned<HashMap<DraftId, PreloadedDraftRestore>>>,
-    /// Autosave / mutation execution lane and coalesced autosave rerun flag.
-    mutation: Cell<DraftMutationPhase>,
-    /// Main-thread intent allocator shared by autosave and deletion workflows.
-    pub(super) mutation_order: RefCell<DraftMutationOrder>,
-    /// Compact deletes waiting behind an earlier draft mutation.
-    pub(super) pending_deletes: RefCell<VecDeque<DraftMutationIntent>>,
-    /// IDs represented in `pending_deletes`, keeping common admission O(1).
-    pub(super) pending_delete_ids: RefCell<HashSet<DraftId>>,
-    /// Current deletion intents whose durable manifest removal may outlive a
-    /// failed body deletion and must remain explicit on a later retry.
-    pub(super) delete_tombstones: RefCell<HashMap<DraftId, DraftMutationIntent>>,
-    /// Stale file-backed drafts whose queued delete must first preserve the body.
-    pub(super) stale_preservations: RefCell<HashMap<DraftId, PendingPreservation>>,
-    /// Draft ids whose recovery body is queued or being read for restore.
-    pub(super) restore_pending_ids: RefCell<HashMap<DraftId, usize>>,
-    /// Unrestored recovery bodies whose set-aside copy failed.
-    pub(super) unrestored_copy_retries: RefCell<HashMap<DraftId, (DraftEntry, u32, u64)>>,
-    /// Cancellation token for the active chunked autosave or close buffer copy.
-    active_snapshot: RefCell<ActiveDraftSnapshot>,
-    /// Draft IDs explicitly discarded during an in-progress close flow.
-    pub close_discard_ids: RefCell<HashSet<DraftId>>,
-    /// Serialized non-preloaded recovery reads, including startup budget skips.
-    pub(super) lazy_restore_queue: RefCell<VecDeque<DraftRestoreTicket>>,
-    /// Whether one lazy draft body is currently crossing the worker boundary.
-    lazy_restore: Cell<LazyRestorePhase>,
+    /// Consolidated runtime queues, tombstones, snapshots, and journal membership.
+    pub(super) runtime: RefCell<DraftRuntime>,
     /// One paced progress-lane wakeup retained while a lazy ticket stays compact.
     pub(in crate::ui::window) lazy_restore_capacity_wakeup: ProgressDisposalCapacityWakeup,
-    /// Number of asynchronous draft resolutions not yet delivered to GTK.
-    pub(super) restore_inflight_count: Cell<usize>,
-    /// Number of complete autosave bodies currently held across a worker handoff.
-    pub(super) retained_complete_bodies: Cell<usize>,
-    /// Peak complete-body count observed by this window.
-    pub(super) max_retained_complete_bodies: Cell<usize>,
-    /// This window's membership in the application's shared draft journal.
-    pub(super) journal_membership: RefCell<DraftJournalMembership>,
-    /// Draft ids whose autosave this window holds because another window owns them.
-    pub(super) claim_holds_reported: RefCell<HashSet<DraftId>>,
 }
 
 impl DraftState {
+    pub fn flags(&self) -> DraftFlags {
+        self.flags.get()
+    }
+
+    pub(super) fn update_flags<R>(&self, f: impl FnOnce(&mut DraftFlags) -> R) -> R {
+        let mut flags = self.flags.get();
+        let out = f(&mut flags);
+        self.flags.set(flags);
+        out
+    }
+
+    pub(super) fn advance_mutation(&self, draft_id: &DraftId) -> DraftMutationIntent {
+        self.runtime.borrow_mut().mutation_order.advance(draft_id)
+    }
+
+    pub(super) fn is_mutation_current(&self, intent: &DraftMutationIntent) -> bool {
+        self.runtime.borrow().mutation_order.is_current(intent)
+    }
+
+    pub(super) fn has_pending_deletes(&self) -> bool {
+        !self.runtime.borrow().pending_deletes.is_empty()
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn manifest_authority(&self) -> DraftManifestAuthority {
+        self.flags.get().manifest_authority
+    }
+
+    #[cfg(feature = "test-utils")]
+    pub fn take_autosave_source_id(&self) -> Option<glib::SourceId> {
+        self.runtime.borrow_mut().autosave_source_id.take()
+    }
+
+    #[cfg(feature = "test-utils")]
+    pub fn insert_close_discard_id_for_test(&self, draft_id: DraftId) {
+        self.runtime.borrow_mut().close_discard_ids.insert(draft_id);
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn close_discard_ids_is_empty(&self) -> bool {
+        self.runtime.borrow().close_discard_ids.is_empty()
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn close_discard_ids_contains(&self, draft_id: &str) -> bool {
+        self.runtime.borrow().close_discard_ids.contains(draft_id)
+    }
+
+    pub(in crate::ui::window) fn extend_close_discard_ids(
+        &self,
+        ids: impl IntoIterator<Item = DraftId>,
+    ) {
+        self.runtime.borrow_mut().close_discard_ids.extend(ids);
+    }
+
+    pub(in crate::ui::window) fn clear_close_discard_ids(&self) {
+        self.runtime.borrow_mut().close_discard_ids.clear();
+    }
+
     pub(in crate::ui::window) fn is_autosave_inflight(&self) -> bool {
         matches!(
-            self.mutation.get(),
+            self.flags.get().mutation,
             DraftMutationPhase::AutosaveInflight { .. }
         )
     }
 
     pub(in crate::ui::window) fn is_mutation_inflight(&self) -> bool {
         matches!(
-            self.mutation.get(),
+            self.flags.get().mutation,
             DraftMutationPhase::AutosaveInflight {
                 mutation_active: true,
                 ..
@@ -491,7 +574,7 @@ impl DraftState {
 
     pub fn is_autosave_pending(&self) -> bool {
         matches!(
-            self.mutation.get(),
+            self.flags.get().mutation,
             DraftMutationPhase::Idle {
                 autosave_pending: true
             } | DraftMutationPhase::AutosaveInflight {
@@ -504,21 +587,24 @@ impl DraftState {
     }
 
     pub fn set_autosave_pending(&self, pending: bool) {
-        let next = match self.mutation.get() {
-            DraftMutationPhase::Idle { .. } => DraftMutationPhase::Idle {
-                autosave_pending: pending,
-            },
-            DraftMutationPhase::AutosaveInflight {
-                mutation_active, ..
-            } => DraftMutationPhase::AutosaveInflight {
-                mutation_active,
-                autosave_pending: pending,
-            },
-            DraftMutationPhase::MutationInflight { .. } => DraftMutationPhase::MutationInflight {
-                autosave_pending: pending,
-            },
-        };
-        self.mutation.set(next);
+        self.update_flags(|f| {
+            f.mutation = match f.mutation {
+                DraftMutationPhase::Idle { .. } => DraftMutationPhase::Idle {
+                    autosave_pending: pending,
+                },
+                DraftMutationPhase::AutosaveInflight {
+                    mutation_active, ..
+                } => DraftMutationPhase::AutosaveInflight {
+                    mutation_active,
+                    autosave_pending: pending,
+                },
+                DraftMutationPhase::MutationInflight { .. } => {
+                    DraftMutationPhase::MutationInflight {
+                        autosave_pending: pending,
+                    }
+                }
+            };
+        });
     }
 
     pub(super) fn replace_autosave_pending(&self, pending: bool) -> bool {
@@ -528,82 +614,102 @@ impl DraftState {
     }
 
     pub(super) fn begin_autosave_run(&self) {
-        let autosave_pending = self.is_autosave_pending();
-        self.mutation.set(DraftMutationPhase::AutosaveInflight {
-            mutation_active: true,
-            autosave_pending,
+        self.update_flags(|f| {
+            let autosave_pending = matches!(
+                f.mutation,
+                DraftMutationPhase::Idle {
+                    autosave_pending: true
+                } | DraftMutationPhase::AutosaveInflight {
+                    autosave_pending: true,
+                    ..
+                } | DraftMutationPhase::MutationInflight {
+                    autosave_pending: true
+                }
+            );
+            f.mutation = DraftMutationPhase::AutosaveInflight {
+                mutation_active: true,
+                autosave_pending,
+            };
         });
     }
 
     pub(super) fn finish_autosave_run(&self) {
         let autosave_pending = self.is_autosave_pending();
-        self.mutation
-            .set(DraftMutationPhase::Idle { autosave_pending });
+        self.update_flags(|f| f.mutation = DraftMutationPhase::Idle { autosave_pending });
     }
 
     pub(super) fn begin_mutation_run(&self) {
         let autosave_pending = self.is_autosave_pending();
-        let next = match self.mutation.get() {
-            DraftMutationPhase::AutosaveInflight { .. } => DraftMutationPhase::AutosaveInflight {
-                mutation_active: true,
-                autosave_pending,
-            },
-            _ => DraftMutationPhase::MutationInflight { autosave_pending },
-        };
-        self.mutation.set(next);
+        self.update_flags(|f| {
+            f.mutation = match f.mutation {
+                DraftMutationPhase::AutosaveInflight { .. } => {
+                    DraftMutationPhase::AutosaveInflight {
+                        mutation_active: true,
+                        autosave_pending,
+                    }
+                }
+                _ => DraftMutationPhase::MutationInflight { autosave_pending },
+            };
+        });
     }
 
     pub(super) fn finish_mutation_run(&self) {
         let autosave_pending = self.is_autosave_pending();
-        let next = match self.mutation.get() {
-            DraftMutationPhase::AutosaveInflight { .. } => DraftMutationPhase::AutosaveInflight {
-                mutation_active: false,
-                autosave_pending,
-            },
-            _ => DraftMutationPhase::Idle { autosave_pending },
-        };
-        self.mutation.set(next);
+        self.update_flags(|f| {
+            f.mutation = match f.mutation {
+                DraftMutationPhase::AutosaveInflight { .. } => {
+                    DraftMutationPhase::AutosaveInflight {
+                        mutation_active: false,
+                        autosave_pending,
+                    }
+                }
+                _ => DraftMutationPhase::Idle { autosave_pending },
+            };
+        });
     }
 
     pub(super) fn finish_close_flush_run(&self) {
-        self.mutation.set(DraftMutationPhase::Idle {
-            autosave_pending: false,
+        self.update_flags(|f| {
+            f.mutation = DraftMutationPhase::Idle {
+                autosave_pending: false,
+            };
         });
     }
 
     #[cfg(feature = "test-utils")]
     pub fn set_autosave_inflight(&self, inflight: bool) {
         let autosave_pending = self.is_autosave_pending();
-        let next = match (inflight, self.mutation.get()) {
-            (
-                true,
-                DraftMutationPhase::AutosaveInflight {
-                    mutation_active, ..
-                },
-            ) => DraftMutationPhase::AutosaveInflight {
-                mutation_active,
-                autosave_pending,
-            },
-            (true, DraftMutationPhase::MutationInflight { .. }) => {
-                DraftMutationPhase::AutosaveInflight {
-                    mutation_active: true,
+        self.update_flags(|f| {
+            f.mutation = match (inflight, f.mutation) {
+                (
+                    true,
+                    DraftMutationPhase::AutosaveInflight {
+                        mutation_active, ..
+                    },
+                ) => DraftMutationPhase::AutosaveInflight {
+                    mutation_active,
                     autosave_pending,
-                }
-            }
-            (true, DraftMutationPhase::Idle { .. }) => DraftMutationPhase::AutosaveInflight {
-                mutation_active: false,
-                autosave_pending,
-            },
-            (
-                false,
-                DraftMutationPhase::AutosaveInflight {
-                    mutation_active: true,
-                    ..
                 },
-            ) => DraftMutationPhase::MutationInflight { autosave_pending },
-            (false, _) => DraftMutationPhase::Idle { autosave_pending },
-        };
-        self.mutation.set(next);
+                (true, DraftMutationPhase::MutationInflight { .. }) => {
+                    DraftMutationPhase::AutosaveInflight {
+                        mutation_active: true,
+                        autosave_pending,
+                    }
+                }
+                (true, DraftMutationPhase::Idle { .. }) => DraftMutationPhase::AutosaveInflight {
+                    mutation_active: false,
+                    autosave_pending,
+                },
+                (
+                    false,
+                    DraftMutationPhase::AutosaveInflight {
+                        mutation_active: true,
+                        ..
+                    },
+                ) => DraftMutationPhase::MutationInflight { autosave_pending },
+                (false, _) => DraftMutationPhase::Idle { autosave_pending },
+            };
+        });
     }
 
     pub(in crate::ui::window) fn is_first_dirty_autosave_pending(&self) -> bool {
@@ -612,7 +718,7 @@ impl DraftState {
 
     pub(super) fn is_orphan_cleanup_inflight(&self) -> bool {
         matches!(
-            self.orphan_cleanup_worker.get(),
+            self.flags.get().orphan_cleanup_worker,
             OrphanCleanupWorkerPhase::Inflight { .. }
         )
     }
@@ -622,96 +728,108 @@ impl DraftState {
     }
 
     pub(super) fn begin_orphan_cleanup_worker(&self) {
-        self.orphan_cleanup_worker
-            .set(OrphanCleanupWorkerPhase::Inflight {
+        self.update_flags(|f| {
+            f.orphan_cleanup_worker = OrphanCleanupWorkerPhase::Inflight {
                 pending_offset: None,
-            });
+            };
+        });
     }
 
     pub(super) fn set_orphan_cleanup_pending_offset(&self, offset: usize) {
-        if self.is_orphan_cleanup_inflight() {
-            self.orphan_cleanup_worker
-                .set(OrphanCleanupWorkerPhase::Inflight {
+        self.update_flags(|f| {
+            if matches!(
+                f.orphan_cleanup_worker,
+                OrphanCleanupWorkerPhase::Inflight { .. }
+            ) {
+                f.orphan_cleanup_worker = OrphanCleanupWorkerPhase::Inflight {
                     pending_offset: Some(offset),
-                });
-        }
+                };
+            }
+        });
     }
 
     pub(super) fn clear_orphan_cleanup_pending_offset(&self) {
-        if self.is_orphan_cleanup_inflight() {
-            self.orphan_cleanup_worker
-                .set(OrphanCleanupWorkerPhase::Inflight {
+        self.update_flags(|f| {
+            if matches!(
+                f.orphan_cleanup_worker,
+                OrphanCleanupWorkerPhase::Inflight { .. }
+            ) {
+                f.orphan_cleanup_worker = OrphanCleanupWorkerPhase::Inflight {
                     pending_offset: None,
-                });
-        }
+                };
+            }
+        });
     }
 
     pub(super) fn finish_orphan_cleanup_worker(&self) -> Option<usize> {
-        let pending_offset = match self.orphan_cleanup_worker.get() {
-            OrphanCleanupWorkerPhase::Idle => None,
-            OrphanCleanupWorkerPhase::Inflight { pending_offset } => pending_offset,
-        };
-        self.orphan_cleanup_worker
-            .set(OrphanCleanupWorkerPhase::Idle);
-        pending_offset
+        self.update_flags(|f| {
+            let pending_offset = match f.orphan_cleanup_worker {
+                OrphanCleanupWorkerPhase::Idle => None,
+                OrphanCleanupWorkerPhase::Inflight { pending_offset } => pending_offset,
+            };
+            f.orphan_cleanup_worker = OrphanCleanupWorkerPhase::Idle;
+            pending_offset
+        })
     }
 
     pub(super) fn orphan_cleanup_pending_offset(&self) -> Option<usize> {
-        match self.orphan_cleanup_worker.get() {
+        match self.flags.get().orphan_cleanup_worker {
             OrphanCleanupWorkerPhase::Idle => None,
             OrphanCleanupWorkerPhase::Inflight { pending_offset } => pending_offset,
         }
     }
 
     pub(super) fn set_autosave_snapshot(&self, snapshot: BufferSnapshotHandle) {
-        let previous = self
-            .active_snapshot
-            .replace(ActiveDraftSnapshot::Autosave(snapshot));
+        let previous = std::mem::replace(
+            &mut self.runtime.borrow_mut().active_snapshot,
+            ActiveDraftSnapshot::Autosave(snapshot),
+        );
         if let ActiveDraftSnapshot::Autosave(old) | ActiveDraftSnapshot::Close(old) = previous {
             old.dispose();
         }
     }
 
     pub(super) fn take_autosave_snapshot(&self) -> Option<BufferSnapshotHandle> {
-        let is_autosave = matches!(
-            *self.active_snapshot.borrow(),
-            ActiveDraftSnapshot::Autosave(_)
-        );
-        if is_autosave && let ActiveDraftSnapshot::Autosave(handle) = self.active_snapshot.take() {
+        let mut rt = self.runtime.borrow_mut();
+        if matches!(rt.active_snapshot, ActiveDraftSnapshot::Autosave(_))
+            && let ActiveDraftSnapshot::Autosave(handle) = std::mem::take(&mut rt.active_snapshot)
+        {
             return Some(handle);
         }
         None
     }
 
     pub(super) fn set_close_snapshot(&self, snapshot: BufferSnapshotHandle) {
-        let previous = self
-            .active_snapshot
-            .replace(ActiveDraftSnapshot::Close(snapshot));
+        let previous = std::mem::replace(
+            &mut self.runtime.borrow_mut().active_snapshot,
+            ActiveDraftSnapshot::Close(snapshot),
+        );
         if let ActiveDraftSnapshot::Autosave(old) | ActiveDraftSnapshot::Close(old) = previous {
             old.dispose();
         }
     }
 
     pub(super) fn take_close_snapshot(&self) -> Option<BufferSnapshotHandle> {
-        let is_close = matches!(
-            *self.active_snapshot.borrow(),
-            ActiveDraftSnapshot::Close(_)
-        );
-        if is_close && let ActiveDraftSnapshot::Close(handle) = self.active_snapshot.take() {
+        let mut rt = self.runtime.borrow_mut();
+        if matches!(rt.active_snapshot, ActiveDraftSnapshot::Close(_))
+            && let ActiveDraftSnapshot::Close(handle) = std::mem::take(&mut rt.active_snapshot)
+        {
             return Some(handle);
         }
         None
     }
 
     pub(super) fn is_lazy_restore_inflight(&self) -> bool {
-        self.lazy_restore.get() == LazyRestorePhase::Inflight
+        self.flags.get().lazy_restore == LazyRestorePhase::Inflight
     }
 
     pub(super) fn set_lazy_restore_inflight(&self, inflight: bool) {
-        self.lazy_restore.set(if inflight {
-            LazyRestorePhase::Inflight
-        } else {
-            LazyRestorePhase::Idle
+        self.update_flags(|f| {
+            f.lazy_restore = if inflight {
+                LazyRestorePhase::Inflight
+            } else {
+                LazyRestorePhase::Idle
+            };
         });
     }
 
@@ -724,7 +842,8 @@ impl DraftState {
 
     /// Cancel owned timers on window teardown.
     pub(in crate::ui::window) fn dispose_timers(&self) {
-        if let Some(source_id) = self.autosave_source_id.take() {
+        let source_id = self.runtime.borrow_mut().autosave_source_id.take();
+        if let Some(source_id) = source_id {
             source_id.remove();
         }
         let _ = self.first_dirty_autosave_timer.invalidate();
@@ -733,7 +852,8 @@ impl DraftState {
 
     /// Cancel any active chunked draft snapshot on window teardown.
     pub(in crate::ui::window) fn dispose_snapshots(&self) {
-        match self.active_snapshot.take() {
+        let active = std::mem::take(&mut self.runtime.borrow_mut().active_snapshot);
+        match active {
             ActiveDraftSnapshot::None => {}
             ActiveDraftSnapshot::Autosave(snapshot) | ActiveDraftSnapshot::Close(snapshot) => {
                 snapshot.dispose();

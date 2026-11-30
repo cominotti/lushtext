@@ -611,7 +611,7 @@ fn item_file_facts(path: &Path) -> Result<FormatItemFileFacts, ItemFileFactsErro
     fs_metadata::file_facts(path)
         .map(|facts| FormatItemFileFacts {
             byte_size: facts.byte_size,
-            modified_at: facts.modified_at,
+            modified_at: facts.modified_at(),
         })
         .map_err(ItemFileFactsError::from)
 }

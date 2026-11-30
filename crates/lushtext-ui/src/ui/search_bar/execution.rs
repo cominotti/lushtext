@@ -41,7 +41,7 @@ pub(super) fn begin_session(
     let context = sourceview5::SearchContext::new(buffer, Some(&settings));
     // The document scale policy gates automatic highlighting of very long
     // paragraphs; navigation and counts are unchanged.
-    context.set_highlight(!bar.imp().highlight_gated_off.get());
+    context.set_highlight(!bar.imp().nav.get().highlight_gated_off);
 
     apply_option_actions_to_settings(bar, &settings);
 
@@ -67,10 +67,14 @@ pub(super) fn begin_session(
 
     let imp = bar.imp();
     imp.occurrences_signals.track(&context, handler_id);
-    imp.search_context.replace(Some(context));
-    imp.search_settings.replace(Some(settings));
-    imp.view_ref.replace(Some(weak_view));
-    imp.navigated.set(false);
+    imp.session.borrow_mut().attached = Some(super::imp::AttachedSearchView {
+        search_context: context,
+        search_settings: settings,
+        view_ref: weak_view,
+    });
+    let mut nav = imp.nav.get();
+    nav.navigated = false;
+    imp.nav.set(nav);
     bar.emit_search_state_changed();
 }
 
@@ -81,14 +85,14 @@ pub(super) fn end_session(bar: &LushtextSearchBar) {
     // The occurrences handler holds the bar, so it must be disconnected before
     // the context is dropped or the pair leaks as a reference cycle.
     imp.occurrences_signals.clear();
-    if let Some(context) = imp.search_context.borrow().as_ref().cloned() {
-        context.set_highlight(false);
+    let old_attached = imp.session.borrow_mut().attached.take();
+    if let Some(attached) = old_attached {
+        attached.search_context.set_highlight(false);
     }
 
-    imp.search_context.replace(None);
-    imp.search_settings.replace(None);
-    imp.view_ref.replace(None);
-    imp.navigated.set(false);
+    let mut nav = imp.nav.get();
+    nav.navigated = false;
+    imp.nav.set(nav);
 
     bar.set_match_count(0, 0);
     bar.search_entry().remove_css_class("error");
@@ -132,8 +136,14 @@ pub(super) fn select_previous_match(bar: &LushtextSearchBar) {
 /// non-empty and before a replace; the editor starts no reveal while an
 /// attached context has a query.
 pub(super) fn reveal_hidden_document_text(bar: &LushtextSearchBar) {
-    if let Some(ref weak_view) = *bar.imp().view_ref.borrow()
-        && let Some(view) = weak_view.upgrade()
+    let view = bar
+        .imp()
+        .session
+        .borrow()
+        .attached
+        .as_ref()
+        .and_then(|attached| attached.view_ref.upgrade());
+    if let Some(view) = view
         && let Some(editor) = view
             .ancestor(crate::ui::editor_page::LushtextEditorPage::static_type())
             .and_downcast::<crate::ui::editor_page::LushtextEditorPage>()
@@ -256,7 +266,14 @@ pub(super) fn report_match_state(bar: &LushtextSearchBar) {
 
 /// Apply one option toggle to the live session's settings.
 pub(super) fn apply_option(bar: &LushtextSearchBar, name: &str, enabled: bool) {
-    let Some(settings) = bar.imp().search_settings.borrow().clone() else {
+    let Some(settings) = bar
+        .imp()
+        .session
+        .borrow()
+        .attached
+        .as_ref()
+        .map(|attached| attached.search_settings.clone())
+    else {
         return;
     };
     if let Some(option) = SearchOption::from_action_name(name) {
@@ -272,7 +289,7 @@ fn apply_option_actions_to_settings(
     bar: &LushtextSearchBar,
     settings: &sourceview5::SearchSettings,
 ) {
-    let Some(group) = bar.imp().options_group.borrow().clone() else {
+    let Some(group) = bar.imp().session.borrow().options_group.clone() else {
         return;
     };
 
@@ -312,7 +329,9 @@ fn select_and_reveal(
 ) {
     buffer.select_range(match_start, match_end);
     scroll_to_current_match(bar);
-    bar.imp().navigated.set(true);
+    let mut nav = bar.imp().nav.get();
+    nav.navigated = true;
+    bar.imp().nav.set(nav);
 }
 
 /// Scroll the attached view so the insert mark is on screen.
@@ -320,9 +339,14 @@ fn select_and_reveal(
 /// The insert mark is the document's: a view showing its placeholder
 /// (`view_attachment`) keeps the match as the line it shows when attached.
 fn scroll_to_current_match(bar: &LushtextSearchBar) {
-    if let Some(ref weak_view) = *bar.imp().view_ref.borrow()
-        && let Some(view) = weak_view.upgrade()
-    {
+    let view = bar
+        .imp()
+        .session
+        .borrow()
+        .attached
+        .as_ref()
+        .and_then(|attached| attached.view_ref.upgrade());
+    if let Some(view) = view {
         let editor = view
             .ancestor(crate::ui::editor_page::LushtextEditorPage::static_type())
             .and_downcast::<crate::ui::editor_page::LushtextEditorPage>();
@@ -353,7 +377,7 @@ fn selection_or_cursor(buffer: &sourceview5::Buffer) -> (gtk4::TextIter, gtk4::T
 /// replacement, so the session searches once for the final query. The
 /// caller has revealed the bar; Protected View keeps its replace row hidden.
 pub(super) fn prefill_replace(bar: &LushtextSearchBar, prefill: &policy::EditorReplacePrefill) {
-    if let Some(group) = bar.imp().options_group.borrow().clone() {
+    if let Some(group) = bar.imp().session.borrow().options_group.clone() {
         for (option, enabled) in prefill.options() {
             let name = option.action_name();
             let Some(action) = group
@@ -389,7 +413,14 @@ pub(super) fn apply_query(bar: &LushtextSearchBar) {
         bar.emit_search_state_changed();
         return;
     }
-    if let Some(ref settings) = *bar.imp().search_settings.borrow() {
+    let settings = bar
+        .imp()
+        .session
+        .borrow()
+        .attached
+        .as_ref()
+        .map(|attached| attached.search_settings.clone());
+    if let Some(ref settings) = settings {
         let text = bar.search_entry().text();
         if text.is_empty() {
             settings.set_search_text(None);

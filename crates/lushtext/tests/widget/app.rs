@@ -310,7 +310,12 @@ fn test_open_activation_deduplicates_canonical_paths_and_focuses_duplicate() {
         "the duplicate activation should focus the already-open canonical file",
     );
     assert!(
-        window.imp().open_paths.borrow().contains(&canonical_alpha),
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&canonical_alpha),
         "canonical duplicate close must leave the surviving owner keyed by canonical path",
     );
 }
@@ -410,7 +415,12 @@ fn test_open_activation_retains_failed_paths_without_blocking_reopen() {
             && status_text_contains(&window, &missing_status)
     });
     assert!(
-        window.imp().open_paths.borrow().contains(&missing),
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&missing),
         "a missing activation target should retain retryable duplicate-tab bookkeeping",
     );
 
@@ -434,7 +444,12 @@ fn test_open_activation_retains_failed_paths_without_blocking_reopen() {
             && status_text_contains(&window, &unreadable_status)
     });
     assert!(
-        window.imp().open_paths.borrow().contains(&unreadable_key),
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&unreadable_key),
         "an unreadable activation target should retain its canonical retry identity",
     );
 
@@ -591,7 +606,12 @@ fn test_open_activation_modified_failed_placeholder_remains_recoverable_without_
     wait_until(Duration::from_secs(3), || {
         failed_editor.load_state() == EditorLoadState::Failed
             && failed_editor.file_path().as_deref() == Some(missing.as_path())
-            && window.imp().open_paths.borrow().contains(&missing)
+            && window
+                .imp()
+                .shell_runtime
+                .borrow()
+                .open_paths
+                .contains(&missing)
             && status_text_contains(&window, &missing_status)
     });
     drop(load_delay);
@@ -671,7 +691,12 @@ fn test_save_after_modified_failed_placeholder_restores_duplicate_bookkeeping() 
     wait_until(Duration::from_secs(3), || {
         failed_editor.load_state() == EditorLoadState::Failed
             && failed_editor.file_path().as_deref() == Some(missing.as_path())
-            && window.imp().open_paths.borrow().contains(&missing)
+            && window
+                .imp()
+                .shell_runtime
+                .borrow()
+                .open_paths
+                .contains(&missing)
     });
     drop(load_delay);
 
@@ -680,7 +705,12 @@ fn test_save_after_modified_failed_placeholder_restores_duplicate_bookkeeping() 
     wait_until(Duration::from_secs(3), || {
         !failed_editor.is_saving()
             && !failed_editor.is_modified()
-            && window.imp().open_paths.borrow().contains(&missing)
+            && window
+                .imp()
+                .shell_runtime
+                .borrow()
+                .open_paths
+                .contains(&missing)
     });
 
     assert_eq!(

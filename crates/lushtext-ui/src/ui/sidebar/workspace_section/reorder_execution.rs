@@ -364,10 +364,9 @@ impl LushtextWorkspaceSection {
     }
 
     fn workspace_folder_index(&self, folder_id: &WorkspaceFolderId) -> Option<usize> {
-        let folders = self.imp().original_folders.borrow();
-        let folder_ids = self.imp().workspace_folder_ids.borrow();
-        folders.iter().position(|entry| {
-            folder_ids
+        let tree = self.imp().tree_state.borrow();
+        tree.original_folders.iter().position(|entry| {
+            tree.workspace_folder_ids
                 .get(entry.path())
                 .is_some_and(|candidate_id| candidate_id == folder_id)
         })
@@ -468,8 +467,9 @@ pub(super) fn workspace_folder_reorder_handle_should_show(
     section: &LushtextWorkspaceSection,
     tree_row: &gtk4::TreeListRow,
 ) -> bool {
-    section.imp().drilldown_stack.borrow().is_empty()
-        && section.imp().original_folders.borrow().len() > 1
+    let tree = section.imp().tree_state.borrow();
+    tree.drilldown_stack.is_empty()
+        && tree.original_folders.len() > 1
         && workspace_folder_id_for_tree_row(tree_row).is_some()
 }
 
@@ -668,7 +668,7 @@ fn workspace_folder_id_for_bound_row(
     section: &LushtextWorkspaceSection,
     tree_row: &gtk4::TreeListRow,
 ) -> Option<WorkspaceFolderId> {
-    if !section.imp().drilldown_stack.borrow().is_empty() {
+    if !section.imp().tree_state.borrow().drilldown_stack.is_empty() {
         return None;
     }
     workspace_folder_id_for_tree_row(tree_row)
@@ -702,10 +702,13 @@ fn workspace_folder_id_for_path(
     section: &LushtextWorkspaceSection,
     target_path: &Path,
 ) -> Option<WorkspaceFolderId> {
-    if !section.imp().drilldown_stack.borrow().is_empty() {
-        return None;
-    }
-    let tree_model = section.imp().tree_model.borrow().as_ref()?.clone();
+    let tree_model = {
+        let tree = section.imp().tree_state.borrow();
+        if !tree.drilldown_stack.is_empty() {
+            return None;
+        }
+        tree.tree_model.as_ref()?.clone()
+    };
     for index in 0..tree_model.n_items() {
         let Some(tree_row) = tree_model.item(index).and_downcast::<gtk4::TreeListRow>() else {
             continue;

@@ -7,7 +7,10 @@
 //! trailing whitespace without involving GTK buffers or filesystem writes.
 
 use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
-use lushtext_model::document::formatting_overrides::{FormattingOverrides, IndentWidthSetting};
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, FormattingOverrides, IndentStyleSetting, IndentWidthSetting,
+    TrailingWhitespacePolicy,
+};
 use lushtext_model::values::TabWidth;
 use lushtext_services::editor_io::apply_save_formatting_overrides;
 use proptest::prelude::*;
@@ -33,12 +36,21 @@ proptest! {
 fn formatting_overrides() -> impl Strategy<Value = FormattingOverrides> {
     (
         prop::option::of((1u8..=12).prop_map(TabWidth::from_u8_clamped)),
-        prop::option::of(any::<bool>()),
+        prop::option::of(prop_oneof![
+            Just(IndentStyleSetting::Spaces),
+            Just(IndentStyleSetting::Tabs),
+        ]),
         prop::option::of(indent_width()),
         prop::option::of(prop::sample::select(&SaveLineEnding::ALL)),
         prop::option::of(prop::sample::select(&DocumentEncoding::COMMON)),
-        prop::option::of(any::<bool>()),
-        prop::option::of(any::<bool>()),
+        prop::option::of(prop_oneof![
+            Just(TrailingWhitespacePolicy::Trim),
+            Just(TrailingWhitespacePolicy::Preserve),
+        ]),
+        prop::option::of(prop_oneof![
+            Just(FinalNewlinePolicy::Ensure),
+            Just(FinalNewlinePolicy::Strip),
+        ]),
     )
         .prop_map(
             |(

@@ -19,7 +19,7 @@
 //! the same reason: the row, the section's live context, and the name on disk can all
 //! change while the worker runs.
 
-use super::FileTreeItem;
+use super::{DirectoryEmptiness, FileTreeItem};
 use crate::ui::accessibility;
 use crate::ui::sidebar::policy::{
     self, MAX_UNIQUE_NAME_ATTEMPTS, RENAME_DURABILITY_WARNING_SEVERITY, RenameDurability,
@@ -76,7 +76,7 @@ impl super::LushtextWorkspaceSection {
     /// the UI, especially when `create_unique` retries on name collisions.
     pub(crate) fn create_new_item(&self, is_dir: bool) {
         let imp = self.imp();
-        let target = imp.context_target.borrow().clone();
+        let target = imp.tree_state.borrow().context_menus.target.clone();
         let Some(target) = target else {
             return;
         };
@@ -120,9 +120,9 @@ impl super::LushtextWorkspaceSection {
                     row.set_expanded(true);
                 }
 
-                let new_item = FileTreeItem::new(temp_path, is_dir, None);
+                let new_item = FileTreeItem::new(temp_path, is_dir, DirectoryEmptiness::Unchecked);
                 new_item.set_pending_rename(true);
-                section.imp().is_new_item.set(true);
+                section.imp().update_flags(|f| f.is_new_item = true);
 
                 if was_collapsed {
                     let section_weak = section.downgrade();
@@ -149,7 +149,7 @@ impl super::LushtextWorkspaceSection {
     /// Start inline rename for the right-clicked item.
     pub(crate) fn begin_rename(&self) {
         let imp = self.imp();
-        let target = imp.context_target.borrow().clone();
+        let target = imp.tree_state.borrow().context_menus.target.clone();
         let Some(target) = target else { return };
         let path = target.path;
         let expander = target.expander;
@@ -183,7 +183,7 @@ impl super::LushtextWorkspaceSection {
         crate::ui::entry_paste_cap::cap_single_line_inserts(&entry);
         entry.set_text(&name);
         entry.set_hexpand(true);
-        let is_new = imp.is_new_item.get();
+        let is_new = imp.flags().is_new_item;
         let kind = if target.is_dir { "folder" } else { "file" };
         let entry_label = if is_new {
             format!("Name new {kind}")
@@ -331,24 +331,21 @@ impl super::LushtextWorkspaceSection {
         // by any right-click, by a new-item bind, and cleared on row recycling,
         // so re-reading it in the completion could apply this rename's row
         // projection to a different file's row. See `sidebar::seams`.
-        let ticket = FileOperationTicket::new(
-            old_path.clone(),
-            FileOperationTargetKind {
-                is_dir: self
-                    .imp()
-                    .context_target
-                    .borrow()
+        let (is_dir, row) = {
+            let tree = self.imp().tree_state.borrow();
+            (
+                tree.context_menus
+                    .target
                     .as_ref()
                     .is_some_and(|target| target.is_dir),
-                is_new,
-            },
-        );
-        let row = self
-            .imp()
-            .context_target
-            .borrow()
-            .as_ref()
-            .and_then(|target| target.expander.list_row());
+                tree.context_menus
+                    .target
+                    .as_ref()
+                    .and_then(|target| target.expander.list_row()),
+            )
+        };
+        let ticket =
+            FileOperationTicket::new(old_path.clone(), FileOperationTargetKind { is_dir, is_new });
 
         // Restore the row immediately so focus-out cannot start a second rename
         // while the filesystem rename runs.
@@ -392,8 +389,9 @@ impl super::LushtextWorkspaceSection {
                                     &section,
                                     &[old_path.to_path_buf()],
                                 );
-                                imp.dir_rows
+                                imp.tree_state
                                     .borrow_mut()
+                                    .dir_rows
                                     .insert(new_path.to_path_buf(), tree_row.downgrade());
                             }
                             file_item.set_shared_path(new_path.clone());
@@ -401,7 +399,7 @@ impl super::LushtextWorkspaceSection {
                             // flattened model emits no splice for the watcher mirror.
                             section.refresh_workspace_watch_row(tree_row);
                             section.rename_cached_item(&old_path, &new_path);
-                            if file_item.is_empty() == Some(true) {
+                            if file_item.emptiness().is_empty() {
                                 label.set_markup(&format!(
                                     "{} <span alpha=\"60%\"><i>(Empty)</i></span>",
                                     glib::markup_escape_text(&new_name_owned)
@@ -425,7 +423,7 @@ impl super::LushtextWorkspaceSection {
                             section.rename_cached_item(&old_path, &new_path);
                             section.request_workspace_watch_restart();
                         }
-                        imp.is_new_item.set(false);
+                        imp.update_flags(|f| f.is_new_item = false);
 
                         if ticket.is_new() && !ticket.is_dir() {
                             section.notify_file_created(&new_path);
@@ -453,7 +451,7 @@ impl super::LushtextWorkspaceSection {
                         // replaced file's contents are unrecoverable.
                         section.emit_message(&refusal.message(), NotificationSeverity::Warning);
                         if ticket.is_new() {
-                            imp.is_new_item.set(false);
+                            imp.update_flags(|f| f.is_new_item = false);
                             // A refused *first* name still leaves the created
                             // placeholder on disk and in the tree, so it needs the
                             // same cleanup an I/O failure gets.
@@ -466,7 +464,7 @@ impl super::LushtextWorkspaceSection {
                     Err(RenameFailure::Io(error)) => {
                         tracing::error!("Failed to rename {}: {}", old_path.display(), error);
                         if ticket.is_new() {
-                            imp.is_new_item.set(false);
+                            imp.update_flags(|f| f.is_new_item = false);
                             spawn_temp_item_cleanup(old_path.clone(), ticket.is_dir());
                             let _ = section.remove_from_model(&old_path);
                         }
@@ -487,13 +485,15 @@ impl super::LushtextWorkspaceSection {
             return;
         }
         cancel_rename(entry, label, content_box);
-        self.imp().is_new_item.set(false);
+        self.imp().update_flags(|f| f.is_new_item = false);
 
         // Uses the captured context target instead of stat to avoid a synchronous syscall.
         let is_dir = self
             .imp()
-            .context_target
+            .tree_state
             .borrow()
+            .context_menus
+            .target
             .as_ref()
             .is_some_and(|target| target.is_dir);
         spawn_temp_item_cleanup(temp_path.clone(), is_dir);
@@ -503,7 +503,7 @@ impl super::LushtextWorkspaceSection {
 
     pub(crate) fn show_delete_confirmation(&self) {
         let imp = self.imp();
-        let target = imp.context_target.borrow().clone();
+        let target = imp.tree_state.borrow().context_menus.target.clone();
         let Some(target) = target else { return };
         let path = target.path;
         let is_dir = target.is_dir;
@@ -629,7 +629,7 @@ impl super::LushtextWorkspaceSection {
 
     pub(crate) fn show_remove_folder_confirmation(&self) {
         let imp = self.imp();
-        let target = imp.context_target.borrow().clone();
+        let target = imp.tree_state.borrow().context_menus.target.clone();
         let Some(target) = target else { return };
         let path = target.path;
         let Some(folder_id) = target.workspace_folder_id else {

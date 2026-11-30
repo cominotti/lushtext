@@ -45,15 +45,32 @@ pub struct ConstructionStageSpan {
     pub duration: Micros,
 }
 
+/// Lifecycle timeline for one window's construction and first painted frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ConstructionTimeline {
+    /// Construction has not started yet.
+    #[default]
+    Unstarted,
+    /// Window construction began at `started_at`.
+    Started {
+        started_at: MonotonicMicros,
+        construction_end: Option<MonotonicMicros>,
+    },
+    /// First frame painted at `first_frame` after construction started.
+    FirstFramePainted {
+        started_at: MonotonicMicros,
+        construction_end: Option<MonotonicMicros>,
+        first_frame: MonotonicMicros,
+        largest_dispatch: Option<Micros>,
+    },
+}
+
 /// The construction record of one window.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WindowConstructionSpans {
-    started_at: Option<MonotonicMicros>,
+    timeline: ConstructionTimeline,
     stages: Vec<ConstructionStageSpan>,
     dropped_stages: u32,
-    construction_end: Option<MonotonicMicros>,
-    first_frame: Option<MonotonicMicros>,
-    largest_dispatch_before_first_frame: Option<Micros>,
 }
 
 /// `end − start` as a duration; a clock that ran backwards reads as zero.
@@ -65,7 +82,12 @@ pub const fn span_duration(start: MonotonicMicros, end: MonotonicMicros) -> Micr
 impl WindowConstructionSpans {
     /// Start the record at `now`; a second call keeps the first start.
     pub fn begin(&mut self, now: MonotonicMicros) {
-        self.started_at.get_or_insert(now);
+        if matches!(self.timeline, ConstructionTimeline::Unstarted) {
+            self.timeline = ConstructionTimeline::Started {
+                started_at: now,
+                construction_end: None,
+            };
+        }
     }
 
     /// Record one stage that ran from `start` to `end`.
@@ -89,8 +111,16 @@ impl WindowConstructionSpans {
     /// Construction returned control to the main loop at `now`. Only the
     /// first call counts.
     pub fn finish_construction(&mut self, now: MonotonicMicros) {
-        if self.started_at.is_some() {
-            self.construction_end.get_or_insert(now);
+        match &mut self.timeline {
+            ConstructionTimeline::Started {
+                construction_end, ..
+            }
+            | ConstructionTimeline::FirstFramePainted {
+                construction_end, ..
+            } => {
+                construction_end.get_or_insert(now);
+            }
+            ConstructionTimeline::Unstarted => {}
         }
     }
 
@@ -98,35 +128,75 @@ impl WindowConstructionSpans {
     /// loop dispatch observed until then was `largest_dispatch` (`None`
     /// when no watchdog measured it). Only the first call counts.
     pub fn record_first_frame(&mut self, now: MonotonicMicros, largest_dispatch: Option<Micros>) {
-        if self.started_at.is_none() || self.first_frame.is_some() {
-            return;
+        if let ConstructionTimeline::Started {
+            started_at,
+            construction_end,
+        } = self.timeline
+        {
+            self.timeline = ConstructionTimeline::FirstFramePainted {
+                started_at,
+                construction_end,
+                first_frame: now,
+                largest_dispatch,
+            };
         }
-        self.first_frame = Some(now);
-        self.largest_dispatch_before_first_frame = largest_dispatch;
     }
 
     /// When construction began, if it has.
     #[must_use]
     pub fn started_at(&self) -> Option<MonotonicMicros> {
-        self.started_at
+        match self.timeline {
+            ConstructionTimeline::Unstarted => None,
+            ConstructionTimeline::Started { started_at, .. }
+            | ConstructionTimeline::FirstFramePainted { started_at, .. } => Some(started_at),
+        }
     }
 
     /// Whether the window has painted its first frame.
     #[must_use]
     pub fn first_frame_painted(&self) -> bool {
-        self.first_frame.is_some()
+        matches!(
+            self.timeline,
+            ConstructionTimeline::FirstFramePainted { .. }
+        )
     }
 
     /// From `LushtextWindow::new` until control returned to the main loop.
     #[must_use]
     pub fn window_construction(&self) -> Option<Micros> {
-        Some(span_duration(self.started_at?, self.construction_end?))
+        match self.timeline {
+            ConstructionTimeline::Started {
+                started_at,
+                construction_end: Some(end),
+            }
+            | ConstructionTimeline::FirstFramePainted {
+                started_at,
+                construction_end: Some(end),
+                ..
+            } => Some(span_duration(started_at, end)),
+            ConstructionTimeline::Unstarted
+            | ConstructionTimeline::Started {
+                construction_end: None,
+                ..
+            }
+            | ConstructionTimeline::FirstFramePainted {
+                construction_end: None,
+                ..
+            } => None,
+        }
     }
 
     /// From `LushtextWindow::new` until the first painted frame.
     #[must_use]
     pub fn first_frame_duration(&self) -> Option<Micros> {
-        Some(span_duration(self.started_at?, self.first_frame?))
+        match self.timeline {
+            ConstructionTimeline::FirstFramePainted {
+                started_at,
+                first_frame,
+                ..
+            } => Some(span_duration(started_at, first_frame)),
+            ConstructionTimeline::Unstarted | ConstructionTimeline::Started { .. } => None,
+        }
     }
 
     /// The largest main-loop dispatch before the first frame, when a watchdog
@@ -134,7 +204,12 @@ impl WindowConstructionSpans {
     /// "unmeasured".
     #[must_use]
     pub fn largest_dispatch_before_first_frame(&self) -> Option<Micros> {
-        self.largest_dispatch_before_first_frame
+        match self.timeline {
+            ConstructionTimeline::FirstFramePainted {
+                largest_dispatch, ..
+            } => largest_dispatch,
+            ConstructionTimeline::Unstarted | ConstructionTimeline::Started { .. } => None,
+        }
     }
 
     /// The recorded stages, in the order they ran.

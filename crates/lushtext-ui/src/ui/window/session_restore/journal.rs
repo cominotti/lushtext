@@ -62,7 +62,9 @@ use lushtext_model::values::FailedRestoreGeneration;
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::persistence::recovery_metadata::RecoveryDiagnostic;
 use lushtext_services::{
-    persistence::draft_service, persistence::json_store, persistence::session_service,
+    persistence::draft_service,
+    persistence::json_store,
+    persistence::session_service::{self, OrderedSaveOutcome},
 };
 
 use super::admission::{SessionRestorePhase, SessionSaveFailurePhase};
@@ -194,7 +196,7 @@ impl LushtextWindow {
                         .as_ref()
                         .and_then(glib::WeakRef::upgrade),
                     runtime.preserve_existing_selection,
-                    runtime.selection_generation != self.imp().session.selection_generation.get(),
+                    runtime.selection_generation != self.imp().session.flags().selection_generation,
                 )
             })
         else {
@@ -251,8 +253,10 @@ impl LushtextWindow {
                     window,
                     move || session_service::save_ordered(&data_dir, &session, ordered_generation),
                     move |window, result| match result {
-                        Ok(true) => window.clear_session_save_failure(generation),
-                        Ok(false) => {}
+                        Ok(OrderedSaveOutcome::Saved) => {
+                            window.clear_session_save_failure(generation);
+                        }
+                        Ok(OrderedSaveOutcome::Superseded) => {}
                         Err(error) => {
                             tracing::error!("Failed to save session: {error}");
                             let detail = error.to_string();
@@ -282,8 +286,8 @@ impl LushtextWindow {
             session_service::save_ordered(&data_dir, &session, ordered_generation)
                 .map_err(SessionCloseSaveError::from)
         }) {
-            Ok(true) => self.clear_session_save_failure(generation),
-            Ok(false) => {}
+            Ok(OrderedSaveOutcome::Saved) => self.clear_session_save_failure(generation),
+            Ok(OrderedSaveOutcome::Superseded) => {}
             Err(error) => {
                 tracing::error!("Failed to save session on close: {error}");
                 let detail = error.to_string();
@@ -327,11 +331,11 @@ impl LushtextWindow {
             },
             move |window, result| {
                 let close_result = match result {
-                    Ok(true) => {
+                    Ok(OrderedSaveOutcome::Saved) => {
                         window.clear_session_save_failure(generation);
                         Ok(())
                     }
-                    Ok(false) => Ok(()),
+                    Ok(OrderedSaveOutcome::Superseded) => Ok(()),
                     Err(error) => {
                         tracing::error!("Failed to save session on close: {error}");
                         let detail = error.to_string();

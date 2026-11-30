@@ -33,6 +33,18 @@ pub enum RenderHoldNotReady {
     NotDirectChild,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum HoldPhase {
+    #[default]
+    Idle,
+    Covered {
+        original_opacity: f64,
+    },
+    Warmed {
+        original_opacity: f64,
+    },
+}
+
 /// Holds rendered child pixels in a non-interactive overlay picture.
 ///
 /// `RenderHoldOverlay` owns the GTK mechanics for an intentional temporary
@@ -48,9 +60,7 @@ pub struct RenderHoldOverlay {
     overlay: gtk4::Overlay,
     live_child: glib::WeakRef<gtk4::Widget>,
     cover: gtk4::Picture,
-    active: Cell<bool>,
-    warmed: Cell<bool>,
-    original_opacity: Cell<f64>,
+    phase: Cell<HoldPhase>,
 }
 
 impl RenderHoldOverlay {
@@ -74,9 +84,7 @@ impl RenderHoldOverlay {
             overlay: overlay.clone(),
             live_child: live_child.upcast_ref::<gtk4::Widget>().downgrade(),
             cover,
-            active: Cell::new(false),
-            warmed: Cell::new(false),
-            original_opacity: Cell::new(1.0),
+            phase: Cell::new(HoldPhase::Idle),
         }
     }
 
@@ -188,10 +196,9 @@ impl RenderHoldOverlay {
         let texture = renderer.render_texture(&node, Some(&viewport));
         self.cover.set_paintable(Some(&texture));
         self.cover.set_visible(true);
-        self.original_opacity.set(live_child.opacity());
+        let original_opacity = live_child.opacity();
         live_child.set_opacity(0.0);
-        self.active.set(true);
-        self.warmed.set(false);
+        self.phase.set(HoldPhase::Covered { original_opacity });
         RenderHoldCapture::Captured
     }
 
@@ -200,11 +207,17 @@ impl RenderHoldOverlay {
         if !self.cover.is_visible() {
             return;
         }
+        let original_opacity = match self.phase.get() {
+            HoldPhase::Covered { original_opacity } | HoldPhase::Warmed { original_opacity } => {
+                original_opacity
+            }
+            HoldPhase::Idle => return,
+        };
         if let Some(live_child) = self.live_child.upgrade() {
-            live_child.set_opacity(self.original_opacity.get());
+            live_child.set_opacity(original_opacity);
             live_child.queue_draw();
         }
-        self.warmed.set(true);
+        self.phase.set(HoldPhase::Warmed { original_opacity });
     }
 
     /// Reveal the live child by clearing the active cover.
@@ -214,27 +227,31 @@ impl RenderHoldOverlay {
 
     /// Clear the cover and restore live-child opacity.
     pub fn clear(&self) {
-        if (self.active.get() || self.cover.is_visible())
+        let original = match self.phase.replace(HoldPhase::Idle) {
+            HoldPhase::Covered { original_opacity } | HoldPhase::Warmed { original_opacity } => {
+                Some(original_opacity)
+            }
+            HoldPhase::Idle => self.cover.is_visible().then_some(1.0),
+        };
+        if let Some(original_opacity) = original
             && let Some(live_child) = self.live_child.upgrade()
         {
-            live_child.set_opacity(self.original_opacity.get());
+            live_child.set_opacity(original_opacity);
         }
         self.cover.set_paintable(None::<&gtk4::gdk::Paintable>);
         self.cover.set_visible(false);
-        self.active.set(false);
-        self.warmed.set(false);
     }
 
     /// Return whether a hold is currently visible.
     #[must_use]
     pub fn is_active(&self) -> bool {
-        self.active.get() && self.cover.is_visible()
+        !matches!(self.phase.get(), HoldPhase::Idle) && self.cover.is_visible()
     }
 
     /// Return whether the live child has been warmed under the cover.
     #[must_use]
     pub fn is_warmed(&self) -> bool {
-        self.warmed.get()
+        matches!(self.phase.get(), HoldPhase::Warmed { .. })
     }
 }
 
@@ -270,7 +287,29 @@ impl Drop for RenderHoldOverlay {
 
 #[cfg(test)]
 mod tests {
-    use super::scaled_capture_viewport;
+    use super::{HoldPhase, scaled_capture_viewport};
+
+    #[test]
+    fn hold_phase_tracks_idle_covered_and_warmed_transitions() {
+        let idle = HoldPhase::Idle;
+        assert!(matches!(idle, HoldPhase::Idle));
+
+        let covered = HoldPhase::Covered {
+            original_opacity: 0.75,
+        };
+        let HoldPhase::Covered { original_opacity } = covered else {
+            panic!("expected Covered phase");
+        };
+        assert_eq!(original_opacity, 0.75);
+
+        let warmed = HoldPhase::Warmed { original_opacity };
+        assert!(matches!(
+            warmed,
+            HoldPhase::Warmed {
+                original_opacity: opacity
+            } if (opacity - 0.75).abs() < f64::EPSILON
+        ));
+    }
 
     #[test]
     fn scaled_capture_viewport_scales_by_device_scale_factor() {

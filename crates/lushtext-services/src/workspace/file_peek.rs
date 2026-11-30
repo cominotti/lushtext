@@ -61,6 +61,43 @@ impl PeekRequestToken {
 ///
 /// The sidebar renders one of these states directly instead of inferring
 /// behavior from raw I/O errors or byte-level heuristics.
+/// Rendered body state carried by [`PeekSnapshot`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PeekBody {
+    /// A request was started but the bounded filesystem read has not finished yet.
+    Loading,
+    /// A bounded UTF-8 text sample is available for rendering.
+    Text {
+        /// Read-only UTF-8 sample text.
+        sample_text: String,
+        /// Number of lines rendered in `sample_text`.
+        sample_line_count: usize,
+        /// Whether the service intentionally clipped the sample.
+        truncated: bool,
+    },
+    /// The bytes are not suitable for inline text preview.
+    BinaryOrUnsupported,
+    /// Metadata or file reads failed, usually because the path is gone or unreadable.
+    Unreadable,
+    /// The existing large-file policy would refuse normal open, so peek refuses too.
+    TooLargeToOpen,
+}
+
+impl PeekBody {
+    /// Coarse state kind without payload text, for diagnostics and assertions.
+    #[must_use]
+    pub const fn preview_state(&self) -> PeekPreviewState {
+        match self {
+            Self::Loading => PeekPreviewState::Loading,
+            Self::Text { .. } => PeekPreviewState::Text,
+            Self::BinaryOrUnsupported => PeekPreviewState::BinaryOrUnsupported,
+            Self::Unreadable => PeekPreviewState::Unreadable,
+            Self::TooLargeToOpen => PeekPreviewState::TooLargeToOpen,
+        }
+    }
+}
+
+/// Resolved state of one file peek request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PeekPreviewState {
     /// A request was started but the bounded filesystem read has not finished yet.
@@ -88,14 +125,8 @@ pub struct PeekSnapshot {
     pub byte_size: u64,
     /// Last modification time from the same metadata stat, if available.
     pub modified_at_secs: Option<UnixSecs>,
-    /// Resolved rendering state for the preview body.
-    pub preview_state: PeekPreviewState,
-    /// Read-only text sample. Present only for `PeekPreviewState::Text`.
-    pub sample_text: Option<String>,
-    /// Number of lines rendered in `sample_text`.
-    pub sample_line_count: usize,
-    /// Whether the service intentionally clipped the sample.
-    pub truncated: bool,
+    /// Typed body variant holding text-only payload fields when applicable.
+    pub body: PeekBody,
     /// Whether the existing normal open workflow should still be offered.
     pub open_allowed: bool,
 }
@@ -110,12 +141,15 @@ impl PeekSnapshot {
             display_path: display_path.into(),
             byte_size: 0,
             modified_at_secs: None,
-            preview_state: PeekPreviewState::Loading,
-            sample_text: None,
-            sample_line_count: 0,
-            truncated: false,
+            body: PeekBody::Loading,
             open_allowed: false,
         }
+    }
+
+    /// Resolved coarse preview state for callers checking state identity.
+    #[must_use]
+    pub const fn preview_state(&self) -> PeekPreviewState {
+        self.body.preview_state()
     }
 }
 
@@ -142,7 +176,7 @@ pub fn load_snapshot(path: &Path, display_path: impl Into<String>) -> PeekSnapsh
     };
 
     let byte_size = facts.byte_size;
-    let modified_at_secs = facts.modified_at.map(|ts| ts.secs);
+    let modified_at_secs = facts.modified_at().map(|ts| ts.secs);
     // Peek knows the file only by its byte size.
     if !DocumentScale::for_total_bytes(Bytes::from_bytes(byte_size)).open_allowed {
         return unresolved_snapshot(
@@ -201,10 +235,11 @@ pub fn load_snapshot(path: &Path, display_path: impl Into<String>) -> PeekSnapsh
         display_path,
         byte_size,
         modified_at_secs,
-        preview_state: PeekPreviewState::Text,
-        sample_text: Some(sample_text),
-        sample_line_count,
-        truncated,
+        body: PeekBody::Text {
+            sample_text,
+            sample_line_count,
+            truncated,
+        },
         open_allowed: true,
     }
 }
@@ -278,16 +313,19 @@ fn unresolved_snapshot(
     modified_at_secs: Option<UnixSecs>,
     open_allowed: bool,
 ) -> PeekSnapshot {
+    let body = match preview_state {
+        PeekPreviewState::Loading | PeekPreviewState::Text => PeekBody::Loading,
+        PeekPreviewState::BinaryOrUnsupported => PeekBody::BinaryOrUnsupported,
+        PeekPreviewState::Unreadable => PeekBody::Unreadable,
+        PeekPreviewState::TooLargeToOpen => PeekBody::TooLargeToOpen,
+    };
     PeekSnapshot {
         absolute_path: path.to_path_buf(),
         display_name,
         display_path,
         byte_size,
         modified_at_secs,
-        preview_state,
-        sample_text: None,
-        sample_line_count: 0,
-        truncated: false,
+        body,
         open_allowed,
     }
 }
@@ -336,7 +374,7 @@ mod tests {
         let display_path = file.path().display().to_string();
         let snapshot = load_snapshot(file.path(), display_path.clone());
 
-        assert_eq!(snapshot.preview_state, PeekPreviewState::Text);
+        assert_eq!(snapshot.preview_state(), PeekPreviewState::Text);
         assert_eq!(
             snapshot.display_name,
             file.path()
@@ -346,10 +384,15 @@ mod tests {
                 .into_owned()
         );
         assert_eq!(snapshot.display_path, display_path);
-        assert_eq!(snapshot.sample_text.as_deref(), Some("alpha\nbeta\n"));
-        assert_eq!(snapshot.sample_line_count, 2);
+        assert_eq!(
+            snapshot.body,
+            PeekBody::Text {
+                sample_text: "alpha\nbeta\n".to_string(),
+                sample_line_count: 2,
+                truncated: false,
+            }
+        );
         assert!(snapshot.open_allowed);
-        assert!(!snapshot.truncated);
     }
 
     #[test]
@@ -363,14 +406,16 @@ mod tests {
 
         let snapshot = load_snapshot(file.path(), "long.txt");
 
-        assert_eq!(snapshot.preview_state, PeekPreviewState::Text);
-        assert!(snapshot.truncated);
-        assert!(
-            snapshot
-                .sample_text
-                .as_ref()
-                .is_some_and(|text| text.len() <= PEEK_SAMPLE_BYTE_LIMIT)
-        );
+        let PeekBody::Text {
+            sample_text,
+            truncated,
+            ..
+        } = &snapshot.body
+        else {
+            panic!("expected PeekBody::Text");
+        };
+        assert!(*truncated);
+        assert!(sample_text.len() <= PEEK_SAMPLE_BYTE_LIMIT);
     }
 
     #[test]
@@ -401,17 +446,17 @@ mod tests {
 
         let snapshot = load_snapshot(file.path(), "lines.txt");
 
-        assert_eq!(snapshot.preview_state, PeekPreviewState::Text);
-        assert!(snapshot.truncated);
-        assert_eq!(snapshot.sample_line_count, PEEK_SAMPLE_LINE_LIMIT);
-        assert_eq!(
-            snapshot
-                .sample_text
-                .expect("expected operation to succeed")
-                .lines()
-                .count(),
-            PEEK_SAMPLE_LINE_LIMIT
-        );
+        let PeekBody::Text {
+            sample_text,
+            sample_line_count,
+            truncated,
+        } = &snapshot.body
+        else {
+            panic!("expected PeekBody::Text");
+        };
+        assert!(*truncated);
+        assert_eq!(*sample_line_count, PEEK_SAMPLE_LINE_LIMIT);
+        assert_eq!(sample_text.lines().count(), PEEK_SAMPLE_LINE_LIMIT);
     }
 
     #[test]
@@ -481,12 +526,8 @@ mod tests {
 
         let snapshot = load_snapshot(file.path(), "binary.bin");
 
-        assert_eq!(
-            snapshot.preview_state,
-            PeekPreviewState::BinaryOrUnsupported
-        );
+        assert_eq!(snapshot.body, PeekBody::BinaryOrUnsupported);
         assert!(!snapshot.open_allowed);
-        assert!(snapshot.sample_text.is_none());
     }
 
     #[test]
@@ -496,10 +537,7 @@ mod tests {
 
         let snapshot = load_snapshot(file.path(), "nul.bin");
 
-        assert_eq!(
-            snapshot.preview_state,
-            PeekPreviewState::BinaryOrUnsupported
-        );
+        assert_eq!(snapshot.body, PeekBody::BinaryOrUnsupported);
         assert!(!snapshot.open_allowed);
     }
 
@@ -510,7 +548,7 @@ mod tests {
 
         let snapshot = load_snapshot(&path, "missing.txt");
 
-        assert_eq!(snapshot.preview_state, PeekPreviewState::Unreadable);
+        assert_eq!(snapshot.body, PeekBody::Unreadable);
         assert!(!snapshot.open_allowed);
     }
 
@@ -524,7 +562,7 @@ mod tests {
 
         let snapshot = load_snapshot(file.path(), "huge.txt");
 
-        assert_eq!(snapshot.preview_state, PeekPreviewState::TooLargeToOpen);
+        assert_eq!(snapshot.body, PeekBody::TooLargeToOpen);
         assert!(!snapshot.open_allowed);
         assert_eq!(
             snapshot.byte_size,

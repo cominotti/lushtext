@@ -644,15 +644,26 @@ pub fn save_json_path<T: Serialize>(path: &Path, value: &T) -> Result<(), Recove
 ///
 /// Returns an error when the current file is unsafe to replace, the parent
 /// directory cannot be created, serialization fails, or the durable write fails.
-pub fn save_enveloped_json_path<T>(
+pub fn save_enveloped_json_path<T: Serialize + DeserializeOwned>(
     config: &RecoveryLoadConfig<'_>,
     expected_kind: &'static str,
     value: &T,
-) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError>
-where
-    T: Serialize + DeserializeOwned,
-{
-    save_enveloped_json_path_accepting(config, expected_kind, &[], value)
+) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
+    save_enveloped_json_path_as::<T, T>(config, expected_kind, value)
+}
+
+/// Variant of [`save_enveloped_json_path`] allowing a borrowed serializable view
+/// (`Value`) while validating existing files against `Expected`.
+///
+/// # Errors
+///
+/// Same failure modes as [`save_enveloped_json_path`].
+pub fn save_enveloped_json_path_as<Expected: DeserializeOwned, Value: Serialize + ?Sized>(
+    config: &RecoveryLoadConfig<'_>,
+    expected_kind: &'static str,
+    value: &Value,
+) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
+    save_enveloped_json_inner::<Expected, Value>(config, expected_kind, &[], value)
 }
 
 /// Write a v1 envelope while accepting explicit legacy kinds for replacement.
@@ -664,16 +675,22 @@ where
 ///
 /// Returns an error when the current file is unsafe to replace, the parent
 /// directory cannot be created, serialization fails, or the durable write fails.
-pub fn save_enveloped_json_path_accepting<T>(
+pub fn save_enveloped_json_path_accepting<T: Serialize + DeserializeOwned>(
     config: &RecoveryLoadConfig<'_>,
     expected_kind: &'static str,
     accepted_legacy_kinds: &[&'static str],
     value: &T,
-) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError>
-where
-    T: Serialize + DeserializeOwned,
-{
-    let preparation = prepare_enveloped_json_replacement_accepting::<T>(
+) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
+    save_enveloped_json_inner::<T, T>(config, expected_kind, accepted_legacy_kinds, value)
+}
+
+fn save_enveloped_json_inner<Expected: DeserializeOwned, Value: Serialize + ?Sized>(
+    config: &RecoveryLoadConfig<'_>,
+    expected_kind: &'static str,
+    accepted_legacy_kinds: &[&'static str],
+    value: &Value,
+) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
+    let preparation = prepare_enveloped_json_replacement_accepting::<Expected>(
         config,
         expected_kind,
         accepted_legacy_kinds,

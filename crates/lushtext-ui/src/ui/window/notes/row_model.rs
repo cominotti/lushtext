@@ -31,6 +31,7 @@
 //! entry through the browser state after checking that generation.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk4::gio;
@@ -39,10 +40,106 @@ use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 
 use crate::ui::signal_connect;
-use lushtext_model::values::NotesSourceGeneration;
+use lushtext_model::values::{NotesSourceGeneration, WidgetPtrKey};
 use lushtext_model::workspace::palette::PaletteNoteCategory;
+use lushtext_services::palette as palette_service;
 
-use super::policy::{GroupedNoteRows, NoteSectionBounds};
+use super::policy::{GroupedNoteRows, NoteSectionBounds, NotesBrowserListedCount};
+
+/// Lifecycle phase of the browser's bounded source construction.
+#[derive(Default)]
+pub(super) enum NotesSourcePhase {
+    #[default]
+    Loading,
+    AwaitingAdmission(Box<palette_service::NoteSourceRefreshStart>),
+    Ready,
+}
+
+/// Lifecycle phase of publishing and growing rows in the browser list view.
+#[derive(Default)]
+pub(super) enum NotesListPhase {
+    #[default]
+    Idle,
+    Publishing,
+    Growing(
+        #[expect(dead_code, reason = "RAII growth handle kept alive while growing")]
+        crate::ui::list_growth::RowGrowth,
+    ),
+}
+
+/// `content-changed` handlers of bound rows and headers, by the address of
+/// the `GtkListItem` or `GtkListHeader` that binds them.
+#[derive(Default)]
+pub(super) struct BoundRowHandlers {
+    handlers: HashMap<WidgetPtrKey, (NotesBrowserRow, glib::SignalHandlerId)>,
+}
+
+impl BoundRowHandlers {
+    pub(super) fn insert(
+        &mut self,
+        owner: WidgetPtrKey,
+        row: NotesBrowserRow,
+        handler: glib::SignalHandlerId,
+    ) {
+        if let Some((old_row, old_handler)) = self.handlers.insert(owner, (row, handler)) {
+            old_row.disconnect(old_handler);
+        }
+    }
+
+    pub(super) fn remove(&mut self, owner: WidgetPtrKey) {
+        if let Some((row, handler)) = self.handlers.remove(&owner) {
+            row.disconnect(handler);
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        for (_, (row, handler)) in self.handlers.drain() {
+            row.disconnect(handler);
+        }
+    }
+}
+
+/// Consolidated scalar generations, counters, mode, and disposal flag.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct NotesBrowserMeta {
+    pub(super) source_generation: NotesSourceGeneration,
+    pub(super) listed_count: NotesBrowserListedCount,
+    pub(super) limit_announced_generation: Option<NotesSourceGeneration>,
+    pub(super) limit_announcements: u64,
+    pub(super) disposed: bool,
+    pub(super) mode: palette_service::NotesBrowserMode,
+}
+
+impl Default for NotesBrowserMeta {
+    fn default() -> Self {
+        Self {
+            source_generation: NotesSourceGeneration::ZERO,
+            listed_count: NotesBrowserListedCount::default(),
+            limit_announced_generation: None,
+            limit_announcements: 0,
+            disposed: false,
+            mode: palette_service::NotesBrowserMode::AllNotes,
+        }
+    }
+}
+
+/// Consolidated source-load, query, and bookmark-preview coordinator runtime.
+#[derive(Default)]
+pub(super) struct NotesBrowserSourceState {
+    pub(super) query_runtime: palette_service::NotesBrowserQueryCoordinator,
+    pub(super) source_refreshes: palette_service::NoteSourceRefreshCoordinator,
+    pub(super) source_phase: NotesSourcePhase,
+    pub(super) source_truncation: Vec<palette_service::NoteSourceTruncationReason>,
+    pub(super) preview_loads:
+        lushtext_services::notes::bookmark_excerpt::BookmarkExcerptPreviewCoordinator,
+}
+
+/// Consolidated bound list rows and staged list publication lifecycle.
+#[derive(Default)]
+pub(super) struct NotesBrowserListState {
+    pub(super) bound_rows: BoundRowHandlers,
+    pub(super) list_phase: NotesListPhase,
+}
 
 mod row_imp {
     use super::{Cell, NotesSourceGeneration, PaletteNoteCategory, glib};
@@ -122,7 +219,14 @@ impl NotesBrowserRow {
     }
 
     /// Run `f` whenever the row is retargeted; the caller disconnects it.
-    pub fn connect_content_changed<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+    pub fn connect_content_changed(&self, f: impl Fn(&Self) + 'static) -> glib::SignalHandlerId {
+        self.connect_content_changed_boxed(Box::new(f))
+    }
+
+    fn connect_content_changed_boxed(
+        &self,
+        f: Box<dyn Fn(&Self) + 'static>,
+    ) -> glib::SignalHandlerId {
         signal_connect::connect_void(self, "content-changed", false, move |values| {
             if let Some(row) = values.first().and_then(|value| value.get::<Self>().ok()) {
                 f(&row);

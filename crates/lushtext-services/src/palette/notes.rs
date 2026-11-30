@@ -1048,17 +1048,17 @@ fn bounded_sidecar_entries(
         || cancellation.is_cancelled(),
         &WorkspaceEntryVisibility::app_data(),
     );
-    if scan.cancelled {
+    if scan.is_cancelled() {
         return Ok(BoundedSidecarEntries::Admitted {
             entries: Vec::new(),
             retained_bytes: Bytes::ZERO,
         });
     }
-    if scan.truncated {
+    if scan.is_truncated() {
         admission.add_truncation(NoteSourceTruncationReason::SidecarLimit);
         admission.metrics.found_is_lower_bound = true;
     }
-    if scan.byte_truncated {
+    if scan.is_byte_truncated() {
         admission.metrics.found_is_lower_bound = true;
         if scan_byte_limit == admission.sidecar_path_byte_limit {
             admission.add_truncation(NoteSourceTruncationReason::SidecarPathByteLimit);
@@ -1067,7 +1067,7 @@ fn bounded_sidecar_entries(
             admission.add_truncation(NoteSourceTruncationReason::ConstructionByteLimit);
         }
     }
-    if let Some(detail) = scan.error {
+    if let crate::workspace::file_tree::DirectoryScanStatus::Failed(detail) = scan.status {
         return Err(NotesPaletteError::ScanDir {
             path: dir.to_path_buf(),
             detail,
@@ -2007,11 +2007,12 @@ pub fn open_tab_source_for_path(
     all_workspaces: &[WorkspaceConfig],
     path: &Path,
 ) -> PaletteOpenTabSource {
-    let owning_workspace = workspace_for_path(all_workspaces, path);
-    PaletteOpenTabSource {
-        workspace_name: owning_workspace.map(|workspace| workspace.name.clone()),
-        workspace_folder: owning_workspace
-            .and_then(|workspace| workspace_folder_for_path(workspace, path)),
+    match workspace_for_path(all_workspaces, path) {
+        Some(workspace) => PaletteOpenTabSource::InWorkspace {
+            workspace_name: workspace.name.clone(),
+            workspace_folder: workspace_folder_for_path(workspace, path),
+        },
+        None => PaletteOpenTabSource::OutsideWorkspace,
     }
 }
 
@@ -2055,7 +2056,10 @@ impl PaletteNoteDocumentSource {
             Self::Workspace {
                 workspace_folder, ..
             } => vec![workspace_folder.clone()],
-            Self::OpenTab(source) => source.workspace_folder.iter().cloned().collect(),
+            Self::OpenTab(PaletteOpenTabSource::InWorkspace {
+                workspace_folder, ..
+            }) => workspace_folder.iter().cloned().collect(),
+            Self::OpenTab(PaletteOpenTabSource::OutsideWorkspace) => Vec::new(),
         }
     }
 }
@@ -3595,8 +3599,8 @@ mod tests {
             std::slice::from_ref(&folder)
         ));
 
-        let in_workspace = PaletteOpenTabSource {
-            workspace_name: Some("Docs".to_string()),
+        let in_workspace = PaletteOpenTabSource::InWorkspace {
+            workspace_name: "Docs".to_string(),
             workspace_folder: Some(folder.clone()),
         };
         assert_eq!(
@@ -3604,19 +3608,15 @@ mod tests {
             format!("Open tab · Docs · {}", folder.display())
         );
         assert_eq!(
-            PaletteOpenTabSource {
-                workspace_name: Some("Scratch".to_string()),
+            PaletteOpenTabSource::InWorkspace {
+                workspace_name: "Scratch".to_string(),
                 workspace_folder: None,
             }
             .row_label(),
             "Open tab · Scratch"
         );
         assert_eq!(
-            PaletteOpenTabSource {
-                workspace_name: None,
-                workspace_folder: None,
-            }
-            .row_label(),
+            PaletteOpenTabSource::OutsideWorkspace.row_label(),
             "Open tab · Outside workspace"
         );
     }

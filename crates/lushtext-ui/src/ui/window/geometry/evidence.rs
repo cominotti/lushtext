@@ -157,7 +157,7 @@ pub fn shell_geometry_evidence(window: &LushtextWindow) -> ShellGeometryEvidence
         persisted_properties_fraction: settings.double(keys::PROPERTIES_SIDEBAR_WIDTH_FRACTION),
         properties_breakpoint_max_width: imp.split_layout.properties_breakpoint_max_width.get(),
         properties_breakpoint_installed,
-        split_width_synced_for_width: imp.split_width_synced_for_width.get(),
+        split_width_synced_for_width: imp.shell_flags().split_width_synced_for_width.as_sp(),
         split_width_syncing: imp.split_layout.split_width_syncing.get(),
         workspace_sidebar_transition_pending: window.workspace_sidebar_transition_pending(),
         window_width: execution::current_window_width(window),

@@ -17,14 +17,15 @@ use super::geometry::execution::{
 use super::geometry::policy::NORMAL_MODE_MIN_HEIGHT_SP;
 pub use super::geometry::policy::SecondarySurface;
 use super::geometry::{SecondarySurfaceState, SplitLayoutHandles};
-use super::notes::ActiveNotesBrowser;
+use super::palette_shell::WindowPaletteRuntime;
+use super::preview::PreviewPresentation;
 use super::recent_documents_journal::RecentDocumentsState;
 use super::search_progress_execution::SearchProgressState;
 use super::session_restore::SessionState;
 use super::startup_data::StartupDataFlowState;
 use super::tab_strip::TabManagementState;
+use super::{WindowShellFlags, WindowShellRuntime};
 use crate::config::keys;
-use crate::ui::buffer_snapshot::BufferSnapshotHandle;
 use crate::ui::command_palette::LushtextCommandPalette;
 use crate::ui::construction_spans;
 use crate::ui::editor_page::LushtextEditorPage;
@@ -40,15 +41,8 @@ use gtk_lush_widgets::ClipBin;
 use gtk4::prelude::*;
 use gtk4::{self, CompositeTemplate, gio, glib};
 use libadwaita::subclass::prelude::*;
-use lushtext_model::workspace::WorkspaceScope;
 use lushtext_services::coordination::notifications::NotificationBus;
-use lushtext_services::palette::{
-    FileIndexBuildCoordinator, FileIndexBuildStart, NoteSourceRefreshCoordinator,
-    NoteSourceRefreshStart,
-};
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
-use std::path::PathBuf;
 
 /// Private template implementation for the main application window.
 ///
@@ -164,72 +158,36 @@ pub struct LushtextWindow {
 
     /// Application-wide settings for geometry, sidebar layout, and editor behavior.
     pub settings: gio::Settings,
-    /// This window's startup-to-first-frame spans (`ui::construction_spans`).
-    pub construction: RefCell<lushtext_model::budgets::construction_spans::WindowConstructionSpans>,
     /// Staged composition: which stages ran and what they hold (`composition/`).
     pub(crate) composition: super::composition::CompositionState,
-    /// Measure and allocation spans recorded so far by the measurement build.
-    #[cfg(feature = "responsiveness-probes")]
-    pub(super) layout_probe_spans: Cell<u32>,
     /// Requested-versus-rendered state for the workspace sidebar and document properties.
     pub secondary_surfaces: SecondarySurfaceState,
-    /// Whether the side-by-side preview pane is currently visible.
-    pub preview_visible: Cell<bool>,
-    /// Whether the preview-only mode (Alt+P) is active (editor hidden, preview full-width).
-    pub preview_mode: Cell<bool>,
-    /// Legacy preferred side-by-side preview width from `preview-pane-position`.
-    pub preferred_preview_width: Cell<lushtext_model::values::Sp>,
-    /// Whether showing the side-by-side sidebar waits for its first allocation.
-    ///
-    /// See `LushtextWindow::show_preview_sidebar_once_allocated`.
-    pub preview_sidebar_show_deferred: Cell<bool>,
+    /// Consolidated Markdown preview presentation and preferred pane width.
+    pub preview: Cell<PreviewPresentation>,
     /// Settle burst while preview layout switching or embedded widget repair is pending.
     pub preview_transition_settle: SettleBurst,
     /// Debounce for preview renders (300ms).
     pub preview_render_debounce: Debounce,
     /// Debounce for command-palette file index rebuilds (300ms).
     pub index_rebuild_debounce: Debounce,
-    /// One-active/one-latest ownership for command-palette index traversal.
-    pub file_index_builds: RefCell<FileIndexBuildCoordinator>,
-    /// Active build whose compact request is waiting for disposal replacement capacity.
-    pub file_index_admission: RefCell<Option<FileIndexBuildStart>>,
     /// One paced capacity wakeup for a deferred file-index traversal.
     pub(super) file_index_capacity_wakeup: crate::ui::plain_disposal::DisposalCapacityWakeup,
     /// Debounce for command-palette note source refreshes after bursty note edits.
     pub command_palette_notes_refresh_debounce: Debounce,
-    /// One-active/one-latest ownership for bounded palette note-source loads.
-    pub command_palette_note_refreshes: RefCell<NoteSourceRefreshCoordinator>,
-    /// Active note refresh waiting to reserve replacement ownership before sidecar I/O.
-    pub command_palette_note_admission: RefCell<Option<NoteSourceRefreshStart>>,
+    /// Consolidated palette/search file-index, note-source, and focus handles.
+    pub palette_runtime: RefCell<WindowPaletteRuntime>,
     /// One paced capacity wakeup for the command-palette note source.
     pub(super) command_palette_note_capacity_wakeup:
         crate::ui::plain_disposal::DisposalCapacityWakeup,
     /// The palette's sliced open-editor bookmark capture, which precedes each
     /// note-source request (`drill-down-palette-categories` D7).
     pub(crate) command_palette_note_capture: std::rc::Rc<super::notes::OpenEditorCaptureOwner>,
-    /// Focus widget saved before the command palette steals focus.
-    pub saved_focus: RefCell<Option<glib::WeakRef<gtk4::Widget>>>,
-    /// One-tick latch for Escape already handled by a child command-palette entry.
-    ///
-    /// If GTK lets the same key event continue to the window bubble controller
-    /// after `stop-search`, the shell consumes that event without closing the
-    /// next surface underneath the palette.
-    pub transient_child_escape_handled: Cell<bool>,
-    /// Whether the window has seen a key or button press since it was last
-    /// mapped: then the opened-document handoff keeps the user's focus
-    /// (`editor_focus::setup_opened_document_focus`).
-    pub user_input_since_map: Cell<bool>,
-    /// An opened-document focus handoff was requested and has not finished
-    /// (`editor_focus`): the selected editor's inline alert waits for it.
-    pub opened_document_handoff_pending: Cell<bool>,
-    /// Set of file paths with open tabs, for O(1) duplicate detection in `open_document`.
-    pub open_paths: RefCell<HashSet<PathBuf>>,
-    /// Depth counter for tab storms that should rebuild derived projections once.
-    pub tab_projection_refresh_defer_depth: Cell<u32>,
+    /// Consolidated scalar shell flags, batch defer depth, and synced geometry width.
+    pub shell_flags: Cell<WindowShellFlags>,
+    /// Consolidated non-template runtime collections, note captures, and workspace scope.
+    pub shell_runtime: RefCell<WindowShellRuntime>,
     /// Editor-memory accounting used by the eviction helpers.
     pub editor_memory: EditorMemoryState,
-    /// Whether GObject disposal has begun and template callbacks must stay inert.
-    pub disposing: Cell<bool>,
     /// Session save/restore state.
     pub session: SessionState,
     /// Focus Mode reversible shell state.
@@ -244,34 +202,14 @@ pub struct LushtextWindow {
     pub tab_management: TabManagementState,
     /// `WFR-TAB-OVERFLOW-NAVIGATION`'s production state.
     pub(crate) tab_overflow: super::tab_overflow::TabOverflowState,
-    /// Weak handle for browser-navigation actions while Browse Notes is visible.
-    pub(super) active_notes_browser: RefCell<Option<ActiveNotesBrowser>>,
-    /// Closed notes browsers whose realized rows are still being retired in
-    /// slices (`lighten-notes-browser-rows` D4); each holds its dialog until
-    /// its list is empty. Dropped with the window, which releases the rest.
-    pub(super) notes_row_retirements: RefCell<Vec<crate::ui::list_retirement::RowRetirement>>,
-    /// Active large note-save snapshots, owned until completion or window disposal.
-    pub(super) note_save_snapshots: RefCell<Vec<BufferSnapshotHandle>>,
-    /// Focus widget saved before the search panel steals focus.
-    pub search_saved_focus: RefCell<Option<glib::WeakRef<gtk4::Widget>>>,
     /// Window-scoped notification bus + store.
     pub notification_bus: NotificationBus,
-    /// Periodic sweep for expiring transient and progress notifications.
-    pub notification_sweep_source_id: RefCell<Option<glib::SourceId>>,
     /// Announcement ledger and counts of the notification projection pass.
     pub(crate) notification_projection: super::notifications::NotificationProjectionState,
     /// Search-progress lease state used by the status-bar notification flow.
     pub search_progress: SearchProgressState,
-    /// Shared app-wide workspace scope mirrored from the sidebar selector.
-    pub workspace_scope: RefCell<WorkspaceScope>,
     /// Split-view breakpoint and width-sync coordination handles.
     pub(super) split_layout: SplitLayoutHandles,
-    /// Last window width whose split-view constraints were synced from allocation.
-    ///
-    /// `size_allocate()` runs for animation frames as well as real resizes, so
-    /// this keeps the handler to cheap width-change work instead of repeating
-    /// GSettings and breakpoint churn while Adwaita is animating panes.
-    pub split_width_synced_for_width: Cell<i32>,
 }
 
 // `ObjectSubclass` registers this Rust type with GLib's runtime type system so
@@ -355,7 +293,7 @@ impl ObjectImpl for LushtextWindow {
         // actions apply this width when the pane is explicitly requested.
         let preferred_preview_width =
             lushtext_model::values::Sp::new(settings.int(keys::PREVIEW_PANE_POSITION));
-        self.preferred_preview_width.set(preferred_preview_width);
+        self.update_preview(|p| p.preferred_width = preferred_preview_width);
         obj.sync_preview_width_constraints(w);
         obj.wire_preview_document_alert();
         obj.apply_preview_shell_state();
@@ -368,7 +306,7 @@ impl ObjectImpl for LushtextWindow {
     }
 
     fn dispose(&self) {
-        self.disposing.set(true);
+        self.update_shell_flags(|f| f.lifecycle = super::WindowShellLifecycle::Disposing);
         self.obj().dispose_tab_overflow();
         self.obj().dispose_window_workflows();
     }
@@ -401,6 +339,28 @@ impl WidgetImpl for LushtextWindow {
 }
 
 impl LushtextWindow {
+    pub fn preview(&self) -> PreviewPresentation {
+        self.preview.get()
+    }
+
+    pub fn update_preview<R>(&self, f: impl FnOnce(&mut PreviewPresentation) -> R) -> R {
+        let mut preview = self.preview.get();
+        let out = f(&mut preview);
+        self.preview.set(preview);
+        out
+    }
+
+    pub fn shell_flags(&self) -> WindowShellFlags {
+        self.shell_flags.get()
+    }
+
+    pub fn update_shell_flags<R>(&self, f: impl FnOnce(&mut WindowShellFlags) -> R) -> R {
+        let mut flags = self.shell_flags.get();
+        let out = f(&mut flags);
+        self.shell_flags.set(flags);
+        out
+    }
+
     /// Record one of the window's first measure or allocation spans in the
     /// measurement build's evidence stream; later ones are not recorded, so a
     /// resize or an animation does not flood the bounded channel.
@@ -412,9 +372,15 @@ impl LushtextWindow {
     ) {
         /// How many measure and allocation spans one window records.
         const LAYOUT_PROBE_SPANS: u32 = 16;
-        let recorded = self.layout_probe_spans.get();
-        if recorded < LAYOUT_PROBE_SPANS {
-            self.layout_probe_spans.set(recorded + 1);
+        let record = self.update_shell_flags(|f| {
+            if f.layout_probe_spans < LAYOUT_PROBE_SPANS {
+                f.layout_probe_spans += 1;
+                true
+            } else {
+                false
+            }
+        });
+        if record {
             construction_spans::emit(name, start_us, construction_spans::now_us());
         }
     }

@@ -46,7 +46,6 @@ use gtk4::glib;
 use gtk4::subclass::prelude::ObjectSubclassIsExt;
 use sourceview5::prelude::*;
 
-use super::watch::EditorCallback;
 use crate::ui::editor_page::{
     EditorLoadState, InlineAlertLifetime, LushtextEditorPage, PendingWarningAction,
 };
@@ -99,8 +98,7 @@ pub(crate) struct ChunkedLoadInstall {
     pub(super) permit: Option<TransientLoadPermit>,
     /// Taken once, by the terminal that gives the suspension back.
     pub(super) restore: Option<LoadInstallationState>,
-    pub(super) phase: LoadInstallPhase,
-    pub(super) terminal: bool,
+    pub(super) lifecycle: super::watch::InstallLifecycle,
     pub(super) slice_count: u64,
     /// The sliced install of a protected body (`ui::protected_fold`, C3):
     /// its tails go in hidden, slice by slice. `None` for an ordinary body.
@@ -118,7 +116,12 @@ impl ChunkedLoadInstall {
 
     /// Which phase this installation is running.
     pub(super) fn phase(&self) -> LoadInstallPhase {
-        self.phase
+        self.lifecycle.phase()
+    }
+
+    /// Whether this installation has reached a terminal state.
+    pub(super) fn is_terminal(&self) -> bool {
+        self.lifecycle.is_terminal()
     }
 }
 
@@ -208,15 +211,10 @@ fn run_install_slice(session: &Rc<RefCell<ChunkedLoadInstall>>) {
 }
 
 fn run_install_slice_now(session: &Rc<RefCell<ChunkedLoadInstall>>) {
-    let (editor, generation, phase, terminal) = {
+    let (editor, generation, lifecycle) = {
         let mut state = session.borrow_mut();
         state.source_id.take();
-        (
-            state.editor.upgrade(),
-            state.generation,
-            state.phase,
-            state.terminal,
-        )
+        (state.editor.upgrade(), state.generation, state.lifecycle)
     };
     let installation_current = editor.as_ref().is_some_and(|editor| {
         policy::installation_is_current(
@@ -232,9 +230,9 @@ fn run_install_slice_now(session: &Rc<RefCell<ChunkedLoadInstall>>) {
     });
 
     match policy::install_slice_action(
-        policy::SliceCompletion::from_terminal(terminal),
+        policy::SliceCompletion::from_terminal(lifecycle.is_terminal()),
         policy::EditorLifecycle::from_alive(editor.is_some()),
-        phase,
+        lifecycle.phase(),
         installation_current,
     ) {
         // A terminal session and the finalizing phase both mean "no slice may
@@ -318,18 +316,18 @@ fn run_existing_clear_slice(session: &Rc<RefCell<ChunkedLoadInstall>>) {
         return;
     };
     let cleared = delete_buffer_slice(&editor, &buffer);
-    if session.borrow().phase != LoadInstallPhase::ClearingExisting {
+    if session.borrow().phase() != LoadInstallPhase::ClearingExisting {
         return;
     }
     if cleared {
         let mark = buffer.create_mark(None, &buffer.end_iter(), false);
         let mut state = session.borrow_mut();
-        if state.phase != LoadInstallPhase::ClearingExisting || state.terminal {
+        if state.phase() != LoadInstallPhase::ClearingExisting || state.is_terminal() {
             buffer.delete_mark(&mark);
             return;
         }
         state.end_mark = Some(mark);
-        state.phase = LoadInstallPhase::Installing;
+        state.lifecycle.advance(LoadInstallPhase::Installing);
         let editor = state.editor.upgrade();
         let budget_is_paced = state.budget == SliceBudget::PACED;
         drop(state);
@@ -419,7 +417,7 @@ fn run_text_insert_slice(session: &Rc<RefCell<ChunkedLoadInstall>>) {
     };
     let reached_end = {
         let mut state = session.borrow_mut();
-        if state.terminal || state.phase != LoadInstallPhase::Installing {
+        if state.is_terminal() || state.phase() != LoadInstallPhase::Installing {
             drop(state);
             drop(loaded);
             return;
@@ -518,7 +516,9 @@ fn resume_parked_highlight_install(
 ) {
     let resumable = {
         let state = session.borrow();
-        !state.terminal && state.phase == LoadInstallPhase::Installing && state.source_id.is_none()
+        !state.is_terminal()
+            && state.phase() == LoadInstallPhase::Installing
+            && state.source_id.is_none()
     };
     if resumable {
         schedule_paced_insert_slice(session, priority);
@@ -528,10 +528,10 @@ fn resume_parked_highlight_install(
 fn finish_chunked_install(session: &Rc<RefCell<ChunkedLoadInstall>>) {
     let (editor, buffer, mark, source, loaded, restore, permit, slice_count, generation) = {
         let mut state = session.borrow_mut();
-        if state.terminal {
+        if state.is_terminal() {
             return;
         }
-        state.phase = LoadInstallPhase::Finalizing;
+        state.lifecycle.advance(LoadInstallPhase::Finalizing);
         (
             state.editor.upgrade(),
             state.buffer.clone(),
@@ -616,11 +616,11 @@ fn conclude_installation(
     session: &Rc<RefCell<ChunkedLoadInstall>>,
     permit: Option<TransientLoadPermit>,
 ) {
-    session.borrow_mut().terminal = true;
+    session.borrow_mut().lifecycle.terminate();
     // A terminal that did not publish the load (cancelled, superseded) leaves
     // the buffer without the bytes the last decode fact described; the
     // publishing terminal sets the fact again in `complete_loaded_installation_now`.
-    if !editor.is_protected_view() || editor.imp().load.buffer_status.get().is_incomplete() {
+    if !editor.is_protected_view() || editor.imp().load.facts().buffer_status.is_incomplete() {
         editor.imp().document_metadata.set_decode_inexact(false);
     }
     clear_installation_owner(editor, session);
@@ -769,8 +769,11 @@ fn publish_load_error(
 ) {
     tracing::error!("{error}");
     let error_text = error.to_string();
-    editor.imp().load_state.set(error_state);
-    editor.imp().latest_load_failed.set(true);
+    editor
+        .imp()
+        .backing
+        .borrow_mut()
+        .mark_load_failed(error_state);
     // No bytes were loaded, so no decode fact about them stands.
     editor.imp().document_metadata.set_decode_inexact(false);
     evidence::record_outcome(editor, LoadOutcome::Failed);
@@ -792,7 +795,15 @@ fn publish_load_error(
     // No installation began before a worker error, so no guard is held here
     // and a listener sees the buffer and language as they now stand.
     editor.fire_content_republished();
-    if let Some(callback) = editor.imp().load.callbacks.failed.take() {
+    let failed = editor
+        .imp()
+        .load
+        .callbacks
+        .one_shot
+        .borrow_mut()
+        .failed
+        .take();
+    if let Some(callback) = failed {
         callback(error_text);
     }
 }
@@ -897,8 +908,7 @@ fn start_chunked_install(
             .map_or(base_budget, |_| base_budget.with_highlight_cut()),
         permit,
         restore: Some(restore),
-        phase: LoadInstallPhase::ClearingExisting,
-        terminal: false,
+        lifecycle: super::watch::InstallLifecycle::Active(LoadInstallPhase::ClearingExisting),
         slice_count: 0,
         folded,
         highlight,
@@ -913,11 +923,12 @@ fn start_chunked_install(
 /// Apply the EditorConfig overrides the planning worker resolved, if any,
 /// before the install's first insert (`bound-post-open-settle`, D6.2).
 fn apply_pending_formatting(editor: &LushtextEditorPage) {
-    let pending = editor
-        .imp()
-        .load
-        .pending_formatting
-        .replace(super::watch::PendingEditorConfig::None);
+    let pending = editor.imp().load.update_facts(|facts| {
+        std::mem::replace(
+            &mut facts.pending_formatting,
+            super::watch::PendingEditorConfig::None,
+        )
+    });
     let overrides = match pending {
         super::watch::PendingEditorConfig::None => None,
         super::watch::PendingEditorConfig::Overrides(overrides) => Some(overrides),
@@ -969,7 +980,9 @@ fn begin_load_installation(
         },
         minimap_tracking_suspended: imp.minimap.tracking_suspended.replace(true),
         history_capture_suppressed: editor.suspend_local_history_capture(),
-        projection_suspended: imp.load.projection_suspended.replace(true),
+        projection_suspended: imp
+            .load
+            .update_facts(|facts| std::mem::replace(&mut facts.projection_suspended, true)),
     };
     if suspend_minimap_projection {
         editor.suspend_minimap_projection();
@@ -1056,7 +1069,7 @@ fn complete_loaded_installation_now(
         encoding_state,
         has_bom,
         file_health,
-        decode_round_trips,
+        decode_round_trip,
     } = loaded;
     let buffer = editor.buffer();
     if DocumentScale::for_profile(summary).undo_enabled {
@@ -1065,25 +1078,29 @@ fn complete_loaded_installation_now(
     buffer.set_modified(false);
     buffer.place_cursor(&buffer.start_iter());
 
-    editor.imp().file_size.set(Some(size));
     // A load starts a new document session from the worker profile; an
     // eviction reload keeps the session floor (design Open Question 3).
     let eviction_reload = editor.imp().residency.evicted.get();
-    editor.imp().canonical_file_path.replace(canonical_path);
-    editor.imp().latest_load_failed.set(false);
+    editor
+        .imp()
+        .backing
+        .borrow_mut()
+        .record_load_success(canonical_path, size);
     editor
         .imp()
         .load
-        .buffer_status
-        .set(super::watch::LoadBufferStatus::Whole);
-    editor.imp().replacement.left_partial.set(false);
+        .update_facts(|facts| facts.buffer_status = super::watch::LoadBufferStatus::Whole);
+    editor
+        .imp()
+        .replacement
+        .update_metrics(|m| m.left_partial = false);
     editor.imp().residency.evicted.set(false);
     editor.set_document_encoding_state(encoding_state);
     editor.set_has_bom(has_bom);
     editor
         .imp()
         .document_metadata
-        .set_decode_inexact(decode_round_trips == Some(false));
+        .set_decode_inexact(decode_round_trip == editor_io::DecodeRoundTripStatus::Inexact);
     editor.set_file_health(file_health);
     // The scale gates syntax, bracket matching, invisibles, search
     // highlighting and the minimap before a highlight idle can run.
@@ -1097,7 +1114,6 @@ fn complete_loaded_installation_now(
     let content = editor.retain_protected_source(content);
     editor.seed_local_history_from_guarded_loaded_content(content);
     restore_load_installation_state(editor, restore, ContentDisposition::WholeContent);
-    editor.imp().load_state.set(EditorLoadState::Loaded);
     evidence::record_outcome(editor, LoadOutcome::Loaded);
     editor.notify_memory_policy_changed();
     editor.start_file_monitor();
@@ -1130,29 +1146,19 @@ fn complete_loaded_installation_now(
     // The guard was restored above and the state is `Loaded`, so projections
     // that stood down during installation (the Markdown preview) re-render now.
     editor.fire_content_republished();
-    editor.imp().load.callbacks.failed.take();
-    if let Some(callback) = editor.imp().load.callbacks.completed.take() {
+    let completed = {
+        let mut one_shot = editor.imp().load.callbacks.one_shot.borrow_mut();
+        one_shot.failed.take();
+        one_shot.completed.take()
+    };
+    if let Some(callback) = completed {
         callback();
     }
-    invoke_reentrant_callbacks(&editor.imp().load.callbacks.file_loaded);
+    super::watch::invoke_reentrant_listeners(&editor.imp().load.callbacks.listeners, |l| {
+        &mut l.file_loaded
+    });
     // Settle is read after the publish: its sentinel must follow it.
     editor.record_settle_mark();
-}
-
-/// Invoke every listener in `slot`, tolerating re-entrant registration.
-///
-/// Snapshots the list and drops the borrow before invoking, so a listener that
-/// re-enters its `connect_*` registration (a `borrow_mut`) cannot panic the GTK
-/// thread. Listeners registered during invocation land in the temporarily-empty
-/// live vec and are appended after the originals, preserving invocation order.
-pub(super) fn invoke_reentrant_callbacks(slot: &RefCell<Vec<EditorCallback>>) {
-    let callbacks = std::mem::take(&mut *slot.borrow_mut());
-    for callback in &callbacks {
-        callback();
-    }
-    let mut slot = slot.borrow_mut();
-    let newly_registered = std::mem::replace(&mut *slot, callbacks);
-    slot.extend(newly_registered);
 }
 
 /// Restore the projections and view flags one installation suspended.
@@ -1166,8 +1172,7 @@ pub(super) fn restore_load_installation_state(
     editor
         .imp()
         .load
-        .projection_suspended
-        .set(restore.projection_suspended);
+        .update_facts(|facts| facts.projection_suspended = restore.projection_suspended);
     editor.set_local_history_capture_suppressed(restore.history_capture_suppressed);
     editor.set_minimap_tracking_suspended(restore.minimap_tracking_suspended);
     editor.unlock_edits(restore.lock, release);
@@ -1271,7 +1276,11 @@ impl LushtextEditorPage {
                     encoding_state: self.document_encoding_state(),
                     has_bom: self.has_bom(),
                     file_health: self.file_health(),
-                    decode_round_trips: Some(!self.decode_is_inexact()),
+                    decode_round_trip: if self.decode_is_inexact() {
+                        editor_io::DecodeRoundTripStatus::Inexact
+                    } else {
+                        editor_io::DecodeRoundTripStatus::Exact
+                    },
                 },
                 content: reservation.own(content),
             },

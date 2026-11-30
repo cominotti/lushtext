@@ -42,14 +42,18 @@ use lushtext_services::notes::markdown_render::MarkdownRenderState;
 impl LushtextMarkdownPreview {
     /// Replace the app-local note-source capture owned by this preview.
     pub(crate) fn replace_source_snapshot(&self, snapshot: Option<BufferSnapshotHandle>) {
-        if let Some(previous) = self.imp().source_snapshot.replace(snapshot) {
+        let previous = std::mem::replace(
+            &mut self.imp().planning.borrow_mut().source_snapshot,
+            snapshot,
+        );
+        if let Some(previous) = previous {
             previous.dispose();
         }
     }
 
     /// Release the completed note-source capture without touching its callback.
     pub(crate) fn clear_source_snapshot(&self) {
-        self.imp().source_snapshot.take();
+        self.imp().planning.borrow_mut().source_snapshot.take();
     }
 
     /// Render Markdown content with no filesystem context.
@@ -145,7 +149,13 @@ impl LushtextMarkdownPreview {
                             );
                         }
                         SnapshotMarkdownPlanOutcome::CapacityUnavailable { source_bytes } => {
-                            if preview.imp().render_session.borrow().is_current(generation) {
+                            if preview
+                                .imp()
+                                .planning
+                                .borrow()
+                                .render_session
+                                .is_current(generation)
+                            {
                                 preview.finish_markdown_capacity_pressure(generation, source_bytes);
                             }
                         }
@@ -253,8 +263,9 @@ impl LushtextMarkdownPreview {
         );
         self.show_markdown_memory_pressure();
         self.imp()
-            .render_session
+            .planning
             .borrow_mut()
+            .render_session
             .transition(generation, MarkdownRenderState::Failed);
     }
 
@@ -314,17 +325,28 @@ impl LushtextMarkdownPreview {
     /// Invalidate older work and open one new generation-owned render session.
     pub(super) fn begin_render_session(&self) -> RenderGeneration {
         let imp = self.imp();
-        if let Some(cancel) = imp.planning_cancel_token.borrow().as_ref() {
-            cancel.store(true, Ordering::Release);
-        }
+        let generation = {
+            let mut planning = imp.planning.borrow_mut();
+            if let Some(cancel) = planning.planning_cancel_token.as_ref() {
+                cancel.store(true, Ordering::Release);
+            }
+            let generation = planning.render_session.begin();
+            #[cfg(feature = "test-utils")]
+            {
+                planning.projection_dispatch_count = 0;
+                planning.projection_high_water_events = 0;
+            }
+            generation
+        };
         self.cancel_queued_image_work();
-        let generation = imp.render_session.borrow_mut().begin();
-        imp.render_generation.store(generation);
+        imp.telemetry.render_generation.store(generation);
         #[cfg(feature = "test-utils")]
         {
-            imp.projection_dispatch_count.set(0);
-            imp.projection_high_water_events.set(0);
-            imp.image_admission.borrow_mut().reset_high_water();
+            imp.images
+                .borrow()
+                .admission
+                .borrow_mut()
+                .reset_high_water();
         }
         generation
     }

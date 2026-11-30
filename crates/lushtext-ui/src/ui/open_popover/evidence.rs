@@ -392,12 +392,13 @@ pub fn recent_documents_journal_evidence(
     let state = &window.imp().recent_documents;
     let entries = state.entries.borrow().clone();
     let removed_while_loading = state.removed_while_loading();
+    let flags = state.flags();
     RecentDocumentsJournalEvidence {
         entries,
         loading: state.is_loading(),
         removed_while_loading,
-        generation: state.generation.get(),
-        rows_dirty: state.rows_dirty.get(),
+        generation: flags.generation,
+        rows_dirty: flags.rows_dirty,
         save_inflight: state.is_save_inflight(),
         save_pending: state.is_save_pending(),
     }

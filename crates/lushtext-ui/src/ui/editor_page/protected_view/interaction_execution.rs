@@ -54,14 +54,43 @@ const STOPPED_SIGNALS: [&str; 18] = [
     "push-snippet",
 ];
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct DropTargetHoldSet {
+    protected_view: bool,
+    edit_lock: bool,
+    held_input: bool,
+}
+
+impl DropTargetHoldSet {
+    fn set(&mut self, hold: DropTargetHold, held: bool) {
+        match hold {
+            DropTargetHold::ProtectedView => self.protected_view = held,
+            DropTargetHold::EditLock => self.edit_lock = held,
+            DropTargetHold::HeldInput => self.held_input = held,
+        }
+    }
+
+    const fn is_empty(self) -> bool {
+        !self.protected_view && !self.edit_lock && !self.held_input
+    }
+}
+
+#[derive(Debug, Default)]
+enum DropTargetState {
+    #[default]
+    Attached,
+    Detached {
+        holds: DropTargetHoldSet,
+        controllers: Vec<gtk4::EventController>,
+    },
+}
+
 /// The drop targets taken off the view while protected or while the edit lock
 /// is held, to restore when neither holds them, and whether the buffer's
 /// primary selection clipboard is off.
 #[derive(Debug, Default)]
 pub(crate) struct DetachedDropTargets {
-    controllers: RefCell<Vec<gtk4::EventController>>,
-    /// The holders, a bit per [`DropTargetHold`].
-    holds: std::cell::Cell<u8>,
+    state: RefCell<DropTargetState>,
     primary_removed: std::cell::Cell<bool>,
 }
 
@@ -70,12 +99,12 @@ pub(crate) struct DetachedDropTargets {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum DropTargetHold {
     /// A Protected View session (ledger A63).
-    ProtectedView = 1,
+    ProtectedView,
     /// A workflow holding the edit lock (`edit_lock.rs`).
-    EditLock = 2,
+    EditLock,
     /// Held typing's window: a load in flight or typed text held
     /// (`held_input.rs`), which outlasts the lock on both sides.
-    HeldInput = 4,
+    HeldInput,
 }
 
 impl LushtextEditorPage {
@@ -380,19 +409,37 @@ impl LushtextEditorPage {
     /// Whether the view's drop targets are off now.
     #[must_use]
     pub fn drop_targets_detached(&self) -> bool {
-        self.imp_detached_drop_targets().holds.get() != 0
+        matches!(
+            &*self.imp_detached_drop_targets().state.borrow(),
+            DropTargetState::Detached { .. }
+        )
     }
 
     /// Take the drop targets off for `hold`; the first holder detaches them.
     pub(in crate::ui::editor_page) fn hold_drop_targets(&self, hold: DropTargetHold) {
         let state = self.imp_detached_drop_targets();
-        let holds = state.holds.get();
-        state.holds.set(holds | hold as u8);
-        if holds != 0 {
+        let needs_detach = {
+            let mut inner = state.state.borrow_mut();
+            match &mut *inner {
+                DropTargetState::Detached { holds, .. } => {
+                    holds.set(hold, true);
+                    false
+                }
+                DropTargetState::Attached => {
+                    let mut holds = DropTargetHoldSet::default();
+                    holds.set(hold, true);
+                    *inner = DropTargetState::Detached {
+                        holds,
+                        controllers: Vec::new(),
+                    };
+                    true
+                }
+            }
+        };
+        if !needs_detach {
             return;
         }
         let view = self.source_view();
-        let detached = &state.controllers;
         let controllers = view.observe_controllers();
         let found: Vec<gtk4::EventController> = (0..controllers.n_items())
             .filter_map(|index| controllers.item(index))
@@ -404,19 +451,33 @@ impl LushtextEditorPage {
         for controller in &found {
             view.remove_controller(controller);
         }
-        detached.replace(found);
+        if let DropTargetState::Detached {
+            controllers: slot, ..
+        } = &mut *state.state.borrow_mut()
+        {
+            *slot = found;
+        }
     }
 
     /// Release `hold`; the last holder puts the drop targets back.
     pub(in crate::ui::editor_page) fn release_drop_targets(&self, hold: DropTargetHold) {
         let state = self.imp_detached_drop_targets();
-        let holds = state.holds.get() & !(hold as u8);
-        state.holds.set(holds);
-        if holds != 0 {
-            return;
-        }
+        let restored_controllers = {
+            let mut inner = state.state.borrow_mut();
+            let DropTargetState::Detached { holds, .. } = &mut *inner else {
+                return;
+            };
+            holds.set(hold, false);
+            if !holds.is_empty() {
+                return;
+            }
+            match std::mem::take(&mut *inner) {
+                DropTargetState::Detached { controllers, .. } => controllers,
+                DropTargetState::Attached => Vec::new(),
+            }
+        };
         let view = self.source_view();
-        for controller in state.controllers.take() {
+        for controller in restored_controllers {
             view.add_controller(controller);
         }
     }

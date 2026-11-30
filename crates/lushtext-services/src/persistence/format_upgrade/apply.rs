@@ -64,19 +64,30 @@ pub enum FormatApplyMode {
     StartFresh,
 }
 
+/// Per-action outcome carried by [`FormatApplyOutcome`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FormatApplyAction {
+    /// Converted supported older metadata files to the latest format.
+    Convert {
+        /// Number of latest-format writes completed.
+        converted_count: usize,
+    },
+    /// Preserved affected metadata and removed it from active app data.
+    StartFresh {
+        /// Number of app-data items moved aside for Start Fresh.
+        start_fresh_count: usize,
+    },
+}
+
 /// Result of an explicit format-upgrade command.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FormatApplyOutcome {
-    /// User action that was applied.
-    pub mode: FormatApplyMode,
+    /// User action that was applied alongside its affected-item count.
+    pub action: FormatApplyAction,
     /// Backup manifest written before any replacement or removal.
     pub backup_manifest: Option<FormatBackupManifest>,
     /// Item-level failures that kept some data unchanged or retryable.
     pub failures: Vec<FormatApplyFailure>,
-    /// Number of latest-format writes completed.
-    pub converted_count: usize,
-    /// Number of app-data items moved aside for Start Fresh.
-    pub start_fresh_count: usize,
 }
 
 impl FormatApplyOutcome {
@@ -84,6 +95,33 @@ impl FormatApplyOutcome {
     #[must_use]
     pub fn is_success(&self) -> bool {
         self.failures.is_empty()
+    }
+
+    /// Mode applied by this outcome.
+    #[must_use]
+    pub const fn mode(&self) -> FormatApplyMode {
+        match self.action {
+            FormatApplyAction::Convert { .. } => FormatApplyMode::Convert,
+            FormatApplyAction::StartFresh { .. } => FormatApplyMode::StartFresh,
+        }
+    }
+
+    /// Number of latest-format writes completed (always `0` for Start Fresh).
+    #[must_use]
+    pub const fn converted_count(&self) -> usize {
+        match self.action {
+            FormatApplyAction::Convert { converted_count } => converted_count,
+            FormatApplyAction::StartFresh { .. } => 0,
+        }
+    }
+
+    /// Number of app-data items moved aside for Start Fresh (always `0` for Convert).
+    #[must_use]
+    pub const fn start_fresh_count(&self) -> usize {
+        match self.action {
+            FormatApplyAction::Convert { .. } => 0,
+            FormatApplyAction::StartFresh { start_fresh_count } => start_fresh_count,
+        }
     }
 }
 
@@ -256,11 +294,9 @@ fn apply_convert_impl(
     if !failures.is_empty() {
         let manifest = backup.finish(data_dir)?;
         return Ok(FormatApplyOutcome {
-            mode: FormatApplyMode::Convert,
+            action: FormatApplyAction::Convert { converted_count: 0 },
             backup_manifest: Some(manifest),
             failures,
-            converted_count: 0,
-            start_fresh_count: 0,
         });
     }
 
@@ -276,11 +312,9 @@ fn apply_convert_impl(
         });
         let manifest = backup.finish(data_dir)?;
         return Ok(FormatApplyOutcome {
-            mode: FormatApplyMode::Convert,
+            action: FormatApplyAction::Convert { converted_count: 0 },
             backup_manifest: Some(manifest),
             failures,
-            converted_count: 0,
-            start_fresh_count: 0,
         });
     }
 
@@ -318,11 +352,9 @@ fn apply_convert_impl(
     }
 
     Ok(FormatApplyOutcome {
-        mode: FormatApplyMode::Convert,
+        action: FormatApplyAction::Convert { converted_count },
         backup_manifest: Some(manifest),
         failures,
-        converted_count,
-        start_fresh_count: 0,
     })
 }
 
@@ -380,11 +412,11 @@ fn apply_start_fresh_impl(
         // active and backup storage.
         let manifest = backup.finish(data_dir)?;
         return Ok(FormatApplyOutcome {
-            mode: FormatApplyMode::StartFresh,
+            action: FormatApplyAction::StartFresh {
+                start_fresh_count: 0,
+            },
             backup_manifest: Some(manifest),
             failures,
-            converted_count: 0,
-            start_fresh_count: 0,
         });
     }
 
@@ -410,11 +442,11 @@ fn apply_start_fresh_impl(
     }
 
     Ok(FormatApplyOutcome {
-        mode: FormatApplyMode::StartFresh,
+        action: FormatApplyAction::StartFresh {
+            start_fresh_count: removed,
+        },
         backup_manifest: Some(manifest),
         failures,
-        converted_count: 0,
-        start_fresh_count: removed,
     })
 }
 
@@ -500,14 +532,14 @@ mod tests {
         let outcome = apply_plan_with_registry(dir.path(), &plan, &registry).expect("apply");
 
         assert!(outcome.is_success());
-        assert_eq!(outcome.converted_count, 1);
+        assert_eq!(outcome.converted_count(), 1);
         let saved = fixture::read_text(&dir.path().join("session.json"));
         assert!(saved.contains(r#""version": 1"#));
         let manifest = outcome.backup_manifest.expect("manifest");
         let record = manifest.records.first().expect("record");
         let backup_path = dir
             .path()
-            .join(record.backup_relative_path.as_ref().expect("backup path"));
+            .join(record.backup_relative_path().expect("backup path"));
         let backup = fixture::read_text(&backup_path);
         assert!(backup.contains(r#""version": 0"#));
     }
@@ -526,7 +558,7 @@ mod tests {
             .expect("apply");
 
         assert!(!outcome.is_success());
-        assert_eq!(outcome.converted_count, 0);
+        assert_eq!(outcome.converted_count(), 0);
         let saved = fixture::read_text(&dir.path().join("session.json"));
         assert!(saved.contains(r#""version": 0"#));
     }
@@ -545,11 +577,11 @@ mod tests {
             .expect("apply");
 
         assert!(!outcome.is_success());
-        assert_eq!(outcome.converted_count, 0);
+        assert_eq!(outcome.converted_count(), 0);
         let saved = fixture::read_text(&dir.path().join("session.json"));
         assert!(saved.contains(r#""version": 0"#));
         let manifest = outcome.backup_manifest.expect("manifest");
-        assert_eq!(manifest.records[0].result, "copied-to-backup");
+        assert_eq!(manifest.records[0].outcome.result_str(), "copied-to-backup");
     }
 
     #[test]
@@ -566,7 +598,7 @@ mod tests {
             .expect("apply");
 
         assert!(!outcome.is_success());
-        assert_eq!(outcome.converted_count, 0);
+        assert_eq!(outcome.converted_count(), 0);
         let saved = fixture::read_text(&dir.path().join("session.json"));
         assert!(saved.contains(r#""version": 0"#));
         assert!(outcome.backup_manifest.is_some());
@@ -585,11 +617,11 @@ mod tests {
         let outcome = start_fresh(dir.path(), &plan).expect("start fresh");
 
         assert!(outcome.is_success());
-        assert_eq!(outcome.start_fresh_count, 1);
+        assert_eq!(outcome.start_fresh_count(), 1);
         assert!(!fs_metadata::exists(&dir.path().join("session.json")));
         let manifest = outcome.backup_manifest.expect("manifest");
         let record = manifest.records.first().expect("record");
-        assert_eq!(record.result, "copied-to-backup");
+        assert_eq!(record.outcome.result_str(), "copied-to-backup");
     }
 
     #[test]
@@ -611,7 +643,7 @@ mod tests {
 
         assert!(!outcome.is_success());
         assert!(fs_metadata::exists(&dir.path().join("session.json")));
-        assert_eq!(outcome.start_fresh_count, 0);
+        assert_eq!(outcome.start_fresh_count(), 0);
     }
 
     #[test]
@@ -629,13 +661,13 @@ mod tests {
         let outcome = start_fresh(dir.path(), &plan).expect("start fresh");
 
         assert!(outcome.is_success());
-        assert_eq!(outcome.start_fresh_count, 2);
+        assert_eq!(outcome.start_fresh_count(), 2);
         assert!(!fs_metadata::exists(&dir.path().join("session.json")));
         assert!(!fs_metadata::exists(&dir.path().join("drafts/body.draft")));
         let manifest = outcome.backup_manifest.expect("manifest");
         assert!(manifest.records.iter().any(|record| {
             record.original_relative_path == "drafts/body.draft"
-                && record.result == "copied-to-backup"
+                && record.outcome.result_str() == "copied-to-backup"
         }));
     }
 
@@ -659,7 +691,7 @@ mod tests {
         let outcome = start_fresh(dir.path(), &plan).expect("start fresh");
 
         assert!(!outcome.is_success());
-        assert_eq!(outcome.start_fresh_count, 0);
+        assert_eq!(outcome.start_fresh_count(), 0);
         assert!(fs_metadata::exists(&dir.path().join("session.json")));
         assert!(fs_metadata::exists(&draft_path));
         assert!(outcome.failures.iter().any(|failure| {

@@ -12,8 +12,98 @@ use super::super::paths::DirHashers;
 use super::super::traversal::BuildLedger;
 use super::super::{FileIndex, FileIndexTruncationReason};
 use super::{Batch, FileIndexMutationLedger};
+use lushtext_model::values::SharedPath;
+use std::path::Path;
+
+/// RAII guard for one incremental mutation batch against a [`FileIndex`].
+///
+/// Ensures `finish_mutation_batch` runs on every exit path, even if the caller
+/// returns early without calling [`Self::commit`].
+pub struct FileIndexMutationBatch<'a> {
+    index: &'a mut FileIndex,
+    ledger: Option<FileIndexMutationLedger>,
+}
+
+impl FileIndexMutationBatch<'_> {
+    /// Add one filesystem path within this bounded batch.
+    ///
+    /// # Panics
+    ///
+    /// Never panics on a live batch: `&mut self` prevents calling after
+    /// [`Self::commit`] or [`Drop`] consumes the internal ledger.
+    pub fn add_path(&mut self, path: &Path, workspace_folder: &SharedPath) -> bool {
+        let ledger = self.ledger.as_mut().expect("active mutation batch");
+        self.index
+            .add_path_for_bounded_batch(path, workspace_folder, ledger)
+    }
+
+    /// Remove one file or directory path within this bounded batch.
+    ///
+    /// # Panics
+    ///
+    /// Never panics on a live batch: `&mut self` prevents calling after
+    /// [`Self::commit`] or [`Drop`] consumes the internal ledger.
+    pub fn remove_path(&mut self, path: &Path) {
+        let ledger = self.ledger.as_mut().expect("active mutation batch");
+        self.index.remove_path_for_bounded_batch(path, ledger);
+    }
+
+    /// Rename one file or directory path within this bounded batch.
+    ///
+    /// # Panics
+    ///
+    /// Never panics on a live batch: `&mut self` prevents calling after
+    /// [`Self::commit`] or [`Drop`] consumes the internal ledger.
+    pub fn rename_path(&mut self, old_path: &Path, new_path: &Path) {
+        let ledger = self.ledger.as_mut().expect("active mutation batch");
+        self.index
+            .rename_path_for_bounded_batch(old_path, new_path, ledger);
+    }
+
+    /// Read the accumulated accounting ledger for the current batch.
+    ///
+    /// # Panics
+    ///
+    /// Never panics on a live batch: `&self` prevents calling after
+    /// [`Self::commit`] or [`Drop`] consumes the internal ledger.
+    #[must_use]
+    pub fn ledger(&self) -> &FileIndexMutationLedger {
+        self.ledger.as_ref().expect("active mutation batch")
+    }
+
+    /// Close the batch explicitly and return its completed ledger.
+    ///
+    /// # Panics
+    ///
+    /// Never panics: taking `self` by value ensures the internal ledger can
+    /// only be consumed once.
+    #[must_use]
+    pub fn commit(mut self) -> FileIndexMutationLedger {
+        let mut ledger = self.ledger.take().expect("active mutation batch");
+        self.index.finish_mutation_batch(&mut ledger);
+        ledger
+    }
+}
+
+impl Drop for FileIndexMutationBatch<'_> {
+    fn drop(&mut self) {
+        if let Some(mut ledger) = self.ledger.take() {
+            self.index.finish_mutation_batch(&mut ledger);
+        }
+    }
+}
 
 impl FileIndex {
+    /// Begin a scoped RAII mutation batch that merges keys and compacts on
+    /// drop if [`FileIndexMutationBatch::commit`] was not called.
+    #[must_use]
+    pub fn begin_mutation_batch(&mut self) -> FileIndexMutationBatch<'_> {
+        let ledger = self.incremental_mutation_ledger();
+        FileIndexMutationBatch {
+            index: self,
+            ledger: Some(ledger),
+        }
+    }
     // --- Finish ------------------------------------------------------------
 
     /// Close a mutation batch begun with [`Self::incremental_mutation_ledger`]:

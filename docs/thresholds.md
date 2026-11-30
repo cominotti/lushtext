@@ -769,16 +769,6 @@ marking new ones `UNCLASSIFIED`; review the diff).
 |---|---|---|---|---|
 | `crates/lushtext-ui/src/ui/command_palette/category_model.rs` | `CATEGORY_LIVE_ROW_PRUNE_AT` | 1,024 | cap | map entries of handed-out row objects before dead ones are pruned; GTK holds about 205 rows (A1) plus the selection (`drill-down-palette-categories` D2) |
 
-### `crates/lushtext-ui/src/ui/command_palette/item.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-ui/src/ui/command_palette/item.rs` | `KIND_FILE` | 0 | out: identifier | format version, discriminant or sentinel (D1) |
-| `crates/lushtext-ui/src/ui/command_palette/item.rs` | `KIND_COMMAND` | 1 | out: identifier | format version, discriminant or sentinel (D1) |
-| `crates/lushtext-ui/src/ui/command_palette/item.rs` | `KIND_HEADER` | 2 | out: identifier | format version, discriminant or sentinel (D1) |
-| `crates/lushtext-ui/src/ui/command_palette/item.rs` | `KIND_NOTE` | 3 | out: identifier | format version, discriminant or sentinel (D1) |
-| `crates/lushtext-ui/src/ui/command_palette/item.rs` | `KIND_MORE` | 4 | out: identifier | format version, discriminant or sentinel (D1) |
-
 ### `crates/lushtext-ui/src/ui/command_palette/policy.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
@@ -1063,15 +1053,6 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | File | Constant | Value | Kind | Rounding or reason |
 |---|---|---|---|---|
 | `crates/lushtext-ui/src/ui/search_panel/imp.rs` | `SEARCH_INPUT_DEBOUNCE_MS` | 300 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
-
-### `crates/lushtext-ui/src/ui/search_panel/item.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-ui/src/ui/search_panel/item.rs` | `imp::KIND_FILE` | 0 | out: identifier | format version, discriminant or sentinel (D1) |
-| `crates/lushtext-ui/src/ui/search_panel/item.rs` | `imp::KIND_MATCH` | 1 | out: identifier | format version, discriminant or sentinel (D1) |
-| `crates/lushtext-ui/src/ui/search_panel/item.rs` | `imp::SearchResultItem::KIND_FILE` | `expr: KIND_FILE` | out: identifier | format version, discriminant or sentinel (D1) |
-| `crates/lushtext-ui/src/ui/search_panel/item.rs` | `imp::SearchResultItem::KIND_MATCH` | `expr: KIND_MATCH` | out: identifier | format version, discriminant or sentinel (D1) |
 
 ### `crates/lushtext-ui/src/ui/search_panel/journal.rs`
 

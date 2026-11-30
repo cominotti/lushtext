@@ -75,14 +75,19 @@ struct RetirementJob {
     first_turn_done: bool,
 }
 
+#[derive(Clone, Copy, Default)]
+struct RetirementMetrics {
+    remaining: u32,
+    turns: u64,
+    longest_turn_us: u64,
+}
+
 #[derive(Default)]
 struct RetirementInner {
     job: RefCell<Option<RetirementJob>>,
     source: RefCell<Option<glib::SourceId>>,
     unmap_wait: gtk_lush_signals::SignalSlot,
-    remaining: Cell<u32>,
-    turns: Cell<u64>,
-    longest_turn_us: Cell<u64>,
+    metrics: Cell<RetirementMetrics>,
 }
 
 /// Content-free evidence of one retirement.
@@ -112,7 +117,11 @@ impl RowRetirement {
         on_done: Box<dyn FnOnce()>,
     ) -> Self {
         let inner = Rc::new(RetirementInner::default());
-        inner.remaining.set(model.rows_len());
+        inner.metrics.set(RetirementMetrics {
+            remaining: model.rows_len(),
+            turns: 0,
+            longest_turn_us: 0,
+        });
         inner.job.replace(Some(RetirementJob {
             model,
             _list_view: list_view.clone(),
@@ -144,14 +153,15 @@ impl RowRetirement {
     /// The retirement's evidence.
     #[must_use]
     pub(crate) fn evidence(&self) -> RowRetirementEvidence {
+        let metrics = self.inner.metrics.get();
         RowRetirementEvidence {
             retiring_rows: if self.is_retiring() {
-                self.inner.remaining.get()
+                metrics.remaining
             } else {
                 0
             },
-            turns: self.inner.turns.get(),
-            longest_turn_us: self.inner.longest_turn_us.get(),
+            turns: metrics.turns,
+            longest_turn_us: metrics.longest_turn_us,
         }
     }
 }
@@ -212,13 +222,15 @@ fn run_turn(inner: &RetirementInner) -> bool {
             units += 1;
         }
         let left = job.model.rows_len();
-        inner.remaining.set(left);
+        let mut metrics = inner.metrics.get();
+        metrics.remaining = left;
+        inner.metrics.set(metrics);
         left
     };
-    inner.turns.set(inner.turns.get().saturating_add(1));
-    inner
-        .longest_turn_us
-        .set(inner.longest_turn_us.get().max(elapsed()));
+    let mut metrics = inner.metrics.get();
+    metrics.turns = metrics.turns.saturating_add(1);
+    metrics.longest_turn_us = metrics.longest_turn_us.max(elapsed());
+    inner.metrics.set(metrics);
     if left > 0 {
         return true;
     }

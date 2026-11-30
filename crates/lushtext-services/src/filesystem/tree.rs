@@ -11,6 +11,7 @@ use std::path::Path;
 use super::sys;
 use super::types::{
     DirectoryEntryInfo, DirectoryPage, DirectoryPageVisitMetrics, DirectoryScanPolicy,
+    DirectoryVisitStopReason,
 };
 use lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility;
 
@@ -44,7 +45,7 @@ pub fn scan_directory(
             kind: entry.kind,
             is_symlink: entry.is_symlink,
         });
-        true
+        std::ops::ControlFlow::Continue(())
     })?;
     entries.sort_by(|left, right| left.file_name.cmp(&right.file_name));
     Ok(entries)
@@ -141,6 +142,11 @@ where
 ///
 /// # Errors
 ///
+/// Returning `ControlFlow::Break(())` from `visit_page` stops traversal
+/// early (and returns `metrics.stopped_by_visitor()`).
+///
+/// # Errors
+///
 /// Returns [`std::io::ErrorKind::Interrupted`] when `cancelled` requests a stop,
 /// or the backend traversal error when the directory cannot be read.
 pub fn visit_directory_pages_with_cancel<F, V>(
@@ -152,7 +158,7 @@ pub fn visit_directory_pages_with_cancel<F, V>(
 ) -> std::io::Result<DirectoryPageVisitMetrics>
 where
     F: FnMut() -> bool,
-    V: FnMut(&[DirectoryEntryInfo]) -> bool,
+    V: FnMut(&[DirectoryEntryInfo]) -> std::ops::ControlFlow<()>,
 {
     let visibility = fixed_visibility(policy);
     let page_entries = page_entries.max(1);
@@ -168,14 +174,14 @@ where
         }
         metrics.raw_entries_visited = metrics.raw_entries_visited.saturating_add(1);
         if metrics.raw_entries_visited >= raw_limit {
-            metrics.stopped_by_limit = true;
+            metrics.stop_reason = DirectoryVisitStopReason::EntryLimit;
             return false;
         }
         if !visibility.admits(&entry.file_name) {
             return true;
         }
         if metrics.entries_delivered >= policy.max_entries {
-            metrics.stopped_by_limit = true;
+            metrics.stop_reason = DirectoryVisitStopReason::EntryLimit;
             return false;
         }
 
@@ -191,10 +197,10 @@ where
         }
 
         metrics.pages_delivered = metrics.pages_delivered.saturating_add(1);
-        let keep_visiting = visit_page(&page);
+        let flow = visit_page(&page);
         page.clear();
-        if !keep_visiting {
-            metrics.stopped_by_visitor = true;
+        if flow.is_break() {
+            metrics.stop_reason = DirectoryVisitStopReason::VisitorStopped;
             return false;
         }
         true
@@ -206,15 +212,12 @@ where
             "directory page visit cancelled",
         ));
     }
-    if !page.is_empty() && !metrics.stopped_by_visitor {
+    if !page.is_empty() && !metrics.stopped_by_visitor() {
         metrics.pages_delivered = metrics.pages_delivered.saturating_add(1);
-        if !visit_page(&page) {
-            metrics.stopped_by_visitor = true;
+        if visit_page(&page).is_break() {
+            metrics.stop_reason = DirectoryVisitStopReason::VisitorStopped;
             return Ok(metrics);
         }
-    }
-    if !metrics.stopped_by_limit && !metrics.stopped_by_visitor {
-        metrics.reached_terminal = true;
     }
     Ok(metrics)
 }
@@ -240,14 +243,14 @@ pub fn scan_directory_page(
 
 /// Visit directory entries according to a boundary policy.
 ///
-/// Returning `false` from the visitor stops traversal early.
+/// Returning `ControlFlow::Break(())` from the visitor stops traversal early.
 ///
 /// # Errors
 ///
 /// Returns an error when the directory cannot be read.
 pub fn visit_directory<F>(path: &Path, policy: DirectoryScanPolicy, visit: F) -> std::io::Result<()>
 where
-    F: FnMut(DirectoryEntryInfo) -> bool,
+    F: FnMut(DirectoryEntryInfo) -> std::ops::ControlFlow<()>,
 {
     visit_directory_with_visibility(path, policy, &fixed_visibility(policy), visit)
 }
@@ -268,7 +271,7 @@ pub fn visit_directory_with_visibility<F>(
     mut visit: F,
 ) -> std::io::Result<()>
 where
-    F: FnMut(DirectoryEntryInfo) -> bool,
+    F: FnMut(DirectoryEntryInfo) -> std::ops::ControlFlow<()>,
 {
     let mut retained = 0usize;
     sys::visit_directory_entries(path, |entry| {
@@ -285,5 +288,6 @@ where
             kind: entry.kind,
             is_symlink: entry.is_symlink,
         })
+        .is_continue()
     })
 }

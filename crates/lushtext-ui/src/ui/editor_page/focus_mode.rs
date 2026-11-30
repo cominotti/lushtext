@@ -17,16 +17,50 @@ use crate::ui::window::focus_mode::policy::readable_column_margin;
 
 use super::LushtextEditorPage;
 
+/// Focus Mode activation state, retaining saved margins only while active.
+#[derive(Clone, Copy, Default)]
+pub enum FocusModeActivity {
+    #[default]
+    Inactive,
+    Active {
+        normal_left_margin: i32,
+        normal_right_margin: i32,
+    },
+}
+
+/// Consolidated presentation config and activation state for Focus Mode.
+#[derive(Clone, Copy, Default)]
+pub struct FocusModePresentation {
+    pub activity: FocusModeActivity,
+    pub target_columns: u32,
+    pub typewriter_scrolling: bool,
+}
+
+impl FocusModePresentation {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self.activity, FocusModeActivity::Active { .. })
+    }
+}
+
 /// Temporary editor presentation state while the window is in Focus Mode.
 #[derive(Default)]
 pub struct FocusModeEditorState {
-    pub active: Cell<bool>,
-    pub normal_left_margin: Cell<i32>,
-    pub normal_right_margin: Cell<i32>,
-    pub target_columns: Cell<u32>,
-    pub typewriter_scrolling: Cell<bool>,
+    pub presentation: Cell<FocusModePresentation>,
     pub text_origin_guide: RefCell<Option<gtk4::DrawingArea>>,
     pub buffer_signals: SignalBag,
+}
+
+impl FocusModeEditorState {
+    pub(super) fn update(&self, f: impl FnOnce(&mut FocusModePresentation)) {
+        let mut presentation = self.presentation.get();
+        f(&mut presentation);
+        self.presentation.set(presentation);
+    }
+
+    pub(crate) fn is_active(&self) -> bool {
+        self.presentation.get().is_active()
+    }
 }
 
 /// Opacity for the text-origin guide.
@@ -80,14 +114,12 @@ impl LushtextEditorPage {
     /// normal editing while avoiding reconnect churn during mode toggles.
     pub(crate) fn setup_focus_mode_presentation(&self) {
         let settings = &self.imp().settings;
-        self.imp()
-            .focus_mode
-            .target_columns
-            .set(settings.uint(keys::FOCUS_MODE_TARGET_COLUMNS));
-        self.imp()
-            .focus_mode
-            .typewriter_scrolling
-            .set(settings.boolean(keys::FOCUS_MODE_TYPEWRITER_SCROLLING));
+        let target_columns = settings.uint(keys::FOCUS_MODE_TARGET_COLUMNS);
+        let typewriter_scrolling = settings.boolean(keys::FOCUS_MODE_TYPEWRITER_SCROLLING);
+        self.imp().focus_mode.update(|p| {
+            p.target_columns = target_columns;
+            p.typewriter_scrolling = typewriter_scrolling;
+        });
 
         let buffer = self.buffer();
         {
@@ -129,28 +161,38 @@ impl LushtextEditorPage {
     /// focus suppression without mutating the saved minimap preference.
     pub(crate) fn set_focus_mode_active(&self, active: bool) {
         let state = &self.imp().focus_mode;
-        if active == state.active.get() {
+        let activity = state.presentation.get().activity;
+        if active == matches!(activity, FocusModeActivity::Active { .. }) {
             self.refresh_focus_mode_readable_column();
             self.refresh_minimap();
             self.update_focus_mode_text_origin_guide();
             return;
         }
 
-        if active {
-            state
-                .normal_left_margin
-                .set(self.source_view().left_margin());
-            state
-                .normal_right_margin
-                .set(self.source_view().right_margin());
-            state.active.set(true);
-            self.refresh_focus_mode_readable_column();
-        } else {
-            state.active.set(false);
-            self.source_view()
-                .set_left_margin(state.normal_left_margin.get());
-            self.source_view()
-                .set_right_margin(state.normal_right_margin.get());
+        match (active, activity) {
+            (true, FocusModeActivity::Inactive) => {
+                let normal_left_margin = self.source_view().left_margin();
+                let normal_right_margin = self.source_view().right_margin();
+                state.update(|p| {
+                    p.activity = FocusModeActivity::Active {
+                        normal_left_margin,
+                        normal_right_margin,
+                    };
+                });
+                self.refresh_focus_mode_readable_column();
+            }
+            (
+                false,
+                FocusModeActivity::Active {
+                    normal_left_margin,
+                    normal_right_margin,
+                },
+            ) => {
+                state.update(|p| p.activity = FocusModeActivity::Inactive);
+                self.source_view().set_left_margin(normal_left_margin);
+                self.source_view().set_right_margin(normal_right_margin);
+            }
+            _ => {}
         }
         self.refresh_minimap();
         self.update_focus_mode_text_origin_guide();
@@ -160,8 +202,7 @@ impl LushtextEditorPage {
     pub(crate) fn set_focus_mode_target_columns(&self, target_columns: u32) {
         self.imp()
             .focus_mode
-            .target_columns
-            .set(target_columns.clamp(60, 120));
+            .update(|p| p.target_columns = target_columns.clamp(60, 120));
         self.refresh_focus_mode_readable_column();
     }
 
@@ -170,7 +211,9 @@ impl LushtextEditorPage {
     /// If Focus Mode is already active this also performs one centering pass so
     /// toggling the preference has an immediate visible effect.
     pub(crate) fn set_focus_mode_typewriter_scrolling(&self, enabled: bool) {
-        self.imp().focus_mode.typewriter_scrolling.set(enabled);
+        self.imp()
+            .focus_mode
+            .update(|p| p.typewriter_scrolling = enabled);
         self.center_cursor_for_focus_mode();
     }
 
@@ -188,15 +231,15 @@ impl LushtextEditorPage {
 
     /// Recompute readable-column margins after allocation or preference changes.
     pub(crate) fn refresh_focus_mode_readable_column(&self) {
-        let state = &self.imp().focus_mode;
-        if !state.active.get() {
+        let presentation = self.imp().focus_mode.presentation.get();
+        if !presentation.is_active() {
             return;
         }
 
         let margin = readable_column_margin(
             lushtext_model::values::Sp::new(self.source_view().width()),
             approximate_char_width_pango_units(self.source_view().upcast_ref::<gtk4::Widget>()),
-            state.target_columns.get(),
+            presentation.target_columns,
         )
         .as_sp();
         self.source_view().set_left_margin(margin);
@@ -248,19 +291,19 @@ impl LushtextEditorPage {
         else {
             return;
         };
-        guide.set_visible(self.imp().focus_mode.active.get());
+        guide.set_visible(self.imp().focus_mode.is_active());
         guide.queue_draw();
     }
 
     /// Report whether Focus Mode should temporarily hide this page's minimap.
     pub(crate) fn focus_mode_suppresses_minimap(&self) -> bool {
-        self.imp().focus_mode.active.get()
+        self.imp().focus_mode.is_active()
     }
 
     /// Center the insertion cursor when Focus Mode typewriter scrolling is active.
     fn center_cursor_for_focus_mode(&self) {
-        let state = &self.imp().focus_mode;
-        if !state.active.get() || !state.typewriter_scrolling.get() {
+        let presentation = self.imp().focus_mode.presentation.get();
+        if !presentation.is_active() || !presentation.typewriter_scrolling {
             return;
         }
         if !self.view_shows_document() {
@@ -278,7 +321,7 @@ fn draw_text_origin_guide(
     area: &gtk4::DrawingArea,
     cr: &gtk4::cairo::Context,
 ) {
-    if !editor.imp().focus_mode.active.get() {
+    if !editor.imp().focus_mode.is_active() {
         return;
     }
 

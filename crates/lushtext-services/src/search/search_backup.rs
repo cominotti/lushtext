@@ -18,7 +18,7 @@ use crate::search::content_search::{
     ContentDigest, MAIN_REPLACE_UNDO_BYTES, MAX_REPLACE_UNDO_RETAINED_BYTES, ReplaceUndoBackup,
     ReplaceUndoEntry, UndoOriginal, replace_undo_retained_byte_weight,
 };
-use crate::search::content_search::{ShrinkAction, shrink_step};
+use crate::search::content_search::{ShrinkAction, ShrinkBodyDisposition, shrink_step};
 use crate::{
     filesystem::{
         DirectoryScanPolicy, metadata as fs_metadata, mutate as fs_mutate, tree as fs_tree,
@@ -522,7 +522,7 @@ fn remove_unlisted_journal_entries(
                     clippy::unreachable,
                     reason = "drive stops on terminal and never passes Finish to executor"
                 )]
-                ShrinkAction::Finish { .. } => {
+                ShrinkAction::Finish(_) => {
                     unreachable!("`drive` never executes the terminal action")
                 }
             };
@@ -535,7 +535,9 @@ fn remove_unlisted_journal_entries(
             }
             removed.is_ok()
         });
-        if body_kept && let Some(body_name) = body.file_name().and_then(OsStr::to_str) {
+        if body_kept == ShrinkBodyDisposition::Kept
+            && let Some(body_name) = body.file_name().and_then(OsStr::to_str)
+        {
             kept_bodies.insert(body_name.to_owned());
         }
     }
@@ -551,11 +553,11 @@ impl Protocol for ShrinkRun {
     const KIND: ProtocolKind = ProtocolKind::Shrink;
     type Action = ShrinkAction;
     type Outcome = bool;
-    type End = bool;
+    type End = ShrinkBodyDisposition;
 
-    fn end(action: ShrinkAction) -> Option<bool> {
+    fn end(action: ShrinkAction) -> Option<ShrinkBodyDisposition> {
         match action {
-            ShrinkAction::Finish { body_kept } => Some(body_kept),
+            ShrinkAction::Finish(disposition) => Some(disposition),
             ShrinkAction::RemoveEntry | ShrinkAction::RemoveBody => None,
         }
     }

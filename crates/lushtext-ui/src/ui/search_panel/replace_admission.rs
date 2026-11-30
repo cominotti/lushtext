@@ -47,15 +47,120 @@
 //! wakeup and drops the parked run without calling back (`imp::dispose`).
 
 use std::cell::RefCell;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::glib;
 use gtk4::prelude::*;
 
-use lushtext_services::search::content_search::ReplaceJournalFreshness;
+use lushtext_model::values::ReplacePreviewGeneration;
+use lushtext_model::workspace::content_search::{ReplacePreviewOutcome, SearchMatchId};
+use lushtext_services::search::content_search::{ReplaceJournalFreshness, ReplaceProgress};
 
-use super::policy::{self, ReplaceAdmissionDecision, ReplaceAdmissionFacts, ReplaceWaitEnd};
+use super::policy::{
+    self, ReplaceAdmissionDecision, ReplaceAdmissionFacts, ReplacePreviewTicket, ReplaceWaitEnd,
+};
 use super::{GuardedReplacements, LushtextSearchPanel};
+
+/// Phase of Replace All preview generation, active selection, and confirmation.
+#[derive(Default)]
+pub enum PreviewPhase {
+    #[default]
+    Idle,
+    Generating {
+        cancel_token: Option<Arc<AtomicBool>>,
+    },
+    Active {
+        outcome: Box<crate::ui::plain_disposal::DisposalOwned<ReplacePreviewOutcome>>,
+        checked_match_ids: HashSet<SearchMatchId>,
+    },
+    PreparingSelection,
+}
+
+/// The cancel flag and progress counters of one Replace All run, shared with
+/// its worker (design D8). The panel holds them from the run's start to its
+/// terminal; the window's progress poll reads the counters.
+#[derive(Clone)]
+pub(crate) struct ReplaceRunControl {
+    /// Set by Cancel Replace All; the worker checks it per chunk.
+    pub(crate) cancel: Arc<AtomicBool>,
+    /// Files, bytes and phase the worker has reached.
+    pub(crate) progress: Arc<ReplaceProgress>,
+}
+
+/// Latest plain-Rust preview request retained by the panel's single-flight worker.
+pub(super) struct ReplacePreviewRequest {
+    pub(super) search_matches:
+        std::sync::Arc<Vec<lushtext_model::workspace::content_search::SearchMatch>>,
+    pub(super) replacement_text: String,
+    /// Identity of this attempt, validated as a unit when the worker resumes.
+    pub(super) ticket: ReplacePreviewTicket,
+}
+
+/// Single-flight worker phase for Replace All preview and retirement.
+#[derive(Default)]
+pub(super) enum PreviewWorkerPhase {
+    #[default]
+    Idle,
+    Busy {
+        queued_request: Option<ReplacePreviewRequest>,
+    },
+}
+
+/// Phase of an in-flight durable Replace All run.
+#[derive(Default)]
+pub(super) enum ReplaceRunPhase {
+    #[default]
+    Idle,
+    InFlight {
+        control: ReplaceRunControl,
+        intent: Option<super::policy::ReplaceRunIntent>,
+    },
+}
+
+/// Captured request intent from the most recently accepted preview.
+#[derive(Default)]
+pub(super) enum AcceptedPreviewIntent {
+    #[default]
+    None,
+    Captured(super::policy::ReplaceRunIntent),
+}
+
+impl AcceptedPreviewIntent {
+    pub(super) fn as_intent(&self) -> Option<&super::policy::ReplaceRunIntent> {
+        match self {
+            Self::None => None,
+            Self::Captured(intent) => Some(intent),
+        }
+    }
+}
+
+/// Worker phase paired with the last accepted preview run intent.
+#[derive(Default)]
+pub(super) struct ReplaceWorkerAndIntent {
+    pub(super) worker: PreviewWorkerPhase,
+    pub(super) accepted_intent: AcceptedPreviewIntent,
+}
+
+/// Scalar preview and retirement counters owned by [`super::replace_execution::ReplaceExecutionState`].
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReplacePreviewMetrics {
+    pub(super) preview_generation: ReplacePreviewGeneration,
+    pub(super) preview_retirement_jobs: u64,
+    pub(super) preview_selection_jobs: u64,
+}
+
+/// Shared counter of preview/selection retirement jobs currently in flight.
+#[derive(Default)]
+pub(super) struct PreviewRetirementCounter(pub(super) AtomicUsize);
+
+impl PreviewRetirementCounter {
+    pub(super) fn pending(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 /// Phase of a confirmed Replace All run awaiting disposal capacity.
 #[derive(Default)]

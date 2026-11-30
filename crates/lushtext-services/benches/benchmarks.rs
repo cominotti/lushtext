@@ -1981,7 +1981,7 @@ fn bench_editor_file_io(c: &mut Criterion) {
                             black_box(&text),
                             DocumentEncoding::Windows1252,
                             SaveLineEnding::Crlf,
-                            false,
+                            editor_io::LossyEncodingPolicy::Reject,
                         )
                         .expect("expected operation to succeed");
                         dir

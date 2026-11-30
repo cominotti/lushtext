@@ -515,19 +515,30 @@ Zero-cost `#[repr(transparent)]`, `Copy`, `const fn` domain value types live in
 `lushtext_model::values`:
 
 - **Units (`values/units.rs`)**: `Bytes(u64)`, `Sp(i32)`, `Micros(u64)`,
-  `CharCount(u64)`, `LineIndex(u32)` with saturating arithmetic and
-  compile-time `size_of` layout assertions (`const _: () = assert!(...)`).
+  `UnixSecs(u64)`, `UnixMillis(u64)`, `MonotonicMicros(u64)`, `CharCount(u64)`,
+  `LineIndex(u32)`, `LineNumber(NonZeroU64)`, and `TabWidth` (`1..=12`) with
+  saturating/checked arithmetic and compile-time `size_of` layout assertions
+  (`const _: () = assert!(...)`).
 - **Generations & IDs (`values/generations.rs`, `values/ids.rs`)**: generated via
   `define_generation!` (monotonic `.next()` via `wrapping_add(1)`) and
-  `define_id!` (`EditorId`, etc.), with `#[serde(transparent)]` and
-  `#[cfg_attr(kani, derive(kani::Arbitrary))]`.
+  `define_id!` (`EditorId`, `DraftId`, `SnapshotId`, `StoreKey`, `WidgetPtrKey`,
+  etc.), with `#[serde(transparent)]` and
+  `#[cfg_attr(kani, derive(kani::Arbitrary))]`. Use `ui::{store_key,
+  widget_ptr_key}` and `page.editor_id()` instead of raw `as_ptr() as usize`.
+- **Policy & RAII guards**: prefer domain enums (`LossyEncodingPolicy`) and
+  drop-safe RAII guards (`FileIndexMutationBatch`, `ui::ReentrancyGuard`,
+  `TabProjectionBatchGuard`) over raw boolean flags, `Option<bool>`/`Result<bool, _>`
+  boundary returns, `Option<Option<T>>`, `KIND_*` tagged unions, or flat
+  mutable `Option`/`bool` state bags.
 
 **No newtype soup rule:** apply unit/generation/ID wrappers strictly at
 module/workflow boundaries (`seams.rs`, `policy.rs`, state structs, and
 unit-carrying threshold constants in `docs/thresholds.md`), leaving local loop
 indices (`usize`), slice indexing, and single-function temporaries as primitives.
-`scripts/check-domain-value-types.py` (in `invowk cmd check policy`) gates both the
-layout assertions and boundary field usage.
+`scripts/check-domain-value-types.py` and `crates/lushtext-lint`
+(`scripts/rust-ast-policy.toml` strict `0` across all 8 rules via `invowk cmd
+check rust-ast-policy`, in `invowk cmd check policy`) gate both layout
+assertions and AST/boundary usage.
 
 ## Two-Zone Rust Rule (Hot / Kani / Arena vs Cold / Orchestration)
 

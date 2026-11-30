@@ -132,20 +132,22 @@ pub enum ChunkStep {
 }
 
 /// How far the context engine has reported analysis after inserting a chunk.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum AnalysisExtent {
     /// Analysis has not yet reached the buffer end.
+    #[default]
     Partial,
     /// Analysis has reached the end of the installed text.
     ToEnd,
 }
 
 /// Whether the current chunk has already yielded once for background analysis.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum ChunkWaitState {
     /// First attempt for this chunk.
+    #[default]
     Initial,
     /// Already yielded once for the context worker.
     Waited,
@@ -165,25 +167,32 @@ pub const fn next_chunk_step(extent: AnalysisExtent, wait_state: ChunkWaitState)
     }
 }
 
+/// Language-attach stage observed by a chunked highlighted install.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum AttachStage {
+    /// The install has not requested its language attach stage yet.
+    #[default]
+    NotRequested,
+    /// The attach stage was requested and is still pending.
+    Pending,
+    /// The attach stage finished and left a language on the buffer.
+    Attached,
+    /// The attach stage finished with no language attached.
+    Unavailable,
+}
+
 /// What one chunked install knows when its next chunk could go in.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "pure policy fact bundle across independent chunking predicates"
-)]
 pub struct ChunkFacts {
     /// Chunks already in the buffer.
     pub chunks_inserted: u64,
-    /// Whether this install has asked for the language attach.
-    pub attach_requested: bool,
-    /// Whether that attach stage is still pending.
-    pub attach_pending: bool,
-    /// Whether the buffer has a language now.
-    pub language_attached: bool,
+    /// State of the install's language-attach request.
+    pub attach: AttachStage,
     /// Whether the engine has reported the buffer analysed to its end (A84).
-    pub analysed_to_end: bool,
+    pub analysis: AnalysisExtent,
     /// Whether this chunk already waited once for the analysis.
-    pub waited: bool,
+    pub wait: ChunkWaitState,
 }
 
 /// What a chunked install does next.
@@ -213,28 +222,14 @@ pub const fn chunk_gate(facts: ChunkFacts) -> ChunkGate {
     if facts.chunks_inserted == 0 {
         return ChunkGate::Insert;
     }
-    if !facts.attach_requested {
-        return ChunkGate::RequestAttach;
-    }
-    if facts.attach_pending {
-        return ChunkGate::AwaitAttach;
-    }
-    if !facts.language_attached {
-        return ChunkGate::InsertUnhighlighted;
-    }
-    let extent = if facts.analysed_to_end {
-        AnalysisExtent::ToEnd
-    } else {
-        AnalysisExtent::Partial
-    };
-    let wait_state = if facts.waited {
-        ChunkWaitState::Waited
-    } else {
-        ChunkWaitState::Initial
-    };
-    match next_chunk_step(extent, wait_state) {
-        ChunkStep::Insert => ChunkGate::Insert,
-        ChunkStep::AwaitAnalysis => ChunkGate::AwaitAnalysis,
+    match facts.attach {
+        AttachStage::NotRequested => ChunkGate::RequestAttach,
+        AttachStage::Pending => ChunkGate::AwaitAttach,
+        AttachStage::Unavailable => ChunkGate::InsertUnhighlighted,
+        AttachStage::Attached => match next_chunk_step(facts.analysis, facts.wait) {
+            ChunkStep::Insert => ChunkGate::Insert,
+            ChunkStep::AwaitAnalysis => ChunkGate::AwaitAnalysis,
+        },
     }
 }
 
@@ -289,27 +284,25 @@ mod tests {
         };
         assert_eq!(chunk_gate(after_first), ChunkGate::RequestAttach);
         let requested = ChunkFacts {
-            attach_requested: true,
-            attach_pending: true,
+            attach: AttachStage::Pending,
             ..after_first
         };
         assert_eq!(chunk_gate(requested), ChunkGate::AwaitAttach);
         let attached = ChunkFacts {
-            attach_pending: false,
-            language_attached: true,
+            attach: AttachStage::Attached,
             ..requested
         };
         assert_eq!(chunk_gate(attached), ChunkGate::AwaitAnalysis);
         assert_eq!(
             chunk_gate(ChunkFacts {
-                analysed_to_end: true,
+                analysis: AnalysisExtent::ToEnd,
                 ..attached
             }),
             ChunkGate::Insert
         );
         assert_eq!(
             chunk_gate(ChunkFacts {
-                language_attached: false,
+                attach: AttachStage::Unavailable,
                 ..attached
             }),
             ChunkGate::InsertUnhighlighted

@@ -98,7 +98,9 @@ impl LushtextWindow {
         let window_weak = self.downgrade();
         keys.connect_key_pressed(move |_, _, _, _| {
             if let Some(window) = window_weak.upgrade() {
-                window.imp().user_input_since_map.set(true);
+                window.imp().update_shell_flags(|flags| {
+                    flags.user_input_since_map = true;
+                });
             }
             glib::Propagation::Proceed
         });
@@ -111,12 +113,18 @@ impl LushtextWindow {
         let window_weak = self.downgrade();
         buttons.connect_pressed(move |_, _, _, _| {
             if let Some(window) = window_weak.upgrade() {
-                window.imp().user_input_since_map.set(true);
+                window.imp().update_shell_flags(|flags| {
+                    flags.user_input_since_map = true;
+                });
             }
         });
         self.add_controller(buttons);
 
-        self.connect_map(|window| window.imp().user_input_since_map.set(false));
+        self.connect_map(|window| {
+            window.imp().update_shell_flags(|flags| {
+                flags.user_input_since_map = false;
+            });
+        });
     }
 
     /// Give the keyboard to the selected document's editor after an activation
@@ -129,7 +137,9 @@ impl LushtextWindow {
     /// that finished first), the handoff waits for it instead of forcing it,
     /// and decides then.
     pub(super) fn hand_focus_to_opened_document(&self) {
-        self.imp().opened_document_handoff_pending.set(true);
+        self.imp().update_shell_flags(|flags| {
+            flags.opened_document_handoff_pending = true;
+        });
         self.after_content_revealed(|window| {
             if window.hand_focus_to_selected_document_now() == HandoffAttempt::Retry {
                 window.retry_opened_document_handoff();
@@ -148,7 +158,7 @@ impl LushtextWindow {
     /// waited behind its own layout; a view that lays nothing out while its
     /// tab is not yet shown (`defer-background-tab-layout`) installs sooner.
     pub(in crate::ui::window) fn opened_document_focus_pending(&self) -> bool {
-        self.imp().opened_document_handoff_pending.get()
+        self.imp().shell_flags().opened_document_handoff_pending
             || self.imp().session.has_active_restore_runtime()
             || self.composition_activation_adds_pages()
     }
@@ -156,7 +166,9 @@ impl LushtextWindow {
     /// The handoff finished (focused, or decided not to): project the
     /// notification surfaces again, so an alert it held back is announced.
     pub(in crate::ui::window) fn finish_opened_document_handoff(&self) {
-        self.imp().opened_document_handoff_pending.set(false);
+        self.imp().update_shell_flags(|flags| {
+            flags.opened_document_handoff_pending = false;
+        });
         crate::ui::responsiveness_probe::span("focus_handoff_render", || {
             self.render_notifications();
         });
@@ -168,7 +180,7 @@ impl LushtextWindow {
         };
         let facts = OpenedDocumentFocusFacts {
             focus: self.opened_document_focus(),
-            user_input_since_map: self.imp().user_input_since_map.get(),
+            user_input_since_map: self.imp().shell_flags().user_input_since_map,
             dialog_visible: libadwaita::prelude::AdwApplicationWindowExt::visible_dialog(self)
                 .is_some(),
             transient_surface_open: self.transient_surface_open(),

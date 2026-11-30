@@ -27,31 +27,34 @@ use lushtext_model::document::paragraph_boundary::DocumentProfile;
 use lushtext_model::document::protected_fold::{FoldPlan, FoldRange, FoldThresholds, plan_folds};
 
 /// The per-editor Protected View state.
-#[derive(Debug)]
-pub struct ProtectedViewRuntime {
-    session: Cell<ProtectedSession>,
+#[derive(Clone, Copy, Debug)]
+struct ProtectedViewState {
+    session: ProtectedSession,
     /// A reload from disk just left Protected View: the next install terminal
     /// makes the view editable again, once.
-    exit_pending: Cell<bool>,
+    exit_pending: bool,
+    /// What the session's fold hides (evidence and the automation snapshot).
+    fold_summary: FoldSummary,
+}
+
+impl Default for ProtectedViewState {
+    fn default() -> Self {
+        Self {
+            session: ProtectedSession::EDITABLE,
+            exit_pending: false,
+            fold_summary: FoldSummary::default(),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct ProtectedViewRuntime {
+    facts: Cell<ProtectedViewState>,
     /// The session's immutable text source (design D4).
     source: RefCell<Option<ProtectedTextSource>>,
-    /// What the session's fold hides (evidence and the automation snapshot).
-    fold_summary: Cell<FoldSummary>,
     /// The session's fold plan, absolute paragraph numbers: what find and
     /// navigation read to tell a visible column from a hidden one.
     fold_plan: RefCell<Option<std::sync::Arc<FoldPlan>>>,
-}
-
-impl Default for ProtectedViewRuntime {
-    fn default() -> Self {
-        Self {
-            session: Cell::new(ProtectedSession::EDITABLE),
-            exit_pending: Cell::new(false),
-            source: RefCell::new(None),
-            fold_summary: Cell::new(FoldSummary::default()),
-            fold_plan: RefCell::new(None),
-        }
-    }
 }
 
 /// Which whole-content install is starting, as the installers know it.
@@ -64,17 +67,46 @@ pub(crate) enum ProtectedInstallSource {
 }
 
 impl ProtectedViewRuntime {
+    fn update_facts<R>(&self, f: impl FnOnce(&mut ProtectedViewState) -> R) -> R {
+        let mut facts = self.facts.get();
+        let out = f(&mut facts);
+        self.facts.set(facts);
+        out
+    }
+
     fn advance(&self, event: SessionEvent) -> ProtectedSession {
-        let next = self.session.get().on_event(event);
-        self.session.set(next);
-        next
+        self.update_facts(|facts| {
+            let next = facts.session.on_event(event);
+            facts.session = next;
+            next
+        })
+    }
+
+    fn session(&self) -> ProtectedSession {
+        self.facts.get().session
+    }
+
+    fn fold_summary(&self) -> FoldSummary {
+        self.facts.get().fold_summary
+    }
+
+    fn set_fold_summary(&self, summary: FoldSummary) {
+        self.update_facts(|facts| facts.fold_summary = summary);
+    }
+
+    fn set_exit_pending(&self, exit_pending: bool) {
+        self.update_facts(|facts| facts.exit_pending = exit_pending);
+    }
+
+    fn take_exit_pending(&self) -> bool {
+        self.update_facts(|facts| std::mem::take(&mut facts.exit_pending))
     }
 }
 
 impl LushtextEditorPage {
     /// The editor's Protected View session.
     pub(crate) fn protected_session(&self) -> ProtectedSession {
-        self.imp_protected_view().session.get()
+        self.imp_protected_view().session()
     }
 
     /// Whether the editor is in Protected View.
@@ -117,19 +149,15 @@ impl LushtextEditorPage {
         };
         self.cancel_protected_source_capture();
         let runtime = self.imp_protected_view();
-        let was_protected = runtime.session.get().protected;
+        let was_protected = runtime.session().protected;
         let next = runtime.advance(event);
-        runtime
-            .fold_summary
-            .set(
-                profile
-                    .fold_plan
-                    .as_deref()
-                    .map_or_else(FoldSummary::default, |plan| FoldSummary {
-                        folded_paragraphs: plan.folded_paragraphs(),
-                        hidden_chars: plan.hidden_chars(),
-                    }),
-            );
+        runtime.set_fold_summary(profile.fold_plan.as_deref().map_or_else(
+            FoldSummary::default,
+            |plan| FoldSummary {
+                folded_paragraphs: plan.folded_paragraphs(),
+                hidden_chars: plan.hidden_chars(),
+            },
+        ));
         runtime.fold_plan.replace(profile.fold_plan.clone());
         if next.protected {
             let view = self.source_view();
@@ -139,7 +167,7 @@ impl LushtextEditorPage {
             self.set_protected_primary_selection_off(true);
             self.set_protected_surfaces(true);
         } else if was_protected {
-            runtime.exit_pending.set(true);
+            runtime.set_exit_pending(true);
             self.source_view().set_editable(true);
         }
     }
@@ -153,7 +181,7 @@ impl LushtextEditorPage {
         body: DisposalOwned<String>,
     ) -> Option<DisposalOwned<String>> {
         let runtime = self.imp_protected_view();
-        if runtime.session.get().protected {
+        if runtime.session().protected {
             runtime
                 .source
                 .replace(Some(ProtectedTextSource::retain(body)));
@@ -187,15 +215,15 @@ impl LushtextEditorPage {
     /// again through [`reassert_protected_view_properties`](Self::reassert_protected_view_properties).
     pub(crate) fn abandon_protected_install(&self) {
         let runtime = self.imp_protected_view();
-        if !runtime.session.get().protected {
+        if !runtime.session().protected {
             return;
         }
         self.cancel_protected_source_capture();
         runtime.source.replace(None);
-        runtime.fold_summary.set(FoldSummary::default());
+        runtime.set_fold_summary(FoldSummary::default());
         runtime.fold_plan.replace(None);
         runtime.advance(SessionEvent::ReloadFromDisk { protected: false });
-        runtime.exit_pending.set(true);
+        runtime.set_exit_pending(true);
     }
 
     /// At an install terminal, after the installer restored the editable and
@@ -204,11 +232,11 @@ impl LushtextEditorPage {
     pub(crate) fn reassert_protected_view_properties(&self) {
         let runtime = self.imp_protected_view();
         let view = self.source_view();
-        if runtime.session.get().protected {
+        if runtime.session().protected {
             view.set_editable(false);
             view.set_cursor_visible(false);
             self.request_protected_alert();
-        } else if runtime.exit_pending.take() {
+        } else if runtime.take_exit_pending() {
             // A reload made the view editable before its first slice
             // (`begin_protected_install`), so this is a no-op there and
             // invalidates nothing; an abandoned (cancelled) protected install
@@ -292,7 +320,7 @@ impl LushtextEditorPage {
         self.set_protected_surfaces(true);
         self.request_protected_alert();
         let runtime = self.imp_protected_view();
-        runtime.fold_summary.set(summary);
+        runtime.set_fold_summary(summary);
         runtime
             .fold_plan
             .replace(Some(std::sync::Arc::new(FoldPlan::from_ranges(applied))));
@@ -319,7 +347,7 @@ impl LushtextEditorPage {
     /// The editor's Protected View state, as a resumed stage checks it.
     pub(crate) fn protected_view_facts(&self) -> ProtectedViewFacts {
         let runtime = self.imp_protected_view();
-        let session = runtime.session.get();
+        let session = runtime.session();
         let has_source = runtime.source.borrow().is_some();
         ProtectedViewFacts {
             session,
@@ -328,7 +356,7 @@ impl LushtextEditorPage {
             } else {
                 ProtectedViewReason::LongParagraph
             },
-            folds: runtime.fold_summary.get(),
+            folds: runtime.fold_summary(),
             source: match (has_source, session.entered_by_edit) {
                 (true, false) => ProtectedSourceState::Retained,
                 (true, true) => ProtectedSourceState::Captured,
@@ -411,7 +439,7 @@ impl LushtextEditorPage {
         self.set_protected_primary_selection_off(false);
         self.set_protected_surfaces(false);
         let runtime = self.imp_protected_view();
-        runtime.fold_summary.set(FoldSummary::default());
+        runtime.set_fold_summary(FoldSummary::default());
         runtime.fold_plan.replace(None);
         runtime.source.replace(None);
         self.cancel_protected_source_capture();
@@ -485,7 +513,7 @@ fn contiguous_runs(lines: &[(u64, u64)]) -> impl Iterator<Item = &[(u64, u64)]> 
 impl LushtextEditorPage {
     /// What the session's fold hides.
     pub(crate) fn protected_fold_summary(&self) -> FoldSummary {
-        self.imp_protected_view().fold_summary.get()
+        self.imp_protected_view().fold_summary()
     }
 }
 

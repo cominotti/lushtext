@@ -189,7 +189,7 @@ fn assert_selected_tab_in_view(window: &LushtextWindow, shape: &str) {
     // The evidence (and the automation snapshot it feeds) reads the same.
     assert_eq!(
         evidence(window).selected_tab_in_view,
-        Some(true),
+        lushtext_ui::ui::window::SelectedTabVisibility::InView,
         "{shape}: the evidence reports the selected tab in view"
     );
 }
@@ -746,7 +746,7 @@ fn test_a_restore_leaves_the_selected_tab_in_view() {
     scroll_to(&window, f64::from(max_value(&window)));
     assert_eq!(
         evidence(&window).selected_tab_in_view,
-        Some(false),
+        lushtext_ui::ui::window::SelectedTabVisibility::OutOfView,
         "the evidence reports the selected tab out of view at the strip's end"
     );
 
@@ -1788,7 +1788,7 @@ fn test_a_restore_behind_focus_mode_shows_the_selected_tab_when_the_strip_return
         );
         assert_eq!(
             evidence(&window).selected_tab_in_view,
-            None,
+            lushtext_ui::ui::window::SelectedTabVisibility::NotApplicable,
             "a hidden strip shows no tab, in view or not"
         );
         activate_action(&window, "toggle-focus-mode");

@@ -180,14 +180,16 @@ impl LushtextEditorPage {
         let minimap = &self.imp().minimap;
         let projection = &minimap.projection;
         let source_map = minimap.source_map.borrow().as_ref().cloned()?;
-        let marker_strip = projection.marker_strip.borrow().as_ref().cloned()?;
+        let marker_strip = projection.markers.borrow().strip.clone()?;
         let geometry = marker_bin_geometry(&source_map, &marker_strip)?;
-        let marker_generation = projection.marker_generation.get();
-        let search_generation = projection.search_generation.get();
+        let meta = projection.meta();
+        let marker_generation = meta.marker_generation;
+        let search_generation = meta.search_generation;
         let search_complete = self.search_scan_complete();
         let reusable = projection
-            .marker_bins
+            .markers
             .borrow()
+            .bins
             .as_ref()
             .is_some_and(|bins| {
                 bins.geometry == geometry
@@ -196,7 +198,7 @@ impl LushtextEditorPage {
                     && bins.search_complete == search_complete
             });
         if !reusable {
-            let previous = projection.marker_bins.borrow_mut().take();
+            let previous = projection.markers.borrow_mut().bins.take();
             let bins = compute_marker_bins(
                 self,
                 &source_map,
@@ -204,10 +206,10 @@ impl LushtextEditorPage {
                 (marker_generation, search_generation, search_complete),
                 previous.as_ref(),
             );
-            projection.marker_bins.replace(Some(bins));
+            projection.markers.borrow_mut().bins = Some(bins);
         }
-        let bins = projection.marker_bins.borrow();
-        bins.as_ref().map(read)
+        let markers = projection.markers.borrow();
+        markers.bins.as_ref().map(read)
     }
 
     /// Whether the in-tab search has a completed scan the search index may
@@ -230,8 +232,9 @@ impl LushtextEditorPage {
 
     /// Invalidate the bins of every kind and redraw the strip.
     pub(super) fn note_marker_change(&self) {
-        let generation = &self.imp().minimap.projection.marker_generation;
-        generation.set(generation.get().next());
+        self.imp().minimap.projection.update_meta(|meta| {
+            meta.marker_generation = meta.marker_generation.next();
+        });
         self.queue_marker_strip_draw();
     }
 
@@ -310,7 +313,10 @@ impl LushtextEditorPage {
             );
         }
         let availability = current_availability(self);
-        self.imp().minimap.projection.availability.set(availability);
+        self.imp()
+            .minimap
+            .projection
+            .update_meta(|meta| meta.availability = availability);
         if availability != MinimapAvailability::Reduced {
             self.imp().minimap.refresh.reduced_feedback_shown.set(false);
         }
@@ -343,7 +349,7 @@ impl LushtextEditorPage {
             self.record_scroll_from_cancelled_reflow();
             self.sync_projection_geometry();
             self.drop_minimap_reflow_freeze();
-            minimap.projection.marker_bins.take();
+            minimap.projection.markers.borrow_mut().bins.take();
             self.note_marker_change();
             if availability != MinimapAvailability::Visible {
                 self.publish_minimap_unavailable_feedback_if_needed(availability);
@@ -371,7 +377,8 @@ impl LushtextEditorPage {
 
     /// Queue a redraw of the semantic marker strip when it exists.
     pub(super) fn queue_marker_strip_draw(&self) {
-        if let Some(strip) = self.imp().minimap.projection.marker_strip.borrow().as_ref() {
+        let strip = self.imp().minimap.projection.markers.borrow().strip.clone();
+        if let Some(strip) = strip {
             strip.queue_draw();
         }
     }
@@ -812,11 +819,10 @@ fn compute_marker_bins(
                 {
                     let analysis = &imp.minimap.analysis;
                     let cache = analysis.cache.borrow();
+                    let generation = analysis.metrics().generation;
                     cache
                         .as_ref()
-                        .filter(|cache| {
-                            cache.generation == analysis.generation.get() && cache.markers_collected
-                        })
+                        .filter(|cache| cache.generation == generation && cache.markers_collected)
                         .map(|cache| {
                             mark_row_groups(&groups, |line| {
                                 first_sorted_line_at_or_after(&cache.result.long_line_lines, line)

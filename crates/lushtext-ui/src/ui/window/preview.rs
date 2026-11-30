@@ -37,6 +37,80 @@ const PREPARING_MARKDOWN_PREVIEW: &str = "Preparing Markdown preview…";
 /// Kind: coverage window; a power of two, rounded up.
 const PREVIEW_SIDEBAR_ALLOCATION_MAX_FRAMES: u32 = 8;
 
+/// Mutually exclusive Markdown preview surface states.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PreviewSurface {
+    #[default]
+    Hidden,
+    SideBySide {
+        sidebar_show_deferred: bool,
+    },
+    PreviewOnly,
+}
+
+/// Window-owned preview layout presentation state (`preview-pane-position` + active surface).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreviewPresentation {
+    pub surface: PreviewSurface,
+    pub preferred_width: lushtext_model::values::Sp,
+}
+
+impl PreviewPresentation {
+    #[must_use]
+    pub const fn is_pane_visible(self) -> bool {
+        matches!(self.surface, PreviewSurface::SideBySide { .. })
+    }
+
+    #[must_use]
+    pub const fn is_preview_only(self) -> bool {
+        matches!(self.surface, PreviewSurface::PreviewOnly)
+    }
+
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        !matches!(self.surface, PreviewSurface::Hidden)
+    }
+
+    #[must_use]
+    pub const fn is_sidebar_show_deferred(self) -> bool {
+        matches!(
+            self.surface,
+            PreviewSurface::SideBySide {
+                sidebar_show_deferred: true
+            }
+        )
+    }
+
+    pub fn set_pane_visible(&mut self, visible: bool) {
+        if visible {
+            if !matches!(self.surface, PreviewSurface::SideBySide { .. }) {
+                self.surface = PreviewSurface::SideBySide {
+                    sidebar_show_deferred: false,
+                };
+            }
+        } else if matches!(self.surface, PreviewSurface::SideBySide { .. }) {
+            self.surface = PreviewSurface::Hidden;
+        }
+    }
+
+    pub fn set_preview_only(&mut self, enabled: bool) {
+        if enabled {
+            self.surface = PreviewSurface::PreviewOnly;
+        } else if matches!(self.surface, PreviewSurface::PreviewOnly) {
+            self.surface = PreviewSurface::Hidden;
+        }
+    }
+
+    pub fn set_sidebar_show_deferred(&mut self, deferred: bool) {
+        if let PreviewSurface::SideBySide {
+            sidebar_show_deferred,
+        } = &mut self.surface
+        {
+            *sidebar_show_deferred = deferred;
+        }
+    }
+}
+
 /// Register the preview-related actions on the window.
 ///
 /// Stateful toggles back the visible UI, while parameterized target-state
@@ -66,10 +140,12 @@ pub fn setup_preview_actions(window: &LushtextWindow) {
                     window.ensure_composed(StagedSurface::Content);
                 }
                 action.set_state(state);
-                if new_visible && window.imp().preview_mode.get() {
+                if new_visible && window.imp().preview().is_preview_only() {
                     window.exit_preview_only_mode_now();
                 }
-                window.imp().preview_visible.set(new_visible);
+                window
+                    .imp()
+                    .update_preview(|preview| preview.set_pane_visible(new_visible));
                 window.apply_preview_shell_state();
                 crate::ui::settings_writes::set_boolean(keys::PREVIEW_PANE_VISIBLE, new_visible);
                 if new_visible {
@@ -106,7 +182,7 @@ pub fn setup_preview_actions(window: &LushtextWindow) {
             };
             if let Some(window) = window_weak.upgrade() {
                 // No-op if side-by-side is visible.
-                if window.imp().preview_visible.get() {
+                if window.imp().preview().is_pane_visible() {
                     return;
                 }
                 if window.is_focus_mode_active() {
@@ -117,7 +193,9 @@ pub fn setup_preview_actions(window: &LushtextWindow) {
                     window.ensure_composed(StagedSurface::Content);
                 }
                 action.set_state(state);
-                window.imp().preview_mode.set(new_mode);
+                window
+                    .imp()
+                    .update_preview(|preview| preview.set_preview_only(new_mode));
                 window.apply_preview_shell_state();
                 window.refresh_focus_mode_preview_column();
                 if new_mode {
@@ -173,9 +251,10 @@ impl LushtextWindow {
     /// so the same Markdown preview widget fills the content area.
     pub(super) fn apply_preview_shell_state(&self) {
         let imp = self.imp();
-        let preview_only = imp.preview_mode.get();
-        let side_by_side = imp.preview_visible.get();
-        let preview_active = preview_only || side_by_side;
+        let preview = imp.preview();
+        let preview_only = preview.is_preview_only();
+        let side_by_side = preview.is_pane_visible();
+        let preview_active = preview.is_active();
 
         self.sync_preview_width_constraints(self.width());
 
@@ -238,7 +317,11 @@ impl LushtextWindow {
     /// the sidebar is shown anyway.
     fn show_preview_sidebar_once_allocated(&self) {
         let imp = self.imp();
-        if imp.preview_sidebar_show_deferred.replace(true) {
+        if imp.update_preview(|preview| {
+            let was = preview.is_sidebar_show_deferred();
+            preview.set_sidebar_show_deferred(true);
+            was
+        }) {
             return;
         }
         let window_weak = self.downgrade();
@@ -249,7 +332,10 @@ impl LushtextWindow {
                     return glib::ControlFlow::Break;
                 };
                 let imp = window.imp();
-                let wanted = imp.preview_visible.get() && !imp.preview_mode.get();
+                let wanted = {
+                    let preview = imp.preview();
+                    preview.is_pane_visible() && !preview.is_preview_only()
+                };
                 let waited = frames_waited.get();
                 if wanted
                     && !preview_sidebar_has_allocation(split_view)
@@ -258,7 +344,7 @@ impl LushtextWindow {
                     frames_waited.set(waited + 1);
                     return glib::ControlFlow::Continue;
                 }
-                imp.preview_sidebar_show_deferred.set(false);
+                imp.update_preview(|preview| preview.set_sidebar_show_deferred(false));
                 if wanted && !split_view.shows_sidebar() {
                     split_view.set_show_sidebar(true);
                     // Showing the sidebar marks the preview accessibly hidden;
@@ -280,12 +366,12 @@ impl LushtextWindow {
         let imp = self.imp();
         let available_width =
             lushtext_model::values::Sp::new(effective_preview_available_width(self, window_width));
-        let preferred_width = preferred_preview_width(imp.preferred_preview_width.get());
+        let preferred_width = preferred_preview_width(imp.preview().preferred_width);
         let preview_width =
             f64::from(clamped_preview_width(preferred_width, available_width).as_sp());
         let changed = set_preview_split_fixed_width(&imp.preview_split_view, preview_width);
 
-        if changed && (imp.preview_visible.get() || imp.preview_mode.get()) {
+        if changed && imp.preview().is_active() {
             self.queue_preview_layout_settle();
         }
     }
@@ -297,7 +383,7 @@ impl LushtextWindow {
     /// widget repair rather than a custom paned animation.
     pub(super) fn queue_preview_layout_settle(&self) {
         let imp = self.imp();
-        if !imp.preview_visible.get() && !imp.preview_mode.get() {
+        if !imp.preview().is_active() {
             let _ = imp.preview_transition_settle.clear();
             return;
         }
@@ -307,7 +393,7 @@ impl LushtextWindow {
             std::time::Duration::from_millis(PREVIEW_SETTLE_DELAY_MS),
             move |window, handle| {
                 let imp = window.imp();
-                if imp.preview_visible.get() || imp.preview_mode.get() {
+                if imp.preview().is_active() {
                     let window_weak = window.downgrade();
                     imp.markdown_preview
                         .queue_code_block_width_refresh_after(move || {
@@ -366,13 +452,14 @@ impl LushtextWindow {
     /// Focus Mode can suppress the pane without changing the user's preference.
     pub(super) fn set_preview_pane_visible_for_focus_mode(&self, show: bool) {
         let imp = self.imp();
-        if imp.preview_visible.get() == show {
+        let preview = imp.preview();
+        if preview.is_pane_visible() == show {
             return;
         }
-        if show && imp.preview_mode.get() {
+        if show && preview.is_preview_only() {
             self.exit_preview_only_mode_now();
         }
-        imp.preview_visible.set(show);
+        imp.update_preview(|preview| preview.set_pane_visible(show));
         self.set_preview_action_state("toggle-preview-pane", show);
         self.apply_preview_shell_state();
         if show {
@@ -386,10 +473,10 @@ impl LushtextWindow {
     /// window records that preview state changed while focused.
     pub(super) fn set_preview_mode_for_focus_mode(&self, enabled: bool) {
         let imp = self.imp();
-        if imp.preview_mode.get() == enabled {
+        if imp.preview().is_preview_only() == enabled {
             return;
         }
-        imp.preview_mode.set(enabled);
+        imp.update_preview(|preview| preview.set_preview_only(enabled));
         self.set_preview_action_state("toggle-preview-mode", enabled);
         self.apply_preview_shell_state();
         self.refresh_focus_mode_preview_column();
@@ -422,7 +509,7 @@ impl LushtextWindow {
     /// Side-by-side and preview-only remain mutually exclusive, so a request
     /// for preview-only first exits side-by-side through the same action system.
     fn set_preview_mode_target(&self, enabled: bool) {
-        if enabled && self.imp().preview_visible.get() {
+        if enabled && self.imp().preview().is_pane_visible() {
             self.change_preview_action_state("toggle-preview-pane", false);
         }
         self.change_preview_action_state("toggle-preview-mode", enabled);
@@ -446,11 +533,11 @@ impl LushtextWindow {
     /// state, layout state, and widget visibility from drifting apart.
     pub(super) fn exit_preview_only_mode_now(&self) {
         let imp = self.imp();
-        if !imp.preview_mode.get() {
+        if !imp.preview().is_preview_only() {
             return;
         }
 
-        imp.preview_mode.set(false);
+        imp.update_preview(|preview| preview.set_preview_only(false));
         self.set_preview_action_state("toggle-preview-mode", false);
         self.apply_preview_shell_state();
         self.refresh_focus_mode_preview_column();
@@ -467,7 +554,7 @@ impl LushtextWindow {
         let _ = imp.preview_render_debounce.invalidate();
 
         // Only refresh if some form of preview is visible.
-        if !imp.preview_visible.get() && !imp.preview_mode.get() {
+        if !imp.preview().is_active() {
             return;
         }
 
@@ -518,9 +605,7 @@ impl LushtextWindow {
                                 return;
                             };
                             window.imp().markdown_preview.clear_source_snapshot();
-                            if !window.imp().preview_visible.get()
-                                && !window.imp().preview_mode.get()
-                            {
+                            if !window.imp().preview().is_active() {
                                 return;
                             }
                             if window.active_editor_for_preview().as_ref() != Some(&editor)

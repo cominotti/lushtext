@@ -141,10 +141,15 @@ pub fn load(data_dir: &Path) -> RecentDocumentsLoad {
 ///
 /// Returns an error if the JSON file cannot be serialized or written.
 pub fn save(data_dir: &Path, entries: &[RecentDocumentEntry]) -> Result<(), RecentDocumentsError> {
-    let file = RecentDocumentFile {
-        entries: entries.to_vec(),
-    };
-    json_store::save(data_dir, RECENT_DOCUMENTS_FILE, &file)?;
+    #[derive(serde::Serialize)]
+    struct RecentDocumentFileRef<'a> {
+        entries: &'a [RecentDocumentEntry],
+    }
+    json_store::save(
+        data_dir,
+        RECENT_DOCUMENTS_FILE,
+        &RecentDocumentFileRef { entries },
+    )?;
     Ok(())
 }
 

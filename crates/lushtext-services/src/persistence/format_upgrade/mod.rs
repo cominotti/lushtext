@@ -15,12 +15,12 @@ mod legacy;
 mod plan;
 
 pub use apply::{
-    FormatApplyError, FormatApplyFailure, FormatApplyMode, FormatApplyOutcome, apply_plan,
-    start_fresh,
+    FormatApplyAction, FormatApplyError, FormatApplyFailure, FormatApplyMode, FormatApplyOutcome,
+    apply_plan, start_fresh,
 };
 pub use backup::{
-    FORMAT_UPGRADE_BACKUP_DIR, FORMAT_UPGRADE_BACKUP_ITEMS_DIR, FormatBackupError,
-    FormatBackupManifest, FormatBackupRecord,
+    BackupRecordClassification, BackupRecordOutcome, FORMAT_UPGRADE_BACKUP_DIR,
+    FORMAT_UPGRADE_BACKUP_ITEMS_DIR, FormatBackupError, FormatBackupManifest, FormatBackupRecord,
 };
 pub use diagnostics::{
     FormatClassification, FormatInventoryDiagnostic, FormatItemPath, FormatMetadataKind,

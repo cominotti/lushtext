@@ -14,7 +14,9 @@ use gtk4::prelude::*;
 use lushtext_model::document::document_scale::LocalHistoryAvailability;
 use lushtext_model::document::editor_memory::EVICTED_EDITOR_BOOKKEEPING_BYTES;
 use lushtext_model::document::encoding::{DocumentEncoding, DocumentEncodingState};
-use lushtext_model::document::formatting_overrides::FormattingOverrides;
+use lushtext_model::document::formatting_overrides::{
+    FormattingOverrides, TrailingWhitespacePolicy,
+};
 use lushtext_model::document::paragraph_boundary::DocumentProfile;
 use lushtext_model::document::protected_install::PROTECTED_TAIL_SLICE_BYTES;
 use lushtext_services::coordination::notifications::{
@@ -905,7 +907,7 @@ fn test_save_file_writes_content() {
     let tmp = tempfile::NamedTempFile::new().expect("expected operation to succeed");
     let path = tmp.path().to_path_buf();
 
-    page.imp().file_path.replace(Some(path.clone()));
+    page.set_file_path_for_test(path.clone());
 
     buffer.set_text("saved content");
 
@@ -943,7 +945,7 @@ fn test_large_untitled_buffer_uses_chunked_save_snapshot_policy() {
 fn test_file_that_grew_in_memory_uses_chunked_save_snapshot_policy() {
     ensure_gtk_init();
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(1_024));
+    page.set_file_size_for_test(Some(1_024));
     page.buffer().set_text(&"x".repeat(2_500_000));
 
     assert_eq!(
@@ -1074,7 +1076,7 @@ fn test_minimap_long_line_warning_scan_slices_large_many_short_buffer() {
     let page = LushtextEditorPage::new();
     let text = format!("{}\n", "s".repeat(96)).repeat(23_000);
     assert!(text.len() > 2 * 1024 * 1024);
-    page.imp().file_size.set(Some(
+    page.set_file_size_for_test(Some(
         u64::try_from(text.len()).expect("test document length fits u64"),
     ));
     let heartbeat = Rc::new(Cell::new(false));
@@ -1120,7 +1122,7 @@ fn test_minimap_mid_scan_edit_cancels_stale_generation_and_publishes_latest() {
         .set_boolean(keys::WORD_WRAP, true)
         .expect("enable word wrap");
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(3 * 1024 * 1024));
+    page.set_file_size_for_test(Some(3 * 1024 * 1024));
     let page_weak = page.downgrade();
     page.set_after_minimap_analysis_slice_hook_for_test(move || {
         if let Some(page) = page_weak.upgrade() {
@@ -1362,7 +1364,7 @@ fn test_minimap_teardown_cancels_cursor_and_continuation_source() {
         .set_boolean(keys::WORD_WRAP, true)
         .expect("enable word wrap");
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(3 * 1024 * 1024));
+    page.set_file_size_for_test(Some(3 * 1024 * 1024));
     let page_weak = page.downgrade();
     page.set_after_minimap_analysis_slice_hook_for_test(move || {
         if let Some(page) = page_weak.upgrade() {
@@ -1391,7 +1393,7 @@ fn test_minimap_wrapped_budget_stops_after_sliced_extreme_line_evidence() {
         .expect("enable word wrap");
 
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(3 * 1024 * 1024));
+    page.set_file_size_for_test(Some(3 * 1024 * 1024));
     page.buffer().set_text(&"x".repeat(2_500_001));
     let _window = present_editor_page_with_size(&page, 1000, 520);
 
@@ -1422,7 +1424,7 @@ fn test_stale_load_generation_result_does_not_mutate_current_editor_state() {
             encoding_state: DocumentEncodingState::default(),
             has_bom: false,
             file_health: Vec::new(),
-            decode_round_trips: None,
+            decode_round_trip: editor_io::DecodeRoundTripStatus::NotChecked,
         },
         content: "stale disk bytes\n".to_string(),
     };
@@ -2052,7 +2054,7 @@ fn test_new_load_cancels_previous_token_without_reusing_identity() {
 
     assert_eq!(
         second.previous_request_cancelled,
-        Some(true),
+        lushtext_ui::ui::editor_page::load::RetiredRequestCancellation::Cancelled,
         "starting a newer load must permanently cancel the previous token"
     );
     assert!(
@@ -2077,10 +2079,8 @@ fn test_large_save_keeps_snapshot_consistent_and_read_only_until_write_finishes(
     let content = format!("{}\n", "x".repeat(2_000)).repeat(5_500);
     assert!(content.len() > 10 * 1024 * 1024);
 
-    page.imp().file_path.replace(Some(path.clone()));
-    page.imp()
-        .file_size
-        .set(Some(u64::try_from(content.len()).unwrap_or(u64::MAX)));
+    page.set_file_path_for_test(path.clone());
+    page.set_file_size_for_test(Some(u64::try_from(content.len()).unwrap_or(u64::MAX)));
     buffer.set_text(&content);
     buffer.set_modified(true);
     page.reset_transient_save_admission_for_test();
@@ -2145,7 +2145,7 @@ fn test_document_sized_save_formatting_stays_inflight_until_bounded_install_fini
 
     page.set_file_path(tmp.path());
     page.apply_editorconfig_overrides(FormattingOverrides {
-        trim_trailing_whitespace: Some(true),
+        trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
         ..FormattingOverrides::default()
     });
     page.buffer().set_text(&source);
@@ -2203,7 +2203,7 @@ fn test_stale_save_formatting_never_publishes_a_partial_save() {
 
     page.set_file_path(tmp.path());
     page.apply_editorconfig_overrides(FormattingOverrides {
-        trim_trailing_whitespace: Some(true),
+        trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
         ..FormattingOverrides::default()
     });
     page.buffer().set_text(&source);
@@ -2285,8 +2285,8 @@ fn test_save_rejects_duplicate_while_first_save_is_in_progress() {
     let page = LushtextEditorPage::new();
     let tmp = tempfile::NamedTempFile::new().expect("expected operation to succeed");
 
-    page.imp().file_path.replace(Some(tmp.path().to_path_buf()));
-    page.imp().file_size.set(Some(10_000_000));
+    page.set_file_path_for_test(tmp.path().to_path_buf());
+    page.set_file_size_for_test(Some(10_000_000));
     page.buffer().set_text(&short_lines('x', 70_000));
 
     let first_done = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -2343,7 +2343,7 @@ fn test_failed_save_restores_previous_modified_state() {
     let page = LushtextEditorPage::new();
     let dir = tempfile::TempDir::new().expect("expected operation to succeed");
 
-    page.imp().file_path.replace(Some(dir.path().to_path_buf()));
+    page.set_file_path_for_test(dir.path().to_path_buf());
     page.buffer().set_text("unsaved content");
 
     let done = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -2368,9 +2368,7 @@ fn test_title_with_file_path() {
     ensure_gtk_init();
     let page = LushtextEditorPage::new();
 
-    page.imp()
-        .file_path
-        .replace(Some("/home/user/project/main.rs".into()));
+    page.set_file_path_for_test("/home/user/project/main.rs".into());
 
     assert_eq!(page.title(), "main.rs");
 }
@@ -3168,7 +3166,7 @@ fn test_minimap_wrapped_layout_analysis_does_not_decide_availability() {
         .expect("enable word wrap");
 
     let page = LushtextEditorPage::new();
-    page.imp().file_size.set(Some(3 * 1024 * 1024));
+    page.set_file_size_for_test(Some(3 * 1024 * 1024));
     page.buffer().set_text(&format!("{}\n", "x".repeat(9_000)));
     let _window = present_editor_page_with_size(&page, 1000, 520);
 
@@ -5951,7 +5949,10 @@ fn test_load_evidence_reads_stay_side_effect_free_across_load_mutation() {
     assert_eq!(started.outcome, LoadOutcome::InFlight);
     assert_eq!(started.load_state, EditorLoadState::Loading);
     assert_ne!(started.generation, idle.generation);
-    assert_eq!(started.previous_request_cancelled, Some(true));
+    assert_eq!(
+        started.previous_request_cancelled,
+        lushtext_ui::ui::editor_page::load::RetiredRequestCancellation::Cancelled
+    );
     let _ = page.load_evidence();
 
     // Install stage: the session is installed under `installation`'s

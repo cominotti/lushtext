@@ -75,7 +75,7 @@ use glib::Object;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 
-use super::file_tree_item::FileTreeItem;
+use super::file_tree_item::{DirectoryEmptiness, FileTreeItem};
 use crate::ui::accessibility;
 use crate::ui::sidebar::seams::SidebarFileRowStateSnapshot;
 use crate::ui::signal_connect;
@@ -214,7 +214,7 @@ impl LushtextWorkspaceSection {
     #[must_use]
     pub fn new(workspace_id: WorkspaceId) -> Self {
         let obj: Self = Object::builder().build();
-        *obj.imp().workspace_id.borrow_mut() = workspace_id;
+        obj.imp().tree_state.borrow_mut().workspace_id = workspace_id;
         obj
     }
 
@@ -254,12 +254,12 @@ impl LushtextWorkspaceSection {
     /// Return this section's stable workspace id.
     #[must_use]
     pub fn workspace_id(&self) -> WorkspaceId {
-        self.imp().workspace_id.borrow().clone()
+        self.imp().tree_state.borrow().workspace_id.clone()
     }
 
     /// Replace the open/active file-row projection and resync realized rows.
     pub(super) fn set_file_row_state_snapshot(&self, snapshot: Rc<SidebarFileRowStateSnapshot>) {
-        *self.imp().file_row_state_snapshot.borrow_mut() = snapshot;
+        self.imp().tree_state.borrow_mut().file_row_state_snapshot = snapshot;
         if self.property::<bool>("visible") {
             self.sync_file_row_states();
         }
@@ -299,7 +299,7 @@ impl LushtextWorkspaceSection {
         is_dir: bool,
         workspace_folder_id: Option<WorkspaceFolderId>,
     ) {
-        *self.imp().context_target.borrow_mut() = Some(imp::FileContextTarget {
+        self.imp().tree_state.borrow_mut().context_menus.target = Some(imp::FileContextTarget {
             path: SharedPath::from(path),
             is_dir,
             workspace_folder_id,
@@ -766,7 +766,8 @@ fn file_row_visual_state_for_overlay(
         return FileRowVisualState::Ordinary;
     };
 
-    let snapshot = section.imp().file_row_state_snapshot.borrow();
+    let tree = section.imp().tree_state.borrow();
+    let snapshot = &tree.file_row_state_snapshot;
     if snapshot.is_active(&path) {
         FileRowVisualState::Active
     } else if snapshot.is_open(&path) {
@@ -881,7 +882,7 @@ fn activate_file_at(list_view: &gtk4::ListView, position: u32, callback: &dyn Fn
             .item()
             .and_then(|item| item.downcast::<FileTreeItem>().ok())
     {
-        if file_item.is_dir() && !file_item.is_placeholder() && file_item.is_empty() != Some(true) {
+        if file_item.is_dir() && !file_item.is_placeholder() && !file_item.emptiness().is_empty() {
             tree_row.set_expanded(!tree_row.is_expanded());
         } else if !file_item.is_dir()
             && let Some(ref path) = file_item.path()

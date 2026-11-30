@@ -294,10 +294,44 @@ pub struct RestState {
     inner: Rc<RestStateInner>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RestEdgeState {
+    #[default]
+    Neither,
+    Horizontal,
+    Vertical,
+    Both,
+}
+
+impl RestEdgeState {
+    const fn has(self, axis: ViewportAxis) -> bool {
+        match axis {
+            ViewportAxis::Horizontal => matches!(self, Self::Horizontal | Self::Both),
+            ViewportAxis::Vertical => matches!(self, Self::Vertical | Self::Both),
+        }
+    }
+
+    const fn with(self, axis: ViewportAxis, at_lower: bool) -> Self {
+        let horizontal = match axis {
+            ViewportAxis::Horizontal => at_lower,
+            ViewportAxis::Vertical => self.has(ViewportAxis::Horizontal),
+        };
+        let vertical = match axis {
+            ViewportAxis::Vertical => at_lower,
+            ViewportAxis::Horizontal => self.has(ViewportAxis::Vertical),
+        };
+        match (horizontal, vertical) {
+            (false, false) => Self::Neither,
+            (true, false) => Self::Horizontal,
+            (false, true) => Self::Vertical,
+            (true, true) => Self::Both,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct RestStateInner {
-    horizontal_at_lower: Cell<bool>,
-    vertical_at_lower: Cell<bool>,
+    edges: Cell<RestEdgeState>,
     pause_depth: Cell<u32>,
 }
 
@@ -331,19 +365,15 @@ impl RestState {
 
     /// Set whether an axis currently rests at its lower edge.
     pub fn set_at_lower(&self, axis: ViewportAxis, at_lower: bool) {
-        match axis {
-            ViewportAxis::Horizontal => self.inner.horizontal_at_lower.set(at_lower),
-            ViewportAxis::Vertical => self.inner.vertical_at_lower.set(at_lower),
-        }
+        self.inner
+            .edges
+            .set(self.inner.edges.get().with(axis, at_lower));
     }
 
     /// Return whether an axis currently rests at its lower edge.
     #[must_use]
     pub fn at_lower(&self, axis: ViewportAxis) -> bool {
-        match axis {
-            ViewportAxis::Horizontal => self.inner.horizontal_at_lower.get(),
-            ViewportAxis::Vertical => self.inner.vertical_at_lower.get(),
-        }
+        self.inner.edges.get().has(axis)
     }
 
     /// Begin a reflow pause that excludes transient adjustment values.
@@ -354,7 +384,6 @@ impl RestState {
             .set(self.inner.pause_depth.get().saturating_add(1));
         RestPause {
             inner: Rc::clone(&self.inner),
-            active: true,
         }
     }
 
@@ -369,28 +398,19 @@ impl RestState {
 #[derive(Debug)]
 pub struct RestPause {
     inner: Rc<RestStateInner>,
-    active: bool,
 }
 
 impl RestPause {
     /// End the pause immediately instead of waiting for drop.
-    pub fn finish(mut self) {
-        self.release();
-    }
-
-    fn release(&mut self) {
-        if !self.active {
-            return;
-        }
-        let depth = self.inner.pause_depth.get();
-        self.inner.pause_depth.set(depth.saturating_sub(1));
-        self.active = false;
+    pub fn finish(self) {
+        drop(self);
     }
 }
 
 impl Drop for RestPause {
     fn drop(&mut self) {
-        self.release();
+        let depth = self.inner.pause_depth.get();
+        self.inner.pause_depth.set(depth.saturating_sub(1));
     }
 }
 
@@ -440,6 +460,26 @@ mod tests {
         pause.finish();
         assert!(state.record_value(ViewportAxis::Vertical, 25.0, 0.0));
         assert!(!state.at_lower(ViewportAxis::Vertical));
+    }
+
+    #[test]
+    fn rest_edge_and_nested_pauses_compose_independently() {
+        let state = RestState::new();
+        assert!(state.record_value(ViewportAxis::Horizontal, 0.1, 0.0));
+        assert!(state.at_lower(ViewportAxis::Horizontal));
+        assert!(!state.at_lower(ViewportAxis::Vertical));
+
+        assert!(state.record_value(ViewportAxis::Vertical, 0.2, 0.0));
+        assert!(state.at_lower(ViewportAxis::Horizontal));
+        assert!(state.at_lower(ViewportAxis::Vertical));
+
+        let outer = state.pause();
+        let inner = state.pause();
+        assert!(state.is_paused());
+        outer.finish();
+        assert!(state.is_paused());
+        drop(inner);
+        assert!(!state.is_paused());
     }
 
     #[test]

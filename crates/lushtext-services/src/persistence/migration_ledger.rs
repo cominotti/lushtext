@@ -222,9 +222,7 @@ pub fn mark_kind_completed(
     kind: MigrationKind,
 ) -> Result<LedgerUpdateOutcome, MigrationLedgerError> {
     update_kind_state(data_dir, generation, kind, |state, now| {
-        state.completed = true;
-        state.last_attempt_secs = Some(now.get());
-        state.last_error = None;
+        state.mark_completed(now);
     })
 }
 
@@ -241,10 +239,7 @@ pub fn mark_kind_failed(
 ) -> Result<LedgerUpdateOutcome, MigrationLedgerError> {
     let detail = error.to_string();
     update_kind_state(data_dir, generation, kind, move |state, now| {
-        state.completed = false;
-        state.attempts = state.attempts.saturating_add(1);
-        state.last_attempt_secs = Some(now.get());
-        state.last_error = Some(detail);
+        state.record_failure(now, detail);
     })
 }
 
@@ -351,9 +346,9 @@ pub fn reconcile_pending(
     // updates and stale completions are ignored.
     let entries = load.value.entries;
     for entry in entries {
-        for state in entry.kinds.iter().filter(|state| !state.completed) {
+        for state in entry.kinds.iter().filter(|state| !state.is_completed()) {
             report.considered += 1;
-            if state.attempts >= MAX_MIGRATION_ATTEMPTS {
+            if state.attempts() >= MAX_MIGRATION_ATTEMPTS {
                 report.skipped += 1;
                 report.diagnostics.push(MigrationDiagnostic {
                     generation: entry.generation,
@@ -361,7 +356,7 @@ pub fn reconcile_pending(
                     message: format!(
                         "{} migration reached retry limit after {} attempts",
                         state.kind.label(),
-                        state.attempts
+                        state.attempts()
                     ),
                 });
                 continue;
@@ -624,7 +619,7 @@ mod tests {
                     .find(|entry| entry.generation == rename.generation())
                     .expect("pending entry visible to the rename body");
                 assert_eq!(entry.kinds.len(), 1);
-                assert!(!entry.kinds[0].completed);
+                assert!(!entry.kinds[0].is_completed());
                 Ok::<_, MigrationLedgerError>(rename.generation())
             },
         )
@@ -728,7 +723,10 @@ mod tests {
         assert_eq!(report.attempted, 0);
         assert_eq!(report.skipped, 1);
         let ledger = load_recovering(dir.path()).value;
-        assert_eq!(ledger.entries[0].kinds[0].attempts, MAX_MIGRATION_ATTEMPTS);
+        assert_eq!(
+            ledger.entries[0].kinds[0].attempts(),
+            MAX_MIGRATION_ATTEMPTS
+        );
     }
 
     #[test]
@@ -827,9 +825,9 @@ mod tests {
         assert_eq!(error.to_string(), "typed rename failure");
         let ledger = load_recovering(dir.path()).value;
         assert_eq!(ledger.entries.len(), 1);
-        assert_eq!(ledger.entries[0].kinds[0].attempts, 1);
+        assert_eq!(ledger.entries[0].kinds[0].attempts(), 1);
         assert_eq!(
-            ledger.entries[0].kinds[0].last_error.as_deref(),
+            ledger.entries[0].kinds[0].last_error(),
             Some("typed rename failure")
         );
     }

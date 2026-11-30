@@ -31,7 +31,7 @@ use crate::ui::accessibility::{self, RowAccessibility};
 impl imp::LushtextSearchPanel {
     /// Install a fresh grouped model while preserving the already-wired factory.
     pub(super) fn install_results_model(&self) {
-        let root_store = self.runtime.root_store.borrow().clone();
+        let root_store = self.runtime.root_store();
         // Use WeakRef to the panel so the callback sees live file groups
         // instead of any state captured at construction time.
         let panel_weak = self.obj().downgrade();
@@ -49,8 +49,9 @@ impl imp::LushtextSearchPanel {
                     panel
                         .imp()
                         .runtime
-                        .file_groups
+                        .results
                         .borrow()
+                        .file_groups
                         .get(path.as_path())
                         .map(|group| group.child_store.clone().upcast())
                 } else {
@@ -98,11 +99,13 @@ impl imp::LushtextSearchPanel {
                     return;
                 };
                 let imp = panel.imp();
-                let Some(has_checked) = imp
+                let has_checked = match imp
                     .replace_execution
                     .set_match_checked(match_id, checkbox.is_active())
-                else {
-                    return;
+                {
+                    super::replace_execution::PreviewSelectionUpdate::Inactive => return,
+                    super::replace_execution::PreviewSelectionUpdate::NoneChecked => false,
+                    super::replace_execution::PreviewSelectionUpdate::HasChecked => true,
                 };
                 panel.refresh_preview_summary();
                 imp.replace_all_button.set_sensitive(has_checked);

@@ -433,7 +433,7 @@ impl LushtextWindow {
         if let Some(focused) = gtk4::prelude::GtkWindowExt::focus(self) {
             weak.set(Some(&focused));
         }
-        imp.search_saved_focus.replace(Some(weak));
+        imp.palette_runtime.borrow_mut().search_saved_focus = Some(weak);
 
         // Pre-fill: if active editor has selected text, use it.
         if let Some(editor) = self.active_editor()
@@ -471,7 +471,12 @@ impl LushtextWindow {
     fn restore_search_saved_focus(&self) {
         // The saved widget or the editor fallback may be staged content.
         self.ensure_composed(StagedSurface::Content);
-        let saved = self.imp().search_saved_focus.take();
+        let saved = self
+            .imp()
+            .palette_runtime
+            .borrow_mut()
+            .search_saved_focus
+            .take();
         let target = saved.as_ref().and_then(glib::WeakRef::upgrade).or_else(|| {
             self.active_editor()
                 .map(|e| e.source_view().clone().upcast::<gtk4::Widget>())
@@ -975,7 +980,7 @@ fn reload_affected_tabs(window: &LushtextWindow, affected_paths: &HashSet<std::p
                     delay_replace_reload_facts_for_test();
                     fs_metadata::file_facts(&path_for_facts)
                         .ok()
-                        .and_then(|facts| facts.modified_at.map(|ts| ts.secs))
+                        .and_then(|facts| facts.modified_at().map(|ts| ts.secs))
                 },
                 move |path, modified_at_secs| {
                     let Some(editor) = editor_weak.upgrade() else {

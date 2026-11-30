@@ -69,6 +69,26 @@ impl AutomationWorkflowObservation {
     }
 }
 
+/// Closed transition phase of an [`AutomationWorkflowEvent`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutomationWorkflowEventPhase {
+    /// Workflow became active.
+    Started,
+    /// Workflow returned to idle/settled.
+    Finished,
+}
+
+/// Bounded workflow status after an [`AutomationWorkflowEvent`] transition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutomationWorkflowStatus {
+    /// Workflow has active work in flight.
+    Running,
+    /// Workflow finished and is settled.
+    Settled,
+}
+
 /// One bounded workflow state-change event exposed through automation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AutomationWorkflowEvent {
@@ -80,9 +100,9 @@ pub struct AutomationWorkflowEvent {
     ///
     /// Phase names the transition edge. `status` below names the resulting
     /// stable state so future phases can still map to agent-friendly states.
-    pub phase: &'static str,
+    pub phase: AutomationWorkflowEventPhase,
     /// Bounded status after this transition: `running` or `settled`.
-    pub status: &'static str,
+    pub status: AutomationWorkflowStatus,
     /// Human-readable summary for smoke artifacts.
     pub summary: String,
     /// Stable readiness blocker associated with the transition, if known.
@@ -150,15 +170,15 @@ impl AutomationWorkflowEventLog {
             match (was_active, observation.active) {
                 (false, true) => self.push_event(
                     observation.workflow_id,
-                    "started",
-                    "running",
+                    AutomationWorkflowEventPhase::Started,
+                    AutomationWorkflowStatus::Running,
                     format!("{} started", observation.workflow_id),
                     observation.blocker,
                 ),
                 (true, false) => self.push_event(
                     observation.workflow_id,
-                    "finished",
-                    "settled",
+                    AutomationWorkflowEventPhase::Finished,
+                    AutomationWorkflowStatus::Settled,
                     format!("{} finished", observation.workflow_id),
                     observation.blocker,
                 ),
@@ -181,8 +201,8 @@ impl AutomationWorkflowEventLog {
     fn push_event(
         &mut self,
         workflow_id: &'static str,
-        phase: &'static str,
-        status: &'static str,
+        phase: AutomationWorkflowEventPhase,
+        status: AutomationWorkflowStatus,
         summary: String,
         blocker: Option<&'static str>,
     ) {
@@ -576,7 +596,8 @@ impl AutomationReadinessPredicate {
 }
 
 /// Stable readiness statuses shared by app waits and host-side smoke helpers.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum AutomationReadinessStatus {
     /// The requested predicate is satisfied.
     Ready,
@@ -621,6 +642,12 @@ impl AutomationReadinessStatus {
     }
 }
 
+impl std::fmt::Display for AutomationReadinessStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// One readiness predicate row returned by `GetReadinessPredicates`.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct AutomationReadinessPredicateReference {
@@ -656,7 +683,7 @@ pub struct AutomationReadinessResult {
     /// Whether the predicate reached readiness.
     pub ok: bool,
     /// Stable readiness status.
-    pub status: &'static str,
+    pub status: AutomationReadinessStatus,
     /// Human-readable, bounded diagnostic detail.
     pub detail: String,
     /// First active blocker, if the wait ended before readiness.
@@ -1304,14 +1331,20 @@ mod tests {
         assert!(!snapshot.capped);
         assert_eq!(snapshot.events.len(), 2);
         assert_eq!(snapshot.events[0].sequence, 1);
-        assert_eq!(snapshot.events[0].phase, "started");
-        assert_eq!(snapshot.events[0].status, "running");
+        assert_eq!(
+            snapshot.events[0].phase,
+            AutomationWorkflowEventPhase::Started
+        );
+        assert_eq!(snapshot.events[0].status, AutomationWorkflowStatus::Running);
         assert_eq!(
             snapshot.events[0].blocker.as_deref(),
             Some(READINESS_BLOCKER_FILE_LOAD)
         );
-        assert_eq!(snapshot.events[1].phase, "finished");
-        assert_eq!(snapshot.events[1].status, "settled");
+        assert_eq!(
+            snapshot.events[1].phase,
+            AutomationWorkflowEventPhase::Finished
+        );
+        assert_eq!(snapshot.events[1].status, AutomationWorkflowStatus::Settled);
     }
 
     #[test]
@@ -1370,7 +1403,10 @@ mod tests {
         let snapshot = log.snapshot();
         assert_eq!(snapshot.last_sequence, 1);
         assert_eq!(snapshot.events.len(), 1);
-        assert_eq!(snapshot.events[0].phase, "started");
+        assert_eq!(
+            snapshot.events[0].phase,
+            AutomationWorkflowEventPhase::Started
+        );
 
         log.observe([AutomationWorkflowObservation::new(
             AUTOMATION_WORKFLOW_FILE_LOAD,
@@ -1381,8 +1417,11 @@ mod tests {
         let snapshot = log.snapshot();
         assert_eq!(snapshot.last_sequence, 2);
         assert_eq!(snapshot.events.len(), 2);
-        assert_eq!(snapshot.events[1].phase, "finished");
-        assert_eq!(snapshot.events[1].status, "settled");
+        assert_eq!(
+            snapshot.events[1].phase,
+            AutomationWorkflowEventPhase::Finished
+        );
+        assert_eq!(snapshot.events[1].status, AutomationWorkflowStatus::Settled);
     }
 
     #[test]
@@ -1501,8 +1540,8 @@ mod tests {
             events: vec![AutomationWorkflowEvent {
                 sequence: 7,
                 workflow_id: AUTOMATION_WORKFLOW_SAVE.to_string(),
-                phase: "finished",
-                status: "settled",
+                phase: AutomationWorkflowEventPhase::Finished,
+                status: AutomationWorkflowStatus::Settled,
                 summary: "save finished".to_string(),
                 blocker: Some(READINESS_BLOCKER_SAVE.to_string()),
             }],

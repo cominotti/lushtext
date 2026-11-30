@@ -164,35 +164,46 @@ impl LushtextMarkdownPreview {
     pub fn evidence(&self) -> MarkdownPreviewEvidence {
         let imp = self.imp();
 
-        let render_state = imp.render_session.borrow().state();
-        let planning = MarkdownPlanningEvidence {
-            worker_running: imp.planning_worker_running.get(),
-            queued: imp.queued_plan.borrow().is_some(),
-            source_copies: MARKDOWN_SOURCE_COPIES.load(Ordering::Acquire),
+        let (render_state, planning, projection) = {
+            let p = imp.planning.borrow();
+            (
+                p.render_session.state(),
+                MarkdownPlanningEvidence {
+                    worker_running: p.planning_worker_running,
+                    queued: p.queued_plan.is_some(),
+                    source_copies: MARKDOWN_SOURCE_COPIES.load(Ordering::Acquire),
+                },
+                MarkdownProjectionEvidence {
+                    dispatch_count: p.projection_dispatch_count,
+                    high_water_events: p.projection_high_water_events,
+                },
+            )
         };
-        let projection = MarkdownProjectionEvidence {
-            dispatch_count: imp.projection_dispatch_count.get(),
-            high_water_events: imp.projection_high_water_events.get(),
+        let retirement = {
+            let r = imp.retirement_state.borrow();
+            let detached_generations = r
+                .retirement
+                .as_ref()
+                .map_or(0, |session| session.states.len());
+            MarkdownRetirementEvidence {
+                chars_high_water: r.retirement_chars_high_water,
+                items_high_water: r.retirement_items_high_water,
+                detached_generations,
+                generations_high_water: r.retirement_generations_high_water,
+                max_generations: MAX_MARKDOWN_RETIREMENT_GENERATIONS,
+                deferred_work_pending: r.deferred_work.is_some(),
+                plain_jobs: imp.telemetry.plain_retirement_jobs.load(Ordering::Acquire),
+                plain_pending: imp
+                    .telemetry
+                    .plain_retirement_pending
+                    .load(Ordering::Acquire),
+                plain_pending_high_water: imp
+                    .telemetry
+                    .plain_retirement_pending_high_water
+                    .load(Ordering::Acquire),
+            }
         };
-        let detached_generations = imp
-            .retirement
-            .borrow()
-            .as_ref()
-            .map_or(0, |session| session.states.len());
-        let retirement = MarkdownRetirementEvidence {
-            chars_high_water: imp.retirement_chars_high_water.get(),
-            items_high_water: imp.retirement_items_high_water.get(),
-            detached_generations,
-            generations_high_water: imp.retirement_generations_high_water.get(),
-            max_generations: MAX_MARKDOWN_RETIREMENT_GENERATIONS,
-            deferred_work_pending: imp.deferred_work.borrow().is_some(),
-            plain_jobs: imp.plain_retirement_jobs.load(Ordering::Acquire),
-            plain_pending: imp.plain_retirement_pending.load(Ordering::Acquire),
-            plain_pending_high_water: imp
-                .plain_retirement_pending_high_water
-                .load(Ordering::Acquire),
-        };
-        let image_snapshot = imp.image_admission.borrow().snapshot();
+        let image_snapshot = imp.images.borrow().admission.borrow().snapshot();
         let images = MarkdownImageEvidence {
             owned_count: image_snapshot.owned_count,
             owned_bytes: image_snapshot.owned_bytes.as_bytes(),
@@ -209,7 +220,11 @@ impl LushtextMarkdownPreview {
             pixel_drops_on_gtk: IMAGE_PIXEL_DROPS_ON_GTK.load(Ordering::Acquire),
         };
         let code_blocks = MarkdownCodeBlockEvidence {
-            width_traversal_count: imp.code_block_width_traversal_count.get(),
+            width_traversal_count: imp
+                .layout_ui
+                .borrow()
+                .code_block_refresh
+                .width_traversal_count,
         };
 
         // Hoisted out of the struct literal deliberately. `render_pending()`

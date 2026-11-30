@@ -109,13 +109,13 @@ fn check(
             .iter()
             .position(|(tail_start, tail_end)| start >= *tail_start && start < *tail_end);
         match slice.kind {
-            SliceKind::HiddenTail => {
+            SliceKind::HiddenTail(tail_end_kind) => {
                 let index = tail.expect("a hidden slice lies in a tail");
                 let tail_end = tails[index].1;
                 assert!(end <= tail_end);
-                assert_eq!(slice.last_of_tail, end == tail_end);
+                assert_eq!(tail_end_kind.is_last(), end == tail_end);
                 assert!(end - start <= tail_slice_bytes);
-                if !slice.last_of_tail {
+                if !tail_end_kind.is_last() {
                     assert!(end - start + 3 >= tail_slice_bytes);
                 }
                 tail_slices[index] += 1;

@@ -41,20 +41,20 @@ allowlist_paths = []
 notes = "Closed in Wave 3 (complete-domain-value-type-boundaries): zero raw widget pointer casts (row_text/imp.rs migrated to WidgetPtrKey)."
 
 [rules.mutable_state_bag]
-max_count = 55
-notes = "Post-Wave-1 baseline; target 0 in Wave 4 (eliminate-remaining-state-bags-tagged-unions-and-c-isms)."
+max_count = 0
+notes = "Closed to 0 in Wave 4 (eliminate-remaining-state-bags-tagged-unions-and-c-isms)."
 
 [rules.kind_tagged_union]
-max_count = 11
+max_count = 0
 allowlist_paths = [
     "crates/lushtext-model/src/automation/mod.rs",
 ]
-notes = "Post-Wave-1 baseline excluding D-Bus serialized snapshot DTOs; target 0 in Wave 4."
+notes = "Closed to 0 in Wave 4 excluding D-Bus serialized snapshot DTOs."
 
 [rules.gtk_lush_state_sentinels]
-max_count = 3
-notes = "Post-Wave-1 baseline in crates/gtk-lush/{widgets,viewport}; target 0 in Wave 4."
+max_count = 0
+notes = "Closed to 0 in Wave 4 across crates/gtk-lush/{widgets,viewport}."
 
 [rules.boundary_option_result_bool]
-max_count = 21
-notes = "Post-Wave-1 baseline; target 0 in Wave 4."
+max_count = 0
+notes = "Closed to 0 in Wave 4 (eliminate-remaining-state-bags-tagged-unions-and-c-isms)."

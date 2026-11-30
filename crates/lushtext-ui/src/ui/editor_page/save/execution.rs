@@ -32,7 +32,7 @@ use sourceview5::prelude::*;
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::{
     BufferReplacementOutcome, BufferReplacementRequest, BufferReplacementTicket,
-    BufferReplacementWorkflow, EditorLoadState, EditorSaveError, LushtextEditorPage,
+    BufferReplacementWorkflow, EditorSaveError, LushtextEditorPage,
 };
 use lushtext_model::document::encoding::{
     DocumentEncoding, FileHealthFinding, FileHealthFindingKind, FileHealthSeverity,
@@ -96,21 +96,23 @@ pub(super) struct SaveCompletionTicket {
 
 impl SaveCompletionTicket {
     fn capture(editor: &LushtextEditorPage, close_session_identity: Option<u64>) -> Self {
+        let hist = editor.imp().local_history.meta();
         Self {
-            save_generation: editor.imp().save.generation.get(),
-            path_generation: editor.imp().local_history.path_generation.get(),
+            save_generation: editor.imp().save.meta.get().generation,
+            path_generation: hist.path_generation,
             load_generation: editor.imp().load_tracking.generation.get(),
-            edit_generation: editor.imp().local_history.edit_generation.get(),
+            edit_generation: hist.edit_generation,
             close_session_identity,
         }
     }
 
     fn is_current(self, editor: &LushtextEditorPage) -> bool {
+        let hist = editor.imp().local_history.meta();
         editor.is_saving()
-            && editor.imp().save.generation.get() == self.save_generation
-            && editor.imp().local_history.path_generation.get() == self.path_generation
+            && editor.imp().save.meta.get().generation == self.save_generation
+            && hist.path_generation == self.path_generation
             && editor.imp().load_tracking.generation.get() == self.load_generation
-            && editor.imp().local_history.edit_generation.get() == self.edit_generation
+            && hist.edit_generation == self.edit_generation
             && self
                 .close_session_identity
                 .is_none_or(|identity| admission::close_save_session_is_current(editor, identity))
@@ -120,7 +122,7 @@ impl SaveCompletionTicket {
 /// Request-bound state that must survive snapshotting until the write consumes it.
 struct AdmittedSaveContext {
     ticket: SaveCompletionTicket,
-    allow_lossy: bool,
+    lossy_policy: editor_io::LossyEncodingPolicy,
     permit: SavePayloadPermit,
 }
 
@@ -160,7 +162,7 @@ struct SaveWriteOutcome {
 pub(super) fn begin_admitted_save(
     editor: &LushtextEditorPage,
     ticket: QueuedSaveTicket,
-    allow_lossy: bool,
+    lossy_policy: editor_io::LossyEncodingPolicy,
     permit: SavePayloadPermit,
     callback: SaveCallback,
 ) {
@@ -194,7 +196,7 @@ pub(super) fn begin_admitted_save(
     evidence::record_admitted_ticket(editor, ticket);
     let admitted = AdmittedSaveContext {
         ticket: SaveCompletionTicket::capture(editor, close_session_identity),
-        allow_lossy,
+        lossy_policy,
         permit,
     };
     let restore_state = SaveViewInteractivity::suspend(editor);
@@ -229,7 +231,14 @@ pub(super) fn begin_admitted_save(
         let snapshot = buffer_snapshot::snapshot_buffer_text_async_for_test(
             editor.buffer().upcast::<gtk4::TextBuffer>(),
             None,
-            editor.imp().save.snapshot_test_mutation.take(),
+            {
+                let mut mutation = None;
+                editor
+                    .imp()
+                    .save
+                    .update_meta(|m| mutation = m.snapshot_test_mutation.take());
+                mutation
+            },
             snapshot_callback,
         );
         #[cfg(not(feature = "test-utils"))]
@@ -262,7 +271,7 @@ fn write_protected_source_async(
 ) {
     let AdmittedSaveContext {
         ticket,
-        allow_lossy,
+        lossy_policy,
         permit,
     } = admitted;
     editor.prepare_local_history_for_save();
@@ -303,7 +312,7 @@ fn write_protected_source_async(
                     &path,
                     source.text(),
                     encoding,
-                    allow_lossy,
+                    lossy_policy,
                 )?,
             };
             let canonical_path = fs_metadata::canonical_path(&path).ok();
@@ -398,7 +407,7 @@ fn write_snapshot_async(
 ) {
     let AdmittedSaveContext {
         ticket,
-        allow_lossy,
+        lossy_policy,
         permit,
     } = admitted;
     editor.prepare_local_history_for_save();
@@ -421,7 +430,7 @@ fn write_snapshot_async(
                 formatted_text.as_ref(),
                 metadata.save_encoding,
                 metadata.save_line_ending,
-                allow_lossy,
+                lossy_policy,
             )?;
             let size = write_result.bytes_written;
             let mtime = write_result.modified_at_secs;
@@ -640,16 +649,14 @@ fn finish_accepted_save(
         buffer.place_cursor(&iter);
     }
     buffer.set_modified(false);
-    editor.imp().file_size.set(Some(facts.size));
     // The byte tiers follow the saved bytes as before; the presentation
     // features only join, so a save never turns a gated feature back on.
     editor.join_saved_document_scale(lushtext_model::values::Bytes::from_bytes(facts.size));
-    editor.imp().load_state.set(EditorLoadState::Loaded);
-    editor.imp().latest_load_failed.set(false);
     editor
         .imp()
-        .canonical_file_path
-        .replace(facts.canonical_path.take());
+        .backing
+        .borrow_mut()
+        .record_save_success(facts.canonical_path.take(), facts.size);
     if facts.byte_exact_copy {
         // The saved file holds the loaded bytes: every decode fact about them
         // (encoding, BOM, an inexact decode, the health findings) still holds.
@@ -746,12 +753,12 @@ impl LushtextEditorPage {
     /// Preserved actuation seam: the pause point is inside a main-loop slice
     /// that no user gesture can land on deterministically.
     pub fn pause_next_save_snapshot_for_test(&self) {
-        self.imp().save.snapshot_test_mutation.set(Some(
-            buffer_snapshot::BufferSnapshotTestMutation {
+        self.imp().save.update_meta(|m| {
+            m.snapshot_test_mutation = Some(buffer_snapshot::BufferSnapshotTestMutation {
                 trigger: buffer_snapshot::BufferSnapshotTestTrigger::AfterSlice(1),
                 edit: buffer_snapshot::BufferSnapshotTestEdit::Pause,
-            },
-        ));
+            });
+        });
     }
 
     /// Resume a save snapshot paused by [`Self::pause_next_save_snapshot_for_test`].

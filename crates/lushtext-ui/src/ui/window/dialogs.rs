@@ -245,7 +245,8 @@ impl super::LushtextWindow {
             Ok(()) => {
                 let canonical_path = editor.canonical_file_path();
                 {
-                    let mut open_paths = self.imp().open_paths.borrow_mut();
+                    let mut runtime = self.imp().shell_runtime.borrow_mut();
+                    let open_paths = &mut runtime.open_paths;
                     if let Some(old) = old_path {
                         open_paths.remove(old);
                         open_paths.remove(&super::documents::open_path_key(old));
@@ -792,14 +793,14 @@ impl super::LushtextWindow {
     }
 
     fn stage_close_discard_drafts(&self, editors: &[LushtextEditorPage]) {
-        let mut discarded_ids = self.imp().drafts.close_discard_ids.borrow_mut();
-        discarded_ids.extend(editors.iter().filter_map(LushtextEditorPage::draft_id));
-        drop(discarded_ids);
+        self.imp()
+            .drafts
+            .extend_close_discard_ids(editors.iter().filter_map(LushtextEditorPage::draft_id));
         self.cleanup_drafts_for_editors(editors);
     }
 
     pub(crate) fn clear_close_discard_drafts(&self) {
-        self.imp().drafts.close_discard_ids.borrow_mut().clear();
+        self.imp().drafts.clear_close_discard_ids();
     }
 
     /// Delete drafts for the given editors. Handles both path-backed files
@@ -855,8 +856,7 @@ impl super::LushtextWindow {
         let was_sensitive = self.is_sensitive();
         self.imp()
             .session
-            .close_safety
-            .set(super::session_restore::CloseSafetyPhase::Inflight);
+            .update_flags(|f| f.close_safety = super::session_restore::CloseSafetyPhase::Inflight);
         self.set_sensitive(false);
         self.imp().search_panel.close();
         // Bookmark sidecars are debounced and held weakly, so a bookmark added
@@ -1002,11 +1002,9 @@ fn finish_async_close_safety(
         );
         return;
     }
-    window
-        .imp()
-        .session
-        .close_safety
-        .set(super::session_restore::CloseSafetyPhase::BypassPending);
+    window.imp().session.update_flags(|f| {
+        f.close_safety = super::session_restore::CloseSafetyPhase::BypassPending;
+    });
     // The confirmed close of the last window persists the settings writer's
     // pending values synchronously, so the window size, maximized state and
     // surface visibility on disk are exact. A window closing while others
@@ -1022,8 +1020,7 @@ fn abort_async_close_safety(window: &super::LushtextWindow, was_sensitive: bool)
     window
         .imp()
         .session
-        .close_safety
-        .set(super::session_restore::CloseSafetyPhase::Idle);
+        .update_flags(|f| f.close_safety = super::session_restore::CloseSafetyPhase::Idle);
     window.set_sensitive(was_sensitive);
     window.clear_close_discard_drafts();
     let modified = window.modified_editors();

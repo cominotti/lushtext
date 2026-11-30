@@ -58,3 +58,28 @@ pub(crate) fn widget_ptr_key(
 pub(crate) fn store_key(store: &gtk4::gio::ListStore) -> lushtext_model::values::StoreKey {
     lushtext_model::values::StoreKey::new(gtk4::glib::object::ObjectType::as_ptr(store) as usize)
 }
+
+/// RAII guard that runs an exit cleanup when dropped, ensuring boolean
+/// reentrancy flags always reset across early returns.
+pub(crate) struct ReentrancyGuard<'a, F: FnOnce() + 'a> {
+    exit: Option<F>,
+    _marker: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a, F: FnOnce() + 'a> ReentrancyGuard<'a, F> {
+    pub(crate) fn enter(enter: impl FnOnce(), exit: F) -> Self {
+        enter();
+        Self {
+            exit: Some(exit),
+            _marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<'a, F: FnOnce() + 'a> Drop for ReentrancyGuard<'a, F> {
+    fn drop(&mut self) {
+        if let Some(exit) = self.exit.take() {
+            exit();
+        }
+    }
+}

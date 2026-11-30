@@ -18,16 +18,30 @@ use lushtext_model::values::OverscrollGeneration;
 
 use super::LushtextEditorPage;
 
+/// Scalar tracking state for dynamic EOF overscroll and reflow scroll detection.
+#[derive(Clone, Copy, Default)]
+pub struct OverscrollTracking {
+    pub update_generation: OverscrollGeneration,
+    pub vertical_value_at_bounds_change: f64,
+    pub reflow_scrolled: bool,
+}
+
 /// Coalesced end-of-document overscroll updates for one editor tab.
 #[derive(Default)]
 pub struct OverscrollState {
-    pub update_generation: Cell<OverscrollGeneration>,
+    pub tracking: Cell<OverscrollTracking>,
     pub observer: RefCell<Option<ViewportObserver>>,
     pub rest_state: RestState,
     pub reflow_pause: RefCell<Option<RestPause>>,
-    pub vertical_value_at_bounds_change: Cell<f64>,
-    pub reflow_scrolled: Cell<bool>,
     pub scroll_source_signals: SignalBag,
+}
+
+impl OverscrollState {
+    pub fn update_tracking(&self, f: impl FnOnce(&mut OverscrollTracking)) {
+        let mut tracking = self.tracking.get();
+        f(&mut tracking);
+        self.tracking.set(tracking);
+    }
 }
 
 /// Smallest bottom margin kept even before the view has a useful visible rect.
@@ -129,17 +143,14 @@ impl LushtextEditorPage {
 
         // Every vertical bounds change, not only page-size ones: the value it
         // carries is the one a reallocation set (ledger A112).
-        overscroll
-            .vertical_value_at_bounds_change
-            .set(vadjustment.value());
+        overscroll.update_tracking(|t| t.vertical_value_at_bounds_change = vadjustment.value());
         let editor_weak = self.downgrade();
         let handler_id = vadjustment.connect_changed(move |adjustment| {
             if let Some(editor) = editor_weak.upgrade() {
                 editor
                     .imp()
                     .overscroll
-                    .vertical_value_at_bounds_change
-                    .set(adjustment.value());
+                    .update_tracking(|t| t.vertical_value_at_bounds_change = adjustment.value());
             }
         });
         overscroll
@@ -175,9 +186,11 @@ impl LushtextEditorPage {
         let overscroll = &self.imp().overscroll;
         if axis == ViewportAxis::Vertical
             && overscroll.rest_state.is_paused()
-            && (adjustment.value() - overscroll.vertical_value_at_bounds_change.get()).abs() > 0.5
+            && (adjustment.value() - overscroll.tracking.get().vertical_value_at_bounds_change)
+                .abs()
+                > 0.5
         {
-            overscroll.reflow_scrolled.set(true);
+            overscroll.update_tracking(|t| t.reflow_scrolled = true);
         }
     }
 
@@ -288,8 +301,14 @@ impl LushtextEditorPage {
     /// D6.2, the S7 fallback, ledger A73). Every other document keeps the
     /// default-priority idle.
     pub(crate) fn schedule_dynamic_overscroll_update(&self) {
-        let generation = self.imp().overscroll.update_generation.get().next();
-        self.imp().overscroll.update_generation.set(generation);
+        let generation = {
+            let mut generation = self.imp().overscroll.tracking.get().update_generation;
+            generation = generation.next();
+            self.imp()
+                .overscroll
+                .update_tracking(|t| t.update_generation = generation);
+            generation
+        };
 
         let priority = if self.is_dense_document() {
             glib::Priority::LOW
@@ -299,7 +318,7 @@ impl LushtextEditorPage {
         let editor_weak = self.downgrade();
         glib::idle_add_local_full(priority, move || {
             if let Some(editor) = editor_weak.upgrade()
-                && editor.imp().overscroll.update_generation.get() == generation
+                && editor.imp().overscroll.tracking.get().update_generation == generation
             {
                 editor.refresh_dynamic_overscroll();
             }

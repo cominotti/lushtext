@@ -115,6 +115,7 @@ pub use focus_mode::policy::{FocusModeEntry, FocusModeRestore};
 pub use geometry::evidence::{
     ShellGeometryEvidence, WindowConstructionEvidence, shell_geometry_evidence,
 };
+pub use tab_overflow::SelectedTabVisibility;
 pub use tab_overflow::all_tabs_popover::LushtextAllTabsPopover;
 #[cfg(feature = "test-utils")]
 pub use tab_overflow::evidence::{TabOverflowEvidence, tab_overflow_evidence};
@@ -164,6 +165,78 @@ pub use transient_dismissal::evidence::{TransientDismissalEvidence, transient_di
 pub use transient_dismissal::policy::{
     EscapeOutcome, TransientDismissal, TransientSurfaceSnapshot,
 };
+
+pub use preview::{PreviewPresentation, PreviewSurface};
+
+/// Disposal lifecycle of a [`LushtextWindow`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowShellLifecycle {
+    #[default]
+    Active,
+    Disposing,
+}
+
+/// Consolidated scalar shell flags, projection batch depth, and last synced width.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WindowShellFlags {
+    pub transient_child_escape_handled: bool,
+    pub user_input_since_map: bool,
+    pub opened_document_handoff_pending: bool,
+    pub tab_projection_refresh_defer_depth: u32,
+    pub lifecycle: WindowShellLifecycle,
+    pub split_width_synced_for_width: lushtext_model::values::Sp,
+    #[cfg(feature = "responsiveness-probes")]
+    pub layout_probe_spans: u32,
+}
+
+impl WindowShellFlags {
+    /// True once `dispose()` has begun on this window.
+    #[must_use]
+    pub const fn is_disposing(self) -> bool {
+        matches!(self.lifecycle, WindowShellLifecycle::Disposing)
+    }
+}
+
+/// Consolidated non-template shell collections, browser/note captures, and workspace scope.
+#[derive(Default)]
+pub struct WindowShellRuntime {
+    pub construction: lushtext_model::budgets::construction_spans::WindowConstructionSpans,
+    pub open_paths: std::collections::HashSet<std::path::PathBuf>,
+    pub(in crate::ui::window) active_notes_browser: Option<notes::ActiveNotesBrowser>,
+    pub(crate) notes_row_retirements: Vec<crate::ui::list_retirement::RowRetirement>,
+    pub note_save_snapshots: Vec<crate::ui::buffer_snapshot::BufferSnapshotHandle>,
+    pub notification_sweep_source_id: Option<gtk4::glib::SourceId>,
+    pub workspace_scope: lushtext_model::workspace::WorkspaceScope,
+}
+
+/// RAII guard for a coalesced tab-model projection refresh batch.
+pub struct TabProjectionBatchGuard {
+    window: gtk4::glib::WeakRef<LushtextWindow>,
+    publish: bool,
+}
+
+impl TabProjectionBatchGuard {
+    #[must_use]
+    pub fn new(window: &LushtextWindow) -> Self {
+        window.begin_tab_projection_refresh_batch();
+        Self {
+            window: gtk4::prelude::ObjectExt::downgrade(window),
+            publish: true,
+        }
+    }
+
+    pub fn cancel(mut self) {
+        self.publish = false;
+    }
+}
+
+impl Drop for TabProjectionBatchGuard {
+    fn drop(&mut self) {
+        if let Some(window) = self.window.upgrade() {
+            window.release_tab_projection_refresh_batch(self.publish);
+        }
+    }
+}
 
 /// Map a GSettings `color-scheme` string to its `libadwaita::ColorScheme` variant.
 /// Unknown values fall back to `Default` (follow system).

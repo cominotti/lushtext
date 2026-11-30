@@ -393,8 +393,8 @@ fn fingerprint_of(path: &Path, file_name: &str) -> std::io::Result<Option<SetAsi
         Ok(facts) if facts.kind == FileKind::File => Ok(Some(SetAsideFingerprint {
             file_name: file_name.to_string(),
             byte_size: facts.byte_size,
-            identity: facts.identity,
-            modified_at: facts.modified_at,
+            identity: facts.identity(),
+            modified_at: facts.modified_at(),
         })),
         Ok(_) => Ok(None),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -486,7 +486,7 @@ fn scan(data_dir: &Path, max_rows: usize) -> Result<SetAsideListing, DraftSetAsi
                     newest.pop();
                 }
             }
-            true
+            std::ops::ControlFlow::Continue(())
         },
     )
     .map_err(|source| DraftSetAsideError::ListDir {
@@ -499,7 +499,7 @@ fn scan(data_dir: &Path, max_rows: usize) -> Result<SetAsideListing, DraftSetAsi
         .into_iter()
         .map(|Reverse(Newest(body))| body)
         .collect();
-    totals.complete = !metrics.stopped_by_limit;
+    totals.complete = !metrics.stopped_by_limit();
     Ok(SetAsideListing { rows, totals })
 }
 

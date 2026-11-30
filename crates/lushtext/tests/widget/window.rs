@@ -521,8 +521,9 @@ fn wait_for_workspace_consumers(
             .search_panel
             .imp()
             .runtime
-            .workspace_folders
+            .control
             .borrow()
+            .workspace_folders
             .len()
             == expected_folders
             && window.imp().command_palette.evidence().file_index_len == expected_index
@@ -3030,8 +3031,9 @@ fn select_sidebar_path(section: &lushtext_ui::ui::sidebar::WorkspaceSection, pat
             .expect("sidebar section should use SingleSelection");
         let tree_model = section
             .imp()
-            .tree_model
+            .tree_state
             .borrow()
+            .tree_model
             .as_ref()
             .cloned()
             .expect("tree model should be loaded");
@@ -3170,8 +3172,7 @@ fn test_sidebar_peek_does_not_create_tab_until_promoted() {
             && section
                 .imp()
                 .peek_widgets
-                .open_button
-                .borrow()
+                .open_button()
                 .as_ref()
                 .is_some_and(gtk4::Button::is_sensitive)
     });
@@ -3218,8 +3219,7 @@ fn test_sidebar_peek_promotion_reuses_existing_tab() {
             && section
                 .imp()
                 .peek_widgets
-                .open_button
-                .borrow()
+                .open_button()
                 .as_ref()
                 .is_some_and(gtk4::Button::is_sensitive)
     });
@@ -4259,18 +4259,20 @@ fn test_target_state_actions_drive_visible_surfaces_without_toggle_parity() {
 
     activate_boolean_action(&window, "set-preview-pane-visible", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get() && action_state_bool(&window, "toggle-preview-pane")
+        window.imp().preview().is_pane_visible()
+            && action_state_bool(&window, "toggle-preview-pane")
     });
     activate_boolean_action(&window, "set-preview-mode", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get()
-            && !window.imp().preview_visible.get()
+        window.imp().preview().is_preview_only()
+            && !window.imp().preview().is_pane_visible()
             && action_state_bool(&window, "toggle-preview-mode")
             && !action_state_bool(&window, "toggle-preview-pane")
     });
     activate_boolean_action(&window, "set-preview-mode", false);
     wait_until(Duration::from_secs(2), || {
-        !window.imp().preview_mode.get() && !action_state_bool(&window, "toggle-preview-mode")
+        !window.imp().preview().is_preview_only()
+            && !action_state_bool(&window, "toggle-preview-mode")
     });
 }
 
@@ -4360,10 +4362,7 @@ fn test_automation_snapshot_reports_bounded_live_window_state() {
         100,
     ));
     assert!(search_ready.ok);
-    assert_eq!(
-        search_ready.status,
-        AutomationReadinessStatus::Ready.as_str()
-    );
+    assert_eq!(search_ready.status, AutomationReadinessStatus::Ready);
     let window_actions_ready = glib::MainContext::default().block_on(wait_for_ready_for_test(
         app.clone(),
         AutomationReadinessPredicate::WindowActionsExported,
@@ -4439,7 +4438,7 @@ fn test_automation_snapshot_reports_bounded_live_window_state() {
     assert!(!idle_result.ok);
     assert_eq!(
         idle_result.status,
-        AutomationReadinessStatus::PredicateTimeout.as_str()
+        AutomationReadinessStatus::PredicateTimeout
     );
     assert_eq!(idle_result.blocker.as_deref(), Some("preview-animation"));
     let (ok, detail) =
@@ -4497,19 +4496,25 @@ fn test_automation_snapshot_reports_bounded_live_window_state() {
     // Seed enough search-panel state to enter Replace Preview; the preview
     // delay is the blocker under test for `search-complete`.
     window.imp().search_panel.set_query("hello");
-    window.imp().search_panel.imp().runtime.total_matches.set(1);
     window
         .imp()
         .search_panel
         .imp()
         .runtime
-        .accepted_matches
-        .replace(Some(Arc::new(vec![SearchMatch::new(
-            PathBuf::from("/tmp/search.rs"),
-            LineNumber::ONE,
-            "let hello = 1;",
-            4..9,
-        )])));
+        .update_counters(|c| c.total_matches = 1);
+    window
+        .imp()
+        .search_panel
+        .imp()
+        .runtime
+        .results
+        .borrow_mut()
+        .accepted_matches = Some(Arc::new(vec![SearchMatch::new(
+        PathBuf::from("/tmp/search.rs"),
+        LineNumber::ONE,
+        "let hello = 1;",
+        4..9,
+    )]));
     window.imp().search_panel.enter_preview_mode("goodbye");
     assert_eq!(
         current_idle_blocker(&app).as_deref(),
@@ -4523,7 +4528,7 @@ fn test_automation_snapshot_reports_bounded_live_window_state() {
     assert!(!search_result.ok);
     assert_eq!(
         search_result.status,
-        AutomationReadinessStatus::PredicateTimeout.as_str()
+        AutomationReadinessStatus::PredicateTimeout
     );
     assert_eq!(search_result.blocker.as_deref(), Some("replace-preview"));
     window.set_preview_transition_pending_for_test(true);
@@ -4697,7 +4702,7 @@ fn test_new_document_exits_markdown_preview_only_mode() {
 
     activate_action(&window, "toggle-preview-mode");
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
             && window.imp().markdown_preview.property::<bool>("visible")
             && action_state_bool(&window, "toggle-preview-mode")
     });
@@ -4716,7 +4721,7 @@ fn test_new_document_exits_markdown_preview_only_mode() {
         "New Document should not leave the Markdown tab selected"
     );
     assert!(
-        !window.imp().preview_mode.get(),
+        !window.imp().preview().is_preview_only(),
         "New Document should clear preview-only mode"
     );
     assert!(
@@ -4966,14 +4971,14 @@ fn test_focus_mode_restores_side_by_side_preview_when_unchanged() {
     window.new_tab();
     present_window(&window);
     activate_action(&window, "toggle-preview-pane");
-    assert!(window.imp().preview_visible.get());
+    assert!(window.imp().preview().is_pane_visible());
 
     activate_action(&window, "toggle-focus-mode");
-    assert!(!window.imp().preview_visible.get());
+    assert!(!window.imp().preview().is_pane_visible());
 
     activate_action(&window, "toggle-focus-mode");
     assert!(
-        window.imp().preview_visible.get(),
+        window.imp().preview().is_pane_visible(),
         "side-by-side preview should restore when Focus Mode exits untouched"
     );
 }
@@ -4985,20 +4990,20 @@ fn test_alt_p_preview_only_works_inside_focus_mode_and_blocks_preview_restore() 
     window.new_tab();
     present_window(&window);
     activate_action(&window, "toggle-preview-pane");
-    assert!(window.imp().preview_visible.get());
+    assert!(window.imp().preview().is_pane_visible());
 
     activate_action(&window, "toggle-focus-mode");
     activate_action(&window, "toggle-preview-mode");
 
     assert!(window.imp().focus_mode.is_active());
-    assert!(window.imp().preview_mode.get());
+    assert!(window.imp().preview().is_preview_only());
     assert!(window.imp().markdown_preview.property::<bool>("visible"));
 
     activate_action(&window, "toggle-focus-mode");
 
-    assert!(!window.imp().preview_mode.get());
+    assert!(!window.imp().preview().is_preview_only());
     assert!(
-        !window.imp().preview_visible.get(),
+        !window.imp().preview().is_pane_visible(),
         "focused preview changes should prevent side-by-side preview restoration"
     );
 }
@@ -5168,8 +5173,9 @@ fn test_focus_mode_typewriter_scrolling_defaults_off_and_tracks_setting() {
         !active_editor(&window)
             .imp()
             .focus_mode
-            .typewriter_scrolling
+            .presentation
             .get()
+            .typewriter_scrolling
     );
 
     settings
@@ -5180,8 +5186,9 @@ fn test_focus_mode_typewriter_scrolling_defaults_off_and_tracks_setting() {
         active_editor(&window)
             .imp()
             .focus_mode
-            .typewriter_scrolling
+            .presentation
             .get()
+            .typewriter_scrolling
     );
 }
 
@@ -5284,19 +5291,21 @@ fn test_mode_toggles_record_state_specific_workflow_announcements() {
 
     activate_action(&window, "toggle-preview-pane");
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
     });
     assert_workflow_announcement_recorded(&window, "preview-pane-shown");
 
     activate_boolean_action(&window, "set-preview-mode", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get() && !window.imp().preview_visible.get()
+        window.imp().preview().is_preview_only() && !window.imp().preview().is_pane_visible()
     });
     assert_workflow_announcement_recorded(&window, "preview-pane-hidden");
     assert_workflow_announcement_recorded(&window, "preview-mode-on");
 
     activate_boolean_action(&window, "set-preview-mode", false);
-    wait_until(Duration::from_secs(2), || !window.imp().preview_mode.get());
+    wait_until(Duration::from_secs(2), || {
+        !window.imp().preview().is_preview_only()
+    });
     assert_workflow_announcement_recorded(&window, "preview-mode-off");
 
     activate_action(&window, "toggle-minimap");
@@ -5791,8 +5800,22 @@ fn test_too_large_file_refuses_to_load_but_keeps_retryable_file_identity() {
     assert!(info_bar.alert_body.label().contains("too large to edit"));
     assert_eq!(editor.file_path().as_deref(), Some(path.as_path()));
     assert_eq!(editor.file_size(), None);
-    assert!(window.imp().open_paths.borrow().contains(&path));
-    assert!(window.imp().open_paths.borrow().contains(&canonical_path));
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&path)
+    );
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&canonical_path)
+    );
     assert_eq!(
         window.collect_session().tabs[0].path.as_deref(),
         Some(path.as_path()),
@@ -5921,7 +5944,14 @@ fn test_memory_pressure_evicts_background_tab_and_reloads_without_path_corruptio
     wait_until(Duration::from_secs(5), || first_editor.is_evicted());
     assert_eq!(editor_buffer_text(&first_editor), "");
     assert_eq!(window.imp().tab_view.n_pages(), 2);
-    assert!(window.imp().open_paths.borrow().contains(&first_key));
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&first_key)
+    );
 
     window.imp().tab_view.set_selected_page(&first_page);
     flush_events();
@@ -5929,7 +5959,14 @@ fn test_memory_pressure_evicts_background_tab_and_reloads_without_path_corruptio
         !first_editor.is_evicted() && editor_buffer_text(&first_editor) == first_text
     });
     assert_eq!(first_editor.file_path(), Some(first_path.clone()));
-    assert!(window.imp().open_paths.borrow().contains(&first_key));
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&first_key)
+    );
 
     window.open_document(&first_path);
     flush_events();
@@ -6343,7 +6380,7 @@ fn test_delayed_session_restore_completions_preserve_active_and_modified_pages()
             encoding_state: DocumentEncodingState::default(),
             has_bom: false,
             file_health: Vec::new(),
-            decode_round_trips: None,
+            decode_round_trip: editor_io::DecodeRoundTripStatus::NotChecked,
         },
         content: content.to_string(),
     };
@@ -7412,7 +7449,11 @@ fn test_split_view_allocation_sync_does_not_rewrite_persisted_properties_width()
     settings
         .set_double(keys::PROPERTIES_SIDEBAR_WIDTH_FRACTION, 0.73)
         .expect("seed sentinel properties width");
-    let synced_width = window.imp().split_width_synced_for_width.get();
+    let synced_width = window
+        .imp()
+        .shell_flags()
+        .split_width_synced_for_width
+        .as_sp();
 
     // Allocation can be queued by Adwaita animation frames. It must keep to
     // runtime geometry and avoid writing persisted settings on each frame.
@@ -7420,7 +7461,11 @@ fn test_split_view_allocation_sync_does_not_rewrite_persisted_properties_width()
     flush_after_delay(Duration::from_millis(50));
 
     assert_eq!(
-        window.imp().split_width_synced_for_width.get(),
+        window
+            .imp()
+            .shell_flags()
+            .split_width_synced_for_width
+            .as_sp(),
         synced_width
     );
     assert_eq!(
@@ -7888,7 +7933,7 @@ fn test_close_tab_is_blocked_while_save_is_in_progress() {
     let editor = active_editor(&window);
     let temp = tempfile::NamedTempFile::new().expect("temp file");
     editor.set_file_path(temp.path());
-    editor.imp().file_size.set(Some(10_000_000));
+    editor.set_file_size_for_test(Some(10_000_000));
     editor.buffer().set_text(&"x".repeat(70_000));
 
     let save_done = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -8678,7 +8723,7 @@ fn window_with_a_failing_unrestored_copy() -> (LushtextWindow, LushtextEditorPag
     window.new_tab();
     present_window(&window);
     wait_for_startup_data_flow(&window);
-    if let Some(source) = window.imp().drafts.autosave_source_id.take() {
+    if let Some(source) = window.imp().drafts.take_autosave_source_id() {
         source.remove();
     }
     let editor = active_editor(&window);
@@ -9322,7 +9367,7 @@ fn test_draft_pipeline_partial_body_failure_does_not_publish_an_authoritative_su
 
     assert!(good.draft_dirty());
     assert!(failed.draft_dirty());
-    assert!(!window.imp().drafts.manifest_authority.get().is_trusted());
+    assert!(!window.imp().drafts.manifest_authority().is_trusted());
     assert_eq!(
         draft_service::read_draft(&data_dir, &good_id).expect("read good draft"),
         Some("good generation".to_string())
@@ -9339,7 +9384,7 @@ fn test_draft_pipeline_partial_body_failure_does_not_publish_an_authoritative_su
 
     assert!(!good.draft_dirty());
     assert!(!failed.draft_dirty());
-    assert!(window.imp().drafts.manifest_authority.get().is_trusted());
+    assert!(window.imp().drafts.manifest_authority().is_trusted());
     let manifest = draft_service::load_manifest(&data_dir).expect("load repaired manifest");
     assert!(manifest.find_by_id(&good_id).is_some());
     assert!(manifest.find_by_id(&failed_id).is_some());
@@ -10093,9 +10138,9 @@ fn test_draft_pipeline_close_blocks_and_preserves_retry_state_over_limit() {
     window
         .imp()
         .drafts
-        .close_discard_ids
-        .borrow_mut()
-        .insert(lushtext_model::values::DraftId::from("unrelated-discard"));
+        .insert_close_discard_id_for_test(lushtext_model::values::DraftId::from(
+            "unrelated-discard",
+        ));
     let result = Rc::new(RefCell::new(None));
     let result_clone = result.clone();
 
@@ -10123,9 +10168,7 @@ fn test_draft_pipeline_close_blocks_and_preserves_retry_state_over_limit() {
         window
             .imp()
             .drafts
-            .close_discard_ids
-            .borrow()
-            .contains("unrelated-discard"),
+            .close_discard_ids_contains("unrelated-discard"),
         "failed close safety must preserve retryable close state"
     );
     assert_eq!(editor.draft_id().as_ref(), Some(&draft_id));
@@ -11284,8 +11327,9 @@ fn test_restored_folder_set_workspace_uses_one_section_with_ordered_folder_rows(
         "folder-set workspaces with folders should show the tree"
     );
 
-    let top_level_store = section.imp().top_level_store.borrow();
+    let top_level_store = section.imp().tree_state.borrow();
     let top_level_store = top_level_store
+        .top_level_store
         .as_ref()
         .expect("folder-set workspace should install a top-level store");
     let folder_paths = (0..top_level_store.n_items())
@@ -11366,8 +11410,9 @@ fn test_selecting_empty_workspace_scope_keeps_empty_coverage() {
                 .search_panel
                 .imp()
                 .runtime
-                .workspace_folders
+                .control
                 .borrow()
+                .workspace_folders
                 .is_empty()
             && window.imp().command_palette.evidence().file_index_len == 0
     });
@@ -11534,7 +11579,7 @@ fn test_remove_folder_from_workspace_refreshes_scope_consumers_without_changing_
 
     activate_action(&window, "toggle-preview-mode");
     wait_until(Duration::from_secs(3), || {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
             && markdown_preview_has_image_fallback_title(&window, "Image could not be loaded")
     });
     assert!(action_enabled(&window, "notes-open-folder-note"));
@@ -11820,6 +11865,7 @@ fn test_workspace_close_flush_failure_aborts_and_later_close_recovers() {
             .imp()
             .persistence
             .borrow()
+            .state
             .has_pending_work()
     );
     // Other close-abort blockers (for example the draft flush) can outrank
@@ -11890,6 +11936,7 @@ fn test_workspace_persistence_retry_resolves_feedback_and_readiness() {
             .imp()
             .persistence
             .borrow()
+            .state
             .has_pending_work()
             && window
                 .imp()
@@ -11934,6 +11981,7 @@ fn test_close_waits_for_inflight_workspace_save_then_flushes_newest_mutation() {
             .imp()
             .persistence
             .borrow()
+            .state
             .in_flight_generation()
             .is_some()
     });
@@ -11977,8 +12025,9 @@ fn test_workspace_selector_updates_search_and_palette_scope() {
             .search_panel
             .imp()
             .runtime
-            .workspace_folders
+            .control
             .borrow()
+            .workspace_folders
             .as_ref(),
         &[lushtext_model::values::SharedPath::from(
             left_folder.as_path()
@@ -12009,8 +12058,9 @@ fn test_restored_workspace_scope_narrows_consumers_on_startup() {
             .search_panel
             .imp()
             .runtime
-            .workspace_folders
+            .control
             .borrow()
+            .workspace_folders
             .as_ref(),
         &[lushtext_model::values::SharedPath::from(
             right_folder.as_path()
@@ -12069,9 +12119,7 @@ fn test_flush_dirty_drafts_skips_close_discarded_editors() {
     window
         .imp()
         .drafts
-        .close_discard_ids
-        .borrow_mut()
-        .insert(draft_id.clone());
+        .insert_close_discard_id_for_test(draft_id.clone());
     window
         .flush_dirty_drafts()
         .expect("discarded draft flush should succeed");
@@ -12082,7 +12130,7 @@ fn test_flush_dirty_drafts_skips_close_discarded_editors() {
         "discarded drafts must not be recreated during close flush",
     );
     assert!(
-        window.imp().drafts.close_discard_ids.borrow().is_empty(),
+        window.imp().drafts.close_discard_ids_is_empty(),
         "close discard state should be cleared after the flush",
     );
 }
@@ -12163,7 +12211,12 @@ fn test_complete_save_as_failure_keeps_existing_editor_identity() {
     assert_eq!(editor.file_path(), None);
     assert_eq!(editor.draft_id().as_ref(), Some(&old_draft_id));
     assert!(
-        !window.imp().open_paths.borrow().contains(&path),
+        !window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&path),
         "failed Save As must not register the destination as open",
     );
     assert_eq!(
@@ -12198,7 +12251,12 @@ fn test_complete_save_as_success_updates_editor_identity_and_cleans_old_draft() 
     assert_eq!(editor.file_path(), Some(path.clone()));
     assert_eq!(editor.title(), "saved.txt");
     assert!(
-        window.imp().open_paths.borrow().contains(&path),
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
+            .contains(&path),
         "successful Save As must register the new destination as open",
     );
     wait_until(Duration::from_secs(2), || {
@@ -12386,12 +12444,20 @@ fn test_file_chooser_save_as_existing_symlink_updates_target_without_replacing_l
         "Save As must update the symlink target without replacing the link"
     );
     assert_eq!(fs_read::text(&target).expect("read target"), "new target\n");
-    assert!(window.imp().open_paths.borrow().contains(&link));
     assert!(
         window
             .imp()
-            .open_paths
+            .shell_runtime
             .borrow()
+            .open_paths
+            .contains(&link)
+    );
+    assert!(
+        window
+            .imp()
+            .shell_runtime
+            .borrow()
+            .open_paths
             .contains(&fs_metadata::canonical_path(&target).expect("canonical target")),
         "Save As should register the canonical target for duplicate detection"
     );
@@ -12429,7 +12495,7 @@ fn test_save_as_stale_canonical_refresh_does_not_reinsert_previous_destination()
 
     flush_after_delay(Duration::from_millis(450));
 
-    let open_paths = window.imp().open_paths.borrow();
+    let open_paths = &window.imp().shell_runtime.borrow().open_paths;
     assert!(!open_paths.contains(&first_path));
     assert!(!open_paths.contains(&first_canonical));
     assert!(open_paths.contains(&second_path));
@@ -12520,7 +12586,7 @@ fn test_save_as_canonical_refresh_after_tab_close_does_not_reopen_path_key() {
 
     flush_after_delay(Duration::from_millis(450));
 
-    let open_paths = window.imp().open_paths.borrow();
+    let open_paths = &window.imp().shell_runtime.borrow().open_paths;
     assert!(!open_paths.contains(&path));
     assert!(!open_paths.contains(&canonical));
 }
@@ -14088,7 +14154,9 @@ fn test_a_save_formatting_mirror_back_owes_no_draft() {
     let editor = &fixture.editor;
     editor.apply_editorconfig_overrides(
         lushtext_model::document::formatting_overrides::FormattingOverrides {
-            trim_trailing_whitespace: Some(true),
+            trim_trailing_whitespace: Some(
+                lushtext_model::document::formatting_overrides::TrailingWhitespacePolicy::Trim,
+            ),
             ..Default::default()
         },
     );
@@ -15861,7 +15929,7 @@ fn test_mixed_close_rejects_discarded_editor_changes_during_slow_save() {
             .as_deref(),
         Some("changed after confirmation\n")
     );
-    assert!(window.imp().drafts.close_discard_ids.borrow().is_empty());
+    assert!(window.imp().drafts.close_discard_ids_is_empty());
 }
 
 #[test]
@@ -17097,7 +17165,8 @@ fn test_primary_menu_markdown_preview_renders_active_markdown_buffer() {
     activate_primary_menu_item(&window, "Markdown Preview");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get() && window.imp().markdown_preview.is_showing_content()
+        window.imp().preview().is_preview_only()
+            && window.imp().markdown_preview.is_showing_content()
     });
     let rendered = window.imp().markdown_preview.buffer_text();
     assert!(
@@ -17140,7 +17209,7 @@ fn test_primary_menu_markdown_preview_pauses_large_markdown_buffer() {
 
     activate_primary_menu_item(&window, "Markdown Preview");
     flush_events();
-    assert!(window.imp().preview_mode.get());
+    assert!(window.imp().preview().is_preview_only());
     assert!(
         !window.imp().markdown_preview.is_showing_content(),
         "oversized Markdown should use the limited placeholder, state={:?}, description={:?}",
@@ -17160,7 +17229,9 @@ fn test_preview_only_definition_list_code_block_uses_live_column() {
 
     activate_action(&window, "toggle-preview-mode");
 
-    wait_until(Duration::from_secs(2), || window.imp().preview_mode.get());
+    wait_until(Duration::from_secs(2), || {
+        window.imp().preview().is_preview_only()
+    });
     wait_for_markdown_preview_shell(&window);
     assert_live_code_block_uses_preview_column(&window);
 }
@@ -17177,7 +17248,7 @@ fn test_side_by_side_definition_list_code_block_uses_live_column() {
     activate_action(&window, "toggle-preview-pane");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
     });
     wait_for_markdown_preview_shell(&window);
     assert_live_code_block_uses_preview_column(&window);
@@ -17277,7 +17348,7 @@ fn test_preview_only_shell_renders_a_carried_table_as_one_widget() {
     activate_boolean_action(&window, "set-preview-mode", true);
 
     wait_until(Duration::from_secs(5), || {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
             && preview_layout_name(&window).as_deref() == Some("preview")
     });
     wait_for_projected_preview_shell(&window);
@@ -17295,7 +17366,7 @@ fn test_side_by_side_shell_renders_a_carried_table_as_one_widget() {
     activate_action(&window, "toggle-preview-pane");
 
     wait_until(Duration::from_secs(5), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
             && window.imp().preview_split_view.shows_sidebar()
             && preview_layout_name(&window).as_deref() == Some("editor")
     });
@@ -17325,7 +17396,8 @@ fn test_primary_menu_markdown_preview_shows_placeholder_for_non_markdown() {
     activate_primary_menu_item(&window, "Markdown Preview");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get() && !window.imp().markdown_preview.is_showing_content()
+        window.imp().preview().is_preview_only()
+            && !window.imp().markdown_preview.is_showing_content()
     });
 }
 
@@ -17664,17 +17736,22 @@ fn test_sidebar_context_menus_include_note_entry_points() {
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .file_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
     let file_menu_labels = {
-        let menu_box = section.imp().context_menu_box.borrow();
+        let tree = section.imp().tree_state.borrow();
         action_button_labels(
-            menu_box
+            &tree
+                .context_menus
+                .file_menu
                 .as_ref()
-                .expect("file context menu action box should exist"),
+                .expect("file context menu action box should exist")
+                .menu_box,
         )
     };
     assert!(
@@ -17683,8 +17760,15 @@ fn test_sidebar_context_menus_include_note_entry_points() {
             .any(|label| label == "Open Document Note…"),
         "file context menu should expose document notes"
     );
-    if let Some(popover) = section.imp().context_menu.borrow().as_ref() {
-        popover.popdown();
+    if let Some(menu) = section
+        .imp()
+        .tree_state
+        .borrow()
+        .context_menus
+        .file_menu
+        .as_ref()
+    {
+        menu.popover.popdown();
         flush_events();
     }
 
@@ -17692,17 +17776,22 @@ fn test_sidebar_context_menus_include_note_entry_points() {
     wait_until(Duration::from_secs(2), || {
         section
             .imp()
-            .header_context_menu
+            .tree_state
             .borrow()
+            .context_menus
+            .header_menu
             .as_ref()
-            .is_some_and(gtk4::prelude::WidgetExt::is_visible)
+            .is_some_and(|menu| menu.popover.is_visible())
     });
     let header_menu_labels = {
-        let menu_box = section.imp().header_context_menu_box.borrow();
+        let tree = section.imp().tree_state.borrow();
         action_button_labels(
-            menu_box
+            &tree
+                .context_menus
+                .header_menu
                 .as_ref()
-                .expect("workspace header context menu action box should exist"),
+                .expect("workspace header context menu action box should exist")
+                .menu_box,
         )
     };
     assert!(
@@ -22366,14 +22455,14 @@ fn test_preview_pane_toggle_uses_adwaita_side_by_side_shell() {
     activate_action(&window, "toggle-preview-pane");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
             && window.imp().preview_split_view.shows_sidebar()
             && preview_layout_name(&window).as_deref() == Some("editor")
             && window.imp().markdown_preview.property::<bool>("visible")
             && window.imp().editor_box.property::<bool>("visible")
             && !window.preview_transition_pending()
     });
-    assert!(!window.imp().preview_mode.get());
+    assert!(!window.imp().preview().is_preview_only());
     assert!(action_state_bool(&window, "toggle-preview-pane"));
     assert_eq!(
         window.imp().preview_split_view.sidebar_position(),
@@ -22395,14 +22484,14 @@ fn test_preview_mode_toggle_uses_full_content_layout() {
     activate_action(&window, "toggle-preview-mode");
 
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get()
+        window.imp().preview().is_preview_only()
             && preview_layout_name(&window).as_deref() == Some("preview")
             && window.imp().markdown_preview.property::<bool>("visible")
             && !window.imp().editor_box.property::<bool>("visible")
             && !window.imp().preview_split_view.shows_sidebar()
             && !window.preview_transition_pending()
     });
-    assert!(!window.imp().preview_visible.get());
+    assert!(!window.imp().preview().is_pane_visible());
     assert!(action_state_bool(&window, "toggle-preview-mode"));
     assert!(!action_state_bool(&window, "toggle-preview-pane"));
     assert!(!accessible_hidden(&*window.imp().markdown_preview));
@@ -22460,15 +22549,15 @@ fn test_preview_target_actions_keep_adwaita_shell_modes_mutually_exclusive() {
 
     activate_boolean_action(&window, "set-preview-pane-visible", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_visible.get()
+        window.imp().preview().is_pane_visible()
             && window.imp().preview_split_view.shows_sidebar()
             && preview_layout_name(&window).as_deref() == Some("editor")
     });
 
     activate_boolean_action(&window, "set-preview-mode", true);
     wait_until(Duration::from_secs(2), || {
-        window.imp().preview_mode.get()
-            && !window.imp().preview_visible.get()
+        window.imp().preview().is_preview_only()
+            && !window.imp().preview().is_pane_visible()
             && preview_layout_name(&window).as_deref() == Some("preview")
             && !window.imp().preview_split_view.shows_sidebar()
             && !action_state_bool(&window, "toggle-preview-pane")
@@ -22477,7 +22566,7 @@ fn test_preview_target_actions_keep_adwaita_shell_modes_mutually_exclusive() {
 
     activate_boolean_action(&window, "set-preview-mode", false);
     wait_until(Duration::from_secs(2), || {
-        !window.imp().preview_mode.get()
+        !window.imp().preview().is_preview_only()
             && preview_layout_name(&window).as_deref() == Some("editor")
             && !window.imp().markdown_preview.property::<bool>("visible")
             && window.imp().editor_box.property::<bool>("visible")
@@ -22496,7 +22585,9 @@ fn open_never_shown_markdown(window: &LushtextWindow, first: &Path, rest: &[&Pat
         active_editor(window).load_state() == EditorLoadState::Loaded
     });
     activate_action(window, "toggle-preview-mode");
-    wait_until(Duration::from_secs(5), || window.imp().preview_mode.get());
+    wait_until(Duration::from_secs(5), || {
+        window.imp().preview().is_preview_only()
+    });
     for path in rest {
         window.open_document(path);
         wait_until(Duration::from_secs(10), || {
@@ -22507,7 +22598,10 @@ fn open_never_shown_markdown(window: &LushtextWindow, first: &Path, rest: &[&Pat
         });
     }
     flush_events();
-    assert!(window.imp().preview_mode.get(), "still preview-only");
+    assert!(
+        window.imp().preview().is_preview_only(),
+        "still preview-only"
+    );
 }
 
 /// Review M4: a never-shown tab's view lays out an empty placeholder, and a

@@ -417,8 +417,8 @@ fn write_restore(
         }
         let unchanged = fs_metadata::file_stat(path).is_ok_and(|now| {
             now.byte_size == facts.byte_size
-                && now.modified_at == facts.modified_at
-                && now.identity == facts.identity
+                && now.modified_at() == facts.modified_at()
+                && now.identity() == facts.identity()
         });
         if !unchanged {
             return Err(std::io::Error::other(

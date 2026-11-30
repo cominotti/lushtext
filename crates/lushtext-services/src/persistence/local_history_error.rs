@@ -167,10 +167,25 @@ impl LocalHistoryError {
     }
 }
 
-pub(super) fn path_is_present(path: &Path) -> Result<bool, LocalHistoryError> {
-    Ok(fs_metadata::path_status(path)
-        .map_err(|e| LocalHistoryError::inspect(path, e))?
-        .is_present())
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PathPresence {
+    Present,
+    Missing,
+}
+
+impl PathPresence {
+    pub(super) const fn is_present(self) -> bool {
+        matches!(self, Self::Present)
+    }
+}
+
+pub(super) fn path_presence(path: &Path) -> Result<PathPresence, LocalHistoryError> {
+    let status = fs_metadata::path_status(path).map_err(|e| LocalHistoryError::inspect(path, e))?;
+    Ok(if status.is_present() {
+        PathPresence::Present
+    } else {
+        PathPresence::Missing
+    })
 }
 
 pub(super) fn scan_dir_entries(

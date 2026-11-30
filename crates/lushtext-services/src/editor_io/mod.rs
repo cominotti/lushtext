@@ -18,7 +18,9 @@ use lushtext_model::document::encoding::{
     FileHealthFinding, FileHealthFindingKind, FileHealthSeverity, SaveLineEnding,
 };
 use lushtext_model::document::file_load::transient_load_weight;
-use lushtext_model::document::formatting_overrides::FormattingOverrides;
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, FormattingOverrides, TrailingWhitespacePolicy,
+};
 use lushtext_model::document::paragraph_boundary::{
     DocumentProfile, ParagraphProfileAccumulator, ProfileConfig, ProfileSummary,
 };
@@ -198,6 +200,22 @@ pub struct LoadResult {
     pub content: String,
 }
 
+/// Whether saving decoded text in its opened encoding and BOM state gives back
+/// the loaded bytes byte-for-byte.
+///
+/// Computed only for protected profiles (`Checked` variants); ordinary opens
+/// leave this [`Self::NotChecked`].
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DecodeRoundTripStatus {
+    /// Ordinary document where protected round-trip verification was skipped.
+    #[default]
+    NotChecked,
+    /// Saving in the opened encoding and BOM state preserves all loaded bytes.
+    Exact,
+    /// Lossless decode still re-encodes differently (Shift_JIS duplicate or BOM mismatch).
+    Inexact,
+}
+
 /// Compact per-load facts that cross ownership boundaries without the body.
 ///
 /// Guarded GTK-side results hold this value beside separately owned content so
@@ -221,11 +239,9 @@ pub struct LoadMetadata {
     pub file_health: Vec<FileHealthFinding>,
     /// Whether saving the decoded text in its opened encoding and BOM state
     /// gives back exactly the loaded bytes (`protected-view-inspector-and-
-    /// surfaces` task 3.6): `Some(false)` for an error-free decode that is not
-    /// injective (Shift_JIS duplicates) and for a BOM the save would add or
-    /// drop. Computed only for a protected profile, whose edited Save As is
-    /// refused when it is false; `None` for every other document.
-    pub decode_round_trips: Option<bool>,
+    /// surfaces` task 3.6): computed only for a protected profile, whose edited
+    /// Save As is refused when [`DecodeRoundTripStatus::Inexact`].
+    pub decode_round_trip: DecodeRoundTripStatus,
 }
 
 impl LoadMetadata {
@@ -593,25 +609,31 @@ fn load_planned_text_file_with_limit(
     // Only a protected document needs the answer (its unmodified Save As is
     // a byte-exact copy, its edited one is refused when this is false), so
     // only a protected profile pays the pass (review S2).
-    let decode_round_trips = analysis.profile.fold_plan.is_some().then(|| {
-        decode_round_trips(
+    let decode_round_trip = if analysis.profile.fold_plan.is_some() {
+        if decode_round_trips(
             &decoded.content,
             decoded.encoding_state.opened_encoding,
             decoded.has_bom,
             &bytes,
-        )
-    });
+        ) {
+            DecodeRoundTripStatus::Exact
+        } else {
+            DecodeRoundTripStatus::Inexact
+        }
+    } else {
+        DecodeRoundTripStatus::NotChecked
+    };
 
     Ok(LoadResult {
         metadata: LoadMetadata {
             size: plan.facts.byte_size,
             profile: analysis.profile,
+            mtime: plan.facts.modified_at().map(|ts| ts.secs),
             canonical_path: plan.facts.canonical_path,
-            mtime: plan.facts.modified_at.map(|ts| ts.secs),
             encoding_state: decoded.encoding_state,
             has_bom: decoded.has_bom,
             file_health,
-            decode_round_trips,
+            decode_round_trip,
         },
         content: decoded.content,
     })
@@ -727,9 +749,9 @@ fn revalidate_load_plan(plan: &FileLoadPlan, supported_limit: u64) -> Result<(),
     }
     if current.canonical_path != plan.facts.canonical_path
         || current.kind != plan.facts.kind
-        || current.identity != plan.facts.identity
+        || current.identity() != plan.facts.identity()
         || current.byte_size != plan.facts.byte_size
-        || current.modified_at != plan.facts.modified_at
+        || current.modified_at() != plan.facts.modified_at()
     {
         return Err(EditorLoadError::Changed { path: path.clone() });
     }
@@ -789,6 +811,8 @@ pub fn classify_bytes_for_fuzzing(
     }
 }
 
+pub use lushtext_model::document::encoding::LossyEncodingPolicy;
+
 /// Atomically write a UTF-8/LF snapshot to a file using temp-file-then-rename.
 ///
 /// This compatibility wrapper keeps older call sites simple while the editor
@@ -806,7 +830,7 @@ pub fn write_snapshot_to_path(
         text,
         DocumentEncoding::Utf8,
         SaveLineEnding::Lf,
-        false,
+        LossyEncodingPolicy::Reject,
     )
 }
 
@@ -822,8 +846,8 @@ pub struct EditorWriteResult {
 /// Atomically write a document using the chosen save encoding and line endings.
 ///
 /// The text snapshot is normalized and transcoded before the temp-file write.
-/// If that transcoding would lose characters and `allow_lossy` is `false`, the
-/// function returns a bounded preview instead of writing anything.
+/// If that transcoding would lose characters under [`LossyEncodingPolicy::Reject`],
+/// the function returns a bounded preview instead of writing anything.
 ///
 /// **Threading:** Performs blocking I/O — call from a background thread.
 ///
@@ -836,11 +860,11 @@ pub fn write_document_to_path(
     text: &str,
     encoding: DocumentEncoding,
     line_ending: SaveLineEnding,
-    allow_lossy: bool,
+    lossy_policy: LossyEncodingPolicy,
 ) -> Result<EditorWriteResult, EditorSaveError> {
     delay_save_write_for_test();
     let normalized = normalize_line_endings(text, line_ending);
-    write_encoded_document(path, normalized.as_ref(), encoding, allow_lossy)
+    write_encoded_document(path, normalized.as_ref(), encoding, lossy_policy)
 }
 
 /// Write `text` exactly as it is, in `encoding`: no line-ending
@@ -856,24 +880,24 @@ pub fn write_document_verbatim_to_path(
     path: &Path,
     text: &str,
     encoding: DocumentEncoding,
-    allow_lossy: bool,
+    lossy_policy: LossyEncodingPolicy,
 ) -> Result<EditorWriteResult, EditorSaveError> {
     delay_save_write_for_test();
-    write_encoded_document(path, text, encoding, allow_lossy)
+    write_encoded_document(path, text, encoding, lossy_policy)
 }
 
 fn write_encoded_document(
     path: &Path,
     text: &str,
     encoding: DocumentEncoding,
-    allow_lossy: bool,
+    lossy_policy: LossyEncodingPolicy,
 ) -> Result<EditorWriteResult, EditorSaveError> {
-    let bytes = encode_text(text, encoding, allow_lossy)?;
+    let bytes = encode_text(text, encoding, lossy_policy)?;
     let bytes_written = bytes.len() as u64;
     write_bytes_to_path(path, &bytes)?;
     let mtime = fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at.map(|ts| ts.secs));
+        .and_then(|facts| facts.modified_at().map(|ts| ts.secs));
     Ok(EditorWriteResult {
         bytes_written,
         modified_at_secs: mtime,
@@ -915,7 +939,7 @@ pub fn copy_loaded_file_to_path(
     delay_save_write_for_test();
     let unchanged = |facts: &FileFacts| {
         facts.byte_size == loaded.byte_size
-            && facts.modified_at.map(|ts| ts.secs) == loaded.modified_at_secs
+            && facts.modified_at().map(|ts| ts.secs) == loaded.modified_at_secs
     };
     let Ok(before) = fs_metadata::file_facts(&loaded.path) else {
         return Ok(None);
@@ -944,7 +968,7 @@ pub fn copy_loaded_file_to_path(
     write_bytes_to_path(path, &bytes)?;
     let mtime = fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at.map(|ts| ts.secs));
+        .and_then(|facts| facts.modified_at().map(|ts| ts.secs));
     Ok(Some(EditorWriteResult {
         bytes_written: loaded.byte_size,
         modified_at_secs: mtime,
@@ -990,17 +1014,20 @@ pub fn apply_save_formatting_overrides_borrowed(
     text: &str,
     overrides: FormattingOverrides,
 ) -> Cow<'_, str> {
-    let mut formatted = if overrides.trim_trailing_whitespace == Some(true) {
-        text_scans::trim_trailing_space_and_tabs(text)
-    } else {
-        Cow::Borrowed(text)
-    };
+    let mut formatted =
+        if overrides.trim_trailing_whitespace == Some(TrailingWhitespacePolicy::Trim) {
+            text_scans::trim_trailing_space_and_tabs(text)
+        } else {
+            Cow::Borrowed(text)
+        };
 
     match overrides.insert_final_newline {
-        Some(true) if !formatted.is_empty() && !formatted.ends_with(['\n', '\r']) => {
+        Some(FinalNewlinePolicy::Ensure)
+            if !formatted.is_empty() && !formatted.ends_with(['\n', '\r']) =>
+        {
             formatted.to_mut().push('\n');
         }
-        Some(false) => {
+        Some(FinalNewlinePolicy::Strip) => {
             let keep = formatted.trim_end_matches(['\n', '\r']).len();
             if keep != formatted.len() {
                 formatted.to_mut().truncate(keep);
@@ -1099,7 +1126,7 @@ fn advance_source_position(fragment: &str, line: &mut usize, column: &mut usize)
 pub fn mtime_secs(path: &Path) -> Option<UnixSecs> {
     fs_metadata::file_facts(path)
         .ok()
-        .and_then(|facts| facts.modified_at.map(|ts| ts.secs))
+        .and_then(|facts| facts.modified_at().map(|ts| ts.secs))
 }
 
 /// One decoded document snapshot before it becomes an editor tab.
@@ -1621,7 +1648,7 @@ pub fn bench_health_scan_fallback(content: &str) -> (usize, usize) {
 )]
 pub fn bench_trim(text: &str) -> usize {
     let mut overrides = FormattingOverrides::default();
-    overrides.trim_trailing_whitespace = Some(true);
+    overrides.trim_trailing_whitespace = Some(TrailingWhitespacePolicy::Trim);
     apply_save_formatting_overrides_borrowed(text, overrides).len()
 }
 
@@ -1733,9 +1760,11 @@ fn normalize_line_endings(text: &str, line_ending: SaveLineEnding) -> Cow<'_, st
 fn encode_text(
     text: &str,
     encoding: DocumentEncoding,
-    allow_lossy: bool,
+    lossy_policy: LossyEncodingPolicy,
 ) -> Result<Cow<'_, [u8]>, EditorSaveError> {
-    if !allow_lossy && let Some(preview) = analyze_lossy_encoding(text, encoding) {
+    if !lossy_policy.allows_lossy()
+        && let Some(preview) = analyze_lossy_encoding(text, encoding)
+    {
         return Err(EditorSaveError::LossyEncoding {
             encoding,
             issue_count: preview.total_issue_count,
@@ -3162,7 +3191,7 @@ mod tests {
             "saved\ntext",
             DocumentEncoding::Utf8,
             SaveLineEnding::Crlf,
-            false,
+            LossyEncodingPolicy::Reject,
         )
         .expect("expected operation to succeed");
 
@@ -3221,7 +3250,7 @@ mod tests {
             "new target",
             DocumentEncoding::Utf8,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         )
         .expect("save through symlink");
 
@@ -3245,7 +3274,7 @@ mod tests {
             "new target",
             DocumentEncoding::Utf8,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         );
 
         assert_matches!(result, Err(EditorSaveError::WriteTemp { .. }));
@@ -3267,7 +3296,7 @@ mod tests {
             "A",
             DocumentEncoding::Utf8Bom,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         )
         .expect("expected operation to succeed");
         write_document_to_path(
@@ -3275,7 +3304,7 @@ mod tests {
             "A",
             DocumentEncoding::Utf16Le,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         )
         .expect("expected operation to succeed");
         write_document_to_path(
@@ -3283,7 +3312,7 @@ mod tests {
             "A",
             DocumentEncoding::Utf16Be,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         )
         .expect("expected operation to succeed");
 
@@ -3312,8 +3341,13 @@ mod tests {
             ),
         ] {
             let path = dir.path().join(format!("{}.txt", encoding.label()));
-            write_document_verbatim_to_path(&path, "A\u{e9}\u{1f600}", encoding, false)
-                .expect("utf16 save");
+            write_document_verbatim_to_path(
+                &path,
+                "A\u{e9}\u{1f600}",
+                encoding,
+                LossyEncodingPolicy::Reject,
+            )
+            .expect("utf16 save");
             assert_eq!(fixture::read_bytes(&path), expected, "{encoding:?}");
         }
     }
@@ -3328,7 +3362,7 @@ mod tests {
             "a\r\nb\nc\rd",
             DocumentEncoding::Utf8,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         )
         .expect("mixed input must normalize cleanly for any SaveLineEnding");
 
@@ -3347,7 +3381,7 @@ mod tests {
             Cow::Borrowed(_)
         ));
         assert!(matches!(
-            encode_text(text, DocumentEncoding::Utf8, false),
+            encode_text(text, DocumentEncoding::Utf8, LossyEncodingPolicy::Reject),
             Ok(Cow::Borrowed(_))
         ));
 
@@ -3359,7 +3393,7 @@ mod tests {
             apply_save_formatting_overrides_borrowed(
                 "text",
                 FormattingOverrides {
-                    insert_final_newline: Some(true),
+                    insert_final_newline: Some(FinalNewlinePolicy::Ensure),
                     ..FormattingOverrides::default()
                 }
             ),
@@ -3372,7 +3406,7 @@ mod tests {
         let formatted = apply_save_formatting_overrides(
             "keep  middle\t \ntrim\t\r\nend\t ",
             FormattingOverrides {
-                trim_trailing_whitespace: Some(true),
+                trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
                 ..Default::default()
             },
         );
@@ -3389,8 +3423,8 @@ mod tests {
         let formatted = apply_save_formatting_overrides_borrowed(
             text,
             FormattingOverrides {
-                trim_trailing_whitespace: Some(true),
-                insert_final_newline: Some(true),
+                trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
+                insert_final_newline: Some(FinalNewlinePolicy::Ensure),
                 ..Default::default()
             },
         );
@@ -3405,7 +3439,7 @@ mod tests {
         let inserted = apply_save_formatting_overrides(
             "text",
             FormattingOverrides {
-                insert_final_newline: Some(true),
+                insert_final_newline: Some(FinalNewlinePolicy::Ensure),
                 ..Default::default()
             },
         );
@@ -3414,7 +3448,7 @@ mod tests {
         let removed = apply_save_formatting_overrides(
             "text\r\n\n",
             FormattingOverrides {
-                insert_final_newline: Some(false),
+                insert_final_newline: Some(FinalNewlinePolicy::Strip),
                 ..Default::default()
             },
         );
@@ -3424,7 +3458,7 @@ mod tests {
     #[test]
     fn apply_save_formatting_overrides_does_not_add_redundant_final_newline() {
         let overrides = FormattingOverrides {
-            insert_final_newline: Some(true),
+            insert_final_newline: Some(FinalNewlinePolicy::Ensure),
             ..Default::default()
         };
 
@@ -3458,7 +3492,7 @@ mod tests {
             "emoji 😀",
             DocumentEncoding::Windows1252,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         );
 
         assert_matches!(result, Err(EditorSaveError::LossyEncoding { .. }));
@@ -3498,7 +3532,7 @@ mod tests {
             "new",
             DocumentEncoding::Utf8,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         )
         .expect("save private file");
         let private_mode = fixture::mode(&private) & 0o777;
@@ -3515,7 +3549,7 @@ mod tests {
             "#!/bin/sh\necho new\n",
             DocumentEncoding::Utf8,
             SaveLineEnding::Lf,
-            false,
+            LossyEncodingPolicy::Reject,
         )
         .expect("save script");
         let script_mode = fixture::mode(&script);

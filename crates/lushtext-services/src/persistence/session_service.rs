@@ -79,6 +79,15 @@ pub fn save(data_dir: &Path, session: &SessionData) -> Result<(), SessionService
     Ok(())
 }
 
+/// Outcome of an ordered session save attempt.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OrderedSaveOutcome {
+    /// Snapshot generation was current and was written to disk.
+    Saved,
+    /// Snapshot was ignored because a strictly newer generation already persisted.
+    Superseded,
+}
+
 /// Save the global session unless a newer snapshot has already been persisted.
 ///
 /// Window close uses this to outrank older debounced background saves that may
@@ -100,20 +109,20 @@ pub fn save_ordered(
     data_dir: &Path,
     session: &SessionData,
     generation: SessionGeneration,
-) -> Result<bool, SessionServiceError> {
+) -> Result<OrderedSaveOutcome, SessionServiceError> {
     let mut generations = lock_unpoisoned(ordered_session_saves());
     let accepted_generation = generations
         .get(data_dir)
         .copied()
         .unwrap_or(SessionGeneration::ZERO);
     if generation < accepted_generation {
-        return Ok(false);
+        return Ok(OrderedSaveOutcome::Superseded);
     }
 
     save(data_dir, session)?;
     generations.insert(data_dir.to_path_buf(), generation);
     drop(generations);
-    Ok(true)
+    Ok(OrderedSaveOutcome::Saved)
 }
 
 #[cfg(test)]
@@ -257,14 +266,16 @@ mod tests {
             active_tab_index: Some(0),
         };
 
-        assert!(
+        assert_eq!(
             save_ordered(dir.path(), &newer, SessionGeneration::new(2))
                 .expect("expected operation to succeed"),
+            OrderedSaveOutcome::Saved,
             "newer save should be accepted"
         );
-        assert!(
-            !save_ordered(dir.path(), &older, SessionGeneration::new(1))
+        assert_eq!(
+            save_ordered(dir.path(), &older, SessionGeneration::new(1))
                 .expect("expected operation to succeed"),
+            OrderedSaveOutcome::Superseded,
             "older save should be ignored"
         );
 
@@ -284,13 +295,15 @@ mod tests {
             active_tab_index: Some(0),
         };
 
-        assert!(
+        assert_eq!(
             save_ordered(dir.path(), &first, SessionGeneration::new(7))
-                .expect("expected operation to succeed")
+                .expect("expected operation to succeed"),
+            OrderedSaveOutcome::Saved
         );
-        assert!(
+        assert_eq!(
             save_ordered(dir.path(), &replacement, SessionGeneration::new(7))
                 .expect("expected operation to succeed"),
+            OrderedSaveOutcome::Saved,
             "equal generations are accepted because only strictly older snapshots are stale"
         );
 
@@ -328,14 +341,16 @@ mod tests {
             active_tab_index: Some(0),
         };
 
-        assert!(
+        assert_eq!(
             save_ordered(dir.path(), &newer, SessionGeneration::new(2))
                 .expect("ordered save should complete despite the poisoned lock"),
+            OrderedSaveOutcome::Saved,
             "newer save should be accepted after poison recovery"
         );
-        assert!(
-            !save_ordered(dir.path(), &older, SessionGeneration::new(1))
+        assert_eq!(
+            save_ordered(dir.path(), &older, SessionGeneration::new(1))
                 .expect("ordered save should complete despite the poisoned lock"),
+            OrderedSaveOutcome::Superseded,
             "older save should still be ignored after poison recovery"
         );
 

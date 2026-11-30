@@ -19,6 +19,8 @@
 //! while its write was still pending. Control resumes in the worker completion, not
 //! at the call site.
 
+use std::rc::Rc;
+
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk_lush_tasks::spawn_blocking_then;
 use gtk4::glib;
@@ -71,7 +73,7 @@ impl LushtextSidebar {
         // unconditionally overwrites `workspaces_file`, which would discard that
         // workspace from memory while `persist()` has already scheduled it for
         // disk. The mismatch is what makes it data loss rather than a stale view.
-        let requested_at_dispatch = self.imp().persistence.borrow().requested_generation();
+        let requested_at_dispatch = self.imp().persistence.borrow().state.requested_generation();
         spawn_blocking_then(
             self.clone(),
             move || {
@@ -93,27 +95,15 @@ impl LushtextSidebar {
                         NotificationSeverity::Warning,
                     );
                 }
-                // A mutation arrived while the load was running: the in-memory state
-                // holds something newer than what came off disk, and `persist()` has
-                // already scheduled it. Neither side may simply win.
-                //
-                // **Discarding the load is not safe**, which is the trap the first
-                // version of this guard fell into. `workspaces_file` starts *empty*,
-                // and `start_persist_worker` snapshots it when the worker starts —
-                // so if the mutation landed before the very first load, discarding the
-                // load leaves memory holding only the new workspace, and the pending
-                // write then commits that over every workspace on disk. Adopting the
-                // load is not safe either: it reverts the mutation the user just made.
-                //
-                // So merge, with the loaded file as the base and the newer in-memory
-                // workspaces winning on id collision.
-                if sidebar.imp().persistence.borrow().requested_generation()
+                if sidebar
+                    .imp()
+                    .persistence
+                    .borrow()
+                    .state
+                    .requested_generation()
                     != requested_at_dispatch
                 {
-                    // Whether merging is safe depends on what "absent from memory"
-                    // means, and exactly one bit distinguishes the two cases. The
-                    // decision itself is pure policy, so it carries mutation coverage.
-                    match policy::superseded_load_action(sidebar.imp().load_adopted.get()) {
+                    match policy::superseded_load_action(sidebar.imp().flags().load_adopted) {
                         policy::SupersededLoadAction::KeepMemory => {
                             tracing::info!(
                                 "Skipping workspace load adoption: a mutation superseded \
@@ -124,13 +114,15 @@ impl LushtextSidebar {
                             tracing::info!(
                                 "Merging workspace load with a mutation that superseded it"
                             );
-                            let in_memory = sidebar.imp().workspaces_file.borrow().clone();
+                            let in_memory = sidebar
+                                .imp()
+                                .workspace_state
+                                .borrow()
+                                .workspaces_file
+                                .clone();
                             sidebar.adopt_loaded_workspaces(
                                 policy::merge_superseded_workspace_load(load.value, in_memory),
                             );
-                            // The merged state differs from what the superseding write
-                            // put on disk — that write carried only the in-memory side —
-                            // so it must be persisted, not merely shown.
                             sidebar.persist();
                         }
                     }
@@ -157,7 +149,7 @@ impl LushtextSidebar {
         self.build_sections_from_file(workspaces_file);
         // From here on, a workspace absent from memory means the user removed it — not
         // that nothing has been loaded. `merge_superseded_workspace_load` depends on it.
-        self.imp().load_adopted.set(true);
+        self.imp().update_flags(|flags| flags.load_adopted = true);
     }
 
     /// Build workspace sections from a loaded `WorkspacesFile`.
@@ -189,14 +181,17 @@ impl LushtextSidebar {
         }
 
         let current_scope = workspaces_file.current_scope();
-        *imp.workspaces_file.borrow_mut() = workspaces_file;
-        // Deliberately does **not** record load adoption: every mutation reaches here
-        // through `rebuild_sections_from_state`, so recording it here would make the
-        // M-4 guard read "sections were rebuilt" while its parameter names "a load was
-        // adopted". Only `adopt_loaded_workspaces` may set that bit.
-        *imp.current_scope.borrow_mut() = current_scope.clone();
-        *imp.applied_workspace_filter.borrow_mut() = current_scope;
-        imp.workspace_filter_animation_active.set(false);
+        {
+            let mut ws = imp.workspace_state.borrow_mut();
+            ws.workspaces_file = workspaces_file;
+            // Deliberately does **not** record load adoption: every mutation reaches here
+            // through `rebuild_sections_from_state`, so recording it here would make the
+            // M-4 guard read "sections were rebuilt" while its parameter names "a load was
+            // adopted". Only `adopt_loaded_workspaces` may set that bit.
+            ws.current_scope = current_scope.clone();
+            ws.applied_filter = current_scope;
+        }
+        imp.update_flags(|flags| flags.workspace_filter_animation_active = false);
         imp.workspace_list_revealer.set_reveal_child(true);
         self.refresh_workspace_filter_dropdown();
         self.apply_workspace_filter_visibility();
@@ -204,7 +199,7 @@ impl LushtextSidebar {
 
     /// Rebuild all sidebar sections from the current in-memory workspace file.
     pub(super) fn rebuild_sections_from_state(&self) {
-        let current = self.imp().workspaces_file.borrow().clone();
+        let current = self.imp().workspace_state.borrow().workspaces_file.clone();
         self.build_sections_from_file(current);
     }
 
@@ -212,9 +207,8 @@ impl LushtextSidebar {
     pub(super) fn create_section(&self, workspace: &WorkspaceConfig) -> WorkspaceSection {
         let section = WorkspaceSection::new(workspace.id.clone());
         section.set_workspace_name(&workspace.name);
-        section.set_file_row_state_snapshot(std::rc::Rc::clone(
-            &self.imp().file_row_state_snapshot.borrow(),
-        ));
+        let snapshot = Rc::clone(&self.imp().workspace_state.borrow().file_row_state_snapshot);
+        section.set_file_row_state_snapshot(snapshot);
         section.load_workspace_folders(&workspace.folders);
         self.wire_section_callbacks(&section);
         section
@@ -223,8 +217,9 @@ impl LushtextSidebar {
     /// Look up the display name of a workspace by ID from the persisted sidebar state.
     pub(super) fn workspace_name_for_id(&self, workspace_id: &WorkspaceId) -> String {
         self.imp()
-            .workspaces_file
+            .workspace_state
             .borrow()
+            .workspaces_file
             .workspaces
             .iter()
             .find(|workspace| workspace.id == *workspace_id)
@@ -270,9 +265,9 @@ impl LushtextSidebar {
 
         let workspace_id = {
             let imp = self.imp();
-            let mut workspaces = imp.workspaces_file.borrow_mut();
-            let workspace_id = workspaces.add_empty_workspace(name);
-            *imp.current_scope.borrow_mut() = workspaces.current_scope();
+            let mut ws = imp.workspace_state.borrow_mut();
+            let workspace_id = ws.workspaces_file.add_empty_workspace(name);
+            ws.current_scope = ws.workspaces_file.current_scope();
             workspace_id
         };
         self.persist();
@@ -291,8 +286,9 @@ impl LushtextSidebar {
 
         let renamed = self
             .imp()
-            .workspaces_file
+            .workspace_state
             .borrow_mut()
+            .workspaces_file
             .rename_workspace(workspace_id, new_name);
         if !renamed {
             return;
@@ -320,21 +316,22 @@ impl LushtextSidebar {
 
     /// Remove one workspace and persist the normalized scope that remains.
     pub(super) fn handle_remove_workspace(&self, workspace_id: &WorkspaceId) {
-        let previous_scope = self.imp().current_scope.borrow().clone();
-        let (removed, normalized_scope) = {
-            let mut workspaces = self.imp().workspaces_file.borrow_mut();
-            let previous_len = workspaces.workspaces.len();
-            workspaces.remove_workspace(workspace_id);
-            (
-                workspaces.workspaces.len() != previous_len,
-                workspaces.current_scope(),
-            )
+        let (removed, scope_changed) = {
+            let mut ws = self.imp().workspace_state.borrow_mut();
+            let previous_scope = ws.current_scope.clone();
+            let previous_len = ws.workspaces_file.workspaces.len();
+            ws.workspaces_file.remove_workspace(workspace_id);
+            let normalized_scope = ws.workspaces_file.current_scope();
+            let removed = ws.workspaces_file.workspaces.len() != previous_len;
+            let scope_changed = previous_scope != normalized_scope;
+            if removed || scope_changed {
+                ws.current_scope = normalized_scope;
+            }
+            (removed, scope_changed)
         };
-        let scope_changed = previous_scope != normalized_scope;
         if !removed && !scope_changed {
             return;
         }
-        *self.imp().current_scope.borrow_mut() = normalized_scope;
 
         if removed {
             let removed_section = {

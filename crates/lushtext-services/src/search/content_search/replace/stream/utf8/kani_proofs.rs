@@ -27,7 +27,7 @@
 //! (`replace/tests.rs`) and sampled at scale by the property test
 //! `streaming_engine_matches_the_reference_at_every_chunk_size`.
 
-use super::{Utf8Carry, validate_utf8};
+use super::{Utf8Carry, Utf8ValidationIssue, validate_utf8};
 
 /// The longest source the seam harness feeds.
 const CARRY_SOURCE: usize = 8;
@@ -70,7 +70,11 @@ fn utf8_seams_do_not_depend_on_the_chunk_size() {
     );
     kani::cover!(!whole && split == whole, "an invalid source is rejected");
     kani::cover!(
-        len > 0 && validate_utf8(source) == Err((len - 1, true)),
+        len > 0
+            && validate_utf8(source)
+                == Err(Utf8ValidationIssue::Incomplete {
+                    valid_up_to: len - 1
+                }),
         "a source ends inside a sequence"
     );
 }
@@ -86,14 +90,14 @@ fn the_byte_scan_matches_core_from_utf8() {
     let source = &bytes[..len];
     let core = core::str::from_utf8(source)
         .map(|_| ())
-        .map_err(|error| (error.valid_up_to(), error.error_len().is_none()));
+        .map_err(|error| Utf8ValidationIssue::from_utf8_error(&error));
     assert_eq!(validate_utf8(source), core);
     kani::cover!(
         core.is_ok() && len == 4 && bytes[0] >= 0xF0,
         "a four-byte character"
     );
     kani::cover!(
-        core == Err((0, true)) && len == 3,
+        core == Err(Utf8ValidationIssue::Incomplete { valid_up_to: 0 }) && len == 3,
         "a cut four-byte sequence"
     );
 }

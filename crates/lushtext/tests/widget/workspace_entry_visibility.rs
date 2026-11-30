@@ -28,7 +28,7 @@ use lushtext_ui::config::keys;
 use lushtext_ui::ui::automation::app_snapshot;
 use lushtext_ui::ui::command_palette::item::PaletteItem;
 use lushtext_ui::ui::preferences::LushtextPreferences;
-use lushtext_ui::ui::sidebar::file_tree_item::FileTreeItem;
+use lushtext_ui::ui::sidebar::file_tree_item::{DirectoryEmptiness, FileTreeItem};
 use lushtext_ui::ui::sidebar::workspace_section::LushtextWorkspaceSection;
 use lushtext_ui::ui::window::LushtextWindow;
 use std::cell::RefCell;
@@ -179,7 +179,13 @@ fn present_workspace_window(
 }
 
 fn tree_model(section: &LushtextWorkspaceSection) -> Option<gtk4::TreeListModel> {
-    section.imp().tree_model.borrow().as_ref().cloned()
+    section
+        .imp()
+        .tree_state
+        .borrow()
+        .tree_model
+        .as_ref()
+        .cloned()
 }
 
 fn tree_rows(section: &LushtextWorkspaceSection) -> Vec<(gtk4::TreeListRow, FileTreeItem)> {
@@ -312,8 +318,9 @@ fn search_and_collect_files(window: &LushtextWindow, spec: &SearchQuerySpec) -> 
     panel
         .imp()
         .runtime
-        .file_groups
+        .results
         .borrow()
+        .file_groups
         .keys()
         .map(lushtext_model::values::SharedPath::to_path_buf)
         .collect()
@@ -345,7 +352,7 @@ fn test_sidebar_toggle_reveals_dotfiles_preserves_expansion_and_stays_silent() {
     let mounted = tree_model(&section).expect("tree model mounted");
     let (_, dot_only) = tree_row_for(&section, &fixture.path("dot_only")).expect("dot_only row");
     wait_until(Duration::from_secs(10), || {
-        dot_only.is_empty() == Some(true)
+        dot_only.emptiness() == DirectoryEmptiness::Empty
     });
 
     reset.set_show_hidden(true);
@@ -368,7 +375,7 @@ fn test_sidebar_toggle_reveals_dotfiles_preserves_expansion_and_stays_silent() {
     assert!(src_row.is_expanded(), "expanded directory stays expanded");
     let (_, dot_only) = tree_row_for(&section, &fixture.path("dot_only")).expect("dot_only row");
     wait_until(Duration::from_secs(10), || {
-        dot_only.is_empty() == Some(false)
+        dot_only.emptiness() == DirectoryEmptiness::NonEmpty
     });
 
     reset.set_show_hidden(false);
@@ -393,12 +400,17 @@ fn test_top_level_dot_only_workspace_folder_stops_being_empty() {
     let folder = fixture.folder.clone();
     let (_window, section) = present_workspace_window(&fixture);
     wait_until(Duration::from_secs(10), || {
-        tree_row_for(&section, &folder).is_some_and(|(_, item)| item.is_empty() == Some(true))
+        tree_row_for(&section, &folder).is_some_and(|(_, item)| {
+            item.emptiness() == lushtext_services::workspace::file_tree::DirectoryEmptiness::Empty
+        })
     });
 
     reset.set_show_hidden(true);
     wait_until(Duration::from_secs(10), || {
-        tree_row_for(&section, &folder).is_some_and(|(_, item)| item.is_empty() == Some(false))
+        tree_row_for(&section, &folder).is_some_and(|(_, item)| {
+            item.emptiness()
+                == lushtext_services::workspace::file_tree::DirectoryEmptiness::NonEmpty
+        })
     });
     let (row, _) = tree_row_for(&section, &folder).expect("top-level folder row");
     assert!(
@@ -581,8 +593,9 @@ fn test_show_hidden_files_action_mirrors_key_menu_shortcut_and_snapshot() {
 fn excluded_row_titles(prefs: &LushtextPreferences) -> Vec<String> {
     prefs
         .imp()
-        .workspace_excluded_rows
+        .excluded_rows
         .borrow()
+        .rows
         .iter()
         .map(|row| row.title().to_string())
         .collect()
@@ -601,7 +614,7 @@ fn test_excluded_names_editor_adds_removes_resets_and_reprojects() {
     let prefs = LushtextPreferences::new();
     let imp = prefs.imp();
     assert_eq!(excluded_row_titles(&prefs), vec![".git"]);
-    assert!(imp.workspace_excluded_empty_row.borrow().is_none());
+    assert!(imp.excluded_rows.borrow().empty_row.is_none());
 
     submit_excluded_name(&prefs, " build ");
     assert_eq!(reset.excluded(), vec![".git", "build"]);
@@ -627,7 +640,7 @@ fn test_excluded_names_editor_adds_removes_resets_and_reprojects() {
         "a duplicate focuses the existing row instead of erroring"
     );
 
-    let git_row = imp.workspace_excluded_rows.borrow()[0].clone();
+    let git_row = imp.excluded_rows.borrow().rows[0].clone();
     let remove = find_descendant(git_row.upcast_ref(), |widget| {
         widget
             .downcast_ref::<gtk4::Button>()
@@ -643,10 +656,10 @@ fn test_excluded_names_editor_adds_removes_resets_and_reprojects() {
     // External edits re-project without duplicating rows.
     reset.set_excluded(&[]);
     assert!(excluded_row_titles(&prefs).is_empty());
-    assert!(imp.workspace_excluded_empty_row.borrow().is_some());
+    assert!(imp.excluded_rows.borrow().empty_row.is_some());
     reset.set_excluded(&["one", "two"]);
     assert_eq!(excluded_row_titles(&prefs), vec!["one", "two"]);
-    assert!(imp.workspace_excluded_empty_row.borrow().is_none());
+    assert!(imp.excluded_rows.borrow().empty_row.is_none());
 
     imp.workspace_excluded_reset_button.emit_clicked();
     flush_events();

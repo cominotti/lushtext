@@ -180,21 +180,21 @@ impl LushtextEditorPage {
         &self,
     ) -> lushtext_model::values::EditorGeneration {
         use glib::subclass::prelude::ObjectSubclassIsExt;
-        self.imp().local_history.editor_generation.get()
+        self.imp().local_history.meta().editor_generation
     }
 
     /// This editor's local-history path generation.
     #[must_use]
     pub(crate) fn local_history_path_generation(&self) -> lushtext_model::values::PathGeneration {
         use glib::subclass::prelude::ObjectSubclassIsExt;
-        self.imp().local_history.path_generation.get()
+        self.imp().local_history.meta().path_generation
     }
 
     /// This editor's local-history edit generation.
     #[must_use]
     pub(crate) fn local_history_edit_generation(&self) -> lushtext_model::values::EditGeneration {
         use glib::subclass::prelude::ObjectSubclassIsExt;
-        self.imp().local_history.edit_generation.get()
+        self.imp().local_history.meta().edit_generation
     }
 
     /// Suspend automatic capture and report what it was before.
@@ -208,8 +208,7 @@ impl LushtextEditorPage {
         use glib::subclass::prelude::ObjectSubclassIsExt;
         self.imp()
             .local_history
-            .automatic_capture_suppressed
-            .replace(true)
+            .update_meta(|meta| std::mem::replace(&mut meta.automatic_capture_suppressed, true))
     }
 
     /// Restore automatic-capture suspension to a previously observed value.
@@ -217,7 +216,6 @@ impl LushtextEditorPage {
         use glib::subclass::prelude::ObjectSubclassIsExt;
         self.imp()
             .local_history
-            .automatic_capture_suppressed
-            .set(suppressed);
+            .update_meta(|meta| meta.automatic_capture_suppressed = suppressed);
     }
 }

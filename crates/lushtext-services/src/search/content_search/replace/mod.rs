@@ -766,7 +766,7 @@ pub use apply::apply_replacements;
 pub(crate) use apply::apply_replacements_if_current;
 pub use apply::apply_request_if_current;
 pub use apply::{ReplaceRunRequest, apply_replacements_with};
-pub(crate) use protocol::{ShrinkAction, shrink_step};
+pub(crate) use protocol::{ShrinkAction, ShrinkBodyDisposition, shrink_step};
 pub use replace_error::ReplaceApplyError;
 pub use stream::REPLACE_STREAM_CHUNK_BYTES;
 #[cfg(feature = "property-tests")]

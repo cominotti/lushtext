@@ -122,7 +122,7 @@ impl LushtextSidebar {
     /// construction to `WorkspaceTreeEvidence::persistence_pending`.
     #[must_use]
     pub(crate) fn workspace_persistence_pending(&self) -> bool {
-        self.imp().persistence.borrow().has_pending_work()
+        self.imp().persistence.borrow().state.has_pending_work()
     }
 
     /// Whether the workspace scope filter fade sequence is currently running.
@@ -133,7 +133,7 @@ impl LushtextSidebar {
     /// reach-through is what this accessor bought.
     #[must_use]
     pub(crate) fn workspace_filter_animation_active(&self) -> bool {
-        self.imp().workspace_filter_animation_active.get()
+        self.imp().flags().workspace_filter_animation_active
     }
 
     /// Whether any section still has watcher lifecycle, mailbox, or refresh work.
@@ -217,12 +217,11 @@ impl LushtextSidebar {
     /// Replace the open/active file projection and resync realized section rows.
     pub(crate) fn set_file_row_state_snapshot(&self, snapshot: SidebarFileRowStateSnapshot) {
         let imp = self.imp();
-        if imp.file_row_state_snapshot.borrow().as_ref() == &snapshot {
+        if *imp.workspace_state.borrow().file_row_state_snapshot == snapshot {
             return;
         }
-
         let snapshot = Rc::new(snapshot);
-        *imp.file_row_state_snapshot.borrow_mut() = Rc::clone(&snapshot);
+        imp.workspace_state.borrow_mut().file_row_state_snapshot = Rc::clone(&snapshot);
         for section in self.imp().sections.borrow().iter() {
             section.set_file_row_state_snapshot(Rc::clone(&snapshot));
         }
@@ -323,15 +322,16 @@ impl LushtextSidebar {
     /// Return the current workspace scope mirrored by the sidebar shell.
     #[must_use]
     pub fn current_scope(&self) -> WorkspaceScope {
-        self.imp().current_scope.borrow().clone()
+        self.imp().workspace_state.borrow().current_scope.clone()
     }
 
     /// Collect all persisted workspace folders regardless of the current scope.
     #[must_use]
     pub fn all_workspace_folder_paths(&self) -> Vec<PathBuf> {
         self.imp()
-            .workspaces_file
+            .workspace_state
             .borrow()
+            .workspaces_file
             .all_workspace_folder_paths()
     }
 
@@ -339,8 +339,9 @@ impl LushtextSidebar {
     #[must_use]
     pub fn folder_paths_for_scope(&self, scope: &WorkspaceScope) -> Vec<PathBuf> {
         self.imp()
-            .workspaces_file
+            .workspace_state
             .borrow()
+            .workspaces_file
             .folder_paths_for_scope(scope)
     }
 
@@ -354,7 +355,7 @@ impl LushtextSidebar {
     /// Return a snapshot of the current persisted workspace state.
     #[must_use]
     pub fn workspaces_file(&self) -> WorkspacesFile {
-        self.imp().workspaces_file.borrow().clone()
+        self.imp().workspace_state.borrow().workspaces_file.clone()
     }
 }
 

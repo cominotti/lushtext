@@ -114,7 +114,7 @@ fn populate_tree_store(
             let Some(entry) = pending.pop_front() else {
                 break;
             };
-            batch.push(FileTreeItem::new(entry.path, entry.is_dir, entry.is_empty));
+            batch.push(FileTreeItem::new(entry.path, entry.is_dir, entry.emptiness));
         }
         // One splice emits one items-changed signal instead of relayout per row.
         store.splice(store.n_items(), 0, &batch);
@@ -552,7 +552,7 @@ fn bench_tree_population(c: &mut Criterion) {
                 },
                 |(dir, scan)| {
                     let limited = scan
-                        .truncated
+                        .is_truncated()
                         .then_some((scan.entries.len(), scan.examined_entries));
                     let store = populate_tree_store(scan.entries, limited);
                     (store, dir)

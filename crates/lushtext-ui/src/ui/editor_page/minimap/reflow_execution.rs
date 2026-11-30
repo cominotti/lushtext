@@ -60,7 +60,9 @@ impl LushtextEditorPage {
         let reflow = &self.imp().minimap.reflow;
         if !reflow.settle.pending() {
             reflow.reveal_pending.set(false);
-            self.imp().overscroll.reflow_scrolled.set(false);
+            self.imp()
+                .overscroll
+                .update_tracking(|t| t.reflow_scrolled = false);
             *self.imp().overscroll.reflow_pause.borrow_mut() =
                 Some(self.imp().overscroll.rest_state.pause());
         }
@@ -101,9 +103,13 @@ impl LushtextEditorPage {
         // (`restore-main-ci` D2).
         let overscroll = &self.imp().overscroll;
         let scrolled = if handle_current {
-            overscroll.reflow_scrolled.replace(false)
+            let mut prev = false;
+            overscroll.update_tracking(|t| {
+                prev = std::mem::replace(&mut t.reflow_scrolled, false);
+            });
+            prev
         } else {
-            overscroll.reflow_scrolled.get()
+            overscroll.tracking.get().reflow_scrolled
         };
         if scrolled {
             if handle_current && let Some(adjustment) = self.source_view().vadjustment() {
@@ -154,9 +160,11 @@ impl LushtextEditorPage {
     /// still be moving, and the cancel never repaired before either.
     pub(super) fn record_scroll_from_cancelled_reflow(&self) {
         let overscroll = &self.imp().overscroll;
-        if overscroll.reflow_scrolled.replace(false)
-            && let Some(adjustment) = self.source_view().vadjustment()
-        {
+        let mut was_scrolled = false;
+        overscroll.update_tracking(|t| {
+            was_scrolled = std::mem::replace(&mut t.reflow_scrolled, false);
+        });
+        if was_scrolled && let Some(adjustment) = self.source_view().vadjustment() {
             let _ = overscroll
                 .rest_state
                 .record_adjustment(ViewportAxis::Vertical, &adjustment);

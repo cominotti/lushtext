@@ -66,121 +66,148 @@ pub enum SearchExecutionPhase {
     },
 }
 
-/// Runtime state for one in-flight search and its grouped GTK result models.
-pub struct SearchRuntimeState {
-    /// Root-level model: contains one file-header row per matching file.
-    pub root_store: RefCell<gio::ListStore>,
-    /// Per-file child stores keyed by absolute file path.
-    pub file_groups: RefCell<BTreeMap<SharedPath, SearchFileGroup>>,
-    /// Plain match data in arrival order for non-rendering workflows.
-    pub search_matches: RefCell<Vec<SearchMatch>>,
-    /// Algebraic search execution phase (idle, running with cancel token, or completed).
-    pub phase: RefCell<SearchExecutionPhase>,
-    /// Accepted match snapshot from the latest completed (or test-seeded) search.
-    pub accepted_matches: RefCell<Option<Arc<Vec<SearchMatch>>>>,
+/// Scalar counters and batch metrics tracked during one workspace search.
+#[derive(Clone, Copy, Default)]
+pub struct SearchRuntimeCounters {
     /// Count of zero-copy accepted-snapshot handoffs into Replace Preview.
-    pub shared_snapshot_handoffs: Cell<u64>,
+    pub shared_snapshot_handoffs: u64,
     /// Regression probe for any compatibility path that deep-clones accepted matches.
-    pub whole_result_clones: Cell<u64>,
-    /// Plain-Rust active-plus-latest ownership policy.
-    pub flight: RefCell<policy::WorkspaceSearchFlight<SharedPaths>>,
+    pub whole_result_clones: u64,
     /// Direct active-group count; the single-flight invariant keeps this at zero or one.
-    pub active_worker_groups: Cell<u8>,
+    pub active_worker_groups: u8,
     /// High-water active-group count for deterministic concurrency evidence.
-    pub active_worker_groups_high_water: Cell<u8>,
+    pub active_worker_groups_high_water: u8,
+    /// Running total of matches in the current search.
+    pub total_matches: u32,
+    /// Running total of files that currently have at least one match.
+    pub total_files: u32,
+    /// Matches found by the current search, retained or not (`BeyondBudget`, `Done`).
+    pub matches_found: usize,
+    /// Events received by the turn that revealed the current results.
+    pub reveal_turn_events: usize,
+    /// The last turn that applied matches: (matches, child-store splices, root-store splices).
+    pub last_match_batch: (usize, usize, usize),
+    /// Last progress count forwarded to the window for approximate completion totals.
+    pub last_progress_count: usize,
+}
+
+/// GTK list models and result collections owned by one workspace search.
+pub struct SearchResultCollections {
+    /// Root-level model: contains one file-header row per matching file.
+    pub root_store: gio::ListStore,
+    /// Per-file child stores keyed by absolute file path.
+    pub file_groups: BTreeMap<SharedPath, SearchFileGroup>,
+    /// Plain match data in arrival order for non-rendering workflows.
+    pub search_matches: Vec<SearchMatch>,
+    /// Accepted match snapshot from the latest completed (or test-seeded) search.
+    pub accepted_matches: Option<Arc<Vec<SearchMatch>>>,
+}
+
+impl Default for SearchResultCollections {
+    fn default() -> Self {
+        Self {
+            root_store: gio::ListStore::new::<SearchResultItem>(),
+            file_groups: BTreeMap::new(),
+            search_matches: Vec::new(),
+            accepted_matches: None,
+        }
+    }
+}
+
+/// Execution phase, single-flight scheduler, and folder scope of workspace search.
+#[derive(Default)]
+pub struct SearchControlState {
+    /// Algebraic search execution phase (idle, running with cancel token, or completed).
+    pub phase: SearchExecutionPhase,
+    /// Plain-Rust active-plus-latest ownership policy.
+    pub flight: policy::WorkspaceSearchFlight<SharedPaths>,
+    /// Workspace folders to search. Updated by the window when workspaces change.
+    pub workspace_folders: SharedPaths,
+}
+
+/// Runtime state for one in-flight search and its grouped GTK result models.
+#[derive(Default)]
+pub struct SearchRuntimeState {
+    pub results: RefCell<SearchResultCollections>,
+    pub control: RefCell<SearchControlState>,
+    pub counters: Cell<SearchRuntimeCounters>,
     /// Debounce for search-entry input.
     pub search_debounce: Debounce,
     /// Debounce for glob-entry input, separate from the main query.
     pub glob_debounce: Debounce,
-    /// Workspace folders to search. Updated by the window when workspaces change.
-    pub workspace_folders: RefCell<SharedPaths>,
-    /// Running total of matches in the current search.
-    pub total_matches: Cell<u32>,
-    /// Running total of files that currently have at least one match.
-    pub total_files: Cell<u32>,
-    /// Matches found by the current search, retained or not (`BeyondBudget`, `Done`).
-    pub matches_found: Cell<usize>,
-    /// Events received by the turn that revealed the current results.
-    pub reveal_turn_events: Cell<usize>,
-    /// The last turn that applied matches: (matches, child-store splices, root-store splices).
-    pub last_match_batch: Cell<(usize, usize, usize)>,
-    /// Last progress count forwarded to the window for approximate completion totals.
-    pub last_progress_count: Cell<usize>,
     /// Every receive turn that dispatched an event: (events, wall time in µs).
     #[cfg(feature = "test-utils")]
     pub event_turn_observations: RefCell<Vec<(usize, i64)>>,
 }
 
-impl Default for SearchRuntimeState {
-    fn default() -> Self {
-        Self {
-            root_store: RefCell::new(gio::ListStore::new::<SearchResultItem>()),
-            file_groups: RefCell::new(BTreeMap::new()),
-            search_matches: RefCell::new(Vec::new()),
-            phase: RefCell::new(SearchExecutionPhase::Idle),
-            accepted_matches: RefCell::new(None),
-            shared_snapshot_handoffs: Cell::new(0),
-            whole_result_clones: Cell::new(0),
-            flight: RefCell::new(policy::WorkspaceSearchFlight::default()),
-            active_worker_groups: Cell::new(0),
-            active_worker_groups_high_water: Cell::new(0),
-            search_debounce: Debounce::default(),
-            glob_debounce: Debounce::default(),
-            workspace_folders: RefCell::new(SharedPaths::default()),
-            total_matches: Cell::new(0),
-            total_files: Cell::new(0),
-            matches_found: Cell::new(0),
-            reveal_turn_events: Cell::new(0),
-            last_match_batch: Cell::new((0, 0, 0)),
-            last_progress_count: Cell::new(0),
-            #[cfg(feature = "test-utils")]
-            event_turn_observations: RefCell::new(Vec::new()),
-        }
-    }
-}
-
 impl SearchRuntimeState {
+    #[must_use]
+    pub fn counters(&self) -> SearchRuntimeCounters {
+        self.counters.get()
+    }
+
+    pub fn update_counters<R>(&self, f: impl FnOnce(&mut SearchRuntimeCounters) -> R) -> R {
+        let mut counters = self.counters.get();
+        let out = f(&mut counters);
+        self.counters.set(counters);
+        out
+    }
+
+    #[must_use]
+    pub fn root_store(&self) -> gio::ListStore {
+        self.results.borrow().root_store.clone()
+    }
+
     /// Whether a search worker thread + poll timer is currently active.
     #[must_use]
     pub fn is_searching(&self) -> bool {
-        matches!(&*self.phase.borrow(), SearchExecutionPhase::Running { .. })
+        matches!(
+            self.control.borrow().phase,
+            SearchExecutionPhase::Running { .. }
+        )
     }
 
     /// Whether the retained-byte budget cut the current search's results.
     #[must_use]
     pub fn is_result_capped(&self) -> bool {
-        match &*self.phase.borrow() {
+        match self.control.borrow().phase {
             SearchExecutionPhase::Idle => false,
             SearchExecutionPhase::Running { result_capped, .. }
-            | SearchExecutionPhase::Completed { result_capped, .. } => *result_capped,
+            | SearchExecutionPhase::Completed { result_capped } => result_capped,
         }
     }
 
     /// Snapshot of accepted matches from the latest completed search, if any.
     #[must_use]
     pub fn accepted_matches_snapshot(&self) -> Option<Arc<Vec<SearchMatch>>> {
-        self.accepted_matches.borrow().as_ref().map(Arc::clone)
+        self.results
+            .borrow()
+            .accepted_matches
+            .as_ref()
+            .map(Arc::clone)
     }
 
     /// Detach any completed accepted-match snapshot and clear result-capped
     /// state while leaving any active running worker's cancel token intact.
     pub(super) fn take_accepted_matches(&self) -> Option<Arc<Vec<SearchMatch>>> {
-        let mut phase = self.phase.borrow_mut();
-        match std::mem::take(&mut *phase) {
-            SearchExecutionPhase::Idle | SearchExecutionPhase::Completed { .. } => {}
-            SearchExecutionPhase::Running { cancel_token, .. } => {
-                *phase = SearchExecutionPhase::Running {
-                    cancel_token,
-                    result_capped: false,
-                };
+        {
+            let mut control = self.control.borrow_mut();
+            match std::mem::take(&mut control.phase) {
+                SearchExecutionPhase::Idle | SearchExecutionPhase::Completed { .. } => {}
+                SearchExecutionPhase::Running { cancel_token, .. } => {
+                    control.phase = SearchExecutionPhase::Running {
+                        cancel_token,
+                        result_capped: false,
+                    };
+                }
             }
         }
-        self.accepted_matches.borrow_mut().take()
+        self.results.borrow_mut().accepted_matches.take()
     }
 
     fn set_result_capped_active(&self) {
-        let mut phase = self.phase.borrow_mut();
-        match &mut *phase {
+        let mut control = self.control.borrow_mut();
+        match &mut control.phase {
             SearchExecutionPhase::Running { result_capped, .. }
             | SearchExecutionPhase::Completed { result_capped } => *result_capped = true,
             SearchExecutionPhase::Idle => {}
@@ -192,13 +219,14 @@ impl SearchRuntimeState {
     pub fn set_searching(&self, searching: bool) {
         if searching {
             if !self.is_searching() {
-                self.phase.replace(SearchExecutionPhase::Running {
+                let capped = self.is_result_capped();
+                self.control.borrow_mut().phase = SearchExecutionPhase::Running {
                     cancel_token: Arc::new(AtomicBool::new(false)),
-                    result_capped: self.is_result_capped(),
-                });
+                    result_capped: capped,
+                };
             }
         } else {
-            self.phase.replace(SearchExecutionPhase::Idle);
+            self.control.borrow_mut().phase = SearchExecutionPhase::Idle;
         }
     }
 
@@ -206,22 +234,22 @@ impl SearchRuntimeState {
     #[cfg(feature = "test-utils")]
     pub fn set_running_cancel_token(&self, cancel_token: Arc<AtomicBool>) {
         let capped = self.is_result_capped();
-        self.phase.replace(SearchExecutionPhase::Running {
+        self.control.borrow_mut().phase = SearchExecutionPhase::Running {
             cancel_token,
             result_capped: capped,
-        });
+        };
     }
 
     /// Mark the current search as result-capped (used by widget tests).
     #[cfg(feature = "test-utils")]
     pub fn set_result_capped(&self, capped: bool) {
-        let mut phase = self.phase.borrow_mut();
-        match &mut *phase {
+        let mut control = self.control.borrow_mut();
+        match &mut control.phase {
             SearchExecutionPhase::Running { result_capped, .. }
             | SearchExecutionPhase::Completed { result_capped } => *result_capped = capped,
             SearchExecutionPhase::Idle => {
                 if capped {
-                    *phase = SearchExecutionPhase::Completed {
+                    control.phase = SearchExecutionPhase::Completed {
                         result_capped: true,
                     };
                 }
@@ -233,7 +261,10 @@ impl SearchRuntimeState {
     #[cfg(feature = "test-utils")]
     #[must_use]
     pub fn has_cancel_token(&self) -> bool {
-        matches!(&*self.phase.borrow(), SearchExecutionPhase::Running { .. })
+        matches!(
+            self.control.borrow().phase,
+            SearchExecutionPhase::Running { .. }
+        )
     }
 }
 
@@ -334,7 +365,7 @@ impl LushtextSearchPanel {
 
         if !spec.query.is_empty() && self.result_retirement_saturated() {
             self.defer_search_during_retirement(spec.clone());
-            imp.runtime.flight.borrow_mut().clear_pending();
+            imp.runtime.control.borrow_mut().flight.clear_pending();
             self.cancel_active_token();
             return;
         }
@@ -354,7 +385,7 @@ impl LushtextSearchPanel {
             return;
         }
 
-        let folders = imp.runtime.workspace_folders.borrow().clone();
+        let folders = imp.runtime.control.borrow().workspace_folders.clone();
         if folders.is_empty() {
             self.cancel_active_search();
             imp.count_label.set_text("No workspace folders");
@@ -367,7 +398,7 @@ impl LushtextSearchPanel {
             spec: spec.clone(),
             folders,
         };
-        let submission = imp.runtime.flight.borrow_mut().submit(request);
+        let submission = imp.runtime.control.borrow_mut().flight.submit(request);
         match submission {
             WorkspaceSearchSubmission::Start(start) => self.spawn_search_request(start),
             WorkspaceSearchSubmission::Supersede { .. } => self.cancel_active_token(),
@@ -378,29 +409,31 @@ impl LushtextSearchPanel {
     pub(super) fn cancel_active_search(&self) {
         let imp = self.imp();
         self.clear_deferred_search();
-        imp.runtime.flight.borrow_mut().clear_pending();
+        imp.runtime.control.borrow_mut().flight.clear_pending();
         self.cancel_active_token();
     }
 
     /// Signal the one active worker without changing compact pending ownership.
     fn cancel_active_token(&self) {
         let imp = self.imp();
-        let cancel_token = match &*imp.runtime.phase.borrow() {
+        let cancel_token = match &imp.runtime.control.borrow().phase {
             SearchExecutionPhase::Running { cancel_token, .. } => Some(Arc::clone(cancel_token)),
             _ => None,
         };
         if let Some(cancel) = cancel_token
             && !cancel.swap(true, Ordering::AcqRel)
         {
-            let files_searched = imp.runtime.last_progress_count.get();
+            let files_searched = imp.runtime.counters().last_progress_count;
             self.emit_progress(SearchProgressUpdate::Cancelled { files_searched });
         }
-        if imp.runtime.flight.borrow().snapshot().active == 0 {
-            let mut phase = imp.runtime.phase.borrow_mut();
-            if matches!(*phase, SearchExecutionPhase::Running { .. }) {
-                *phase = SearchExecutionPhase::Idle;
+        {
+            let mut control = imp.runtime.control.borrow_mut();
+            if control.flight.snapshot().active == 0 {
+                if matches!(control.phase, SearchExecutionPhase::Running { .. }) {
+                    control.phase = SearchExecutionPhase::Idle;
+                }
+                imp.runtime.update_counters(|c| c.active_worker_groups = 0);
             }
-            imp.runtime.active_worker_groups.set(0);
         }
         self.refresh_accessibility_state();
     }
@@ -413,10 +446,11 @@ impl LushtextSearchPanel {
             generation,
             request,
         } = start;
-        imp.runtime.active_worker_groups.set(1);
-        imp.runtime
-            .active_worker_groups_high_water
-            .set(imp.runtime.active_worker_groups_high_water.get().max(1));
+        imp.runtime.update_counters(|c| {
+            c.active_worker_groups = 1;
+            c.active_worker_groups_high_water = c.active_worker_groups_high_water.max(1);
+            c.matches_found = 0;
+        });
         let WorkspaceSearchRequest { spec, folders } = request;
 
         // A bounded channel gives the worker backpressure when GTK is busy
@@ -426,11 +460,10 @@ impl LushtextSearchPanel {
         let (plan_tx, plan_rx) = crossbeam_channel::bounded(1);
         let cancel = Arc::new(AtomicBool::new(false));
         let progress_counter = Arc::new(AtomicUsize::new(0));
-        imp.runtime.phase.replace(SearchExecutionPhase::Running {
+        imp.runtime.control.borrow_mut().phase = SearchExecutionPhase::Running {
             cancel_token: cancel.clone(),
             result_capped: false,
-        });
-        imp.runtime.matches_found.set(0);
+        };
         self.refresh_accessibility_state();
         self.emit_progress(SearchProgressUpdate::Started);
 
@@ -479,7 +512,15 @@ impl LushtextSearchPanel {
             };
 
             let imp = panel.imp();
-            if imp.runtime.flight.borrow().snapshot().active_generation != Some(generation) {
+            if imp
+                .runtime
+                .control
+                .borrow()
+                .flight
+                .snapshot()
+                .active_generation
+                != Some(generation)
+            {
                 return glib::ControlFlow::Break;
             }
             let cancelled = timer_cancel.load(Ordering::Acquire);
@@ -494,9 +535,9 @@ impl LushtextSearchPanel {
             // The turn that reveals the first results, and those after it until
             // the list holds one full turn, carry small batches; later turns
             // fill (bound-lists-by-budget-not-count D4 b).
-            let reveal_turn = imp.runtime.total_matches.get() == 0;
-            let warming_up =
-                (imp.runtime.total_matches.get() as usize) < MAX_SEARCH_EVENTS_PER_TICK;
+            let total_before = imp.runtime.counters().total_matches;
+            let reveal_turn = total_before == 0;
+            let warming_up = (total_before as usize) < MAX_SEARCH_EVENTS_PER_TICK;
             let event_cap = if warming_up {
                 policy::REVEAL_TURN_MAX_EVENTS
             } else {
@@ -562,7 +603,8 @@ impl LushtextSearchPanel {
             }
             if !cancelled && !turn_matches.is_empty() {
                 if reveal_turn {
-                    imp.runtime.reveal_turn_events.set(items_this_tick);
+                    imp.runtime
+                        .update_counters(|c| c.reveal_turn_events = items_this_tick);
                 }
                 apply_match_batch(&panel, turn_matches, traversal_plan.as_deref(), &folders);
             }
@@ -586,22 +628,24 @@ impl LushtextSearchPanel {
             }
 
             let files_visited = progress_counter.load(Ordering::Relaxed);
-            if !completion_notified && files_visited > imp.runtime.last_progress_count.get() {
-                imp.runtime.last_progress_count.set(files_visited);
+            if !completion_notified && files_visited > imp.runtime.counters().last_progress_count {
+                imp.runtime
+                    .update_counters(|c| c.last_progress_count = files_visited);
                 panel.emit_progress(SearchProgressUpdate::Progress {
                     files_searched: files_visited,
                 });
             }
 
-            let total = imp.runtime.total_matches.get();
-            let files = imp.runtime.total_files.get();
+            let counters = imp.runtime.counters();
+            let total = counters.total_matches;
+            let files = counters.total_files;
             let result_capped = imp.runtime.is_result_capped();
             if !cancelled && total > 0 && !search_incomplete {
                 let label = if result_capped {
                     policy::limited_count_label(
                         total as usize,
                         files as usize,
-                        imp.runtime.matches_found.get(),
+                        counters.matches_found,
                     )
                 } else {
                     policy::count_label(total as usize, files as usize)
@@ -619,20 +663,23 @@ impl LushtextSearchPanel {
             if done {
                 if !cancelled && !completion_notified {
                     completion_notified = true;
-                    let accepted = std::mem::take(&mut *imp.runtime.search_matches.borrow_mut());
-                    imp.runtime
-                        .accepted_matches
-                        .replace(Some(Arc::new(accepted)));
-                    imp.runtime
-                        .phase
-                        .replace(SearchExecutionPhase::Completed { result_capped });
+                    {
+                        let mut results = imp.runtime.results.borrow_mut();
+                        let accepted = std::mem::take(&mut results.search_matches);
+                        results.accepted_matches = Some(Arc::new(accepted));
+                    }
+                    imp.runtime.control.borrow_mut().phase =
+                        SearchExecutionPhase::Completed { result_capped };
                     panel.refresh_accessibility_state();
                     let files_visited = progress_counter.load(Ordering::Relaxed);
-                    if files_visited > imp.runtime.last_progress_count.get() {
-                        imp.runtime.last_progress_count.set(files_visited);
-                    }
+                    let reported = imp.runtime.update_counters(|c| {
+                        if files_visited > c.last_progress_count {
+                            c.last_progress_count = files_visited;
+                        }
+                        c.last_progress_count
+                    });
                     panel.emit_progress(SearchProgressUpdate::Done {
-                        files_searched: imp.runtime.last_progress_count.get(),
+                        files_searched: reported,
                     });
                 }
                 if !cancelled && total == 0 && !search_incomplete {
@@ -654,25 +701,31 @@ impl LushtextSearchPanel {
                 }
 
                 if cancelled {
-                    imp.runtime.phase.replace(SearchExecutionPhase::Idle);
+                    imp.runtime.control.borrow_mut().phase = SearchExecutionPhase::Idle;
                 }
-                imp.runtime.active_worker_groups.set(0);
-                let next = imp.runtime.flight.borrow_mut().finish(generation);
+                imp.runtime.update_counters(|c| c.active_worker_groups = 0);
+                let next = imp.runtime.control.borrow_mut().flight.finish(generation);
                 if let Some(next) = next {
-                    if panel.current_query_spec() == next.request.spec
-                        && *imp.runtime.workspace_folders.borrow() == next.request.folders
-                    {
+                    let same_folders =
+                        imp.runtime.control.borrow().workspace_folders == next.request.folders;
+                    if panel.current_query_spec() == next.request.spec && same_folders {
                         panel.spawn_search_request(next);
                     } else {
-                        imp.runtime.flight.borrow_mut().finish(next.generation);
-                        if imp.runtime.is_searching() {
-                            imp.runtime.phase.replace(SearchExecutionPhase::Idle);
+                        {
+                            let mut control = imp.runtime.control.borrow_mut();
+                            control.flight.finish(next.generation);
+                            if matches!(control.phase, SearchExecutionPhase::Running { .. }) {
+                                control.phase = SearchExecutionPhase::Idle;
+                            }
                         }
                         panel.refresh_accessibility_state();
                     }
                 } else {
-                    if imp.runtime.is_searching() {
-                        imp.runtime.phase.replace(SearchExecutionPhase::Idle);
+                    {
+                        let mut control = imp.runtime.control.borrow_mut();
+                        if matches!(control.phase, SearchExecutionPhase::Running { .. }) {
+                            control.phase = SearchExecutionPhase::Idle;
+                        }
                     }
                     panel.refresh_accessibility_state();
                 }
@@ -699,12 +752,14 @@ impl LushtextSearchPanel {
         if let Some((outcome, checked_match_ids)) = preview_release {
             self.release_superseded_preview(Some(outcome), checked_match_ids);
         }
-        imp.runtime.total_matches.set(0);
-        imp.runtime.total_files.set(0);
-        imp.runtime.matches_found.set(0);
-        imp.runtime.reveal_turn_events.set(0);
+        imp.runtime.update_counters(|c| {
+            c.total_matches = 0;
+            c.total_files = 0;
+            c.matches_found = 0;
+            c.reveal_turn_events = 0;
+            c.last_progress_count = 0;
+        });
         imp.navigation.current_match_index.set(None);
-        imp.runtime.last_progress_count.set(0);
         imp.count_label.set_text("");
         imp.count_label.remove_css_class("warning");
         imp.save_button.set_visible(false);
@@ -722,9 +777,11 @@ impl LushtextSearchPanel {
 /// Raise the running found count (never lower it: `BeyondBudget` is
 /// best-effort and `Done` is final).
 fn note_matches_found(imp: &super::imp::LushtextSearchPanel, found: usize) {
-    if found > imp.runtime.matches_found.get() {
-        imp.runtime.matches_found.set(found);
-    }
+    imp.runtime.update_counters(|c| {
+        if found > c.matches_found {
+            c.matches_found = found;
+        }
+    });
 }
 
 /// The display text of a match line: at most 500 bytes, cut on a character
@@ -760,7 +817,7 @@ fn apply_match_batch(
     workspace_folders: &[SharedPath],
 ) {
     let imp = panel.imp();
-    let was_empty = imp.runtime.total_matches.get() == 0;
+    let was_empty = imp.runtime.counters().total_matches == 0;
     let match_count = matches.len();
     let mut order: Vec<SharedPath> = Vec::new();
     let mut batches: HashMap<SharedPath, FileBatch> = HashMap::new();
@@ -768,9 +825,14 @@ fn apply_match_batch(
     // (file, position in its child store) per match, for the match rows.
     let mut placements: Vec<(SharedPath, u32)> = Vec::with_capacity(match_count);
     {
-        let mut groups = imp.runtime.file_groups.borrow_mut();
-        let mut plain = imp.runtime.search_matches.borrow_mut();
-        let mut positions = imp.navigation.match_positions.borrow_mut();
+        let mut results = imp.runtime.results.borrow_mut();
+        let mut nav_maps = imp.navigation.maps.borrow_mut();
+        let SearchResultCollections {
+            file_groups: groups,
+            search_matches: plain,
+            ..
+        } = &mut *results;
+        let positions = &mut nav_maps.match_positions;
         for search_match in matches {
             let match_id =
                 lushtext_model::workspace::content_search::SearchMatchId::from_index(plain.len());
@@ -833,24 +895,20 @@ fn apply_match_batch(
             .set_match_count(batch.header_item.match_count().saturating_add(added));
     }
     let mut root_splices = 0;
+    let mut added_files = 0u32;
     if !new_files.is_empty() {
         let headers: Vec<SearchResultItem> =
             new_files.iter().map(|(_, header)| header.clone()).collect();
-        let root = imp.runtime.root_store.borrow().clone();
+        let root = imp.runtime.root_store();
         root.splice(root.n_items(), 0, &headers);
         root_splices = 1;
-        imp.runtime.total_files.set(
-            imp.runtime
-                .total_files
-                .get()
-                .saturating_add(u32::try_from(headers.len()).unwrap_or(u32::MAX)),
-        );
+        added_files = u32::try_from(headers.len()).unwrap_or(u32::MAX);
         // The new file rows are the collapsed tail of the flattened model:
         // expand them by position, without walking the model (A89).
         if let Some(model) = imp.results_list.model() {
             let new_rows = u32::try_from(new_files.len()).unwrap_or(u32::MAX);
             let mut position = model.n_items().saturating_sub(new_rows);
-            let mut file_rows = imp.navigation.file_rows.borrow_mut();
+            let mut nav_maps = imp.navigation.maps.borrow_mut();
             for (path, _) in &new_files {
                 let Some(row) = model.item(position).and_downcast::<gtk4::TreeListRow>() else {
                     break;
@@ -858,35 +916,34 @@ fn apply_match_batch(
                 row.set_expanded(true);
                 let children = row.children().map_or(0, |children| children.n_items());
                 position = position.saturating_add(1).saturating_add(children);
-                file_rows.insert(path.clone(), row);
+                nav_maps.file_rows.insert(path.clone(), row);
             }
         }
     }
     if was_empty {
         panel.reveal_results_body();
     }
-    imp.runtime.total_matches.set(
-        imp.runtime
-            .total_matches
-            .get()
-            .saturating_add(u32::try_from(match_count).unwrap_or(u32::MAX)),
-    );
     {
-        let file_rows = imp.navigation.file_rows.borrow();
-        let mut match_rows = imp.navigation.match_rows.borrow_mut();
+        let mut nav_maps = imp.navigation.maps.borrow_mut();
+        let mut resolved = Vec::with_capacity(placements.len());
         for (path, child_position) in placements {
-            let match_row = file_rows.get(&path).and_then(|row| {
+            let match_row = nav_maps.file_rows.get(&path).and_then(|row| {
                 if !row.is_expanded() {
                     row.set_expanded(true);
                 }
                 row.child_row(child_position)
             });
-            match_rows.push(match_row);
+            resolved.push(match_row);
         }
+        nav_maps.match_rows.extend(resolved);
     }
-    imp.runtime
-        .last_match_batch
-        .set((match_count, child_splices, root_splices));
+    imp.runtime.update_counters(|c| {
+        c.total_files = c.total_files.saturating_add(added_files);
+        c.total_matches = c
+            .total_matches
+            .saturating_add(u32::try_from(match_count).unwrap_or(u32::MAX));
+        c.last_match_batch = (match_count, child_splices, root_splices);
+    });
 }
 
 /// Persist the latest successful query into the recent-history file.

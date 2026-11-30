@@ -94,19 +94,23 @@ impl LushtextRowText {
         if *imp.text.borrow() == text {
             return;
         }
-        let was_covered = imp.covered.get();
+        let was_covered = imp.metrics.get().covered;
         let was_empty = imp.text.borrow().is_empty();
         imp.text.replace(text.to_owned());
-        imp.shaped.set(None);
-        imp.covered.set(None);
-        imp.layout_stale.set(true);
+        imp.update_metrics(|m| {
+            m.shaped = None;
+            m.covered = super::row_text::imp::FontCoverage::Unknown;
+            m.layout_stale = true;
+        });
         accessibility::set_label(self, text);
-        let measure_follows_text =
-            imp.natural_width_from_text.get() || imp.ellipsize_mode() == pango::EllipsizeMode::None;
+        let measure_follows_text = imp.metrics.get().natural_width_from_text
+            || imp.ellipsize_mode() == pango::EllipsizeMode::None;
         // Known coverage of the new text needs the font's metrics, which the
         // first measure resolves; until then a resize is queued anyway.
-        let now_covered = imp.metrics.borrow().as_ref().map(|_| imp.is_covered());
-        let height_may_change = !matches!((was_covered, now_covered), (Some(true), Some(true)));
+        let has_font_metrics = imp.font.borrow().metrics.is_some();
+        let now_covered = has_font_metrics && imp.is_covered();
+        let height_may_change =
+            !(was_covered == super::row_text::imp::FontCoverage::Covered && now_covered);
         // Empty and non-empty texts have different minimum widths, in
         // either direction.
         if measure_follows_text || height_may_change || text.is_empty() != was_empty {
@@ -122,8 +126,10 @@ impl LushtextRowText {
         if imp.ellipsize_mode() == mode {
             return;
         }
-        imp.ellipsize.set(Some(mode));
-        imp.shaped.set(None);
+        imp.update_metrics(|m| {
+            m.ellipsize = Some(mode);
+            m.shaped = None;
+        });
         self.queue_resize();
     }
 
@@ -141,23 +147,25 @@ impl LushtextRowText {
             clippy::float_cmp,
             reason = "an unchanged alignment is the exact value set before"
         )]
-        if self.imp().xalign.get() == xalign {
+        if self.imp().metrics.get().xalign == xalign {
             return;
         }
-        self.imp().xalign.set(xalign);
+        self.imp().update_metrics(|m| m.xalign = xalign);
         self.queue_draw();
     }
 
     /// The horizontal alignment.
     #[must_use]
     pub fn xalign(&self) -> f32 {
-        self.imp().xalign.get()
+        self.imp().metrics.get().xalign
     }
 
     /// Report the text's shaped width as the natural width (width parity
     /// where siblings share a box by their natural widths).
     pub fn set_natural_width_from_text(&self, from_text: bool) {
-        if self.imp().natural_width_from_text.replace(from_text) != from_text {
+        if self.imp().metrics.get().natural_width_from_text != from_text {
+            self.imp()
+                .update_metrics(|m| m.natural_width_from_text = from_text);
             self.queue_resize();
         }
     }
@@ -165,14 +173,14 @@ impl LushtextRowText {
     /// Whether the natural width is the text's shaped width.
     #[must_use]
     pub fn natural_width_from_text(&self) -> bool {
-        self.imp().natural_width_from_text.get()
+        self.imp().metrics.get().natural_width_from_text
     }
 
     /// Exact measures (text shapings) this widget has taken; evidence for
     /// widget tests that a covered rebind does not shape.
     #[must_use]
     pub fn exact_measures(&self) -> u64 {
-        self.imp().exact_measures.get()
+        self.imp().metrics.get().exact_measures
     }
 }
 

@@ -18,6 +18,44 @@ pub enum IndentWidthSetting {
     Spaces(TabWidth),
 }
 
+/// Domain override for whether indentation inserts spaces or tab characters
+/// (`EditorConfig` `indent_style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndentStyleSetting {
+    /// Indent with spaces (`indent_style = space`).
+    Spaces,
+    /// Indent with tab characters (`indent_style = tab`).
+    Tabs,
+}
+
+impl IndentStyleSetting {
+    /// Convert to GTKSourceView's `insert-spaces-instead-of-tabs` boolean.
+    #[must_use]
+    pub const fn uses_spaces(self) -> bool {
+        matches!(self, Self::Spaces)
+    }
+}
+
+/// Domain override for whether save strips trailing spaces and tabs before
+/// line endings (`EditorConfig` `trim_trailing_whitespace`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrailingWhitespacePolicy {
+    /// Strip spaces and tabs before line endings on save.
+    Trim,
+    /// Keep trailing spaces and tabs untouched on save.
+    Preserve,
+}
+
+/// Domain override for whether save ensures a trailing newline
+/// (`EditorConfig` `insert_final_newline`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinalNewlinePolicy {
+    /// Ensure a non-empty document ends with a line ending on save.
+    Ensure,
+    /// Strip trailing line endings on save (`insert_final_newline = false`).
+    Strip,
+}
+
 /// Per-file formatting overrides from EditorConfig.
 ///
 /// Only covers settings that can vary per-file (formatting). Visual-only
@@ -28,7 +66,7 @@ pub struct FormattingOverrides {
     /// Override for GtkSourceView `tab-width` property (1..=12).
     pub tab_width: Option<TabWidth>,
     /// Override for GtkSourceView `insert-spaces-instead-of-tabs` property.
-    pub insert_spaces: Option<bool>,
+    pub insert_spaces: Option<IndentStyleSetting>,
     /// Override for GtkSourceView `indent-width` property.
     pub indent_width: Option<IndentWidthSetting>,
     /// Save-time line ending requested by EditorConfig `end_of_line`.
@@ -39,9 +77,9 @@ pub struct FormattingOverrides {
     /// so `latin1` does not silently become Windows-1252.
     pub save_encoding: Option<DocumentEncoding>,
     /// Whether save should strip spaces and tabs before line endings.
-    pub trim_trailing_whitespace: Option<bool>,
+    pub trim_trailing_whitespace: Option<TrailingWhitespacePolicy>,
     /// Whether save should ensure a non-empty document ends with one newline.
-    pub insert_final_newline: Option<bool>,
+    pub insert_final_newline: Option<FinalNewlinePolicy>,
 }
 
 impl FormattingOverrides {
@@ -76,7 +114,7 @@ mod tests {
         assert!(!o.is_empty());
 
         let o = FormattingOverrides {
-            insert_spaces: Some(false),
+            insert_spaces: Some(IndentStyleSetting::Tabs),
             ..Default::default()
         };
         assert!(!o.is_empty());
@@ -100,13 +138,13 @@ mod tests {
         assert!(!o.is_empty());
 
         let o = FormattingOverrides {
-            trim_trailing_whitespace: Some(true),
+            trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
             ..Default::default()
         };
         assert!(!o.is_empty());
 
         let o = FormattingOverrides {
-            insert_final_newline: Some(true),
+            insert_final_newline: Some(FinalNewlinePolicy::Ensure),
             ..Default::default()
         };
         assert!(!o.is_empty());
@@ -116,12 +154,12 @@ mod tests {
     fn copy_semantics() {
         let a = FormattingOverrides {
             tab_width: Some(TabWidth::FOUR),
-            insert_spaces: Some(true),
+            insert_spaces: Some(IndentStyleSetting::Spaces),
             indent_width: Some(IndentWidthSetting::Spaces(TabWidth::from_u8_clamped(2))),
             line_ending: Some(SaveLineEnding::Lf),
             save_encoding: Some(DocumentEncoding::Utf8),
-            trim_trailing_whitespace: Some(true),
-            insert_final_newline: Some(true),
+            trim_trailing_whitespace: Some(TrailingWhitespacePolicy::Trim),
+            insert_final_newline: Some(FinalNewlinePolicy::Ensure),
         };
         let b = a;
         assert_eq!(a, b);

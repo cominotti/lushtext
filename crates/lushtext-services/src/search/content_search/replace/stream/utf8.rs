@@ -12,6 +12,10 @@
 //! `the_carry_rejects_exactly_what_a_one_shot_validation_rejects` checks every
 //! sequence of class-edge bytes up to 4 long at every chunk size.
 
+/// Error returned when streamed file bytes are not valid UTF-8.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct InvalidUtf8Error;
+
 /// Incremental UTF-8 validation that carries an incomplete trailing sequence.
 #[derive(Debug, Default)]
 pub(super) struct Utf8Carry {
@@ -21,7 +25,7 @@ pub(super) struct Utf8Carry {
 
 impl Utf8Carry {
     /// Validate the next chunk; `Err` means the stream is not UTF-8.
-    pub(super) fn feed(&mut self, mut chunk: &[u8]) -> Result<(), ()> {
+    pub(super) fn feed(&mut self, mut chunk: &[u8]) -> Result<(), InvalidUtf8Error> {
         if self.len > 0 {
             let expected = utf8_sequence_len(self.pending[0]);
             let take = (expected - self.len).min(chunk.len());
@@ -31,24 +35,28 @@ impl Utf8Carry {
             if self.len < expected {
                 return Ok(());
             }
-            validate_utf8(&self.pending[..expected]).map_err(|_| ())?;
+            validate_utf8(&self.pending[..expected]).map_err(|_| InvalidUtf8Error)?;
             self.len = 0;
         }
         match validate_utf8(chunk) {
             Ok(()) => Ok(()),
-            Err((valid_up_to, true)) => {
+            Err(Utf8ValidationIssue::Incomplete { valid_up_to }) => {
                 let tail = &chunk[valid_up_to..];
                 self.pending[..tail.len()].copy_from_slice(tail);
                 self.len = tail.len();
                 Ok(())
             }
-            Err((_, false)) => Err(()),
+            Err(Utf8ValidationIssue::Invalid) => Err(InvalidUtf8Error),
         }
     }
 
     /// The stream ended; an unfinished sequence is invalid.
-    pub(super) fn finish(&self) -> Result<(), ()> {
-        if self.len == 0 { Ok(()) } else { Err(()) }
+    pub(super) fn finish(&self) -> Result<(), InvalidUtf8Error> {
+        if self.len == 0 {
+            Ok(())
+        } else {
+            Err(InvalidUtf8Error)
+        }
     }
 }
 
@@ -62,20 +70,49 @@ fn utf8_sequence_len(lead: u8) -> usize {
     }
 }
 
-/// `Ok`, or the valid prefix length and whether the error is only an
-/// incomplete sequence at the end of the input.
+/// Why a UTF-8 validation pass rejected a byte slice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Utf8ValidationIssue {
+    /// Bytes up to `valid_up_to` were valid, followed by a truncated sequence at EOF.
+    Incomplete { valid_up_to: usize },
+    /// An invalid byte or sequence was encountered.
+    Invalid,
+}
+
+#[cfg(any(kani, test))]
+impl Utf8ValidationIssue {
+    fn from_utf8_error(error: &core::str::Utf8Error) -> Self {
+        if error.error_len().is_none() {
+            Self::Incomplete {
+                valid_up_to: error.valid_up_to(),
+            }
+        } else {
+            Self::Invalid
+        }
+    }
+}
+
+/// `Ok`, or whether a truncated multi-byte sequence ended the slice vs invalid UTF-8.
 #[cfg(not(kani))]
-fn validate_utf8(bytes: &[u8]) -> Result<(), (usize, bool)> {
+fn validate_utf8(bytes: &[u8]) -> Result<(), Utf8ValidationIssue> {
     simdutf8::compat::from_utf8(bytes)
         .map(|_| ())
-        .map_err(|error| (error.valid_up_to(), error.error_len().is_none()))
+        .map_err(|error| {
+            if error.error_len().is_none() {
+                Utf8ValidationIssue::Incomplete {
+                    valid_up_to: error.valid_up_to(),
+                }
+            } else {
+                Utf8ValidationIssue::Invalid
+            }
+        })
 }
 
 /// The byte-loop path for the Kani harness: `simdutf8`'s runtime-detected SIMD
 /// is out of CBMC's reach, and so is `core::str::from_utf8`'s word-at-a-time
 /// fast path, whose unwinding ran CBMC out of memory (design D11).
 #[cfg(kani)]
-fn validate_utf8(bytes: &[u8]) -> Result<(), (usize, bool)> {
+fn validate_utf8(bytes: &[u8]) -> Result<(), Utf8ValidationIssue> {
     validate_utf8_bytewise(bytes)
 }
 
@@ -90,7 +127,7 @@ fn validate_utf8(bytes: &[u8]) -> Result<(), (usize, bool)> {
 /// test `the_byte_scan_matches_simdutf8` compares it with the production
 /// validator on every sequence of class-boundary bytes up to five long.
 #[cfg(any(test, kani))]
-fn validate_utf8_bytewise(bytes: &[u8]) -> Result<(), (usize, bool)> {
+fn validate_utf8_bytewise(bytes: &[u8]) -> Result<(), Utf8ValidationIssue> {
     // One pass, one byte per step: `need` continuation bytes are still owed
     // to the sequence that starts at `start`, and the next one must lie in
     // `low..=high`. No index jumps by a sequence's width, which keeps CBMC's
@@ -110,11 +147,11 @@ fn validate_utf8_bytewise(bytes: &[u8]) -> Result<(), (usize, bool)> {
                 0xF0 => (3, 0x90, 0xBF),
                 0xF1..=0xF3 => (3, 0x80, 0xBF),
                 0xF4 => (3, 0x80, 0x8F),
-                _ => return Err((index, false)),
+                _ => return Err(Utf8ValidationIssue::Invalid),
             };
         } else {
             if !(low..=high).contains(&byte) {
-                return Err((start, false));
+                return Err(Utf8ValidationIssue::Invalid);
             }
             need -= 1;
             (low, high) = (0x80, 0xBF);
@@ -123,13 +160,13 @@ fn validate_utf8_bytewise(bytes: &[u8]) -> Result<(), (usize, bool)> {
     if need == 0 {
         Ok(())
     } else {
-        Err((start, true))
+        Err(Utf8ValidationIssue::Incomplete { valid_up_to: start })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Utf8Carry, validate_utf8, validate_utf8_bytewise};
+    use super::{Utf8Carry, Utf8ValidationIssue, validate_utf8, validate_utf8_bytewise};
 
     /// Every byte at an edge of a UTF-8 byte class (Unicode table 3-7).
     const CLASS_EDGES: [u8; 24] = [
@@ -171,7 +208,7 @@ mod tests {
             );
             let core = core::str::from_utf8(bytes)
                 .map(|_| ())
-                .map_err(|error| (error.valid_up_to(), error.error_len().is_none()));
+                .map_err(|error| Utf8ValidationIssue::from_utf8_error(&error));
             assert_eq!(validate_utf8_bytewise(bytes), core, "{bytes:02x?}");
         });
     }

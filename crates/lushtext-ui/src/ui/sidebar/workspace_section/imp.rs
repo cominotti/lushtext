@@ -51,6 +51,239 @@ pub struct ItemLocation {
     pub index: usize,
 }
 
+/// Section lifetime generation invalidating prior queued/admitted child scans.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct ChildScanLifetime(u64);
+
+impl ChildScanLifetime {
+    pub(super) fn raw(self) -> u64 {
+        self.0
+    }
+
+    pub(super) fn wrapping_next(self) -> Self {
+        Self(self.0.wrapping_add(1))
+    }
+}
+
+/// Unified per-folder emptiness-probe slot consolidating the four `FolderEmptyProbeKey` maps.
+#[derive(Default)]
+pub(super) struct FolderEmptyProbeSlot {
+    pub(super) flight: Option<WorkspaceScanFlight>,
+    pub(super) active: Option<ActiveFolderEmptyProbe>,
+    pub(super) pending: Option<PendingFolderEmptyProbe>,
+    pub(super) admission: Option<PendingFolderEmptyProbe>,
+}
+
+/// Consolidated configured-folder emptiness probe and shared admission-retry registry.
+#[derive(Default)]
+pub(super) struct FolderProbeRegistry {
+    pub(super) slots: HashMap<FolderEmptyProbeKey, FolderEmptyProbeSlot>,
+    pub(super) admission_source: Option<glib::SourceId>,
+}
+
+impl FolderProbeRegistry {
+    pub(super) fn active_count(&self) -> usize {
+        self.slots.values().filter(|s| s.active.is_some()).count()
+    }
+
+    pub(super) fn pending_count(&self) -> usize {
+        self.slots.values().filter(|s| s.pending.is_some()).count()
+    }
+
+    pub(super) fn admission_count(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|s| s.admission.is_some())
+            .count()
+    }
+
+    pub(super) fn has_waiting_admission(&self) -> bool {
+        self.slots.values().any(|s| s.admission.is_some())
+    }
+
+    pub(super) fn next_admission_key(&self) -> Option<FolderEmptyProbeKey> {
+        self.slots
+            .iter()
+            .find_map(|(k, s)| s.admission.is_some().then(|| k.clone()))
+    }
+}
+
+/// Unified per-child-store slot consolidating the nine `StoreKey`-keyed maps (Change 4 D2).
+#[derive(Default)]
+pub(in crate::ui::sidebar) struct ChildStoreSlot {
+    pub(super) flight: Option<WorkspaceScanFlight>,
+    pub(super) active_scan: Option<ActiveChildScan>,
+    pub(super) pending_scan: Option<PendingChildScan>,
+    pub(super) admission_scan: Option<PendingChildScan>,
+    pub(super) store_ref: Option<glib::WeakRef<gio::ListStore>>,
+    pub(in crate::ui::sidebar) row_mirror: Option<Vec<DirectoryRowState>>,
+    pub(in crate::ui::sidebar) store_path: Option<PathBuf>,
+    pub(super) mirror_generation: MirrorGeneration,
+    pub(super) reconcile_source: Option<(Arc<AtomicBool>, glib::SourceId)>,
+}
+
+/// Consolidated child-store slots, cache ownership, retirement, and materialization registry.
+#[derive(Default)]
+pub(in crate::ui::sidebar) struct ChildStoreRegistry {
+    pub(in crate::ui::sidebar) slots: HashMap<lushtext_model::values::StoreKey, ChildStoreSlot>,
+    pub(super) cache_owners: HashMap<PathBuf, lushtext_model::values::StoreKey>,
+    pub(super) retained_child_stores: HashMap<PathBuf, gio::ListStore>,
+    pub(super) retiring_child_stores: VecDeque<RetiringListing>,
+    pub(super) retirement_source: Option<glib::SourceId>,
+    pub(super) pending_materializations:
+        VecDeque<super::materialization_execution::PendingMaterialization>,
+    pub(super) materialization_drain_source: Option<glib::SourceId>,
+}
+
+impl ChildStoreRegistry {
+    pub(super) fn active_scan_count(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|s| s.active_scan.is_some())
+            .count()
+    }
+
+    pub(super) fn pending_scan_count(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|s| s.pending_scan.is_some())
+            .count()
+    }
+
+    pub(super) fn admission_scan_count(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|s| s.admission_scan.is_some())
+            .count()
+    }
+
+    pub(in crate::ui::sidebar) fn reconcile_source_count(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|s| s.reconcile_source.is_some())
+            .count()
+    }
+
+    pub(super) fn registered_store_count(&self) -> usize {
+        self.slots
+            .values()
+            .filter(|s| s.store_path.is_some())
+            .count()
+    }
+
+    pub(in crate::ui::sidebar) fn registered_store_paths(&self) -> Vec<PathBuf> {
+        self.slots
+            .values()
+            .filter_map(|s| s.store_path.clone())
+            .collect()
+    }
+
+    pub(super) fn next_admission_key(&self) -> Option<lushtext_model::values::StoreKey> {
+        self.slots
+            .iter()
+            .find_map(|(key, slot)| slot.admission_scan.is_some().then_some(*key))
+    }
+}
+
+/// Disposal lifecycle of a [`LushtextWorkspaceSection`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SectionLifecycle {
+    #[default]
+    Active,
+    Disposed,
+}
+
+/// Scalar boolean and generation flags owned by [`LushtextWorkspaceSection`].
+#[derive(Clone, Copy, Default)]
+pub struct SectionFlags {
+    /// Whether this section's folder body is hidden by the workspace header disclosure.
+    pub section_body_collapsed: bool,
+    /// True while a New File/Folder flow is active (rename-after-create vs user rename).
+    pub is_new_item: bool,
+    /// Section lifetime invalidating every queued or admitted child scan.
+    pub(super) child_scan_lifetime: ChildScanLifetime,
+    /// Whether the `Priority::HIGH` materialization drain is currently armed.
+    pub(super) materialization_drain_armed: bool,
+    /// Whether `dispose()` has run on this section widget.
+    pub(super) lifecycle: SectionLifecycle,
+}
+
+impl SectionFlags {
+    /// Whether `dispose()` has run on this section widget.
+    #[must_use]
+    pub(super) const fn is_disposed(self) -> bool {
+        matches!(self.lifecycle, SectionLifecycle::Disposed)
+    }
+}
+
+/// Widgets and action handles for the file-row context menu popover.
+#[derive(Clone)]
+pub struct FileContextMenuWidgets {
+    /// Popover for the right-click context menu on file rows.
+    pub popover: gtk4::Popover,
+    /// Vertical action list inside the file-tree context popover.
+    pub menu_box: gtk4::Box,
+    /// Action/menu handles reused by pointer, keyboard, and automation-opened menus.
+    pub(super) wiring: FileContextMenuWiring,
+}
+
+/// Widgets for the workspace-header context menu popover.
+#[derive(Clone)]
+pub struct HeaderContextMenuWidgets {
+    /// Popover for the right-click context menu on the workspace header.
+    pub popover: gtk4::Popover,
+    /// Vertical action list inside the workspace-header context popover.
+    pub menu_box: gtk4::Box,
+}
+
+/// Grouped context-menu popovers and active row target for [`SectionTreeState`].
+#[derive(Default)]
+pub struct SectionContextMenus {
+    /// File-row context popover and its action wiring.
+    pub file_menu: Option<FileContextMenuWidgets>,
+    /// Workspace-header context popover.
+    pub header_menu: Option<HeaderContextMenuWidgets>,
+    /// Row targeted by the file context menu and later action handlers.
+    pub(super) target: Option<FileContextTarget>,
+}
+
+/// Flattened tree model, path caches, drill-down navigation, and context-menu state.
+#[derive(Default)]
+pub struct SectionTreeState {
+    /// Unique ID for this workspace (matches `WorkspaceConfig.id`).
+    pub workspace_id: WorkspaceId,
+    /// Stack of paths for deep-nesting drill-down navigation.
+    pub drilldown_stack: Vec<PathBuf>,
+    /// Original top-level folder tree seeds to restore when exiting drill-down.
+    pub original_folders: Vec<FolderTreeEntry>,
+    /// Stable ids for configured top-level workspace folders, keyed by path.
+    pub workspace_folder_ids: HashMap<PathBuf, WorkspaceFolderId>,
+    /// Remember expanded paths across drill-downs to restore tree state.
+    pub expanded_paths: HashSet<PathBuf>,
+    /// Path to select and scroll to once it loads (used after navigating back).
+    pub pending_selection: Option<PathBuf>,
+    /// File-row and header context menus plus the active target row.
+    pub context_menus: SectionContextMenus,
+    /// The flattened tree model that GtkListView renders.
+    pub tree_model: Option<gtk4::TreeListModel>,
+    /// Top-level ListStore backing the TreeListModel's configured folder rows.
+    pub top_level_store: Option<gio::ListStore>,
+    /// Weak refs to expanded directory rows for fast lookup by path.
+    pub dir_rows: HashMap<PathBuf, glib::WeakRef<gtk4::TreeListRow>>,
+    /// Weak refs to child ListStores for direct model manipulation.
+    pub dir_stores: HashMap<PathBuf, glib::WeakRef<gio::ListStore>>,
+    /// Latest window-owned open/active tab projection for file-row decoration.
+    pub(crate) file_row_state_snapshot: Rc<SidebarFileRowStateSnapshot>,
+    /// Ordered folder paths in the folder ListStore.
+    pub folder_paths: Vec<PathBuf>,
+    /// Ordered child paths per parent directory.
+    pub child_paths: HashMap<PathBuf, Vec<PathBuf>>,
+    /// Visible path occurrence counts across top-level and child rows.
+    pub visible_path_counts: HashMap<PathBuf, usize>,
+    /// O(1) path -> (parent, index) lookup for fast model removal.
+    pub item_locations: HashMap<PathBuf, ItemLocation>,
+}
+
 /// Private template implementation for one workspace section.
 ///
 /// Owns the section header, drill-down chrome, virtualized file tree, context
@@ -93,131 +326,15 @@ pub struct LushtextWorkspaceSection {
     #[template_child]
     pub empty_folder_set_label: TemplateChild<gtk4::Label>,
 
-    /// Unique ID for this workspace (matches `WorkspaceConfig.id`).
-    pub workspace_id: RefCell<WorkspaceId>,
+    /// Scalar section flags (collapse state, new-item guard, lifetimes, dispose).
+    pub flags: Cell<SectionFlags>,
+    /// Flattened model, path caches, drill-down state, and context menus.
+    pub tree_state: RefCell<SectionTreeState>,
+    /// Consolidated child-store scan slots, mirrors, retention, and materializations.
+    pub(in crate::ui::sidebar) child_stores: RefCell<ChildStoreRegistry>,
+    /// Consolidated top-level folder emptiness probe slots and admission retry source.
+    pub(super) folder_probes: RefCell<FolderProbeRegistry>,
 
-    /// Stack of paths for deep-nesting drill-down navigation.
-    pub drilldown_stack: RefCell<Vec<PathBuf>>,
-    /// Original top-level folder tree seeds to restore when exiting drill-down.
-    pub original_folders: RefCell<Vec<FolderTreeEntry>>,
-    /// Stable ids for configured top-level workspace folders, keyed by path.
-    pub workspace_folder_ids: RefCell<HashMap<PathBuf, WorkspaceFolderId>>,
-    /// Remember expanded paths across drill-downs to restore tree state.
-    pub expanded_paths: RefCell<HashSet<PathBuf>>,
-    /// Path to select and scroll to once it loads (used after navigating back).
-    pub pending_selection: RefCell<Option<PathBuf>>,
-    /// Whether this section's folder body is hidden by the workspace header disclosure.
-    pub section_body_collapsed: Cell<bool>,
-
-    /// Popover for the right-click context menu on file rows.
-    pub context_menu: RefCell<Option<gtk4::Popover>>,
-    /// Vertical action list inside the file-tree context popover.
-    pub context_menu_box: RefCell<Option<gtk4::Box>>,
-    /// Action/menu handles reused by pointer, keyboard, and automation-opened
-    /// file-tree context menus.
-    pub(super) context_menu_wiring: RefCell<Option<FileContextMenuWiring>>,
-    /// Popover for the right-click context menu on the workspace header.
-    pub header_context_menu: RefCell<Option<gtk4::Popover>>,
-    /// Vertical action list inside the workspace-header context popover.
-    pub header_context_menu_box: RefCell<Option<gtk4::Box>>,
-    /// Row targeted by the file context menu and later action handlers.
-    pub(super) context_target: RefCell<Option<FileContextTarget>>,
-    /// True while a New File/Folder flow is active. Distinguishes
-    /// rename-after-create from user-initiated rename.
-    pub is_new_item: Cell<bool>,
-
-    /// The flattened tree model that GtkListView renders.
-    pub tree_model: RefCell<Option<gtk4::TreeListModel>>,
-    /// Top-level ListStore backing the TreeListModel's configured folder rows.
-    pub top_level_store: RefCell<Option<gio::ListStore>>,
-    /// Weak refs to expanded directory rows for fast lookup by path.
-    pub dir_rows: RefCell<HashMap<PathBuf, glib::WeakRef<gtk4::TreeListRow>>>,
-    /// Weak refs to child ListStores for direct model manipulation.
-    pub dir_stores: RefCell<HashMap<PathBuf, glib::WeakRef<gio::ListStore>>>,
-    /// Latest window-owned open/active tab projection for file-row decoration.
-    pub(crate) file_row_state_snapshot: RefCell<Rc<SidebarFileRowStateSnapshot>>,
-    /// Scalar one-active plus one-latest ownership policy per materialized store.
-    pub(super) child_scan_flights:
-        RefCell<HashMap<lushtext_model::values::StoreKey, WorkspaceScanFlight>>,
-    /// Admitted scan payload per store; strong GTK ownership stays in the worker handoff.
-    pub(super) child_active_scans:
-        RefCell<HashMap<lushtext_model::values::StoreKey, ActiveChildScan>>,
-    /// Sole weak-store compact request waiting behind each active store scan.
-    pub(super) child_pending_scans:
-        RefCell<HashMap<lushtext_model::values::StoreKey, PendingChildScan>>,
-    /// Current weak child-scan requests waiting for aggregate worker admission.
-    pub(super) child_admission_scans:
-        RefCell<HashMap<lushtext_model::values::StoreKey, PendingChildScan>>,
-    /// Section lifetime invalidating every queued or admitted child scan.
-    pub(super) child_scan_lifetime: Cell<u64>,
-    /// Queued child stores returned by `build_children_model` awaiting the
-    /// `Priority::HIGH` materialization drain.
-    pub(super) pending_materializations:
-        RefCell<VecDeque<super::materialization_execution::PendingMaterialization>>,
-    /// Whether the `Priority::HIGH` materialization drain is currently armed.
-    pub(super) materialization_drain_armed: Cell<bool>,
-    /// Armed `Priority::HIGH` materialization drain idle source, removed on rebuild/dispose.
-    pub(super) materialization_drain_source: RefCell<Option<glib::SourceId>>,
-    /// Whether `dispose()` has run on this section widget.
-    pub(super) disposed: Cell<bool>,
-    /// One-active plus one-latest generation policy per configured-folder probe.
-    pub(super) folder_empty_flights: RefCell<HashMap<FolderEmptyProbeKey, WorkspaceScanFlight>>,
-    /// Admitted top-level emptiness probe per stable folder identity.
-    pub(super) folder_empty_active: RefCell<HashMap<FolderEmptyProbeKey, ActiveFolderEmptyProbe>>,
-    /// Sole weak-store/item emptiness request waiting behind each active probe.
-    pub(super) folder_empty_pending: RefCell<HashMap<FolderEmptyProbeKey, PendingFolderEmptyProbe>>,
-    /// Current weak emptiness probes waiting for aggregate worker admission.
-    pub(super) folder_empty_admission:
-        RefCell<HashMap<FolderEmptyProbeKey, PendingFolderEmptyProbe>>,
-    /// Sole section wakeup that retries compact requests against aggregate admission.
-    pub(super) workspace_scan_admission_source: RefCell<Option<glib::SourceId>>,
-    /// Weak identity guard for raw child-store pointer keys.
-    ///
-    /// GLib may reuse an address after GTK releases a collapsed child model, so
-    /// every keyed mirror must still match the weakly held store object.
-    pub child_store_refs:
-        RefCell<HashMap<lushtext_model::values::StoreKey, glib::WeakRef<gio::ListStore>>>,
-    /// Plain row projection for each child store, keyed by guarded live identity.
-    pub child_row_mirrors:
-        RefCell<HashMap<lushtext_model::values::StoreKey, Vec<DirectoryRowState>>>,
-    /// Parent directory identity for each retained child-store mirror.
-    pub child_store_paths: RefCell<HashMap<lushtext_model::values::StoreKey, PathBuf>>,
-    /// Scalar generation advanced with every accepted mirror splice.
-    pub child_row_mirror_generations:
-        RefCell<HashMap<lushtext_model::values::StoreKey, MirrorGeneration>>,
-    /// Scheduled large-reconciliation source owned with its scan token.
-    pub child_reconcile_sources:
-        RefCell<HashMap<lushtext_model::values::StoreKey, (Arc<AtomicBool>, glib::SourceId)>>,
-    /// Ordered folder paths in the folder ListStore.
-    pub folder_paths: RefCell<Vec<PathBuf>>,
-    /// Ordered child paths per parent directory.
-    pub child_paths: RefCell<HashMap<PathBuf, Vec<PathBuf>>>,
-    /// The child store whose rows each parent's path caches project. A
-    /// directory can have more than one store at once (GTK's expander probes
-    /// `is_expandable()` with a store it discards, A22), so per-batch cache
-    /// maintenance follows only the live, owning store
-    /// (`bound-lists-by-budget-not-count` D6).
-    pub child_cache_owners: RefCell<HashMap<PathBuf, lushtext_model::values::StoreKey>>,
-    /// The child store each expanded directory row shows, held strongly so
-    /// that collapsing the row only unlinks it. Without this hold GTK's
-    /// `set_expanded(false)` drops the store's last reference and finalizes
-    /// every listed item inside the collapse (ledger A91;
-    /// `bound-lists-by-budget-not-count`, stage 4 review). Released to
-    /// `retiring_child_stores` when the row collapses or is replaced.
-    pub(super) retained_child_stores: RefCell<HashMap<PathBuf, gio::ListStore>>,
-    /// Collapsed listings no one else holds, emptied in time-sliced turns
-    /// and then released.
-    pub(super) retiring_child_stores: RefCell<VecDeque<RetiringListing>>,
-    /// The timeout source draining `retiring_child_stores`, while one is armed.
-    pub(super) child_store_retirement_source: RefCell<Option<glib::SourceId>>,
-    /// Visible path occurrence counts across top-level and child rows.
-    ///
-    /// Overlapping workspace folders can show the same path in more than one
-    /// row. Counts let the tree cache keep O(1) locations only for unique
-    /// visible paths and fall back to duplicate-aware scans only when needed.
-    pub visible_path_counts: RefCell<HashMap<PathBuf, usize>>,
-    /// O(1) path → (parent, index) lookup for fast model removal.
-    pub item_locations: RefCell<HashMap<PathBuf, ItemLocation>>,
     /// Widgets backing the section-owned file peek popover.
     pub peek_widgets: PeekWidgets,
     /// Active peek target, generation, and focus-return contract.
@@ -304,23 +421,37 @@ impl ObjectImpl for LushtextWorkspaceSection {
     }
 
     fn dispose(&self) {
-        self.disposed.set(true);
+        self.update_flags(|f| f.lifecycle = SectionLifecycle::Disposed);
         self.obj().unregister_folder_reorder_section();
         self.obj().stop_workspace_watch();
         super::scan_execution::retire_all_dir_listings(&self.obj());
         // A disposed section drains nothing later: release what is retiring.
-        if let Some(source) = self.child_store_retirement_source.take() {
+        let (retirement_source, retiring_listings) = {
+            let mut stores = self.child_stores.borrow_mut();
+            (
+                stores.retirement_source.take(),
+                std::mem::take(&mut stores.retiring_child_stores),
+            )
+        };
+        if let Some(source) = retirement_source {
             source.remove();
         }
-        self.retiring_child_stores.borrow_mut().clear();
+        drop(retiring_listings);
 
-        if let Some(popover) = self.context_menu.borrow_mut().take() {
+        let (context_menu, header_context_menu) = {
+            let mut tree = self.tree_state.borrow_mut();
+            (
+                tree.context_menus.file_menu.take().map(|m| m.popover),
+                tree.context_menus.header_menu.take().map(|m| m.popover),
+            )
+        };
+        if let Some(popover) = context_menu {
             popover.unparent();
         }
-        if let Some(popover) = self.header_context_menu.borrow_mut().take() {
+        if let Some(popover) = header_context_menu {
             popover.unparent();
         }
-        if let Some(popover) = self.peek_widgets.popover.borrow_mut().take() {
+        if let Some(popover) = self.peek_widgets.take_popover() {
             popover.unparent();
         }
     }
@@ -330,17 +461,27 @@ impl WidgetImpl for LushtextWorkspaceSection {}
 impl BoxImpl for LushtextWorkspaceSection {}
 
 impl LushtextWorkspaceSection {
+    pub fn flags(&self) -> SectionFlags {
+        self.flags.get()
+    }
+
+    pub fn update_flags<R>(&self, f: impl FnOnce(&mut SectionFlags) -> R) -> R {
+        let mut flags = self.flags.get();
+        let out = f(&mut flags);
+        self.flags.set(flags);
+        out
+    }
+
     /// The context-menu target's path and workspace-folder id, for the evidence surface.
     ///
     /// Returns owned values so `FileContextTarget` stays private to this directory —
     /// the canonical role home needs the two facts, not the type.
     pub(crate) fn context_target_evidence(&self) -> (Option<PathBuf>, Option<WorkspaceFolderId>) {
-        let target = self.context_target.borrow();
+        let tree = self.tree_state.borrow();
+        let target = tree.context_menus.target.as_ref();
         (
-            target.as_ref().map(|target| target.path.to_path_buf()),
-            target
-                .as_ref()
-                .and_then(|target| target.workspace_folder_id.clone()),
+            target.map(|target| target.path.to_path_buf()),
+            target.and_then(|target| target.workspace_folder_id.clone()),
         )
     }
 }

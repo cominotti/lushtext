@@ -1271,9 +1271,9 @@ fn expected_slices_and_boundaries(
         SliceBudget::BYTES_ONLY,
         PRODUCTION_LIMITS,
     ) {
-        if slice.kind == SliceKind::HiddenTail {
+        if let SliceKind::HiddenTail(tail_end_kind) = slice.kind {
             run += 1;
-            if slice.last_of_tail {
+            if tail_end_kind.is_last() {
                 slices += run;
                 if run > 1 {
                     boundaries += run + 1;

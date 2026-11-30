@@ -121,7 +121,6 @@ enum StartupFormatApplyWorkerResult {
     NoDecisionNeeded,
     Applied {
         plan: format_upgrade::FormatPlan,
-        mode: format_upgrade::FormatApplyMode,
         result: Result<format_upgrade::FormatApplyOutcome, format_upgrade::FormatApplyError>,
     },
 }
@@ -306,25 +305,25 @@ impl LushtextWindow {
                         format_upgrade::start_fresh(&data_dir, &plan)
                     }
                 };
-                StartupFormatApplyWorkerResult::Applied { plan, mode, result }
+                StartupFormatApplyWorkerResult::Applied { plan, result }
             },
             |window, result| match result {
                 StartupFormatApplyWorkerResult::NoDecisionNeeded => {
                     window.continue_startup_data_flow();
                 }
                 StartupFormatApplyWorkerResult::Applied {
-                    mode,
                     result: Ok(outcome),
                     ..
                 } if outcome.is_success() => {
-                    match mode {
-                        format_upgrade::FormatApplyMode::Convert => window.publish_status_message(
-                            &format!("Updated {} data file(s)", outcome.converted_count),
-                            MessageKind::Info,
-                        ),
-                        format_upgrade::FormatApplyMode::StartFresh => {
+                    match outcome.action {
+                        format_upgrade::FormatApplyAction::Convert { converted_count } => window
+                            .publish_status_message(
+                                &format!("Updated {converted_count} data file(s)"),
+                                MessageKind::Info,
+                            ),
+                        format_upgrade::FormatApplyAction::StartFresh { start_fresh_count } => {
                             window.publish_status_message(
-                                &format!("Preserved {} data file(s)", outcome.start_fresh_count),
+                                &format!("Preserved {start_fresh_count} data file(s)"),
                                 MessageKind::Warning,
                             );
                         }

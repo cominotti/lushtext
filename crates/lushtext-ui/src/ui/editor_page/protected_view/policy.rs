@@ -262,6 +262,15 @@ pub(crate) const fn notice_due(
 // The Protected View alert
 // ---------------------------------------------------------------------------
 
+/// Whether the Protected View document comes from a recovered draft and
+/// whether that draft has a backing file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProtectedDraftOrigin {
+    NotRestored,
+    RestoredUntitled,
+    RestoredWithBackingFile,
+}
+
 /// What the one Protected View inline alert must say and offer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProtectedAlertFacts {
@@ -269,9 +278,9 @@ pub(crate) struct ProtectedAlertFacts {
     /// The entry undo is available now (an edit entered Protected View, undo
     /// history is on, and the entry edit is still the newest step).
     pub(crate) entry_undo_available: bool,
-    /// The document is a recovered draft: `Some(has_backing_file)`. The alert
-    /// then merges with the restored-draft alert and keeps its actions.
-    pub(crate) restored_draft: Option<bool>,
+    /// Whether the document is a recovered draft (and whether it has a backing
+    /// file); merged drafts keep Discard and Save/Save As.
+    pub(crate) restored_draft: ProtectedDraftOrigin,
 }
 
 /// The alert's primary button, as the executor wires it.
@@ -310,40 +319,42 @@ pub(crate) fn protected_alert(facts: ProtectedAlertFacts) -> ProtectedAlertCopy 
     };
     let inspect =
         format!("Use Inspect Line ({INSPECT_LINE_SHORTCUT_LABEL}) to read or copy a whole line.");
-    match facts.restored_draft {
-        Some(has_backing_file) => ProtectedAlertCopy {
-            title: "Draft Restored, View-Only",
-            body: format!(
-                "Unsaved changes from a previous session have been restored. \
-                 The document has very long lines, so it is view-only. {lines} {inspect}"
-            ),
-            primary_label: "_Discard…",
-            primary: ProtectedAlertPrimary::DiscardDraft,
-            secondary_label: Some(if has_backing_file {
-                "_Save…"
-            } else {
-                "Save _As…"
-            }),
-        },
-        None if facts.entry_undo_available => ProtectedAlertCopy {
-            title: "View-Only: Very Long Lines",
-            body: format!(
-                "An edit made a line too long to edit, so the document is view-only. \
-                 Undo Edit removes that edit. {lines} {inspect}"
-            ),
-            primary_label: "_Undo Edit",
-            primary: ProtectedAlertPrimary::EntryUndo,
-            secondary_label: None,
-        },
-        None => ProtectedAlertCopy {
-            title: "View-Only: Very Long Lines",
-            body: format!(
-                "This document has very long lines, so it is view-only. {lines} {inspect}"
-            ),
-            primary_label: "_Inspect Line",
-            primary: ProtectedAlertPrimary::InspectLine,
-            secondary_label: None,
-        },
+    let (title, lead, primary_label, primary, secondary_label) = match facts.restored_draft {
+        ProtectedDraftOrigin::RestoredWithBackingFile => (
+            "Draft Restored, View-Only",
+            "Unsaved changes from a previous session have been restored. The document has very long lines, so it is view-only.",
+            "_Discard…",
+            ProtectedAlertPrimary::DiscardDraft,
+            Some("_Save…"),
+        ),
+        ProtectedDraftOrigin::RestoredUntitled => (
+            "Draft Restored, View-Only",
+            "Unsaved changes from a previous session have been restored. The document has very long lines, so it is view-only.",
+            "_Discard…",
+            ProtectedAlertPrimary::DiscardDraft,
+            Some("Save _As…"),
+        ),
+        ProtectedDraftOrigin::NotRestored if facts.entry_undo_available => (
+            "View-Only: Very Long Lines",
+            "An edit made a line too long to edit, so the document is view-only. Undo Edit removes that edit.",
+            "_Undo Edit",
+            ProtectedAlertPrimary::EntryUndo,
+            None,
+        ),
+        ProtectedDraftOrigin::NotRestored => (
+            "View-Only: Very Long Lines",
+            "This document has very long lines, so it is view-only.",
+            "_Inspect Line",
+            ProtectedAlertPrimary::InspectLine,
+            None,
+        ),
+    };
+    ProtectedAlertCopy {
+        title,
+        body: format!("{lead} {lines} {inspect}"),
+        primary_label,
+        primary,
+        secondary_label,
     }
 }
 
@@ -1163,11 +1174,11 @@ impl FindBatchLimits {
         result_cap: u64,
         max_record_bytes: lushtext_model::values::Bytes,
     ) -> Option<Self> {
-        if results_per_turn == 0
-            || bytes_per_turn.is_zero()
-            || result_cap == 0
-            || max_record_bytes.as_bytes() > bytes_per_turn.as_bytes()
-        {
+        let valid = results_per_turn > 0
+            && !bytes_per_turn.is_zero()
+            && result_cap > 0
+            && max_record_bytes.as_bytes() <= bytes_per_turn.as_bytes();
+        if !valid {
             return None;
         }
         Some(Self {
@@ -1177,23 +1188,15 @@ impl FindBatchLimits {
             max_record_bytes,
         })
     }
-
-    #[must_use]
     pub(crate) const fn results_per_turn(self) -> usize {
         self.results_per_turn
     }
-
-    #[must_use]
     pub(crate) const fn bytes_per_turn(self) -> u64 {
         self.bytes_per_turn.as_bytes()
     }
-
-    #[must_use]
     pub(crate) const fn result_cap(self) -> u64 {
         self.result_cap
     }
-
-    #[must_use]
     pub(crate) const fn max_record_bytes(self) -> u64 {
         self.max_record_bytes.as_bytes()
     }
@@ -1850,7 +1853,7 @@ mod tests {
         let plain = protected_alert(ProtectedAlertFacts {
             folded_paragraphs: 3,
             entry_undo_available: false,
-            restored_draft: None,
+            restored_draft: super::ProtectedDraftOrigin::NotRestored,
         });
         assert_eq!(plain.primary, ProtectedAlertPrimary::InspectLine);
         assert!(plain.body.contains("3 long lines"));
@@ -1860,27 +1863,26 @@ mod tests {
         let undo = protected_alert(ProtectedAlertFacts {
             folded_paragraphs: 1,
             entry_undo_available: true,
-            restored_draft: None,
+            restored_draft: super::ProtectedDraftOrigin::NotRestored,
         });
         assert_eq!(undo.primary, ProtectedAlertPrimary::EntryUndo);
         assert!(undo.body.contains("1 long line is"));
         assert!(!undo.body.to_lowercase().contains("keystroke"));
 
-        for has_backing_file in [true, false] {
+        for (origin, expected_secondary) in [
+            (
+                super::ProtectedDraftOrigin::RestoredWithBackingFile,
+                "_Save…",
+            ),
+            (super::ProtectedDraftOrigin::RestoredUntitled, "Save _As…"),
+        ] {
             let draft = protected_alert(ProtectedAlertFacts {
                 folded_paragraphs: 2,
                 entry_undo_available: true,
-                restored_draft: Some(has_backing_file),
+                restored_draft: origin,
             });
             assert_eq!(draft.primary, ProtectedAlertPrimary::DiscardDraft);
-            assert_eq!(
-                draft.secondary_label,
-                Some(if has_backing_file {
-                    "_Save…"
-                } else {
-                    "Save _As…"
-                })
-            );
+            assert_eq!(draft.secondary_label, Some(expected_secondary));
             assert!(draft.body.contains("restored"));
             assert!(draft.body.contains(INSPECT_LINE_SHORTCUT_LABEL));
         }

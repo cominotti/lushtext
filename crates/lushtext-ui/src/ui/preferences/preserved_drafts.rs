@@ -216,17 +216,18 @@ impl LushtextPreferences {
     /// summary row takes focus as soon as the listing lands.
     pub fn show_preserved_drafts(&self) {
         self.set_visible_page_name(DATA_PAGE_NAME);
-        self.imp().data_set_aside_focus_pending.set(true);
+        self.imp()
+            .update_data_flags(|f| f.set_aside_focus_pending = true);
         self.focus_set_aside_summary_if_pending();
     }
 
     fn focus_set_aside_summary_if_pending(&self) {
         let imp = self.imp();
-        if !imp.data_set_aside_focus_pending.get() {
+        if !imp.is_data_set_aside_focus_pending() {
             return;
         }
         if imp.data_set_aside_listing.borrow().is_some() {
-            imp.data_set_aside_focus_pending.set(false);
+            imp.update_data_flags(|f| f.set_aside_focus_pending = false);
             imp.data_set_aside_summary.grab_focus();
         }
     }

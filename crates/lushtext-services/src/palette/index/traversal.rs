@@ -523,10 +523,10 @@ impl Traversal<'_> {
                 .metrics
                 .peak_retained_directory_entries
                 .max(pending.len().saturating_add(scan.peak_retained_entries));
-            if scan.cancelled {
+            if scan.is_cancelled() {
                 return Ok(FolderEnd::Cancelled);
             }
-            if scan.truncated {
+            if scan.is_truncated() {
                 self.metrics
                     .truncation
                     .get_or_insert(FileIndexTruncationReason::DirectoryRetentionLimit);
@@ -538,7 +538,7 @@ impl Traversal<'_> {
                 return Err(FileIndexTruncationReason::BuildByteLimit);
             }
             let scan_charge = scan.retained_bytes.as_bytes();
-            let byte_truncated = scan.byte_truncated;
+            let byte_truncated = scan.is_byte_truncated();
             let result = self.entries(
                 &scan.entries,
                 &DirScan {

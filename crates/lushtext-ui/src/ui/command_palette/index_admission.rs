@@ -43,12 +43,12 @@ impl LushtextCommandPalette {
     /// Index stage 1: retain one mutation under the bounded count and byte caps.
     fn retain_bounded_index_update(&self, update: FileIndexUpdate) {
         let imp = self.imp();
-        let mut pending = imp.pending_index_updates.borrow_mut();
+        let mut updates = imp.index_updates.borrow_mut();
         let state = IndexUpdateQueueState {
-            rebuild_pending: imp.index_update_rebuild_pending.get(),
-            len: pending.len(),
-            capacity: pending.capacity(),
-            retained_bytes: imp.pending_index_update_bytes.get(),
+            rebuild_pending: updates.rebuild_pending,
+            len: updates.pending_updates.len(),
+            capacity: updates.pending_updates.capacity(),
+            retained_bytes: updates.pending_update_bytes,
         };
         match policy::admit_index_update(
             state,
@@ -56,17 +56,17 @@ impl LushtextCommandPalette {
         ) {
             IndexUpdateAdmission::AlreadyRebuilding => {}
             IndexUpdateAdmission::EscalateToRebuild => {
-                imp.index_update_rebuild_pending.set(true);
+                updates.rebuild_pending = true;
             }
             IndexUpdateAdmission::Retain {
                 reserve_additional,
                 retained_bytes,
             } => {
                 if reserve_additional > 0 {
-                    pending.reserve_exact(reserve_additional);
+                    updates.pending_updates.reserve_exact(reserve_additional);
                 }
-                pending.push(update);
-                imp.pending_index_update_bytes.set(retained_bytes);
+                updates.pending_updates.push(update);
+                updates.pending_update_bytes = retained_bytes;
             }
         }
     }
@@ -87,17 +87,21 @@ impl LushtextCommandPalette {
     /// admission refuses the replacement index's byte weight.
     pub(super) fn flush_index_updates(&self) {
         let imp = self.imp();
-        if policy::index_flush_is_blocked(policy::IndexFlushFacts {
-            worker_running: imp.index_update_worker_running.get(),
-            queue_is_empty: imp.pending_index_updates.borrow().is_empty(),
-            rebuild_pending: imp.index_update_rebuild_pending.get(),
-        }) {
-            return;
+        {
+            let updates = imp.index_updates.borrow();
+            if policy::index_flush_is_blocked(policy::IndexFlushFacts {
+                worker_running: updates.worker_running,
+                queue_is_empty: updates.pending_updates.is_empty(),
+                rebuild_pending: updates.rebuild_pending,
+            }) {
+                return;
+            }
         }
 
         let observed_epoch = crate::ui::plain_disposal::disposal_capacity_epoch();
         let replacement_weight = lushtext_services::palette::MAX_FILE_INDEX_RETAINED_BYTES;
-        let reservation = imp.file_index.borrow().reservation_weight().map_or_else(
+        let current_weight = imp.sources.borrow().file_index.reservation_weight();
+        let reservation = current_weight.map_or_else(
             || crate::ui::plain_disposal::try_reserve_for_gtk(replacement_weight),
             |current_weight| {
                 crate::ui::plain_disposal::try_reserve_replacement_for_gtk(

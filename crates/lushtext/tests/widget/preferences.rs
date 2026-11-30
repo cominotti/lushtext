@@ -386,7 +386,7 @@ fn test_data_page_reports_current_format_hides_actions_and_shows_verified_curren
     let imp = prefs.imp();
 
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get()
+        !imp.is_data_operation_inflight()
             && imp.data_status_row.subtitle().as_deref() == Some("Data format is current")
     });
 
@@ -432,14 +432,14 @@ fn test_data_page_refresh_keeps_verifying_state_visible_for_fast_current_scan() 
     let imp = prefs.imp();
 
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get()
+        !imp.is_data_operation_inflight()
             && imp.data_status_row.subtitle().as_deref() == Some("Data format is current")
     });
 
     imp.data_scan_button.emit_clicked();
     let started_at = Instant::now();
 
-    assert!(imp.data_operation_inflight.get());
+    assert!(imp.is_data_operation_inflight());
     assert_eq!(
         imp.data_status_row.subtitle().as_deref(),
         Some("Verifying app data formats")
@@ -457,7 +457,7 @@ fn test_data_page_refresh_keeps_verifying_state_visible_for_fast_current_scan() 
     while started_at.elapsed() < FAST_SCAN_VISIBLE_DWELL {
         glib::MainContext::default().iteration(false);
         assert!(
-            imp.data_operation_inflight.get(),
+            imp.is_data_operation_inflight(),
             "fast current scan should stay visibly verifying for a perceptible dwell"
         );
         assert_eq!(
@@ -469,7 +469,7 @@ fn test_data_page_refresh_keeps_verifying_state_visible_for_fast_current_scan() 
     }
 
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get()
+        !imp.is_data_operation_inflight()
             && imp.data_status_row.subtitle().as_deref() == Some("Data format is current")
     });
 
@@ -498,7 +498,7 @@ fn test_data_page_does_not_offer_convert_for_future_version() {
     let imp = prefs.imp();
 
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get()
+        !imp.is_data_operation_inflight()
             && imp
                 .data_status_row
                 .subtitle()
@@ -517,7 +517,7 @@ fn test_data_page_does_not_offer_convert_for_future_version() {
     assert!(!imp.data_convert_button.is_sensitive());
     assert!(!imp.data_current_indicator.is_visible());
     assert!(
-        !imp.data_last_scan_offers_convert.get(),
+        !imp.data_last_scan_offers_convert(),
         "future metadata must not arm the Convert action"
     );
 }
@@ -546,7 +546,7 @@ fn test_data_page_keeps_many_awkward_items_in_bounded_details_scroller() {
     let imp = prefs.imp();
 
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get()
+        !imp.is_data_operation_inflight()
             && imp
                 .data_status_row
                 .subtitle()
@@ -593,7 +593,7 @@ fn test_data_page_shows_convert_only_for_registered_supported_legacy_plan() {
     let imp = prefs.imp();
 
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get() && imp.data_convert_row.is_visible()
+        !imp.is_data_operation_inflight() && imp.data_convert_row.is_visible()
     });
 
     assert!(imp.data_actions_group.is_visible());
@@ -603,7 +603,7 @@ fn test_data_page_shows_convert_only_for_registered_supported_legacy_plan() {
 
     imp.data_convert_button.emit_clicked();
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get()
+        !imp.is_data_operation_inflight()
             && imp.data_status_row.subtitle().as_deref() == Some("Data format is current")
     });
 
@@ -642,12 +642,12 @@ fn test_data_page_keeps_failed_convert_retryable() {
     let prefs = LushtextPreferences::new();
     let imp = prefs.imp();
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get() && imp.data_convert_row.is_visible()
+        !imp.is_data_operation_inflight() && imp.data_convert_row.is_visible()
     });
 
     imp.data_convert_button.emit_clicked();
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get()
+        !imp.is_data_operation_inflight()
             && imp.data_convert_button.label().as_deref() == Some("Retry")
     });
 
@@ -720,7 +720,7 @@ fn test_data_page_hides_preserved_drafts_when_none_are_set_aside() {
     let prefs = LushtextPreferences::new();
     let imp = prefs.imp();
     wait_until(Duration::from_secs(10), || {
-        !imp.data_operation_inflight.get()
+        !imp.is_data_operation_inflight()
     });
     // Let the set-aside listing land too.
     crate::common::flush_after_delay(Duration::from_millis(200));
@@ -1167,7 +1167,7 @@ fn test_preserved_drafts_over_the_bound_notify_once_and_the_review_action_opens_
     });
     assert!(imp.data_set_aside_group.property::<bool>("visible"));
     assert!(
-        !imp.data_set_aside_focus_pending.get(),
+        !imp.is_data_set_aside_focus_pending(),
         "the summary row took focus once the listing landed"
     );
     assert!(app.set_aside_review_state().reviewed);

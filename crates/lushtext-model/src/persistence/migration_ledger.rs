@@ -38,19 +38,95 @@ impl MigrationKind {
     }
 }
 
+/// Progress state for one migration kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MigrationKindOutcome {
+    /// Migration has not succeeded yet and remains eligible for retry.
+    Pending {
+        /// Number of failed attempts observed for this kind.
+        attempts: u32,
+        /// Last retry timestamp in epoch seconds, if any attempt has run.
+        last_attempt_secs: Option<UnixSecs>,
+        /// Last failure detail preserved for diagnostics.
+        last_error: Option<String>,
+    },
+    /// Migration completed and no longer needs retry.
+    Completed {
+        /// Number of failed attempts before completion.
+        attempts: u32,
+        /// Completion timestamp in epoch seconds.
+        last_attempt_secs: Option<UnixSecs>,
+    },
+}
+
+/// Wire representation matching the on-disk `migration-ledger.json` schema.
+#[derive(Serialize, Deserialize)]
+struct MigrationKindStateWire {
+    kind: MigrationKind,
+    completed: bool,
+    attempts: u32,
+    last_attempt_secs: Option<u64>,
+    last_error: Option<String>,
+}
+
 /// Retry state for one migration kind inside a broader rename entry.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "MigrationKindStateWire", into = "MigrationKindStateWire")]
 pub struct MigrationKindState {
     /// Data category tracked by this state record.
     pub kind: MigrationKind,
-    /// Whether this kind has completed and no longer needs retry.
-    pub completed: bool,
-    /// Number of failed attempts observed for this kind.
-    pub attempts: u32,
-    /// Last retry timestamp in epoch seconds, if any attempt has run.
-    pub last_attempt_secs: Option<u64>,
-    /// Last failure detail preserved for diagnostics.
-    pub last_error: Option<String>,
+    /// Progress and retry state for this kind.
+    pub outcome: MigrationKindOutcome,
+}
+
+impl From<MigrationKindStateWire> for MigrationKindState {
+    fn from(wire: MigrationKindStateWire) -> Self {
+        let last_attempt_secs = wire.last_attempt_secs.map(UnixSecs::new);
+        let outcome = if wire.completed {
+            MigrationKindOutcome::Completed {
+                attempts: wire.attempts,
+                last_attempt_secs,
+            }
+        } else {
+            MigrationKindOutcome::Pending {
+                attempts: wire.attempts,
+                last_attempt_secs,
+                last_error: wire.last_error,
+            }
+        };
+        Self {
+            kind: wire.kind,
+            outcome,
+        }
+    }
+}
+
+impl From<MigrationKindState> for MigrationKindStateWire {
+    fn from(state: MigrationKindState) -> Self {
+        match state.outcome {
+            MigrationKindOutcome::Pending {
+                attempts,
+                last_attempt_secs,
+                last_error,
+            } => Self {
+                kind: state.kind,
+                completed: false,
+                attempts,
+                last_attempt_secs: last_attempt_secs.map(UnixSecs::get),
+                last_error,
+            },
+            MigrationKindOutcome::Completed {
+                attempts,
+                last_attempt_secs,
+            } => Self {
+                kind: state.kind,
+                completed: true,
+                attempts,
+                last_attempt_secs: last_attempt_secs.map(UnixSecs::get),
+                last_error: None,
+            },
+        }
+    }
 }
 
 impl MigrationKindState {
@@ -59,11 +135,67 @@ impl MigrationKindState {
     pub const fn pending(kind: MigrationKind) -> Self {
         Self {
             kind,
-            completed: false,
-            attempts: 0,
-            last_attempt_secs: None,
-            last_error: None,
+            outcome: MigrationKindOutcome::Pending {
+                attempts: 0,
+                last_attempt_secs: None,
+                last_error: None,
+            },
         }
+    }
+
+    /// Whether this kind has completed and no longer needs retry.
+    #[must_use]
+    pub const fn is_completed(&self) -> bool {
+        matches!(self.outcome, MigrationKindOutcome::Completed { .. })
+    }
+
+    /// Number of failed attempts observed for this kind.
+    #[must_use]
+    pub const fn attempts(&self) -> u32 {
+        match &self.outcome {
+            MigrationKindOutcome::Pending { attempts, .. }
+            | MigrationKindOutcome::Completed { attempts, .. } => *attempts,
+        }
+    }
+
+    /// Last retry or completion timestamp, if any attempt ran.
+    #[must_use]
+    pub const fn last_attempt_secs(&self) -> Option<UnixSecs> {
+        match &self.outcome {
+            MigrationKindOutcome::Pending {
+                last_attempt_secs, ..
+            }
+            | MigrationKindOutcome::Completed {
+                last_attempt_secs, ..
+            } => *last_attempt_secs,
+        }
+    }
+
+    /// Last failure detail preserved for diagnostics while still pending.
+    #[must_use]
+    pub fn last_error(&self) -> Option<&str> {
+        match &self.outcome {
+            MigrationKindOutcome::Pending { last_error, .. } => last_error.as_deref(),
+            MigrationKindOutcome::Completed { .. } => None,
+        }
+    }
+
+    /// Mark this kind as completed at `now`.
+    pub fn mark_completed(&mut self, now: UnixSecs) {
+        self.outcome = MigrationKindOutcome::Completed {
+            attempts: self.attempts(),
+            last_attempt_secs: Some(now),
+        };
+    }
+
+    /// Mark this kind as failed at `now`, incrementing the failure count.
+    pub fn record_failure(&mut self, now: UnixSecs, detail: String) {
+        let attempts = self.attempts().saturating_add(1);
+        self.outcome = MigrationKindOutcome::Pending {
+            attempts,
+            last_attempt_secs: Some(now),
+            last_error: Some(detail),
+        };
     }
 }
 
@@ -134,7 +266,7 @@ impl MigrationEntry {
     pub fn incomplete_kinds(&self) -> Vec<MigrationKind> {
         self.kinds
             .iter()
-            .filter(|state| !state.completed)
+            .filter(|state| !state.is_completed())
             .map(|state| state.kind)
             .collect()
     }
@@ -142,7 +274,7 @@ impl MigrationEntry {
     /// Return whether every tracked kind has completed.
     #[must_use]
     pub fn is_complete(&self) -> bool {
-        self.kinds.iter().all(|state| state.completed)
+        self.kinds.iter().all(MigrationKindState::is_completed)
     }
 }
 
@@ -222,5 +354,25 @@ mod tests {
         ledger.next_generation = MigrationGeneration::ZERO;
         assert_eq!(ledger.allocate_generation(), MigrationGeneration::new(1));
         assert_eq!(ledger.next_generation, MigrationGeneration::new(2));
+    }
+
+    #[test]
+    fn migration_kind_state_wire_json_round_trip_preserves_schema() {
+        let mut state = MigrationKindState::pending(MigrationKind::Bookmarks);
+        state.record_failure(UnixSecs::new(55), "io boom".to_string());
+        let json = serde_json::to_string(&state).expect("serialize");
+        assert_eq!(
+            json,
+            r#"{"kind":"Bookmarks","completed":false,"attempts":1,"last_attempt_secs":55,"last_error":"io boom"}"#
+        );
+        let parsed: MigrationKindState = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(parsed, state);
+
+        state.mark_completed(UnixSecs::new(60));
+        let done_json = serde_json::to_string(&state).expect("serialize done");
+        assert_eq!(
+            done_json,
+            r#"{"kind":"Bookmarks","completed":true,"attempts":1,"last_attempt_secs":60,"last_error":null}"#
+        );
     }
 }

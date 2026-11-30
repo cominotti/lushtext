@@ -130,8 +130,9 @@ impl LushtextWindow {
         self.hold_draft_restore(&entry.draft_id);
         self.imp()
             .drafts
-            .lazy_restore_queue
+            .runtime
             .borrow_mut()
+            .lazy_restore_queue
             .push_back(DraftRestoreTicket::capture(editor, entry));
         self.drive_lazy_draft_restore_queue();
     }
@@ -141,7 +142,14 @@ impl LushtextWindow {
         if self.imp().drafts.is_lazy_restore_inflight() {
             return;
         }
-        if self.imp().drafts.lazy_restore_queue.borrow().is_empty() {
+        if self
+            .imp()
+            .drafts
+            .runtime
+            .borrow()
+            .lazy_restore_queue
+            .is_empty()
+        {
             return;
         }
         let observed_epoch = crate::ui::plain_disposal::progress_disposal_capacity_epoch();
@@ -162,8 +170,9 @@ impl LushtextWindow {
         let Some(candidate) = self
             .imp()
             .drafts
-            .lazy_restore_queue
+            .runtime
             .borrow_mut()
+            .lazy_restore_queue
             .pop_front()
         else {
             return;
@@ -204,19 +213,15 @@ impl LushtextWindow {
     }
 
     pub(super) fn note_draft_restore_started(&self) {
-        let count = self.imp().drafts.restore_inflight_count.get();
-        self.imp()
-            .drafts
-            .restore_inflight_count
-            .set(count.saturating_add(1));
+        self.imp().drafts.update_flags(|f| {
+            f.restore_inflight_count = f.restore_inflight_count.saturating_add(1);
+        });
     }
 
     pub(super) fn note_draft_restore_finished(&self) {
-        let count = self.imp().drafts.restore_inflight_count.get();
-        self.imp()
-            .drafts
-            .restore_inflight_count
-            .set(count.saturating_sub(1));
+        self.imp().drafts.update_flags(|f| {
+            f.restore_inflight_count = f.restore_inflight_count.saturating_sub(1);
+        });
     }
 
     pub(super) fn finish_draft_restore_tracking(&self, tracking: DraftRestoreTracking) {
@@ -231,7 +236,7 @@ impl LushtextWindow {
 
     /// Whether draft persistence or deferred startup restore blocks readiness.
     ///
-    /// Reads the six live cells and delegates the verdict to
+    /// Reads the live draft state and delegates the verdict to
     /// `policy::draft_workflow_blocks_readiness`, which is the same function the
     /// evidence surface calls. Both paths must agree by construction: this
     /// accessor is the cheap one the readiness poller uses, and the surface is
@@ -240,43 +245,64 @@ impl LushtextWindow {
     /// comparing them.
     pub(crate) fn draft_workflow_blocks_readiness(&self) -> bool {
         let drafts = &self.imp().drafts;
+        let flags = drafts.flags();
+        let rt = drafts.runtime.borrow();
         policy::draft_workflow_blocks_readiness(policy::DraftReadinessFacts {
             autosave_inflight: drafts.is_autosave_inflight(),
             mutation_inflight: drafts.is_mutation_inflight(),
-            pending_deletes: !drafts.pending_deletes.borrow().is_empty(),
-            restores_inflight: drafts.restore_inflight_count.get() > 0,
+            pending_deletes: !rt.pending_deletes.is_empty(),
+            restores_inflight: flags.restore_inflight_count > 0,
             lazy_restore_inflight: drafts.is_lazy_restore_inflight(),
-            lazy_queue_non_empty: !drafts.lazy_restore_queue.borrow().is_empty(),
+            lazy_queue_non_empty: !rt.lazy_restore_queue.is_empty(),
         })
     }
 }
 
 /// Identity of one window inside its application's draft journal.
-type JournalWindowKey = u64;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) struct JournalWindowKey(u64);
+
+impl JournalWindowKey {
+    const fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
+/// Consolidated scalar journal ownership and startup-restore flags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ProcessDraftJournalMeta {
+    next_key: JournalWindowKey,
+    /// The window holding the journal lane.
+    lane: Option<JournalWindowKey>,
+    /// Whether a wakeup of the windows waiting for the lane is queued.
+    wake_queued: bool,
+    /// Whether a window already ran the startup session restore.
+    session_restored: bool,
+    /// The window that schedules orphan cleanup for the process.
+    cleanup_owner: Option<JournalWindowKey>,
+    /// Process-wide ordering for session saves from any window.
+    session_generation: SessionGeneration,
+}
+
+/// Live window list and draft-ID ownership registry.
+#[derive(Default)]
+struct ProcessDraftJournalRegistry {
+    /// Every live window, in creation order (the order session saves use).
+    windows: Vec<(JournalWindowKey, glib::WeakRef<LushtextWindow>)>,
+    /// Which window owns each draft id it has restored, autosaved, or deleted.
+    claims: HashMap<DraftId, JournalWindowKey>,
+}
 
 /// The draft journal state every window of one application shares.
 ///
-/// GTK-thread only: every field is a `Cell` or `RefCell`, reached through the
-/// `Rc` each window keeps from its construction.
+/// GTK-thread only: every field is reached through the `Rc` each window keeps
+/// from its construction.
 #[derive(Default)]
 pub(crate) struct ProcessDraftJournal {
     /// The application this journal belongs to.
     application: glib::WeakRef<gtk4::Application>,
-    next_key: Cell<JournalWindowKey>,
-    /// Every live window, in creation order (the order session saves use).
-    windows: RefCell<Vec<(JournalWindowKey, glib::WeakRef<LushtextWindow>)>>,
-    /// The window holding the journal lane.
-    lane: Cell<Option<JournalWindowKey>>,
-    /// Whether a wakeup of the windows waiting for the lane is queued.
-    wake_queued: Cell<bool>,
-    /// Which window owns each draft id it has restored, autosaved, or deleted.
-    claims: RefCell<HashMap<DraftId, JournalWindowKey>>,
-    /// Whether a window already ran the startup session restore.
-    session_restored: Cell<bool>,
-    /// The window that schedules orphan cleanup for the process.
-    cleanup_owner: Cell<Option<JournalWindowKey>>,
-    /// Process-wide ordering for session saves from any window.
-    session_generation: Cell<SessionGeneration>,
+    meta: Cell<ProcessDraftJournalMeta>,
+    registry: RefCell<ProcessDraftJournalRegistry>,
 }
 
 thread_local! {
@@ -285,6 +311,13 @@ thread_local! {
 }
 
 impl ProcessDraftJournal {
+    fn update_meta<R>(&self, f: impl FnOnce(&mut ProcessDraftJournalMeta) -> R) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
+
     /// The journal of `application`, created on first use.
     fn of(application: &gtk4::Application) -> Rc<Self> {
         JOURNALS.with(|journals| {
@@ -314,8 +347,9 @@ impl ProcessDraftJournal {
     }
 
     fn window(&self, key: JournalWindowKey) -> Option<LushtextWindow> {
-        self.windows
+        self.registry
             .borrow()
+            .windows
             .iter()
             .find(|(candidate, _)| *candidate == key)
             .and_then(|(_, window)| window.upgrade())
@@ -323,8 +357,9 @@ impl ProcessDraftJournal {
 
     /// Every live window except `key`, in creation order.
     fn peers(&self, key: JournalWindowKey) -> Vec<LushtextWindow> {
-        self.windows
+        self.registry
             .borrow()
+            .windows
             .iter()
             .filter(|(candidate, _)| *candidate != key)
             .filter_map(|(_, window)| window.upgrade())
@@ -332,7 +367,7 @@ impl ProcessDraftJournal {
     }
 
     fn holder(&self, key: JournalWindowKey) -> JournalLaneHolder {
-        match self.lane.get() {
+        match self.meta.get().lane {
             None => JournalLaneHolder::Nobody,
             Some(holder) if holder == key => JournalLaneHolder::ThisWindow,
             Some(_) => JournalLaneHolder::OtherWindow,
@@ -342,14 +377,16 @@ impl ProcessDraftJournal {
     /// Release the lane when `key` holds it, and wake the windows that were
     /// marked pending while it was held.
     fn release(self: &Rc<Self>, key: JournalWindowKey) {
-        if self.lane.get() != Some(key) {
-            return;
-        }
-        self.lane.set(None);
-        // The releasing window's own continuation runs first (its completion
-        // drives its pending work right after releasing); the other windows
-        // are woken from an idle, and only if the lane is still free then.
-        if self.wake_queued.replace(true) {
+        let already_queued = self.update_meta(|m| {
+            if m.lane != Some(key) {
+                return Some(());
+            }
+            m.lane = None;
+            let was = m.wake_queued;
+            m.wake_queued = true;
+            was.then_some(())
+        });
+        if already_queued.is_some() {
             return;
         }
         let journal = Rc::downgrade(self);
@@ -357,15 +394,16 @@ impl ProcessDraftJournal {
             let Some(journal) = journal.upgrade() else {
                 return;
             };
-            journal.wake_queued.set(false);
+            journal.update_meta(|m| m.wake_queued = false);
             let waiting: Vec<LushtextWindow> = journal
-                .windows
+                .registry
                 .borrow()
+                .windows
                 .iter()
                 .filter_map(|(_, window)| window.upgrade())
                 .collect();
             for window in waiting {
-                if journal.lane.get().is_some() {
+                if journal.meta.get().lane.is_some() {
                     break;
                 }
                 window.drive_pending_draft_mutations();
@@ -381,10 +419,16 @@ impl LushtextWindow {
         application: &libadwaita::Application,
     ) {
         let journal = ProcessDraftJournal::of(application.upcast_ref());
-        let key = journal.next_key.get().saturating_add(1);
-        journal.next_key.set(key);
-        journal.windows.borrow_mut().push((key, self.downgrade()));
-        *self.imp().drafts.journal_membership.borrow_mut() =
+        let key = journal.update_meta(|m| {
+            m.next_key = m.next_key.next();
+            m.next_key
+        });
+        journal
+            .registry
+            .borrow_mut()
+            .windows
+            .push((key, self.downgrade()));
+        self.imp().drafts.runtime.borrow_mut().journal_membership =
             DraftJournalMembership::Joined { key, journal };
     }
 
@@ -393,18 +437,20 @@ impl LushtextWindow {
     /// exactly once however often either path runs.
     pub(in crate::ui::window) fn leave_process_draft_journal(&self) {
         let DraftJournalMembership::Joined { key, journal } =
-            std::mem::take(&mut *self.imp().drafts.journal_membership.borrow_mut())
+            std::mem::take(&mut self.imp().drafts.runtime.borrow_mut().journal_membership)
         else {
             return;
         };
-        journal
-            .windows
-            .borrow_mut()
-            .retain(|(candidate, _)| *candidate != key);
-        journal.claims.borrow_mut().retain(|_, owner| *owner != key);
-        if journal.cleanup_owner.get() == Some(key) {
-            journal.cleanup_owner.set(None);
+        {
+            let mut registry = journal.registry.borrow_mut();
+            registry.windows.retain(|(candidate, _)| *candidate != key);
+            registry.claims.retain(|_, owner| *owner != key);
         }
+        journal.update_meta(|m| {
+            if m.cleanup_owner == Some(key) {
+                m.cleanup_owner = None;
+            }
+        });
         journal.release(key);
     }
 
@@ -427,7 +473,7 @@ impl LushtextWindow {
     /// may still be alive (ledger A21), and journal work outside the lane
     /// could run inside another window's pass.
     fn process_draft_journal(&self) -> Option<(JournalWindowKey, Rc<ProcessDraftJournal>)> {
-        match &*self.imp().drafts.journal_membership.borrow() {
+        match &self.imp().drafts.runtime.borrow().journal_membership {
             DraftJournalMembership::Unjoined => None,
             DraftJournalMembership::Joined { key, journal } => Some((*key, Rc::clone(journal))),
         }
@@ -455,7 +501,7 @@ impl LushtextWindow {
         {
             return false;
         }
-        journal.lane.set(Some(key));
+        journal.update_meta(|m| m.lane = Some(key));
         true
     }
 
@@ -475,10 +521,12 @@ impl LushtextWindow {
     /// to be empty. No other window can have marked itself pending in between,
     /// so none is woken: waking would re-run a pass that just found nothing.
     pub(super) fn return_unused_journal_lane(&self) {
-        if let Some((key, journal)) = self.process_draft_journal()
-            && journal.lane.get() == Some(key)
-        {
-            journal.lane.set(None);
+        if let Some((key, journal)) = self.process_draft_journal() {
+            journal.update_meta(|m| {
+                if m.lane == Some(key) {
+                    m.lane = None;
+                }
+            });
         }
     }
 
@@ -504,7 +552,7 @@ impl LushtextWindow {
         let Some((key, journal)) = self.process_draft_journal() else {
             return DraftClaim::OtherWindow;
         };
-        let owner = journal.claims.borrow().get(draft_id).copied();
+        let owner = journal.registry.borrow().claims.get(draft_id).copied();
         match owner {
             Some(owner) if owner == key => return DraftClaim::ThisWindow,
             Some(owner)
@@ -516,7 +564,11 @@ impl LushtextWindow {
             }
             Some(_) | None => {}
         }
-        journal.claims.borrow_mut().insert(draft_id.clone(), key);
+        journal
+            .registry
+            .borrow_mut()
+            .claims
+            .insert(draft_id.clone(), key);
         DraftClaim::ThisWindow
     }
 
@@ -526,12 +578,14 @@ impl LushtextWindow {
         let Some((key, journal)) = self.process_draft_journal() else {
             return journal_core::StartupRestore::RestoreSession;
         };
-        let decision = journal_core::startup_restore(journal.session_restored.get());
-        if decision == journal_core::StartupRestore::RestoreSession {
-            journal.session_restored.set(true);
-            journal.cleanup_owner.set(Some(key));
-        }
-        decision
+        journal.update_meta(|m| {
+            let decision = journal_core::startup_restore(m.session_restored);
+            if decision == journal_core::StartupRestore::RestoreSession {
+                m.session_restored = true;
+                m.cleanup_owner = Some(key);
+            }
+            decision
+        })
     }
 
     /// Whether this window schedules orphan cleanup for the process. The
@@ -540,12 +594,14 @@ impl LushtextWindow {
         let Some((key, journal)) = self.process_draft_journal() else {
             return false;
         };
-        if let Some(owner) = journal.cleanup_owner.get() {
-            owner == key
-        } else {
-            journal.cleanup_owner.set(Some(key));
-            true
-        }
+        journal.update_meta(|m| {
+            if let Some(owner) = m.cleanup_owner {
+                owner == key
+            } else {
+                m.cleanup_owner = Some(key);
+                true
+            }
+        })
     }
 
     /// Every other live window of this window's journal, in creation order.
@@ -582,7 +638,9 @@ impl LushtextWindow {
     /// Mirror a revoked authority into every other window.
     pub(super) fn mirror_draft_authority_to_peers(&self, authority: DraftManifestAuthority) {
         for peer in self.journal_peers() {
-            peer.imp().drafts.manifest_authority.set(authority);
+            peer.imp()
+                .drafts
+                .update_flags(|f| f.manifest_authority = authority);
             if !authority.is_trusted() {
                 peer.imp().drafts.dispose_orphan_cleanup();
             }
@@ -595,7 +653,7 @@ impl LushtextWindow {
         self.journal_peers().first().map(|peer| {
             (
                 peer.imp().drafts.manifest.borrow().clone(),
-                peer.imp().drafts.manifest_authority.get(),
+                peer.imp().drafts.flags().manifest_authority,
             )
         })
     }
@@ -606,8 +664,9 @@ impl LushtextWindow {
             || vec![self.clone()],
             |(_, journal)| {
                 journal
-                    .windows
+                    .registry
                     .borrow()
+                    .windows
                     .iter()
                     .filter_map(|(_, window)| window.upgrade())
                     .collect()
@@ -620,8 +679,10 @@ impl LushtextWindow {
         let Some((_, journal)) = self.process_draft_journal() else {
             return SessionGeneration::ZERO;
         };
-        let next = SessionGeneration::new(journal.session_generation.get().get().saturating_add(1));
-        journal.session_generation.set(next);
-        next
+        journal.update_meta(|m| {
+            m.session_generation =
+                SessionGeneration::new(m.session_generation.get().saturating_add(1));
+            m.session_generation
+        })
     }
 }

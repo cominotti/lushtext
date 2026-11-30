@@ -12,7 +12,9 @@ use editorconfig_parser::{
     Charset, EditorConfig, EditorConfigProperties, EditorConfigProperty, EndOfLine, IndentStyle,
 };
 use lushtext_model::document::encoding::{DocumentEncoding, SaveLineEnding};
-use lushtext_model::document::formatting_overrides::FormattingOverrides;
+use lushtext_model::document::formatting_overrides::{
+    FinalNewlinePolicy, FormattingOverrides, IndentStyleSetting, TrailingWhitespacePolicy,
+};
 use std::path::Path;
 
 /// Resolve EditorConfig formatting overrides for a file.
@@ -86,8 +88,8 @@ pub fn resolve_for_path(file_path: &Path) -> FormattingOverrides {
             EditorConfigProperty::Unset | EditorConfigProperty::None => None,
         },
         insert_spaces: match merged.indent_style {
-            EditorConfigProperty::Value(IndentStyle::Space) => Some(true),
-            EditorConfigProperty::Value(IndentStyle::Tab) => Some(false),
+            EditorConfigProperty::Value(IndentStyle::Space) => Some(IndentStyleSetting::Spaces),
+            EditorConfigProperty::Value(IndentStyle::Tab) => Some(IndentStyleSetting::Tabs),
             EditorConfigProperty::Unset | EditorConfigProperty::None => None,
         },
         indent_width: match merged.indent_size {
@@ -112,11 +114,13 @@ pub fn resolve_for_path(file_path: &Path) -> FormattingOverrides {
             EditorConfigProperty::Unset | EditorConfigProperty::None => None,
         },
         trim_trailing_whitespace: match merged.trim_trailing_whitespace {
-            EditorConfigProperty::Value(value) => Some(value),
+            EditorConfigProperty::Value(true) => Some(TrailingWhitespacePolicy::Trim),
+            EditorConfigProperty::Value(false) => Some(TrailingWhitespacePolicy::Preserve),
             EditorConfigProperty::Unset | EditorConfigProperty::None => None,
         },
         insert_final_newline: match merged.insert_final_newline {
-            EditorConfigProperty::Value(value) => Some(value),
+            EditorConfigProperty::Value(true) => Some(FinalNewlinePolicy::Ensure),
+            EditorConfigProperty::Value(false) => Some(FinalNewlinePolicy::Strip),
             EditorConfigProperty::Unset | EditorConfigProperty::None => None,
         },
     }
@@ -254,7 +258,7 @@ mod tests {
             result.tab_width,
             Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
         );
-        assert_eq!(result.insert_spaces, Some(true));
+        assert_eq!(result.insert_spaces, Some(IndentStyleSetting::Spaces));
         assert_eq!(result.indent_width, None);
     }
 
@@ -271,8 +275,14 @@ mod tests {
         let result = resolve_for_path(&file);
         assert_eq!(result.line_ending, Some(SaveLineEnding::Crlf));
         assert_eq!(result.save_encoding, Some(DocumentEncoding::Utf8Bom));
-        assert_eq!(result.trim_trailing_whitespace, Some(true));
-        assert_eq!(result.insert_final_newline, Some(true));
+        assert_eq!(
+            result.trim_trailing_whitespace,
+            Some(TrailingWhitespacePolicy::Trim)
+        );
+        assert_eq!(
+            result.insert_final_newline,
+            Some(FinalNewlinePolicy::Ensure)
+        );
     }
 
     #[test]
@@ -304,7 +314,7 @@ mod tests {
             result.tab_width,
             Some(lushtext_model::values::TabWidth::FOUR)
         );
-        assert_eq!(result.insert_spaces, Some(false));
+        assert_eq!(result.insert_spaces, Some(IndentStyleSetting::Tabs));
     }
 
     #[test]
@@ -392,7 +402,7 @@ mod tests {
             Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
         );
         // indent_style inherited from root (not overridden by closer file).
-        assert_eq!(result.insert_spaces, Some(false));
+        assert_eq!(result.insert_spaces, Some(IndentStyleSetting::Tabs));
     }
 
     #[test]
@@ -418,7 +428,7 @@ mod tests {
             result.tab_width,
             Some(lushtext_model::values::TabWidth::from_u8_clamped(2))
         );
-        assert_eq!(result.insert_spaces, Some(true));
+        assert_eq!(result.insert_spaces, Some(IndentStyleSetting::Spaces));
         assert_eq!(
             result.indent_width,
             Some(
@@ -429,8 +439,14 @@ mod tests {
         );
         assert_eq!(result.line_ending, Some(SaveLineEnding::Lf));
         assert_eq!(result.save_encoding, Some(DocumentEncoding::Utf8));
-        assert_eq!(result.trim_trailing_whitespace, Some(false));
-        assert_eq!(result.insert_final_newline, Some(true));
+        assert_eq!(
+            result.trim_trailing_whitespace,
+            Some(TrailingWhitespacePolicy::Preserve)
+        );
+        assert_eq!(
+            result.insert_final_newline,
+            Some(FinalNewlinePolicy::Ensure)
+        );
     }
 
     #[test]

@@ -17,6 +17,42 @@ use crate::filesystem::{DirectoryScanPolicy, FileKind, tree as fs_tree};
 use lushtext_model::values::Bytes;
 use lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility;
 
+/// Bounded lookahead state for whether a directory contains visible entries.
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum DirectoryEmptiness {
+    /// Emptiness was not checked (non-directories, or directories past lookahead budget).
+    #[default]
+    Unchecked,
+    /// Directory was checked and contained no visible entries.
+    Empty,
+    /// Directory was checked and contained at least one visible entry.
+    NonEmpty,
+}
+
+impl DirectoryEmptiness {
+    /// Convert a synchronous emptiness check result into a typed hint.
+    #[must_use]
+    pub const fn from_checked(is_empty: bool) -> Self {
+        if is_empty {
+            Self::Empty
+        } else {
+            Self::NonEmpty
+        }
+    }
+
+    /// Return `true` only when the directory was checked and found empty.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    /// Return `true` when emptiness was explicitly verified (empty or non-empty).
+    #[must_use]
+    pub const fn is_checked(self) -> bool {
+        !matches!(self, Self::Unchecked)
+    }
+}
+
 /// A single sidebar-visible filesystem entry returned by a directory scan.
 ///
 /// This stays in the service layer as plain Rust data so callers in the UI,
@@ -29,12 +65,7 @@ pub struct DirectoryEntry {
     /// True when the path points to a directory.
     pub is_dir: bool,
     /// Empty-directory hint for sidebar affordances.
-    ///
-    /// `Some(true)` means the directory was checked and found empty,
-    /// `Some(false)` means it was checked and contains visible entries,
-    /// and `None` means emptiness was not checked (files, or directories past
-    /// the scan's lookahead budget).
-    pub is_empty: Option<bool>,
+    pub emptiness: DirectoryEmptiness,
     /// The entry itself is a symbolic link (`is_dir` follows it), from the
     /// directory entry's type: the file index resolves only these
     /// (`scale-file-index` D2).
@@ -85,7 +116,7 @@ pub enum DirectoryRowState {
         /// Filesystem path of the directory.
         path: PathBuf,
         /// Bounded empty-directory hint copied from the accepted scan.
-        is_empty: Option<bool>,
+        emptiness: DirectoryEmptiness,
     },
     /// A synthetic row ending a listing.
     Placeholder(DirectoryPlaceholder),
@@ -98,7 +129,7 @@ impl DirectoryRowState {
         if entry.is_dir {
             Self::Directory {
                 path: entry.path,
-                is_empty: entry.is_empty,
+                emptiness: entry.emptiness,
             }
         } else {
             Self::File { path: entry.path }
@@ -111,10 +142,10 @@ impl DirectoryRowState {
         Self::File { path }
     }
 
-    /// Build a directory row projection for `path` and optional emptiness hint.
+    /// Build a directory row projection for `path` and emptiness hint.
     #[must_use]
-    pub const fn directory(path: PathBuf, is_empty: Option<bool>) -> Self {
-        Self::Directory { path, is_empty }
+    pub const fn directory(path: PathBuf, emptiness: DirectoryEmptiness) -> Self {
+        Self::Directory { path, emptiness }
     }
 
     /// The synthetic row `placeholder` ends a listing with.
@@ -269,29 +300,7 @@ pub fn plan_directory_reconciliation(
     }
 }
 
-/// Result of a bounded directory scan.
-#[derive(Debug, Default)]
-pub struct DirectoryScan {
-    /// Sorted entries for the directory, directories-first then alphabetical.
-    pub entries: Vec<DirectoryEntry>,
-    /// Visible filesystem entries examined before completion or cancellation.
-    pub examined_entries: usize,
-    /// Largest number of directory rows retained during bounded selection.
-    pub peak_retained_entries: usize,
-    /// Complete retained heap weight of the returned entry batch.
-    pub retained_bytes: Bytes,
-    /// Largest conservatively charged heap weight during selection.
-    pub peak_retained_bytes: Bytes,
-    /// True if the directory had more entries than `max_entries`, or than
-    /// the retained-byte budget admits.
-    pub truncated: bool,
-    /// True when the caller-supplied scratch-byte ceiling omitted an entry.
-    pub byte_truncated: bool,
-    /// True if the cancellation token was set during scanning.
-    pub cancelled: bool,
-    /// Human-readable scan error when the directory could not be read.
-    pub error: Option<String>,
-}
+pub use super::file_tree_types::{DirectoryScan, DirectoryScanStatus};
 
 /// Scan a directory and return sorted entries (directories first, then alphabetical).
 /// Skips hidden files (starting with `.`).
@@ -320,7 +329,7 @@ pub fn is_dir_empty(path: &Path, visibility: &WorkspaceEntryVisibility) -> bool 
         visibility,
         |_| {
             has_visible_entry = true;
-            false
+            std::ops::ControlFlow::Break(())
         },
     );
     if scan.is_err() {
@@ -410,16 +419,16 @@ where
         |entry| {
             if is_cancelled() {
                 cancelled = true;
-                return false;
+                return std::ops::ControlFlow::Break(());
             }
 
             match entry.kind {
                 FileKind::Directory | FileKind::File => {}
-                FileKind::Other => return true,
+                FileKind::Other => return std::ops::ControlFlow::Continue(()),
             }
             examined_entries = examined_entries.saturating_add(1);
             maximum_graph_bytes = maximum_graph_bytes.max(directory_path_graph_bytes(&entry.path));
-            true
+            std::ops::ControlFlow::Continue(())
         },
     );
 
@@ -430,7 +439,7 @@ where
             tracing::warn!("{message}");
             return DirectoryScan {
                 examined_entries,
-                error: Some(message),
+                status: DirectoryScanStatus::Failed(message),
                 ..DirectoryScan::default()
             };
         }
@@ -438,7 +447,7 @@ where
     if cancelled {
         return DirectoryScan {
             examined_entries,
-            cancelled: true,
+            status: DirectoryScanStatus::Cancelled,
             ..DirectoryScan::default()
         };
     }
@@ -457,25 +466,26 @@ where
         |entry| {
             if is_cancelled() {
                 cancelled = true;
-                return false;
+                return std::ops::ControlFlow::Break(());
             }
             let is_dir = match entry.kind {
                 FileKind::Directory => true,
                 FileKind::File => false,
-                FileKind::Other => return true,
+                FileKind::Other => return std::ops::ControlFlow::Continue(()),
             };
-            let mut is_empty = None;
-            if is_dir && dirs_checked < lookahead_cap {
+            let emptiness = if is_dir && dirs_checked < lookahead_cap {
                 dirs_checked = dirs_checked.saturating_add(1);
-                is_empty = Some(is_dir_empty(&entry.path, visibility));
-            }
+                DirectoryEmptiness::from_checked(is_dir_empty(&entry.path, visibility))
+            } else {
+                DirectoryEmptiness::Unchecked
+            };
             selector.consider(DirectoryEntry {
                 is_symlink: entry.is_symlink,
                 path: entry.path,
                 is_dir,
-                is_empty,
+                emptiness,
             });
-            true
+            std::ops::ControlFlow::Continue(())
         },
     );
     if let Err(error) = scan {
@@ -485,22 +495,27 @@ where
             examined_entries,
             peak_retained_entries: selector.peak_retained_entries,
             peak_retained_bytes: Bytes::from_bytes(selector.peak_retained_bytes),
-            error: Some(message),
+            status: DirectoryScanStatus::Failed(message),
             ..DirectoryScan::default()
         };
     }
 
     let selection = selector.finish();
+    let status = match (cancelled, selection.truncated, selection.byte_truncated) {
+        (true, _, _) => DirectoryScanStatus::Cancelled,
+        (false, false, false) => DirectoryScanStatus::Complete,
+        (false, by_entries, by_bytes) => DirectoryScanStatus::Truncated {
+            by_entries,
+            by_bytes,
+        },
+    };
     DirectoryScan {
         entries: selection.entries,
         examined_entries,
         peak_retained_entries: selection.peak_retained_entries,
         retained_bytes: Bytes::from_bytes(selection.retained_bytes),
         peak_retained_bytes: Bytes::from_bytes(selection.peak_retained_bytes),
-        truncated: selection.truncated,
-        byte_truncated: selection.byte_truncated,
-        cancelled,
-        error: None,
+        status,
     }
 }
 
@@ -567,18 +582,18 @@ where
         |entry| {
             if is_cancelled() {
                 cancelled = true;
-                return false;
+                return std::ops::ControlFlow::Break(());
             }
             let is_dir = match entry.kind {
                 FileKind::Directory => true,
                 FileKind::File => false,
-                FileKind::Other => return true,
+                FileKind::Other => return std::ops::ControlFlow::Continue(()),
             };
             examined_entries = examined_entries.saturating_add(1);
             let graph_bytes = directory_path_graph_bytes(&entry.path);
             maximum_graph_bytes = maximum_graph_bytes.max(graph_bytes);
             if overflowed {
-                return true;
+                return std::ops::ControlFlow::Continue(());
             }
             let next = charged
                 .saturating_add(budget.row_charge(Bytes::from_bytes(graph_bytes)).as_bytes());
@@ -586,22 +601,23 @@ where
                 // Switch to the scalar first pass of the two-pass selection.
                 overflowed = true;
                 entries = Vec::new();
-                return true;
+                return std::ops::ControlFlow::Continue(());
             }
             charged = next;
             peak_retained_bytes = peak_retained_bytes.max(charged);
-            let mut is_empty = None;
-            if is_dir && dirs_checked < lookahead_cap {
+            let emptiness = if is_dir && dirs_checked < lookahead_cap {
                 dirs_checked = dirs_checked.saturating_add(1);
-                is_empty = Some(is_dir_empty(&entry.path, visibility));
-            }
+                DirectoryEmptiness::from_checked(is_dir_empty(&entry.path, visibility))
+            } else {
+                DirectoryEmptiness::Unchecked
+            };
             entries.push(DirectoryEntry {
                 is_symlink: entry.is_symlink,
                 path: entry.path,
                 is_dir,
-                is_empty,
+                emptiness,
             });
-            true
+            std::ops::ControlFlow::Continue(())
         },
     );
     if let Err(error) = scan {
@@ -609,14 +625,14 @@ where
         tracing::warn!("{message}");
         return DirectoryScan {
             examined_entries,
-            error: Some(message),
+            status: DirectoryScanStatus::Failed(message),
             ..DirectoryScan::default()
         };
     }
     if cancelled {
         return DirectoryScan {
             examined_entries,
-            cancelled: true,
+            status: DirectoryScanStatus::Cancelled,
             ..DirectoryScan::default()
         };
     }
@@ -629,10 +645,7 @@ where
             peak_retained_entries: retained,
             retained_bytes: Bytes::from_bytes(charged),
             peak_retained_bytes: Bytes::from_bytes(peak_retained_bytes),
-            truncated: false,
-            byte_truncated: false,
-            cancelled: false,
-            error: None,
+            status: DirectoryScanStatus::Complete,
         };
     }
 
@@ -657,25 +670,26 @@ where
         |entry| {
             if is_cancelled() {
                 cancelled = true;
-                return false;
+                return std::ops::ControlFlow::Break(());
             }
             let is_dir = match entry.kind {
                 FileKind::Directory => true,
                 FileKind::File => false,
-                FileKind::Other => return true,
+                FileKind::Other => return std::ops::ControlFlow::Continue(()),
             };
-            let mut is_empty = None;
-            if is_dir && dirs_checked < lookahead_cap {
+            let emptiness = if is_dir && dirs_checked < lookahead_cap {
                 dirs_checked = dirs_checked.saturating_add(1);
-                is_empty = Some(is_dir_empty(&entry.path, visibility));
-            }
+                DirectoryEmptiness::from_checked(is_dir_empty(&entry.path, visibility))
+            } else {
+                DirectoryEmptiness::Unchecked
+            };
             selector.consider(DirectoryEntry {
                 is_symlink: entry.is_symlink,
                 path: entry.path,
                 is_dir,
-                is_empty,
+                emptiness,
             });
-            true
+            std::ops::ControlFlow::Continue(())
         },
     );
     if let Err(error) = scan {
@@ -683,14 +697,14 @@ where
         tracing::warn!("{message}");
         return DirectoryScan {
             examined_entries,
-            error: Some(message),
+            status: DirectoryScanStatus::Failed(message),
             ..DirectoryScan::default()
         };
     }
     if cancelled {
         return DirectoryScan {
             examined_entries,
-            cancelled: true,
+            status: DirectoryScanStatus::Cancelled,
             ..DirectoryScan::default()
         };
     }
@@ -702,10 +716,7 @@ where
         peak_retained_entries: selection.peak_retained_entries,
         retained_bytes: Bytes::from_bytes(selection.retained_bytes),
         peak_retained_bytes: Bytes::from_bytes(selection.peak_retained_bytes),
-        truncated,
-        byte_truncated: truncated,
-        cancelled: false,
-        error: None,
+        status: DirectoryScanStatus::complete_or_entries_and_bytes(truncated),
     }
 }
 
@@ -736,32 +747,33 @@ where
         |entry| {
             if is_cancelled() {
                 cancelled = true;
-                return false;
+                return std::ops::ControlFlow::Break(());
             }
 
             let is_dir = match entry.kind {
                 FileKind::Directory => true,
                 FileKind::File => false,
-                FileKind::Other => return true,
+                FileKind::Other => return std::ops::ControlFlow::Continue(()),
             };
             examined_entries = examined_entries.saturating_add(1);
 
-            let mut is_empty = None;
-            if is_dir && dirs_checked < lookahead_cap {
+            let emptiness = if is_dir && dirs_checked < lookahead_cap {
                 dirs_checked = dirs_checked.saturating_add(1);
-                is_empty = Some(is_dir_empty(&entry.path, visibility));
-            }
+                DirectoryEmptiness::from_checked(is_dir_empty(&entry.path, visibility))
+            } else {
+                DirectoryEmptiness::Unchecked
+            };
             let candidate = DirectoryEntry {
                 is_symlink: entry.is_symlink,
                 path: entry.path,
                 is_dir,
-                is_empty,
+                emptiness,
             };
 
             if heap.len() == max_entries {
                 truncated = true;
                 if heap.peek().is_none_or(|worst| candidate >= *worst) {
-                    return true;
+                    return std::ops::ControlFlow::Continue(());
                 }
                 let removed = heap.pop().expect("nonzero full scan heap");
                 retained_graph_bytes =
@@ -775,7 +787,7 @@ where
             peak_retained_entries = peak_retained_entries.max(heap.len());
             peak_retained_bytes =
                 peak_retained_bytes.max(retained_shell_bytes.saturating_add(retained_graph_bytes));
-            true
+            std::ops::ControlFlow::Continue(())
         },
     );
 
@@ -786,22 +798,24 @@ where
             examined_entries,
             peak_retained_entries,
             peak_retained_bytes: Bytes::from_bytes(peak_retained_bytes),
-            error: Some(message),
+            status: DirectoryScanStatus::Failed(message),
             ..DirectoryScan::default()
         };
     }
 
     let retained_bytes = retained_shell_bytes.saturating_add(retained_graph_bytes);
+    let status = if cancelled {
+        DirectoryScanStatus::Cancelled
+    } else {
+        DirectoryScanStatus::complete_or_entries(truncated)
+    };
     DirectoryScan {
         entries: drain_sorted_entries(heap),
         examined_entries,
         peak_retained_entries,
         retained_bytes: Bytes::from_bytes(retained_bytes),
         peak_retained_bytes: Bytes::from_bytes(peak_retained_bytes.max(retained_bytes)),
-        truncated,
-        byte_truncated: false,
-        cancelled,
-        error: None,
+        status,
     }
 }
 
@@ -992,7 +1006,7 @@ mod tests {
     }
 
     fn directory_row(name: impl Into<String>) -> DirectoryRowState {
-        DirectoryRowState::directory(PathBuf::from(name.into()), None)
+        DirectoryRowState::directory(PathBuf::from(name.into()), DirectoryEmptiness::Unchecked)
     }
 
     fn apply_plan(
@@ -1035,7 +1049,7 @@ mod tests {
             || false,
             &visibility(),
         );
-        assert!(!scan.truncated && !scan.byte_truncated);
+        assert!(!scan.is_truncated() && !scan.is_byte_truncated());
         assert_eq!(scan.examined_entries, 301);
         assert_eq!(scan.entries.len(), 301);
         let full = scan_directory(dir.path());
@@ -1055,7 +1069,7 @@ mod tests {
         let budget = sidebar_budget(64 * 1024);
         let first = scan_sidebar_directory(dir.path(), budget, 8, || false, &visibility());
         let second = scan_sidebar_directory(dir.path(), budget, 8, || false, &visibility());
-        assert!(first.truncated && first.byte_truncated);
+        assert!(first.is_truncated() && first.is_byte_truncated());
         assert_eq!(first.examined_entries, 500);
         let kept = names(&first.entries);
         assert!(!kept.is_empty() && kept.len() < 500);
@@ -1078,7 +1092,7 @@ mod tests {
             || true,
             &visibility(),
         );
-        assert!(scan.cancelled);
+        assert!(scan.is_cancelled());
         assert!(scan.entries.is_empty());
     }
 
@@ -1258,8 +1272,8 @@ mod tests {
         }
 
         let scan = scan_directory_bounded(dir.path(), 3, 1000, None, &visibility());
-        assert!(scan.truncated);
-        assert!(!scan.cancelled);
+        assert!(scan.is_truncated());
+        assert!(!scan.is_cancelled());
         assert_eq!(names(&scan.entries), vec!["docs", "src", "alpha.txt"]);
     }
 
@@ -1274,7 +1288,7 @@ mod tests {
         let checked_dirs = scan
             .entries
             .iter()
-            .filter(|entry| entry.is_dir && entry.is_empty.is_some())
+            .filter(|entry| entry.is_dir && entry.emptiness.is_checked())
             .count();
 
         assert_eq!(checked_dirs, 1);
@@ -1282,7 +1296,7 @@ mod tests {
             scan.entries
                 .iter()
                 .filter(|entry| !entry.is_dir)
-                .all(|entry| entry.is_empty.is_none()),
+                .all(|entry| !entry.emptiness.is_checked()),
             "file entries should never consume directory lookahead"
         );
     }
@@ -1294,7 +1308,7 @@ mod tests {
         let cancel = AtomicBool::new(true);
 
         let scan = scan_directory_bounded(dir.path(), 10, 1000, Some(&cancel), &visibility());
-        assert!(scan.cancelled);
+        assert!(scan.is_cancelled());
         assert!(scan.entries.is_empty());
     }
 
@@ -1306,10 +1320,9 @@ mod tests {
         let scan = scan_directory_bounded(&missing, 10, 1000, None, &visibility());
 
         assert!(scan.entries.is_empty());
-        assert!(!scan.cancelled);
+        assert!(!scan.is_cancelled());
         assert!(
-            scan.error
-                .as_deref()
+            scan.error()
                 .is_some_and(|message| message.contains(missing.to_string_lossy().as_ref())),
             "scan error should identify the unreadable folder"
         );
@@ -1340,7 +1353,7 @@ mod tests {
             &visibility(),
         );
         assert_eq!(names(&exact.entries), vec!["unicode-界-🙂.rs"]);
-        assert!(!exact.byte_truncated);
+        assert!(!exact.is_byte_truncated());
         assert!(exact.peak_retained_bytes <= exact_limit);
         assert!(exact.retained_bytes <= exact_limit);
 
@@ -1352,7 +1365,7 @@ mod tests {
             || false,
             &visibility(),
         );
-        assert!(one_under.byte_truncated);
+        assert!(one_under.is_byte_truncated());
         assert!(one_under.entries.is_empty());
         assert!(one_under.peak_retained_bytes < exact_limit);
     }
@@ -1364,7 +1377,7 @@ mod tests {
             .map(|name| DirectoryEntry {
                 path: PathBuf::from(name),
                 is_dir: false,
-                is_empty: None,
+                emptiness: DirectoryEmptiness::Unchecked,
                 is_symlink: false,
             })
             .collect::<Vec<_>>();
@@ -1668,13 +1681,12 @@ mod tests {
         );
 
         assert!(
-            scan.error
-                .as_deref()
+            scan.error()
                 .is_some_and(|message| message.contains(missing.to_string_lossy().as_ref())),
             "the byte-bounded scan must report which folder it could not read"
         );
         assert!(scan.entries.is_empty());
-        assert!(!scan.cancelled, "a read error is not a cancellation");
+        assert!(!scan.is_cancelled(), "a read error is not a cancellation");
         // Zero because `openat` fails before any entry is visited. Asserted so the
         // reachability argument above is checked rather than merely written down.
         assert_eq!(scan.examined_entries, 0);
@@ -1705,7 +1717,10 @@ mod tests {
             &visibility(),
         );
 
-        assert!(scan.cancelled, "the scan must report that it was cancelled");
+        assert!(
+            scan.is_cancelled(),
+            "the scan must report that it was cancelled"
+        );
         assert_eq!(
             scan.examined_entries, 2,
             "a mid-walk cancellation reports the entries examined before it"
@@ -1714,7 +1729,7 @@ mod tests {
             scan.entries.is_empty(),
             "a cancelled byte-bounded scan publishes no entries"
         );
-        assert!(scan.error.is_none(), "a cancellation is not a read error");
+        assert!(scan.error().is_none(), "a cancellation is not a read error");
     }
 
     #[test]
@@ -1734,7 +1749,7 @@ mod tests {
             &visibility(),
         );
 
-        assert!(scan.cancelled);
+        assert!(scan.is_cancelled());
         assert_eq!(scan.examined_entries, 0);
         assert!(scan.entries.is_empty());
     }
@@ -1760,8 +1775,8 @@ mod tests {
             .find(|entry| entry.path.ends_with("dot_only"))
             .expect("dot_only row");
         assert_eq!(
-            dot_only.is_empty,
-            Some(true),
+            dot_only.emptiness,
+            DirectoryEmptiness::Empty,
             "dot-only folder is empty with hidden off"
         );
 
@@ -1777,8 +1792,8 @@ mod tests {
             .find(|entry| entry.path.ends_with("dot_only"))
             .expect("dot_only row");
         assert_eq!(
-            dot_only.is_empty,
-            Some(false),
+            dot_only.emptiness,
+            DirectoryEmptiness::NonEmpty,
             "dot-only folder is not empty with hidden on"
         );
 

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replaced `RestStateInner` sentinel booleans with `RestEdgeState` and dropped
+  the redundant `active` sentinel on `RestPause` (enforced by move ownership).
 - Guarded non-finite (`NaN`/infinite) `page_size` samples in `ViewportObserver`
   so they cannot poison the stored baseline.
 - Removed the extra `Rc` around `Cell<f64>` and switched

@@ -610,11 +610,13 @@ impl MarkdownProjectionContinuation {
                             if let Some(target) = link.target
                                 && link.start_offset < iter.offset()
                             {
-                                imp.text_link_targets.borrow_mut().push(RenderedTextLink {
-                                    start_offset: link.start_offset,
-                                    end_offset: iter.offset(),
-                                    target,
-                                });
+                                imp.layout_ui.borrow_mut().text_link_targets.push(
+                                    RenderedTextLink {
+                                        start_offset: link.start_offset,
+                                        end_offset: iter.offset(),
+                                        target,
+                                    },
+                                );
                             }
                         }
                     }

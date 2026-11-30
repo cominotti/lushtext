@@ -43,8 +43,9 @@ impl LushtextSidebar {
         let folder_path = path.to_path_buf();
         let Some(existing_paths) = self
             .imp()
-            .workspaces_file
+            .workspace_state
             .borrow()
+            .workspaces_file
             .workspace(&workspace_id)
             .map(WorkspaceConfig::folder_paths)
         else {
@@ -95,9 +96,9 @@ impl LushtextSidebar {
         existing_identities: &[workspace_manager::WorkspaceFolderIdentity],
     ) {
         let result = {
-            let mut workspaces = self.imp().workspaces_file.borrow_mut();
+            let mut ws = self.imp().workspace_state.borrow_mut();
             workspace_manager::add_folder_to_workspace_with_identities(
-                &mut workspaces,
+                &mut ws.workspaces_file,
                 workspace_id,
                 folder_path.to_path_buf(),
                 existing_paths,
@@ -137,9 +138,9 @@ impl LushtextSidebar {
         _folder_path: &Path,
     ) {
         let result = {
-            let mut workspaces = self.imp().workspaces_file.borrow_mut();
+            let mut ws = self.imp().workspace_state.borrow_mut();
             workspace_manager::remove_folder_from_workspace(
-                &mut workspaces,
+                &mut ws.workspaces_file,
                 workspace_id,
                 folder_id,
             )
@@ -174,15 +175,15 @@ impl LushtextSidebar {
         direction: WorkspaceFolderMoveDirection,
     ) {
         let (result, reordered_folders) = {
-            let mut workspaces = self.imp().workspaces_file.borrow_mut();
+            let mut ws = self.imp().workspace_state.borrow_mut();
             let result = workspace_manager::move_folder_in_workspace(
-                &mut workspaces,
+                &mut ws.workspaces_file,
                 workspace_id,
                 folder_id,
                 direction,
             );
             let reordered_folders = result.as_ref().ok().and_then(|()| {
-                workspaces
+                ws.workspaces_file
                     .workspace(workspace_id)
                     .map(|workspace| workspace.folders.clone())
             });
@@ -200,15 +201,15 @@ impl LushtextSidebar {
         new_index: usize,
     ) {
         let (result, reordered_folders) = {
-            let mut workspaces = self.imp().workspaces_file.borrow_mut();
+            let mut ws = self.imp().workspace_state.borrow_mut();
             let result = workspace_manager::reorder_folder_in_workspace(
-                &mut workspaces,
+                &mut ws.workspaces_file,
                 workspace_id,
                 folder_id,
                 new_index,
             );
             let reordered_folders = result.as_ref().ok().and_then(|()| {
-                workspaces
+                ws.workspaces_file
                     .workspace(workspace_id)
                     .map(|workspace| workspace.folders.clone())
             });

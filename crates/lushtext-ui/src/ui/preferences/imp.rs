@@ -15,6 +15,27 @@ use libadwaita::prelude::*;
 use libadwaita::subclass::prelude::*;
 use std::cell::{Cell, RefCell};
 
+/// Dynamic excluded-name rows managed inside `workspace_excluded_names_row`.
+#[derive(Default)]
+pub struct ExcludedNameRows {
+    /// Dynamically projected name rows, removed before every re-projection.
+    pub rows: Vec<libadwaita::ActionRow>,
+    /// The explicit empty-state row while no name is excluded.
+    pub empty_row: Option<libadwaita::ActionRow>,
+}
+
+/// Consolidated Data-page and preserved-draft boolean flags.
+#[derive(Clone, Copy, Default)]
+pub struct PreferencesDataFlags {
+    /// `app.review-preserved-drafts` asked for the group: focus its summary
+    /// row once the listing lands.
+    pub set_aside_focus_pending: bool,
+    /// Whether the last completed scan exposed a supported Convert action.
+    pub last_scan_offers_convert: bool,
+    /// Whether a scan or conversion command is already running.
+    pub operation_inflight: bool,
+}
+
 /// Private template implementation for the Preferences dialog.
 ///
 /// Owns the Adwaita preference rows and the Rust-only state needed for
@@ -103,10 +124,8 @@ pub struct LushtextPreferences {
     /// Button restoring the default excluded names.
     #[template_child]
     pub workspace_excluded_reset_button: TemplateChild<gtk4::Button>,
-    /// Dynamically projected name rows, removed before every re-projection.
-    pub workspace_excluded_rows: RefCell<Vec<libadwaita::ActionRow>>,
-    /// The explicit empty-state row while no name is excluded.
-    pub workspace_excluded_empty_row: RefCell<Option<libadwaita::ActionRow>>,
+    /// Consolidated dynamically projected excluded-name rows and empty-state placeholder.
+    pub excluded_rows: RefCell<ExcludedNameRows>,
     /// Status row summarizing the latest app-data format scan.
     #[template_child]
     pub data_status_row: TemplateChild<libadwaita::ActionRow>,
@@ -143,20 +162,50 @@ pub struct LushtextPreferences {
     /// rows' fingerprints.
     pub data_set_aside_listing:
         RefCell<Option<lushtext_services::persistence::draft_service::SetAsideDraftListing>>,
-    /// `app.review-preserved-drafts` asked for the group: focus its summary
-    /// row once the listing lands.
-    pub data_set_aside_focus_pending: Cell<bool>,
-
     /// Application settings used by every preferences row binding.
     pub settings: gio::Settings,
     /// Scroll-contained list of metadata details for the Data page.
     pub data_details_list: gtk4::ListBox,
-    /// Whether the last completed scan exposed a supported Convert action.
-    pub data_last_scan_offers_convert: Cell<bool>,
-    /// Whether a scan or conversion command is already running.
-    pub data_operation_inflight: Cell<bool>,
+    /// Consolidated Data-page scan, conversion, and focus-pending flags.
+    pub data_flags: Cell<PreferencesDataFlags>,
     /// Throttles repeated Data-page format scan/apply outcome announcements.
     pub data_announcement_throttler: accessibility::AnnouncementThrottler,
+}
+
+impl LushtextPreferences {
+    /// Return whether a Data-page background scan or conversion is currently running.
+    #[must_use]
+    pub fn is_data_operation_inflight(&self) -> bool {
+        self.data_flags.get().operation_inflight
+    }
+
+    /// Return whether the last completed Data-page scan offered a Convert action.
+    #[must_use]
+    pub fn data_last_scan_offers_convert(&self) -> bool {
+        self.data_flags.get().last_scan_offers_convert
+    }
+
+    /// Return whether focusing the Preserved Drafts summary row is pending.
+    #[must_use]
+    pub fn is_data_set_aside_focus_pending(&self) -> bool {
+        self.data_flags.get().set_aside_focus_pending
+    }
+
+    pub(super) fn update_data_flags(&self, f: impl FnOnce(&mut PreferencesDataFlags)) {
+        let mut flags = self.data_flags.get();
+        f(&mut flags);
+        self.data_flags.set(flags);
+    }
+
+    pub(super) fn begin_data_operation(&self) -> bool {
+        let mut flags = self.data_flags.get();
+        if flags.operation_inflight {
+            return false;
+        }
+        flags.operation_inflight = true;
+        self.data_flags.set(flags);
+        true
+    }
 }
 
 impl Default for LushtextPreferences {
@@ -189,8 +238,7 @@ impl Default for LushtextPreferences {
             workspace_excluded_names_row: TemplateChild::default(),
             workspace_excluded_add_row: TemplateChild::default(),
             workspace_excluded_reset_button: TemplateChild::default(),
-            workspace_excluded_rows: RefCell::default(),
-            workspace_excluded_empty_row: RefCell::default(),
+            excluded_rows: RefCell::default(),
             data_status_row: TemplateChild::default(),
             data_current_indicator: TemplateChild::default(),
             data_scan_button: TemplateChild::default(),
@@ -203,11 +251,9 @@ impl Default for LushtextPreferences {
             data_set_aside_delete_all: libadwaita::ButtonRow::new(),
             data_set_aside_list: gtk4::ListBox::new(),
             data_set_aside_listing: RefCell::new(None),
-            data_set_aside_focus_pending: Cell::new(false),
             settings: crate::ui::settings_writes::shared(),
             data_details_list: gtk4::ListBox::new(),
-            data_last_scan_offers_convert: Cell::new(false),
-            data_operation_inflight: Cell::new(false),
+            data_flags: Cell::default(),
             data_announcement_throttler: accessibility::AnnouncementThrottler::default(),
         }
     }

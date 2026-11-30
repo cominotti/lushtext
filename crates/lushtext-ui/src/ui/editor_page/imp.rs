@@ -3,13 +3,11 @@
 //! Private GObject implementation for `LushtextEditorPage`.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
 
 use gtk_lush_signals::SignalBag;
 use gtk4::gio;
 use gtk4::subclass::prelude::*;
 use gtk4::{self, CompositeTemplate, glib};
-use lushtext_model::document::formatting_overrides::FormattingOverrides;
 use sourceview5::prelude::*;
 
 use crate::ui::info_bar::LushtextInfoBar;
@@ -18,13 +16,15 @@ use crate::ui::search_bar::LushtextSearchBar;
 use super::bookmarks::BookmarkState;
 use super::buffer_replacement::BufferReplacementState;
 use super::callbacks::EditorCallbacks;
-use super::document_identity::{DocumentMetadataState, DraftState, MemoryResidencyState};
+use super::document_identity::{
+    DocumentBacking, DocumentMetadataState, DraftState, EditorStyleState, MemoryResidencyState,
+};
 use super::document_scale::DocumentScaleState;
 use super::focus_mode::FocusModeEditorState;
 use super::formatting::PreferenceBindingState;
 use super::frame_validation::FrameValidationState;
 use super::language_attach::LanguageAttachState;
-use super::load::{EditorLoadState, LoadState, LoadTrackingState};
+use super::load::{LoadState, LoadTrackingState};
 use super::local_history::LocalHistoryState;
 use super::minimap::MinimapState;
 use super::monitor::MonitorState;
@@ -50,11 +50,7 @@ pub struct LushtextEditorPage {
     pub search_revealer: TemplateChild<gtk4::Revealer>,
     #[template_child]
     pub search_bar: TemplateChild<LushtextSearchBar>,
-    pub file_path: RefCell<Option<PathBuf>>,
-    pub canonical_file_path: RefCell<Option<PathBuf>>,
-    pub file_size: Cell<Option<u64>>,
-    pub load_state: Cell<EditorLoadState>,
-    pub latest_load_failed: Cell<bool>,
+    pub backing: RefCell<DocumentBacking>,
     pub document_scale: DocumentScaleState,
     pub language_attach: LanguageAttachState,
     pub reanalysis_pacing: super::reanalysis_pacing::ReanalysisPacingState,
@@ -74,10 +70,9 @@ pub struct LushtextEditorPage {
     pub residency: MemoryResidencyState,
     pub load_tracking: LoadTrackingState,
     pub applied_style_scheme_id: RefCell<Option<String>>,
-    pub document_surface_opacity: Cell<f64>,
+    pub style: Cell<EditorStyleState>,
     pub settings: gio::Settings,
     pub preference_bindings: PreferenceBindingState,
-    pub formatting_overrides: Cell<FormattingOverrides>,
     pub document_buffer_signals: SignalBag,
     pub editing_buffer_signals: SignalBag,
     pub(crate) callbacks: EditorCallbacks,
@@ -107,11 +102,7 @@ impl Default for LushtextEditorPage {
             scrolled_window: TemplateChild::default(),
             search_revealer: TemplateChild::default(),
             search_bar: TemplateChild::default(),
-            file_path: RefCell::default(),
-            canonical_file_path: RefCell::default(),
-            file_size: Cell::default(),
-            load_state: Cell::new(EditorLoadState::Untitled),
-            latest_load_failed: Cell::new(false),
+            backing: RefCell::default(),
             document_scale: DocumentScaleState::default(),
             language_attach: LanguageAttachState::default(),
             reanalysis_pacing: super::reanalysis_pacing::ReanalysisPacingState::default(),
@@ -133,10 +124,9 @@ impl Default for LushtextEditorPage {
             residency: MemoryResidencyState::default(),
             load_tracking: LoadTrackingState::default(),
             applied_style_scheme_id: RefCell::new(None),
-            document_surface_opacity: Cell::new(1.0),
+            style: Cell::default(),
             settings: crate::ui::settings_writes::shared(),
             preference_bindings: PreferenceBindingState::default(),
-            formatting_overrides: Cell::new(FormattingOverrides::default()),
             document_buffer_signals: SignalBag::new(),
             editing_buffer_signals: SignalBag::new(),
             callbacks: EditorCallbacks::default(),
@@ -204,8 +194,7 @@ impl ObjectImpl for LushtextEditorPage {
         self.minimap.dispose();
         let _ = self.local_history.periodic_timer.invalidate();
         self.local_history
-            .editor_generation
-            .set(self.local_history.editor_generation.get().next());
+            .update_meta(|meta| meta.editor_generation = meta.editor_generation.next());
         self.callbacks.dispose();
         self.preference_bindings.signals.clear();
         self.document_buffer_signals.clear();

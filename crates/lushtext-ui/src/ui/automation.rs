@@ -477,7 +477,7 @@ fn readiness_result(
     AutomationReadinessResult {
         predicate: predicate.into(),
         ok: status == AutomationReadinessStatus::Ready,
-        status: status.as_str(),
+        status,
         detail,
         blocker,
     }
@@ -789,16 +789,19 @@ fn window_readiness_blocker(
     ) {
         return Some(blocker);
     }
+    let palette_runtime = imp.palette_runtime.borrow();
     if let Some(blocker) = included_blocker(
         predicate,
         palette_evidence.pending_index_update_count > 0
-            || imp.file_index_builds.borrow().has_work()
-            || imp.command_palette_note_refreshes.borrow().has_work()
+            || palette_runtime.file_index_builds.has_work()
+            || palette_runtime.command_palette_note_refreshes.has_work()
             || imp.command_palette_note_capture.is_capturing(),
         READINESS_BLOCKER_COMMAND_PALETTE_INDEX,
     ) {
+        drop(palette_runtime);
         return Some(blocker);
     }
+    drop(palette_runtime);
     if let Some(blocker) = included_blocker(
         predicate,
         imp.search_panel.replace_preview_pending(),
@@ -969,7 +972,11 @@ fn tab_strip_snapshot(window: &LushtextWindow, tab_count: u32) -> AutomationTabS
         overflowing: facts.overflowing,
         scroll_back_enabled: facts.scroll_back_enabled,
         scroll_forward_enabled: facts.scroll_forward_enabled,
-        selected_tab_in_view: facts.selected_tab_in_view,
+        selected_tab_in_view: match facts.selected_tab_in_view {
+            crate::ui::window::SelectedTabVisibility::NotApplicable => None,
+            crate::ui::window::SelectedTabVisibility::OutOfView => Some(false),
+            crate::ui::window::SelectedTabVisibility::InView => Some(true),
+        },
         tab_count,
     }
 }
@@ -1083,8 +1090,18 @@ fn workspace_snapshot(window: &LushtextWindow) -> AutomationWorkspaceSnapshot {
     // Bound into locals rather than inline: the projection drift gate attributes a
     // field to its surface by matching `evidence.<field>`, and rustfmt breaks a
     // chained `evidence\n.field` across lines where that match cannot see it.
-    let scope_workspace_id = evidence.scope_workspace_id;
-    let scope_workspace_name = evidence.scope_workspace_name;
+    let scope = evidence.scope;
+    let (projected_scope_kind, projected_scope_workspace_id, projected_scope_workspace_name) =
+        match scope {
+            crate::ui::sidebar::evidence::WorkspaceScopeEvidence::All => {
+                ("all".to_owned(), None, None)
+            }
+            crate::ui::sidebar::evidence::WorkspaceScopeEvidence::Workspace { id, name } => (
+                "workspace".to_owned(),
+                Some(bounded_snapshot_text(&id)),
+                name.map(|n| bounded_snapshot_text(&n)),
+            ),
+        };
     let reveal_status = evidence.reveal_status;
     // The two visibility fields are preference state, not tree evidence: they
     // are read from the same GSettings keys every workspace surface reads.
@@ -1100,9 +1117,9 @@ fn workspace_snapshot(window: &LushtextWindow) -> AutomationWorkspaceSnapshot {
         .collect::<Vec<_>>();
 
     AutomationWorkspaceSnapshot {
-        scope_kind: evidence.scope_kind,
-        scope_workspace_id: scope_workspace_id.map(|id| bounded_snapshot_text(&id)),
-        scope_workspace_name: scope_workspace_name.map(|name| bounded_snapshot_text(&name)),
+        scope_kind: projected_scope_kind,
+        scope_workspace_id: projected_scope_workspace_id,
+        scope_workspace_name: projected_scope_workspace_name,
         workspace_count: bounded_len(evidence.workspace_count),
         folder_count: bounded_len(evidence.folder_count),
         scoped_folder_count: bounded_len(evidence.scoped_folder_count),
@@ -2370,8 +2387,8 @@ fn surface_snapshot(window: &LushtextWindow) -> AutomationSurfaceSnapshot {
         line_inspector_visible: window
             .active_editor()
             .is_some_and(|editor| editor.line_inspector_visible()),
-        preview_pane_visible: imp.preview_visible.get(),
-        preview_mode: imp.preview_mode.get(),
+        preview_pane_visible: imp.preview().is_pane_visible(),
+        preview_mode: imp.preview().is_preview_only(),
         preview_document_alert_visible: notification_evidence(window)
             .preview_document_alert_visible,
         focus_mode: imp.focus_mode.is_active(),

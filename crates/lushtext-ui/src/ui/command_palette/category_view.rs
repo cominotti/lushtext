@@ -47,13 +47,13 @@ impl super::LushtextCommandPalette {
     /// Register a callback for every Escape the palette consumes: leaving a
     /// category view, or a request to close the palette.
     pub fn connect_escape_consumed<F: Fn(PaletteEscape) + 'static>(&self, f: F) {
-        *self.imp().escape_callback.borrow_mut() = Some(std::rc::Rc::new(f));
+        self.imp().search.borrow_mut().escape_callback = Some(std::rc::Rc::new(f));
     }
 
     /// The category view shown, `None` for the grouped results.
     #[must_use]
     pub fn category(&self) -> Option<PaletteCategory> {
-        self.imp().category.get()
+        self.imp().category_state.borrow().category
     }
 
     /// Open `category`'s view through the same path as its "More" row; a
@@ -61,16 +61,16 @@ impl super::LushtextCommandPalette {
     #[must_use]
     pub fn show_category(&self, category: PaletteCategory) -> bool {
         let imp = self.imp();
-        if imp.category.get() == Some(category) {
+        if imp.category_state.borrow().category == Some(category) {
             return true;
         }
         // Refuse before leaving: a refused id changes nothing, also while
         // another category view is shown (review finding R1).
-        if !category.belongs_to(imp.mode.get()) {
+        if !category.belongs_to(imp.search.borrow().mode) {
             return false;
         }
         let _ = imp.leave_category_view();
-        imp.leaving_category.set(None);
+        imp.category_state.borrow_mut().leaving_category = None;
         let shown = imp.enter_category(category);
         imp.search_entry.grab_focus();
         shown
@@ -87,7 +87,7 @@ impl super::LushtextCommandPalette {
     /// category views' notice: rows held, rows found, and whether found is a
     /// floor; `None` when nothing was cut.
     pub(crate) fn set_note_source_cut(&self, cut: Option<(usize, usize, bool)>) {
-        self.imp().note_source_cut.set(cut);
+        self.imp().category_state.borrow_mut().note_source_cut = cut;
     }
 }
 
@@ -102,7 +102,8 @@ impl LushtextCommandPalette {
         } else {
             PaletteEscape::CloseRequested
         };
-        if let Some(callback) = self.escape_callback.borrow().clone() {
+        let callback = self.search.borrow().escape_callback.clone();
+        if let Some(callback) = callback {
             callback(outcome);
         }
     }
@@ -111,24 +112,27 @@ impl LushtextCommandPalette {
     /// view ranks them. Refused (`false`) for a category the mode does not
     /// show.
     pub(super) fn enter_category(&self, category: PaletteCategory) -> bool {
-        if !category.belongs_to(self.mode.get()) {
+        let mode = self.search.borrow().mode;
+        if !category.belongs_to(mode) {
             return false;
         }
         let label = self.category_label(category);
-        self.category.set(Some(category));
-        self.leaving_category.set(None);
-        self.category_published_query.replace(None);
+        let entry_empty = self.search_entry.text().is_empty();
         // A retirement still running keeps its rows: this view's first
         // publish retargets them in place, which is cheaper than tearing
         // them down (`lighten-notes-browser-rows` D4). They belong to the
         // category last shown, so the list stays hidden until that publish.
         self.cancel_category_clear();
-        self.category_matching.set(0);
-        self.category_limited.set(false);
-        self.announced_notice.replace(None);
-        let mut tracker = self.backspace.get();
-        tracker.reset(self.search_entry.text().is_empty());
-        self.backspace.set(tracker);
+        {
+            let mut state = self.category_state.borrow_mut();
+            state.category = Some(category);
+            state.leaving_category = None;
+            state.published_query = None;
+            state.matching = 0;
+            state.limited = false;
+            state.announced_notice = None;
+            state.backspace.reset(entry_empty);
+        }
 
         self.results_scroll.set_visible(false);
         self.no_results_label.set_visible(false);
@@ -147,8 +151,10 @@ impl LushtextCommandPalette {
             &policy::category_entry_announcement(&label),
             AnnouncementLane::StatusUpdate,
         );
-        self.category_entry_announcements
-            .set(self.category_entry_announcements.get().saturating_add(1));
+        {
+            let mut state = self.category_state.borrow_mut();
+            state.entry_announcements = state.entry_announcements.saturating_add(1);
+        }
         self.restart_query();
         true
     }
@@ -166,13 +172,16 @@ impl LushtextCommandPalette {
 
     /// The widget half of leaving: no flight (a mode change restarts its own).
     pub(super) fn leave_category_view(&self) -> bool {
-        let Some(category) = self.category.take() else {
-            return false;
-        };
-        self.leaving_category.set(Some(category));
-        self.category_matching.set(0);
-        self.category_limited.set(false);
-        self.announced_notice.replace(None);
+        {
+            let mut state = self.category_state.borrow_mut();
+            let Some(category) = state.category.take() else {
+                return false;
+            };
+            state.leaving_category = Some(category);
+            state.matching = 0;
+            state.limited = false;
+            state.announced_notice = None;
+        }
         self.category_bar.set_visible(false);
         self.category_scroll.set_visible(false);
         self.results_scroll.set_visible(true);
@@ -190,7 +199,7 @@ impl LushtextCommandPalette {
     /// so it is unmapped and nothing it still holds is shown.
     fn schedule_category_clear(&self) {
         self.cancel_category_clear();
-        let growth = self.category_growth.take();
+        let growth = self.category_state.borrow_mut().growth.take();
         drop(growth);
         let retirement = crate::ui::list_retirement::RowRetirement::start(
             Box::new(self.category_model.clone()),
@@ -198,13 +207,13 @@ impl LushtextCommandPalette {
             Box::new(()),
             Box::new(|| {}),
         );
-        self.category_retirement.replace(Some(retirement));
+        self.category_state.borrow_mut().retirement = Some(retirement);
     }
 
     /// Stop a running retirement, keeping the rows it had not removed
     /// (entering again, disposal).
     pub(super) fn cancel_category_clear(&self) {
-        let retirement = self.category_retirement.take();
+        let retirement = self.category_state.borrow_mut().retirement.take();
         drop(retirement);
     }
 
@@ -222,7 +231,7 @@ impl LushtextCommandPalette {
                 &self.category_view,
             )
         });
-        let previous = self.category_growth.replace(growth);
+        let previous = std::mem::replace(&mut self.category_state.borrow_mut().growth, growth);
         drop(previous);
     }
 
@@ -231,23 +240,25 @@ impl LushtextCommandPalette {
         if self.category_model.growing_rows() == 0 {
             return;
         }
-        let growth = self.category_growth.take();
+        let growth = self.category_state.borrow_mut().growth.take();
         drop(growth);
         self.category_model.finish_growth();
     }
 
     /// The longest turn of the last category-row retirement, microseconds.
     pub(super) fn category_retirement_longest_turn_us(&self) -> u64 {
-        self.category_retirement
+        self.category_state
             .borrow()
+            .retirement
             .as_ref()
             .map_or(0, |retirement| retirement.evidence().longest_turn_us)
     }
 
     /// Whether the category view's rows are still being retired.
     pub(super) fn category_rows_retiring(&self) -> bool {
-        self.category_retirement
+        self.category_state
             .borrow()
+            .retirement
             .as_ref()
             .is_some_and(crate::ui::list_retirement::RowRetirement::is_retiring)
     }
@@ -258,14 +269,14 @@ impl LushtextCommandPalette {
     /// (`lighten-notes-browser-rows` D4). Until then the view has no rows to
     /// select, activate, count or announce.
     pub(super) fn category_rows_current(&self) -> bool {
-        self.category_published_query.borrow().is_some()
+        self.category_state.borrow().published_query.is_some()
     }
 
     /// The visible label of `category` in the current mode.
     fn category_label(&self, category: PaletteCategory) -> String {
-        category
-            .label(self.mode.get(), &self.workspace_group_label.borrow())
-            .to_string()
+        let mode = self.search.borrow().mode;
+        let label = self.sources.borrow().workspace_group_label.clone();
+        category.label(mode, &label).to_string()
     }
 
     /// Query stage 4's widget mutation for a category view: hand the ranked
@@ -276,12 +287,15 @@ impl LushtextCommandPalette {
         ranking: CategoryRanking,
         request: &PaletteQueryRequest,
     ) {
-        let Some(category) = self.category.get() else {
+        let Some(category) = self.category_state.borrow().category else {
             return;
         };
         let listed = ranking.ordinals.len();
-        self.category_matching.set(ranking.matching);
-        self.category_limited.set(ranking.limited);
+        {
+            let mut state = self.category_state.borrow_mut();
+            state.matching = ranking.matching;
+            state.limited = ranking.limited;
+        }
         // Read the selection before publishing: a shrinking publish removes
         // the selected row and `GtkSingleSelection` forgets it.
         let selected_before = self
@@ -308,9 +322,12 @@ impl LushtextCommandPalette {
                 listed > 0,
                 policy::QueryTextState::from_is_empty(request.query.is_empty()),
             ));
-        let same_query = self.category_published_query.borrow().as_deref() == Some(&*request.query);
-        self.category_published_query
-            .replace(Some(request.query.to_string()));
+        let same_query = {
+            let mut state = self.category_state.borrow_mut();
+            let same = state.published_query.as_deref() == Some(&*request.query);
+            state.published_query = Some(request.query.to_string());
+            same
+        };
         if let Some(selection) = self.category_selection() {
             let selected = selected_before;
             let length = u32::try_from(listed).unwrap_or(u32::MAX);
@@ -333,16 +350,19 @@ impl LushtextCommandPalette {
     /// Show the budget notice, else a note category's note-source notice;
     /// announce it once per change.
     fn refresh_category_notice(&self, category: PaletteCategory, listed: usize, matching: usize) {
+        let note_source_cut = self.category_state.borrow().note_source_cut;
         let notice = policy::category_budget_notice(listed, matching).or_else(|| {
             matches!(category, PaletteCategory::Note(_))
-                .then(|| self.note_source_cut.get())
+                .then_some(note_source_cut)
                 .flatten()
                 .map(|(held, found, lower)| policy::note_source_notice(held, found, lower))
         });
         self.category_notice_label.set_visible(notice.is_some());
         self.category_notice_label
             .set_label(notice.as_deref().unwrap_or_default());
-        if notice.is_some() && *self.announced_notice.borrow() != notice {
+        let should_announce =
+            notice.is_some() && self.category_state.borrow().announced_notice != notice;
+        if should_announce {
             if let Some(text) = notice.as_deref() {
                 accessibility::announce_with_lane(
                     &*self.category_notice_label,
@@ -350,9 +370,9 @@ impl LushtextCommandPalette {
                     AnnouncementLane::StatusUpdate,
                 );
             }
-            self.category_notice_announcements
-                .set(self.category_notice_announcements.get().saturating_add(1));
+            let mut state = self.category_state.borrow_mut();
+            state.notice_announcements = state.notice_announcements.saturating_add(1);
         }
-        self.announced_notice.replace(notice);
+        self.category_state.borrow_mut().announced_notice = notice;
     }
 }

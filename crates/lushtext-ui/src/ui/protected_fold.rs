@@ -60,8 +60,8 @@ use lushtext_model::document::buffer_replacement::{PacedSlice, ParagraphLength, 
 use lushtext_model::document::paragraph_boundary::next_paragraph_break;
 use lushtext_model::document::protected_fold::{FoldPlan, fold_byte_offset};
 use lushtext_model::document::protected_install::{
-    PRODUCTION_LIMITS, PROTECTED_TAIL_SCAN_BYTES, ProtectedInstallCursor, SliceKind,
-    clear_ranges_for_turn, paragraph_content_end, plan_protected_install,
+    PRODUCTION_LIMITS, PROTECTED_TAIL_SCAN_BYTES, ParagraphContentEnd, ProtectedInstallCursor,
+    SliceKind, TailSliceEnd, clear_ranges_for_turn, paragraph_content_end, plan_protected_install,
 };
 use lushtext_model::values::Bytes;
 
@@ -596,8 +596,9 @@ impl FoldedInstall {
                         scan_from: slice.end,
                     });
                 }
-                SliceKind::HiddenTail => {
-                    let one_slice_tail = slice.last_of_tail
+                SliceKind::HiddenTail(tail_end_kind) => {
+                    let is_last = tail_end_kind == TailSliceEnd::Last;
+                    let one_slice_tail = is_last
                         && self
                             .pending_head
                             .as_ref()
@@ -652,8 +653,8 @@ impl FoldedInstall {
                             usize::try_from(PROTECTED_TAIL_SCAN_BYTES.as_bytes())
                                 .unwrap_or(usize::MAX),
                         ) {
-                            Ok(end) => end,
-                            Err(resume) => {
+                            ParagraphContentEnd::Found(end) => end,
+                            ParagraphContentEnd::ContinueFrom(resume) => {
                                 head.scan_from = resume;
                                 self.cursor = before;
                                 return Ok(start);
@@ -687,7 +688,7 @@ impl FoldedInstall {
                     self.insert_tail(&buffer, &mut at, &text[start..slice.end]);
                     let boundary = buffer.create_mark(None, &at, true);
                     ledger.record_slice(boundary, (slice.end - start) as u64);
-                    if slice.last_of_tail {
+                    if is_last {
                         self.drop_tail_mark();
                         self.insert_pending_head(append, text, ledger)?;
                     }

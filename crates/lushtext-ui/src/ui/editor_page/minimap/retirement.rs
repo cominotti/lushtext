@@ -54,25 +54,43 @@ pub(crate) struct RetiringModifiedTag {
     cursor: gtk4::TextMark,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct MinimapModifiedMetrics {
+    /// Advances at each swap; names the next tag.
+    pub(super) tag_generation: TagGeneration,
+    /// Invalidates a slice queued before a cancellation.
+    pub(super) retirement_generation: RetirementGeneration,
+    /// Retirement slices run during this editor's lifetime.
+    #[cfg(feature = "test-utils")]
+    pub(super) retirement_slices: usize,
+    /// Longest retirement slice, in microseconds (the slice's own work).
+    #[cfg(feature = "test-utils")]
+    pub(super) retirement_slice_worst_us: u64,
+}
+
 /// Modified-since-save tracking state of one editor (`MinimapState::modified`).
 #[derive(Default)]
 pub(crate) struct MinimapModifiedTracking {
     /// The tag edits apply now, created on the first edit after a swap.
     pub(super) current: RefCell<Option<gtk4::TextTag>>,
-    /// Advances at each swap; names the next tag.
-    pub(super) tag_generation: Cell<TagGeneration>,
     /// Swapped-out tags still holding toggles, oldest first.
     pub(super) retiring: RefCell<VecDeque<RetiringModifiedTag>>,
     /// The sole low-priority source retiring them.
     pub(super) retirement_source: RefCell<Option<glib::SourceId>>,
-    /// Invalidates a slice queued before a cancellation.
-    pub(super) retirement_generation: Cell<RetirementGeneration>,
-    /// Retirement slices run during this editor's lifetime.
-    #[cfg(feature = "test-utils")]
-    pub(super) retirement_slices: Cell<usize>,
-    /// Longest retirement slice, in microseconds (the slice's own work).
-    #[cfg(feature = "test-utils")]
-    pub(super) retirement_slice_worst_us: Cell<u64>,
+    pub(super) metrics: Cell<MinimapModifiedMetrics>,
+}
+
+impl MinimapModifiedTracking {
+    pub(super) fn metrics(&self) -> MinimapModifiedMetrics {
+        self.metrics.get()
+    }
+
+    pub(super) fn update_metrics<R>(&self, f: impl FnOnce(&mut MinimapModifiedMetrics) -> R) -> R {
+        let mut metrics = self.metrics.get();
+        let out = f(&mut metrics);
+        self.metrics.set(metrics);
+        out
+    }
 }
 
 /// Whether cancelling minimap analysis discards the cached analysis result.
@@ -107,7 +125,9 @@ impl LushtextEditorPage {
         };
         let had_active = session.is_some() || source_id.is_some();
         if had_active || clear_cache {
-            analysis.generation.set(analysis.generation.get().next());
+            analysis.update_metrics(|metrics| {
+                metrics.generation = metrics.generation.next();
+            });
         }
         if let Some(source_id) = source_id {
             source_id.remove();
@@ -123,9 +143,9 @@ impl LushtextEditorPage {
         }
         #[cfg(feature = "test-utils")]
         if had_active {
-            analysis
-                .cancellations
-                .set(analysis.cancellations.get().saturating_add(1));
+            analysis.update_metrics(|metrics| {
+                metrics.cancellations = metrics.cancellations.saturating_add(1);
+            });
         }
     }
 
@@ -151,8 +171,9 @@ impl LushtextEditorPage {
     }
 
     pub(super) fn retire_minimap_analysis(&self) {
-        let lifetime = &self.imp().minimap.analysis.lifetime;
-        lifetime.set(lifetime.get().wrapping_add(1));
+        self.imp().minimap.analysis.update_metrics(|metrics| {
+            metrics.lifetime = metrics.lifetime.wrapping_add(1);
+        });
         self.cancel_minimap_analysis(
             MinimapCacheDisposition::Clear,
             MinimapMarkersDisposition::Keep,
@@ -218,7 +239,7 @@ impl LushtextEditorPage {
         if let Some(tag) = tracking.current.borrow().as_ref() {
             return tag.clone();
         }
-        let generation = tracking.tag_generation.get();
+        let generation = tracking.metrics().tag_generation;
         let tag = gtk4::TextTag::new(Some(&format!("{MODIFIED_TAG_PREFIX}{generation}")));
         self.buffer().tag_table().add(&tag);
         tracking.current.replace(Some(tag.clone()));
@@ -230,9 +251,9 @@ impl LushtextEditorPage {
     pub(super) fn swap_modified_tag(&self) {
         let imp = self.imp();
         let tracking = &imp.minimap.modified;
-        tracking
-            .tag_generation
-            .set(tracking.tag_generation.get().next());
+        tracking.update_metrics(|metrics| {
+            metrics.tag_generation = metrics.tag_generation.next();
+        });
         let Some(tag) = tracking.current.take() else {
             return;
         };
@@ -256,7 +277,7 @@ impl LushtextEditorPage {
         if tracking.retirement_source.borrow().is_some() {
             return;
         }
-        let generation = tracking.retirement_generation.get();
+        let generation = tracking.metrics().retirement_generation;
         let editor_weak = self.downgrade();
         let source = glib::idle_add_local_full(glib::Priority::LOW, move || {
             let Some(editor) = editor_weak.upgrade() else {
@@ -274,13 +295,13 @@ impl LushtextEditorPage {
         generation: RetirementGeneration,
     ) -> glib::ControlFlow {
         let tracking = &self.imp().minimap.modified;
-        if tracking.retirement_generation.get() != generation {
+        if tracking.metrics().retirement_generation != generation {
             return glib::ControlFlow::Break;
         }
         #[cfg(feature = "test-utils")]
-        tracking
-            .retirement_slices
-            .set(tracking.retirement_slices.get().saturating_add(1));
+        tracking.update_metrics(|metrics| {
+            metrics.retirement_slices = metrics.retirement_slices.saturating_add(1);
+        });
         #[cfg(feature = "test-utils")]
         let started = std::time::Instant::now();
         let finished = {
@@ -295,8 +316,9 @@ impl LushtextEditorPage {
         #[cfg(feature = "test-utils")]
         {
             let elapsed = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-            let worst = &tracking.retirement_slice_worst_us;
-            worst.set(worst.get().max(elapsed));
+            tracking.update_metrics(|metrics| {
+                metrics.retirement_slice_worst_us = metrics.retirement_slice_worst_us.max(elapsed);
+            });
         }
         if finished {
             let done = tracking.retiring.borrow_mut().pop_front();
@@ -320,9 +342,9 @@ impl LushtextEditorPage {
     /// call during teardown.
     pub(crate) fn cancel_modified_tag_retirement(&self) {
         let tracking = &self.imp().minimap.modified;
-        tracking
-            .retirement_generation
-            .set(tracking.retirement_generation.get().next());
+        tracking.update_metrics(|metrics| {
+            metrics.retirement_generation = metrics.retirement_generation.next();
+        });
         if let Some(source) = tracking.retirement_source.take() {
             source.remove();
         }

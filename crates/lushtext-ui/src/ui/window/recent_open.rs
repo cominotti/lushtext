@@ -108,7 +108,9 @@ impl LushtextWindow {
     /// Refresh the popover's visible rows after recents or open-tab state changes.
     pub(super) fn refresh_open_popover_rows(&self) {
         if !self.should_rebuild_open_popover_rows() {
-            self.imp().recent_documents.rows_dirty.set(true);
+            self.imp()
+                .recent_documents
+                .update_flags(|f| f.rows_dirty = true);
             return;
         }
         self.rebuild_open_popover_rows();
@@ -140,6 +142,8 @@ impl LushtextWindow {
             lushtext_model::values::UnixSecs::now(),
         );
         self.imp().open_popover.set_recent_rows(rows);
-        self.imp().recent_documents.rows_dirty.set(false);
+        self.imp()
+            .recent_documents
+            .update_flags(|f| f.rows_dirty = false);
     }
 }

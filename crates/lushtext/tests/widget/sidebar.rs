@@ -717,8 +717,9 @@ fn inertness_probe(sidebar: &LushtextSidebar) -> InertnessProbe {
     let mut dir_store_keys: Vec<std::path::PathBuf> = Vec::new();
     let mut dir_row_keys: Vec<std::path::PathBuf> = Vec::new();
     for section in sidebar.imp().sections.borrow().iter() {
-        dir_store_keys.extend(section.imp().dir_stores.borrow().keys().cloned());
-        dir_row_keys.extend(section.imp().dir_rows.borrow().keys().cloned());
+        let tree = section.imp().tree_state.borrow();
+        dir_store_keys.extend(tree.dir_stores.keys().cloned());
+        dir_row_keys.extend(tree.dir_rows.keys().cloned());
     }
     dir_store_keys.sort();
     dir_row_keys.sort();
@@ -861,9 +862,9 @@ fn test_workspace_tree_evidence_is_honest_with_zero_workspaces() {
     assert!(!evidence.refresh_blocks_readiness);
     assert_eq!(evidence.sections_with_watch_worker_inflight, 0);
     assert_eq!(evidence.sections_with_watch_unavailable, 0);
-    assert_eq!(evidence.scope_kind, "all");
-    assert_eq!(evidence.scope_workspace_id, None);
-    assert_eq!(evidence.scope_workspace_name, None);
+    assert_eq!(evidence.scope.kind_name(), "all");
+    assert_eq!(evidence.scope.workspace_id(), None);
+    assert_eq!(evidence.scope.workspace_name(), None);
     // The scan-admission ceiling is process-global and therefore non-zero even with
     // no workspaces. That is exactly why the field is named `process_*`.
     assert!(evidence.process_scan_task_limit > 0);
@@ -973,8 +974,9 @@ fn test_workspace_tree_evidence_reads_are_inert_collapsed_and_expanded() {
     let nested_row = {
         let tree_model = section
             .imp()
-            .tree_model
+            .tree_state
             .borrow()
+            .tree_model
             .as_ref()
             .cloned()
             .expect("tree model");
@@ -1107,11 +1109,11 @@ fn test_workspace_tree_evidence_reads_stay_side_effect_free_across_mutation() {
     // A present id must come with a present, non-empty name: the exported field is
     // documented as "if any", so `Some("")` beside a non-null id would be a name that
     // is not a name.
-    assert!(after_scope.scope_workspace_id.is_some());
+    assert!(after_scope.scope.workspace_id().is_some());
     assert!(
         after_scope
-            .scope_workspace_name
-            .as_deref()
+            .scope
+            .workspace_name()
             .is_some_and(|name| !name.is_empty()),
         "a scoped workspace reports its real name, never an empty string"
     );

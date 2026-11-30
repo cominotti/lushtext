@@ -41,6 +41,65 @@ const ROW_SPACING_SP: i32 = 6;
 /// A row's vertical margin, in sp.
 const ROW_MARGIN_VERTICAL_SP: i32 = 3;
 
+pub(super) type ActivateCallback = Rc<dyn Fn(Option<libadwaita::TabPage>)>;
+
+/// Active staged list growth or sliced retirement for the All Tabs popover.
+#[derive(Default)]
+pub(super) enum AllTabsListLifecycle {
+    #[default]
+    Idle,
+    Growing(
+        #[expect(dead_code, reason = "RAII guard held for the duration of list growth")]
+        crate::ui::list_growth::RowGrowth,
+    ),
+    Retiring(crate::ui::list_retirement::RowRetirement),
+}
+
+impl AllTabsListLifecycle {
+    pub(super) fn is_retiring(&self) -> bool {
+        matches!(self, Self::Retiring(r) if r.is_retiring())
+    }
+
+    pub(super) fn take_growing(&mut self) -> Self {
+        if matches!(self, Self::Growing(_)) {
+            std::mem::take(self)
+        } else {
+            Self::Idle
+        }
+    }
+
+    pub(super) fn take_retiring(&mut self) -> Self {
+        if matches!(self, Self::Retiring(_)) {
+            std::mem::take(self)
+        } else {
+            Self::Idle
+        }
+    }
+}
+
+/// Scalar flags and announcement counter consolidated into one `Cell`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct AllTabsPopoverFlags {
+    /// Whether the current popup ended with a row activation.
+    pub(super) activated: bool,
+    pub(super) announcements: u32,
+    /// While `set_rows` or `prepare_to_show` writes the entry, its `changed`
+    /// does not re-filter.
+    pub(super) applying_query: bool,
+}
+
+/// Consolidated All Tabs popover runtime state owned by one `RefCell`.
+#[derive(Default)]
+pub(super) struct AllTabsPopoverState {
+    /// The window's snapshot of open tabs, in strip order.
+    pub(super) source: Vec<AllTabsRow>,
+    pub(super) selection: Option<gtk4::SingleSelection>,
+    pub(super) lifecycle: AllTabsListLifecycle,
+    /// `content-changed` handlers of bound rows, by list-item address.
+    pub(super) bound: BoundTabRowHandlers,
+    pub(super) activate_callback: Option<ActivateCallback>,
+}
+
 /// `content-changed` handlers of bound rows, by list-item address.
 #[derive(Default)]
 pub(super) struct BoundTabRowHandlers {
@@ -138,7 +197,7 @@ pub(super) fn build_all_tabs_row_factory(
             }
         });
         if let Some(popover) = popover_weak.upgrade() {
-            popover.imp().bound.borrow_mut().insert(
+            popover.imp().state.borrow_mut().bound.insert(
                 crate::ui::widget_ptr_key(list_item),
                 item,
                 handler,
@@ -153,8 +212,9 @@ pub(super) fn build_all_tabs_row_factory(
         if let Some(popover) = popover_weak.upgrade() {
             popover
                 .imp()
-                .bound
+                .state
                 .borrow_mut()
+                .bound
                 .remove(crate::ui::widget_ptr_key(list_item));
         }
         accessibility::clear_row_accessibility_for_list_item(list_item);
@@ -329,7 +389,14 @@ impl AllTabsItem {
     }
 
     /// Run `f` whenever the item is retargeted; the caller disconnects it.
-    pub fn connect_content_changed<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+    pub fn connect_content_changed(&self, f: impl Fn(&Self) + 'static) -> glib::SignalHandlerId {
+        self.connect_content_changed_boxed(Box::new(f))
+    }
+
+    fn connect_content_changed_boxed(
+        &self,
+        f: Box<dyn Fn(&Self) + 'static>,
+    ) -> glib::SignalHandlerId {
         signal_connect::connect_void(self, "content-changed", false, move |values| {
             if let Some(item) = values.first().and_then(|value| value.get::<Self>().ok()) {
                 f(&item);

@@ -1266,7 +1266,7 @@ fn test_open_popover_ignores_stale_display_and_canonical_open_identities() {
         canonical.clone(),
         20,
     )]);
-    window.imp().open_paths.borrow_mut().extend([
+    window.imp().shell_runtime.borrow_mut().open_paths.extend([
         path,
         canonical,
         dir.path().join("unrelated-stale-key.txt"),
@@ -1359,8 +1359,14 @@ fn test_open_popover_bulk_path_close_reconciles_after_batch() {
             == vec!["first-open.txt", "second-open.txt"]
     });
 
-    assert_eq!(window.imp().tab_projection_refresh_defer_depth.get(), 0);
-    assert!(window.imp().open_paths.borrow().is_empty());
+    assert_eq!(
+        window
+            .imp()
+            .shell_flags()
+            .tab_projection_refresh_defer_depth,
+        0
+    );
+    assert!(window.imp().shell_runtime.borrow().open_paths.is_empty());
 }
 
 #[test]

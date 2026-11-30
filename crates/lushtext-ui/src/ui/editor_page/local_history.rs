@@ -126,24 +126,44 @@ pub(crate) enum LocalHistoryAvailabilityOverride {
     Forced(local_history_service::LocalHistoryAvailability),
 }
 
+/// Scalar generations and flags scoped to one editor tab's local-history workflow.
+#[derive(Clone, Copy, Default)]
+pub struct LocalHistoryMeta {
+    pub clean_baseline_generation: CleanBaselineGeneration,
+    pub baseline_retry_budget: u8,
+    pub periodic_generation: PeriodicHistoryGeneration,
+    pub editor_generation: EditorGeneration,
+    pub path_generation: PathGeneration,
+    pub edit_generation: EditGeneration,
+    pub baseline_retry_pending: bool,
+    pub automatic_capture_suppressed: bool,
+    #[cfg(feature = "test-utils")]
+    pub(crate) availability_override: LocalHistoryAvailabilityOverride,
+}
+
 /// Automatic local-history capture state scoped to one editor tab.
 #[derive(Default)]
 pub struct LocalHistoryState {
     pub(crate) last_clean_text: RefCell<CleanBaselinePayload>,
-    pub clean_baseline_generation: Cell<CleanBaselineGeneration>,
-    pub baseline_retry_budget: Cell<u8>,
-    pub periodic_generation: Cell<PeriodicHistoryGeneration>,
     pub periodic_timer: SupersedingTimer,
-    pub editor_generation: Cell<EditorGeneration>,
-    pub path_generation: Cell<PathGeneration>,
-    pub edit_generation: Cell<EditGeneration>,
     pub(crate) periodic_snapshot: RefCell<PeriodicSnapshotCapture>,
-    pub(crate) baseline_retry_pending: Cell<bool>,
-    pub automatic_capture_suppressed: Cell<bool>,
     pub(crate) restore_undo_text: RefCell<RestoreUndoPayload>,
     pub buffer_signals: SignalBag,
-    #[cfg(feature = "test-utils")]
-    pub(crate) availability_override: Cell<LocalHistoryAvailabilityOverride>,
+    pub meta: Cell<LocalHistoryMeta>,
+}
+
+impl LocalHistoryState {
+    #[must_use]
+    pub fn meta(&self) -> LocalHistoryMeta {
+        self.meta.get()
+    }
+
+    pub fn update_meta<R>(&self, f: impl FnOnce(&mut LocalHistoryMeta) -> R) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
 }
 
 /// Default interval between automatic periodic snapshots while a document stays modified.
@@ -201,8 +221,7 @@ fn enqueue_baseline_capture_waiter(editor: &LushtextEditorPage) {
     if editor
         .imp()
         .local_history
-        .baseline_retry_pending
-        .replace(true)
+        .update_meta(|meta| std::mem::replace(&mut meta.baseline_retry_pending, true))
     {
         return;
     }
@@ -218,7 +237,10 @@ fn drain_next_baseline_capture_waiter() {
         let Some(editor) = waiter.upgrade() else {
             continue;
         };
-        editor.imp().local_history.baseline_retry_pending.set(false);
+        editor
+            .imp()
+            .local_history
+            .update_meta(|meta| meta.baseline_retry_pending = false);
         if editor.is_modified()
             && editor.file_path().is_some()
             && editor
@@ -264,9 +286,7 @@ impl LushtextEditorPage {
                 {
                     snapshot.cancel();
                 }
-                state
-                    .edit_generation
-                    .set(state.edit_generation.get().next());
+                state.update_meta(|meta| meta.edit_generation = meta.edit_generation.next());
             }
         });
         self.imp()
@@ -285,8 +305,8 @@ impl LushtextEditorPage {
             if editor
                 .imp()
                 .local_history
+                .meta()
                 .automatic_capture_suppressed
-                .get()
             {
                 return;
             }
@@ -356,7 +376,7 @@ impl LushtextEditorPage {
     ) -> local_history_service::LocalHistoryAvailability {
         #[cfg(feature = "test-utils")]
         if let LocalHistoryAvailabilityOverride::Forced(availability) =
-            self.imp().local_history.availability_override.get()
+            self.imp().local_history.meta().availability_override
         {
             return availability;
         }
@@ -371,18 +391,16 @@ impl LushtextEditorPage {
         availability: local_history_service::LocalHistoryAvailability,
     ) {
         self.cancel_local_history_periodic_capture();
-        self.imp()
-            .local_history
-            .availability_override
-            .set(LocalHistoryAvailabilityOverride::Forced(availability));
+        self.imp().local_history.update_meta(|meta| {
+            meta.availability_override = LocalHistoryAvailabilityOverride::Forced(availability);
+        });
     }
 
     pub(crate) fn advance_local_history_path_generation(&self) {
         self.cancel_local_history_periodic_capture();
-        let state = &self.imp().local_history;
-        state
-            .path_generation
-            .set(state.path_generation.get().next());
+        self.imp()
+            .local_history
+            .update_meta(|meta| meta.path_generation = meta.path_generation.next());
     }
 
     fn replace_clean_baseline(
@@ -394,10 +412,10 @@ impl LushtextEditorPage {
         state
             .last_clean_text
             .replace(text.map_or(CleanBaselinePayload::Empty, CleanBaselinePayload::Retained));
-        state
-            .clean_baseline_generation
-            .set(state.clean_baseline_generation.get().next());
-        state.baseline_retry_budget.set(u8::from(has_text));
+        state.update_meta(|meta| {
+            meta.clean_baseline_generation = meta.clean_baseline_generation.next();
+            meta.baseline_retry_budget = u8::from(has_text);
+        });
     }
 
     /// Seed the tab's "last clean text" after a file load or reload completes.
@@ -421,8 +439,7 @@ impl LushtextEditorPage {
         self.set_local_history_restore_undo_text(None);
         self.imp()
             .local_history
-            .automatic_capture_suppressed
-            .set(false);
+            .update_meta(|meta| meta.automatic_capture_suppressed = false);
         self.cancel_local_history_periodic_capture();
     }
 
@@ -477,8 +494,7 @@ impl LushtextEditorPage {
     pub(crate) fn prepare_local_history_for_save(&self) {
         self.imp()
             .local_history
-            .automatic_capture_suppressed
-            .set(true);
+            .update_meta(|meta| meta.automatic_capture_suppressed = true);
         self.cancel_local_history_periodic_capture();
     }
 
@@ -491,8 +507,7 @@ impl LushtextEditorPage {
         self.set_local_history_restore_undo_text(None);
         self.imp()
             .local_history
-            .automatic_capture_suppressed
-            .set(false);
+            .update_meta(|meta| meta.automatic_capture_suppressed = false);
         self.cancel_local_history_periodic_capture();
     }
 
@@ -500,8 +515,7 @@ impl LushtextEditorPage {
     pub(crate) fn complete_local_history_after_save_failure(&self) {
         self.imp()
             .local_history
-            .automatic_capture_suppressed
-            .set(false);
+            .update_meta(|meta| meta.automatic_capture_suppressed = false);
         if self.is_modified()
             && self
                 .live_local_history_availability()
@@ -576,14 +590,14 @@ impl LushtextEditorPage {
         let Some(clean_text) = self.imp().local_history.last_clean_text.borrow_mut().take() else {
             return;
         };
-        let state = &self.imp().local_history;
+        let meta = self.imp().local_history.meta();
         let ticket = BaselineCaptureTicket {
-            editor_generation: state.editor_generation.get(),
-            path_generation: state.path_generation.get(),
-            clean_baseline_generation: state.clean_baseline_generation.get(),
+            editor_generation: meta.editor_generation,
+            path_generation: meta.path_generation,
+            clean_baseline_generation: meta.clean_baseline_generation,
             path: path.clone(),
         };
-        let retry_allowed = state.baseline_retry_budget.get() > 0;
+        let retry_allowed = meta.baseline_retry_budget > 0;
 
         spawn_blocking_then(
             (self.downgrade(), permit),
@@ -622,10 +636,11 @@ impl LushtextEditorPage {
                     return;
                 };
                 let state = &editor.imp().local_history;
+                let meta = state.meta();
                 let facts = BaselineCaptureFacts {
-                    editor_generation: state.editor_generation.get(),
-                    path_generation: state.path_generation.get(),
-                    clean_baseline_generation: state.clean_baseline_generation.get(),
+                    editor_generation: meta.editor_generation,
+                    path_generation: meta.path_generation,
+                    clean_baseline_generation: meta.clean_baseline_generation,
                     path: editor.file_path(),
                     modified: editor.is_modified(),
                     baseline_slot_empty: !state.last_clean_text.borrow().is_some(),
@@ -636,10 +651,16 @@ impl LushtextEditorPage {
                 state
                     .last_clean_text
                     .replace(CleanBaselinePayload::Retained(text));
-                if retry_allowed && state.baseline_retry_budget.get() > 0 {
-                    state
-                        .baseline_retry_budget
-                        .set(state.baseline_retry_budget.get() - 1);
+                let should_enqueue = retry_allowed
+                    && state.update_meta(|meta| {
+                        if let Some(remaining) = meta.baseline_retry_budget.checked_sub(1) {
+                            meta.baseline_retry_budget = remaining;
+                            true
+                        } else {
+                            false
+                        }
+                    });
+                if should_enqueue {
                     enqueue_baseline_capture_waiter(&editor);
                 }
             },
@@ -653,8 +674,10 @@ impl LushtextEditorPage {
     }
 
     fn schedule_local_history_periodic_capture(&self) {
-        let generation = self.imp().local_history.periodic_generation.get().next();
-        self.imp().local_history.periodic_generation.set(generation);
+        let generation = self.imp().local_history.update_meta(|meta| {
+            meta.periodic_generation = meta.periodic_generation.next();
+            meta.periodic_generation
+        });
 
         let _ = self.imp().local_history.periodic_timer.arm(
             self,
@@ -676,12 +699,13 @@ impl LushtextEditorPage {
             snapshot.dispose();
         }
         let _ = self.imp().local_history.periodic_timer.invalidate();
-        let generation = self.imp().local_history.periodic_generation.get().next();
-        self.imp().local_history.periodic_generation.set(generation);
+        self.imp()
+            .local_history
+            .update_meta(|meta| meta.periodic_generation = meta.periodic_generation.next());
     }
 
     fn run_local_history_periodic_capture(&self, generation: PeriodicHistoryGeneration) {
-        if self.imp().local_history.periodic_generation.get() != generation
+        if self.imp().local_history.meta().periodic_generation != generation
             || !self.is_modified()
             || self.file_path().is_none()
         {
@@ -707,12 +731,12 @@ impl LushtextEditorPage {
             self.schedule_local_history_periodic_capture();
             return;
         };
-        let state = &self.imp().local_history;
+        let meta = self.imp().local_history.meta();
         let ticket = PeriodicCaptureTicket {
-            editor_generation: state.editor_generation.get(),
-            path_generation: state.path_generation.get(),
+            editor_generation: meta.editor_generation,
+            path_generation: meta.path_generation,
             periodic_generation: generation,
-            edit_generation: state.edit_generation.get(),
+            edit_generation: meta.edit_generation,
             path,
         };
 
@@ -780,8 +804,10 @@ impl LushtextEditorPage {
     #[cfg(feature = "test-utils")]
     pub fn run_local_history_periodic_capture_for_test(&self) {
         let _ = self.imp().local_history.periodic_timer.invalidate();
-        let generation = self.imp().local_history.periodic_generation.get().next();
-        self.imp().local_history.periodic_generation.set(generation);
+        let generation = self.imp().local_history.update_meta(|meta| {
+            meta.periodic_generation = meta.periodic_generation.next();
+            meta.periodic_generation
+        });
         self.run_local_history_periodic_capture(generation);
     }
 
@@ -865,7 +891,7 @@ impl LushtextEditorPage {
         } else {
             crate::ui::window::local_history::policy::PeriodicPathBacking::Untitled
         };
-        let allowance = if self.imp().local_history.automatic_capture_suppressed.get() {
+        let allowance = if self.imp().local_history.meta().automatic_capture_suppressed {
             crate::ui::window::local_history::policy::PeriodicCaptureAllowance::Suppressed
         } else {
             crate::ui::window::local_history::policy::PeriodicCaptureAllowance::Allowed
@@ -876,12 +902,12 @@ impl LushtextEditorPage {
     }
 
     fn periodic_capture_facts(&self) -> PeriodicCaptureFacts {
-        let state = &self.imp().local_history;
+        let meta = self.imp().local_history.meta();
         PeriodicCaptureFacts {
-            editor_generation: state.editor_generation.get(),
-            path_generation: state.path_generation.get(),
-            periodic_generation: state.periodic_generation.get(),
-            edit_generation: state.edit_generation.get(),
+            editor_generation: meta.editor_generation,
+            path_generation: meta.path_generation,
+            periodic_generation: meta.periodic_generation,
+            edit_generation: meta.edit_generation,
             path: self.file_path(),
             modified: self.is_modified(),
             availability: self.live_local_history_availability(),

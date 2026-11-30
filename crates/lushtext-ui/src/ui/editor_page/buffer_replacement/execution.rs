@@ -296,13 +296,11 @@ pub(super) fn begin(editor: &LushtextEditorPage, request: BufferReplacementReque
             if matches!(&active.step, ActiveStep::Clearing { payload, .. } if payload.highlight.is_some())
     );
     editor.set_replacement_chunked_owner(is_highlighted);
-    editor.imp().replacement.slice_count.set(0);
-    editor
-        .imp()
-        .replacement
-        .protected_install
-        .set(crate::ui::protected_fold::FoldedInstallMetrics::default());
-    editor.imp().replacement.protected_clear_turns.set(0);
+    editor.imp().replacement.update_metrics(|m| {
+        m.slice_count = 0;
+        m.protected_install = crate::ui::protected_fold::FoldedInstallMetrics::default();
+        m.protected_clear_turns = 0;
+    });
     match plan.mode {
         BufferReplacementMode::Direct => run_direct(&session),
         BufferReplacementMode::Sliced => schedule_turn(&session),
@@ -313,6 +311,10 @@ fn begin_guard(editor: &LushtextEditorPage, keep_highlight: bool) -> Replacement
     let imp = editor.imp();
     let view = editor.source_view();
     let buffer = editor.buffer();
+    let mut previous_projection_suspended = false;
+    imp.replacement.update_metrics(|m| {
+        previous_projection_suspended = std::mem::replace(&mut m.projection_suspended, true);
+    });
     let guard = ReplacementGuard {
         // The buffer-level lock, not `set_editable(false)`: restoring
         // `editable` would invalidate every line of the replaced document
@@ -322,7 +324,7 @@ fn begin_guard(editor: &LushtextEditorPage, keep_highlight: bool) -> Replacement
         highlight_syntax: buffer.is_highlight_syntax(),
         minimap_tracking_suspended: imp.minimap.tracking_suspended.replace(true),
         history_capture_suppressed: editor.suspend_local_history_capture(),
-        projection_suspended: imp.replacement.projection_suspended.replace(true),
+        projection_suspended: previous_projection_suspended,
         monitor_active: imp.monitor.file_monitor.borrow().is_some(),
     };
     editor.stop_file_monitor();
@@ -351,8 +353,7 @@ fn restore_guard(
 ) {
     let imp = editor.imp();
     imp.replacement
-        .projection_suspended
-        .set(guard.projection_suspended);
+        .update_metrics(|m| m.projection_suspended = guard.projection_suspended);
     editor.set_local_history_capture_suppressed(guard.history_capture_suppressed);
     editor.set_minimap_tracking_suspended(guard.minimap_tracking_suspended);
     editor.unlock_edits(guard.lock, release);
@@ -432,11 +433,15 @@ fn run_turn_now(session: &Rc<RefCell<BufferReplacementSession>>) {
             && editor
                 .imp()
                 .replacement
-                .stale_after_slices
+                .metrics
                 .get()
+                .stale_after_slices
                 .is_some_and(|limit| state.metrics.slice_count >= limit)
         {
-            editor.imp().replacement.stale_after_slices.set(None);
+            editor
+                .imp()
+                .replacement
+                .update_metrics(|m| m.stale_after_slices = None);
             false
         } else {
             current
@@ -485,14 +490,9 @@ fn delete_one_slice(
             ledger.clear_turn(buffer.upcast_ref())
         });
         if let Some(turn) = turn {
-            editor.imp().replacement.protected_clear_turns.set(
-                editor
-                    .imp()
-                    .replacement
-                    .protected_clear_turns
-                    .get()
-                    .saturating_add(1),
-            );
+            editor.imp().replacement.update_metrics(|m| {
+                m.protected_clear_turns = m.protected_clear_turns.saturating_add(1);
+            });
             return (
                 buffer.char_count() == 0 && ledger.is_empty(),
                 turn.deleted_bytes.as_bytes(),
@@ -676,8 +676,7 @@ fn run_install_turn(session: &Rc<RefCell<BufferReplacementSession>>) {
             editor
                 .imp()
                 .replacement
-                .protected_install
-                .set(install.metrics());
+                .update_metrics(|m| m.protected_install = install.metrics());
             end.ok()
         } else {
             let end = next_slice_boundary(&body, start, budget);
@@ -1186,13 +1185,19 @@ fn finish_session(
         editor.join_installed_profile(profile);
     }
     match cancellation {
-        None => editor.imp().replacement.left_partial.set(false),
+        None => editor
+            .imp()
+            .replacement
+            .update_metrics(|m| m.left_partial = false),
         Some(reason) if mutated && reason != BufferReplacementCancelReason::Disposed => {
             // The cancelled clear emptied the buffer: the emptiness is the
             // workflow's, not an edit of the user's, so the tab is not
             // modified, and a save may not write it over the file.
             buffer.set_modified(false);
-            editor.imp().replacement.left_partial.set(true);
+            editor
+                .imp()
+                .replacement
+                .update_metrics(|m| m.left_partial = true);
         }
         Some(_) => {}
     }
@@ -1214,8 +1219,7 @@ fn finish_session(
     editor
         .imp()
         .replacement
-        .slice_count
-        .set(metrics.slice_count);
+        .update_metrics(|m| m.slice_count = metrics.slice_count);
     release_owner_and_start_pending(&editor, session);
 }
 
@@ -1310,6 +1314,8 @@ impl LushtextEditorPage {
 
     /// Make the caller's freshness check fail after `slices` completed turns.
     pub fn make_buffer_replacement_stale_after_slices_for_test(&self, slices: u64) {
-        self.imp().replacement.stale_after_slices.set(Some(slices));
+        self.imp()
+            .replacement
+            .update_metrics(|m| m.stale_after_slices = Some(slices));
     }
 }

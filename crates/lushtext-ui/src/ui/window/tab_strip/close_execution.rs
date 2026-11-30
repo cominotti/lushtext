@@ -122,7 +122,8 @@ impl LushtextWindow {
             // editor's live projection is still readable.
             self.flush_bookmarks_for_editor(editor);
             if let Some(ref path) = editor.file_path() {
-                let mut paths = self.imp().open_paths.borrow_mut();
+                let mut runtime = self.imp().shell_runtime.borrow_mut();
+                let paths = &mut runtime.open_paths;
                 paths.remove(path.as_path());
                 paths.remove(&crate::ui::window::documents::open_path_key(path));
                 if let Some(canonical_path) = editor.canonical_file_path() {
@@ -237,11 +238,12 @@ impl LushtextWindow {
             preconfirmed.extend(targets.iter().map(surfaces::tab_page_key));
         }
 
-        self.begin_tab_projection_refresh_batch();
-        for page in targets {
-            self.imp().tab_view.close_page(page);
+        {
+            let _batch = crate::ui::window::TabProjectionBatchGuard::new(self);
+            for page in targets {
+                self.imp().tab_view.close_page(page);
+            }
         }
-        self.end_tab_projection_refresh_batch();
 
         self.publish_status_message(
             &policy::bulk_close_message(close_count),
@@ -258,7 +260,7 @@ impl LushtextWindow {
     /// a cancelled tab's draft.
     pub fn close_tab_for_path(&self, path: &Path) {
         let tab_view = &self.imp().tab_view;
-        self.begin_tab_projection_refresh_batch();
+        let _batch = crate::ui::window::TabProjectionBatchGuard::new(self);
         // Closing pages from the end preserves earlier page indexes while
         // directory deletes may remove many matching tabs in one pass.
         for i in (0..tab_view.n_pages()).rev() {
@@ -272,7 +274,6 @@ impl LushtextWindow {
                 }
             }
         }
-        self.end_tab_projection_refresh_batch();
     }
 }
 

@@ -5,7 +5,6 @@
 //! sliced retirement of its rows.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
 use std::time::Duration;
 
 use gtk4::prelude::*;
@@ -21,15 +20,13 @@ use super::super::policy::{
 #[cfg(feature = "test-utils")]
 use super::AllTabsPopoverFacts;
 use super::item::{
-    AllTabsItem, AllTabsRow, AllTabsRowModel, BoundTabRowHandlers, build_all_tabs_row_factory,
-    rank_source_rows,
+    AllTabsItem, AllTabsListLifecycle, AllTabsPopoverFlags, AllTabsPopoverState, AllTabsRow,
+    AllTabsRowModel, build_all_tabs_row_factory, rank_source_rows,
 };
 use crate::ui::accessibility::{self, AnnouncementLane, AnnouncementThrottler};
 use crate::ui::list_growth::RowGrowth;
 use crate::ui::list_retirement::RowRetirement;
 use crate::ui::row_text::LushtextRowText;
-
-type ActivateCallback = Rc<dyn Fn(Option<libadwaita::TabPage>)>;
 
 /// The announcement throttle key of the match count.
 const ANNOUNCEMENT_KEY: &str = "all-tabs-results";
@@ -50,23 +47,11 @@ pub struct LushtextAllTabsPopover {
     #[template_child]
     pub list_view: TemplateChild<gtk4::ListView>,
 
-    /// The window's snapshot of open tabs, in strip order.
-    source: RefCell<Vec<AllTabsRow>>,
+    pub(super) state: RefCell<AllTabsPopoverState>,
     model: AllTabsRowModel,
-    selection: RefCell<Option<gtk4::SingleSelection>>,
-    growth: RefCell<Option<RowGrowth>>,
-    retirement: RefCell<Option<RowRetirement>>,
-    /// `content-changed` handlers of bound rows, by list-item address.
-    pub(super) bound: RefCell<BoundTabRowHandlers>,
-    pub(super) activate_callback: RefCell<Option<ActivateCallback>>,
-    /// Whether the current popup ended with a row activation.
-    pub(super) activated: Cell<bool>,
+    pub(super) flags: Cell<AllTabsPopoverFlags>,
     announcer: AnnouncementThrottler,
     announcement: gtk_lush_settle::SettleBurst,
-    announcements: Cell<u32>,
-    /// While `set_rows` or `prepare_to_show` writes the entry, its `changed`
-    /// does not re-filter.
-    applying_query: Cell<bool>,
 }
 
 #[glib::object_subclass]
@@ -102,7 +87,7 @@ impl ObjectImpl for LushtextAllTabsPopover {
             }
         });
         self.list_view.set_model(Some(&selection));
-        self.selection.replace(Some(selection));
+        self.state.borrow_mut().selection = Some(selection);
         self.list_view
             .set_factory(Some(&build_all_tabs_row_factory(&self.obj())));
         self.apply_accessibility_metadata();
@@ -125,11 +110,15 @@ impl ObjectImpl for LushtextAllTabsPopover {
     }
 
     fn dispose(&self) {
-        self.bound.take().clear();
-        let growth = self.growth.take();
-        drop(growth);
-        let retirement = self.retirement.take();
-        drop(retirement);
+        let (mut bound, lifecycle) = {
+            let mut state = self.state.borrow_mut();
+            (
+                std::mem::take(&mut state.bound),
+                std::mem::take(&mut state.lifecycle),
+            )
+        };
+        bound.clear();
+        drop(lifecycle);
         let _ = self.announcement.clear();
     }
 }
@@ -138,6 +127,12 @@ impl WidgetImpl for LushtextAllTabsPopover {}
 impl PopoverImpl for LushtextAllTabsPopover {}
 
 impl LushtextAllTabsPopover {
+    fn update_flags<R>(&self, f: impl FnOnce(&mut AllTabsPopoverFlags) -> R) -> R {
+        let mut flags = self.flags.get();
+        let out = f(&mut flags);
+        self.flags.set(flags);
+        out
+    }
     fn apply_accessibility_metadata(&self) {
         accessibility::set_labelled_description(
             &*self.search_entry,
@@ -159,7 +154,7 @@ impl LushtextAllTabsPopover {
         let popover_weak = self.obj().downgrade();
         self.search_entry.connect_changed(move |_| {
             if let Some(popover) = popover_weak.upgrade()
-                && !popover.imp().applying_query.get()
+                && !popover.imp().flags.get().applying_query
             {
                 popover.imp().refilter(false);
                 popover.imp().schedule_announcement();
@@ -221,20 +216,34 @@ impl LushtextAllTabsPopover {
     }
 
     pub(super) fn set_rows(&self, rows: Vec<AllTabsRow>) {
-        self.source.replace(rows);
+        let old = std::mem::replace(&mut self.state.borrow_mut().source, rows);
+        drop(old);
         self.refilter(true);
     }
 
     pub(super) fn prepare_to_show(&self, rows: Vec<AllTabsRow>) {
         // A retirement still removing the last popup's rows stops; this
         // publish replaces what it left.
-        let retirement = self.retirement.take();
-        drop(retirement);
-        self.activated.set(false);
-        self.source.replace(rows);
-        self.applying_query.set(true);
-        self.search_entry.set_text("");
-        self.applying_query.set(false);
+        let (old_lifecycle, old_rows) = {
+            let mut state = self.state.borrow_mut();
+            (
+                state.lifecycle.take_retiring(),
+                std::mem::replace(&mut state.source, rows),
+            )
+        };
+        drop((old_lifecycle, old_rows));
+        {
+            let _guard = crate::ui::ReentrancyGuard::enter(
+                || {
+                    self.update_flags(|f| {
+                        f.activated = false;
+                        f.applying_query = true;
+                    });
+                },
+                || self.update_flags(|f| f.applying_query = false),
+            );
+            self.search_entry.set_text("");
+        }
         self.list_scroller.vadjustment().set_value(0.0);
         self.refilter(false);
         self.search_entry.grab_focus();
@@ -257,7 +266,7 @@ impl LushtextAllTabsPopover {
             })
             .flatten();
         let query = self.search_entry.text().to_string();
-        let (listed, rows, selected) = rank_source_rows(&self.source.borrow(), &query);
+        let (listed, rows, selected) = rank_source_rows(&self.state.borrow().source, &query);
         let empty = rows.is_empty();
         self.model.publish(rows);
         self.track_growth();
@@ -306,7 +315,7 @@ impl LushtextAllTabsPopover {
     /// settled announcement.
     fn match_count_text(&self) -> String {
         let query = self.search_entry.text();
-        let total = u32::try_from(self.source.borrow().len()).unwrap_or(u32::MAX);
+        let total = u32::try_from(self.state.borrow().source.len()).unwrap_or(u32::MAX);
         all_tabs_match_announcement(self.model.full_len(), total, query.trim().is_empty())
     }
 
@@ -324,8 +333,7 @@ impl LushtextAllTabsPopover {
                     ANNOUNCEMENT_KEY,
                     &message,
                 ) {
-                    imp.announcements
-                        .set(imp.announcements.get().saturating_add(1));
+                    imp.update_flags(|f| f.announcements = f.announcements.saturating_add(1));
                 }
                 handle.finish_if_current();
             },
@@ -333,7 +341,7 @@ impl LushtextAllTabsPopover {
     }
 
     fn selection(&self) -> Option<gtk4::SingleSelection> {
-        self.selection.borrow().clone()
+        self.state.borrow().selection.clone()
     }
 
     fn highlighted_position(&self) -> Option<u32> {
@@ -381,9 +389,9 @@ impl LushtextAllTabsPopover {
             .model
             .row_at(position)
             .and_then(|row| row.page.upgrade());
-        self.activated.set(true);
+        self.update_flags(|f| f.activated = true);
         self.obj().popdown();
-        let callback = self.activate_callback.borrow().clone();
+        let callback = self.state.borrow().activate_callback.clone();
         if let Some(callback) = callback {
             callback(page);
         }
@@ -395,9 +403,15 @@ impl LushtextAllTabsPopover {
         if !self.list_view.is_realized() {
             self.model.finish_growth();
         }
-        let growth = (self.model.growing_rows() > 0)
-            .then(|| RowGrowth::start(Box::new(self.model.clone()), &self.list_view));
-        let previous = self.growth.replace(growth);
+        let next = if self.model.growing_rows() > 0 {
+            AllTabsListLifecycle::Growing(RowGrowth::start(
+                Box::new(self.model.clone()),
+                &self.list_view,
+            ))
+        } else {
+            AllTabsListLifecycle::Idle
+        };
+        let previous = std::mem::replace(&mut self.state.borrow_mut().lifecycle, next);
         drop(previous);
     }
 
@@ -405,8 +419,8 @@ impl LushtextAllTabsPopover {
         if self.model.growing_rows() == 0 {
             return;
         }
-        let growth = self.growth.take();
-        drop(growth);
+        let previous = self.state.borrow_mut().lifecycle.take_growing();
+        drop(previous);
         self.model.finish_growth();
     }
 
@@ -416,7 +430,7 @@ impl LushtextAllTabsPopover {
     /// retire.
     fn release_after_close(&self) {
         let _ = self.announcement.clear();
-        let source = self.source.take();
+        let source = std::mem::take(&mut self.state.borrow_mut().source);
         drop(source);
         self.retire_rows();
     }
@@ -424,8 +438,8 @@ impl LushtextAllTabsPopover {
     /// Retire the realized rows in slices once the list is unmapped (ledger
     /// A110), never inside the close dispatch.
     fn retire_rows(&self) {
-        let growth = self.growth.take();
-        drop(growth);
+        let previous = self.state.borrow_mut().lifecycle.take_growing();
+        drop(previous);
         if self.model.is_empty() {
             return;
         }
@@ -435,7 +449,11 @@ impl LushtextAllTabsPopover {
             Box::new(()),
             Box::new(|| {}),
         );
-        self.retirement.replace(Some(retirement));
+        let previous = std::mem::replace(
+            &mut self.state.borrow_mut().lifecycle,
+            AllTabsListLifecycle::Retiring(retirement),
+        );
+        drop(previous);
     }
 
     /// Whether the popover is still publishing or retiring rows: what the
@@ -451,10 +469,7 @@ impl LushtextAllTabsPopover {
 
     /// Whether realized rows are still being retired.
     pub(super) fn retirement_pending(&self) -> bool {
-        self.retirement
-            .borrow()
-            .as_ref()
-            .is_some_and(RowRetirement::is_retiring)
+        self.state.borrow().lifecycle.is_retiring()
     }
 
     #[cfg(feature = "test-utils")]
@@ -477,7 +492,7 @@ impl LushtextAllTabsPopover {
             growth_pending: self.growth_pending(),
             retirement_pending: self.retirement_pending(),
             empty_state_visible,
-            announcements: self.announcements.get(),
+            announcements: self.flags.get().announcements,
             announcement_pending: self.announcement.pending(),
             row_objects: self.model.live_rows(),
         }

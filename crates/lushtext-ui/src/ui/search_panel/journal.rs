@@ -122,19 +122,36 @@ impl LastApplyCounts {
     }
 }
 
+/// Scalar transaction phase and job/apply counters owned by [`JournalState`].
+#[derive(Clone, Copy, Default)]
+pub(super) struct JournalMeta {
+    pub(super) transaction: ReplaceTransactionPhase,
+    pub(super) disk_jobs: u64,
+    pub(super) disk_jobs_in_flight: usize,
+    pub(super) last_apply_counts: LastApplyCounts,
+}
+
 /// Durable undo journal and transaction-gate state owned by `journal`.
 #[derive(Default)]
 pub struct JournalState {
-    pub(super) transaction: Cell<ReplaceTransactionPhase>,
+    pub(super) meta: Cell<JournalMeta>,
     pub(super) undo_backup: RefCell<UndoBackupSlot>,
     pub(super) undo_backup_generation: Arc<AtomicU32>,
     pub(super) undo_capacity_wakeup: crate::ui::plain_disposal::DisposalCapacityWakeup,
-    pub(super) disk_jobs: Cell<u64>,
-    pub(super) disk_jobs_in_flight: Cell<usize>,
-    pub(super) last_apply_counts: Cell<LastApplyCounts>,
 }
 
 impl JournalState {
+    pub(super) fn meta(&self) -> JournalMeta {
+        self.meta.get()
+    }
+
+    pub(super) fn update_meta<R>(&self, f: impl FnOnce(&mut JournalMeta) -> R) -> R {
+        let mut meta = self.meta.get();
+        let out = f(&mut meta);
+        self.meta.set(meta);
+        out
+    }
+
     fn current_generation(&self) -> UndoBackupGeneration {
         UndoBackupGeneration::new(self.undo_backup_generation.load(Ordering::Acquire))
     }
@@ -251,7 +268,7 @@ impl LushtextSearchPanel {
     /// module owns. `replace_execution` reads the transaction only through here.
     pub(super) fn replace_transaction_claimed(&self) -> bool {
         matches!(
-            self.imp().journal.transaction.get(),
+            self.imp().journal.meta().transaction,
             ReplaceTransactionPhase::Claimed { .. }
         )
     }
@@ -264,7 +281,7 @@ impl LushtextSearchPanel {
     /// and the preview half must release the transaction itself.
     pub(super) fn replace_transaction_generation_reserved(&self) -> bool {
         matches!(
-            self.imp().journal.transaction.get(),
+            self.imp().journal.meta().transaction,
             ReplaceTransactionPhase::Claimed {
                 reserved_generation: Some(_),
                 ..
@@ -406,12 +423,12 @@ impl LushtextSearchPanel {
             return None;
         }
         let generation = self.reserve_undo_backup_generation();
-        imp.journal
-            .transaction
-            .set(ReplaceTransactionPhase::Claimed {
+        imp.journal.update_meta(|meta| {
+            meta.transaction = ReplaceTransactionPhase::Claimed {
                 reserved_generation: Some(ReplaceTransactionGeneration::new(generation.get())),
                 resume_persisted_load: false,
-            });
+            };
+        });
         imp.replace_all_button.set_sensitive(false);
         imp.undo_button.set_sensitive(false);
         self.refresh_accessibility_state();
@@ -424,10 +441,9 @@ impl LushtextSearchPanel {
     /// Release the serialized transaction after its UI and journal state are published.
     pub(crate) fn finish_replace_transaction(&self) {
         let imp = self.imp();
-        let previous = imp
-            .journal
-            .transaction
-            .replace(ReplaceTransactionPhase::Idle);
+        let previous = imp.journal.update_meta(|meta| {
+            std::mem::replace(&mut meta.transaction, ReplaceTransactionPhase::Idle)
+        });
         imp.undo_button.set_sensitive(self.has_undo_backup());
         self.update_replace_button_sensitivity();
         self.refresh_accessibility_state();
@@ -460,7 +476,7 @@ impl LushtextSearchPanel {
         journal.undo_capacity_wakeup.cancel();
         let retired = journal.undo_backup.take().take_backup();
         release_superseded_undo_journal(retired);
-        journal.transaction.set(ReplaceTransactionPhase::Idle);
+        journal.update_meta(|meta| meta.transaction = ReplaceTransactionPhase::Idle);
     }
 
     /// Hand the preview selection's reservation to the durable apply workflow.
@@ -469,16 +485,16 @@ impl LushtextSearchPanel {
         let ReplaceTransactionPhase::Claimed {
             reserved_generation: Some(generation),
             resume_persisted_load,
-        } = imp.journal.transaction.get()
+        } = imp.journal.meta().transaction
         else {
             return None;
         };
-        imp.journal
-            .transaction
-            .set(ReplaceTransactionPhase::Claimed {
+        imp.journal.update_meta(|meta| {
+            meta.transaction = ReplaceTransactionPhase::Claimed {
                 reserved_generation: None,
                 resume_persisted_load,
-            });
+            };
+        });
         Some(ReplaceJournalFreshness::new(
             imp.journal.undo_backup_generation.clone(),
             UndoBackupGeneration::new(generation.get()),
@@ -574,8 +590,7 @@ impl LushtextSearchPanel {
     pub(crate) fn record_replace_apply_counts(&self, counts: ReplaceApplyCounts) {
         self.imp()
             .journal
-            .last_apply_counts
-            .set(LastApplyCounts::Recorded(counts));
+            .update_meta(|meta| meta.last_apply_counts = LastApplyCounts::Recorded(counts));
     }
 
     /// Publish a service-persisted journal and reveal its undo affordance.
@@ -669,15 +684,14 @@ impl LushtextSearchPanel {
         if let ReplaceTransactionPhase::Claimed {
             reserved_generation,
             ..
-        } = self.imp().journal.transaction.get()
+        } = self.imp().journal.meta().transaction
         {
-            self.imp()
-                .journal
-                .transaction
-                .set(ReplaceTransactionPhase::Claimed {
+            self.imp().journal.update_meta(|meta| {
+                meta.transaction = ReplaceTransactionPhase::Claimed {
                     reserved_generation,
                     resume_persisted_load: true,
-                });
+                };
+            });
             return;
         }
         let observed_epoch = crate::ui::plain_disposal::disposal_capacity_epoch();
@@ -748,11 +762,13 @@ impl LushtextSearchPanel {
         if let ReplaceTransactionPhase::Claimed {
             reserved_generation,
             ..
-        } = journal.transaction.get()
+        } = journal.meta().transaction
         {
-            journal.transaction.set(ReplaceTransactionPhase::Claimed {
-                reserved_generation,
-                resume_persisted_load: false,
+            journal.update_meta(|meta| {
+                meta.transaction = ReplaceTransactionPhase::Claimed {
+                    reserved_generation,
+                    resume_persisted_load: false,
+                };
             });
         }
     }
@@ -833,21 +849,17 @@ impl LushtextSearchPanel {
 
     /// Charge one dispatched journal disk job to the evidence counters.
     fn charge_journal_disk_job(&self) {
-        let journal = &self.imp().journal;
-        journal
-            .disk_jobs
-            .set(journal.disk_jobs.get().saturating_add(1));
-        journal
-            .disk_jobs_in_flight
-            .set(journal.disk_jobs_in_flight.get().saturating_add(1));
+        self.imp().journal.update_meta(|meta| {
+            meta.disk_jobs = meta.disk_jobs.saturating_add(1);
+            meta.disk_jobs_in_flight = meta.disk_jobs_in_flight.saturating_add(1);
+        });
     }
 
     /// Release one journal disk job as its GTK completion runs.
     fn finish_journal_disk_job(&self) {
-        let journal = &self.imp().journal;
-        journal
-            .disk_jobs_in_flight
-            .set(journal.disk_jobs_in_flight.get().saturating_sub(1));
+        self.imp().journal.update_meta(|meta| {
+            meta.disk_jobs_in_flight = meta.disk_jobs_in_flight.saturating_sub(1);
+        });
     }
 
     fn save_undo_backup_on_disk(

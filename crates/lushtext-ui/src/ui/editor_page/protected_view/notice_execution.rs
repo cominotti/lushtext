@@ -111,11 +111,17 @@ impl LushtextEditorPage {
         if !self.is_protected_view() || self.alert_outranks_protected_view() {
             return;
         }
-        let has_backing_file = self.file_path().is_some();
+        let restored_draft = if !self.is_draft_restored() {
+            super::policy::ProtectedDraftOrigin::NotRestored
+        } else if self.file_path().is_some() {
+            super::policy::ProtectedDraftOrigin::RestoredWithBackingFile
+        } else {
+            super::policy::ProtectedDraftOrigin::RestoredUntitled
+        };
         let copy = protected_alert(ProtectedAlertFacts {
             folded_paragraphs: self.protected_fold_summary().folded_paragraphs,
             entry_undo_available: self.protected_entry_undo_available(),
-            restored_draft: self.is_draft_restored().then_some(has_backing_file),
+            restored_draft,
         });
         let notification = InlineActionNotification {
             style: InlineNotificationStyle::Warning,
@@ -166,8 +172,8 @@ impl LushtextEditorPage {
                     | PendingWarningAction::ShowLocalHistory
             )
         );
-        let outlives_load =
-            self.imp().document_metadata.alert.get().lifetime == InlineAlertLifetime::OutlivesLoad;
+        let outlives_load = self.imp().document_metadata.facts.get().alert.lifetime
+            == InlineAlertLifetime::OutlivesLoad;
         shown && (protective || outlives_load)
     }
 

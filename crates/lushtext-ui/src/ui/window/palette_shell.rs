@@ -49,6 +49,23 @@ use lushtext_services::palette::{
 use super::LushtextWindow;
 use crate::ui::window::StagedSurface;
 
+/// Consolidated command-palette and search-panel runtime coordinators and saved focus.
+#[derive(Default)]
+pub struct WindowPaletteRuntime {
+    /// One-active/one-latest ownership for command-palette index traversal.
+    pub file_index_builds: lushtext_services::palette::FileIndexBuildCoordinator,
+    /// Active build whose compact request is waiting for disposal replacement capacity.
+    pub file_index_admission: Option<FileIndexBuildStart>,
+    /// One-active/one-latest ownership for bounded palette note-source loads.
+    pub command_palette_note_refreshes: lushtext_services::palette::NoteSourceRefreshCoordinator,
+    /// Active note refresh waiting to reserve replacement ownership before sidecar I/O.
+    pub command_palette_note_admission: Option<lushtext_services::palette::NoteSourceRefreshStart>,
+    /// Focus widget saved before the command palette steals focus.
+    pub saved_focus: Option<gtk4::glib::WeakRef<gtk4::Widget>>,
+    /// Focus widget saved before the search panel steals focus.
+    pub search_saved_focus: Option<gtk4::glib::WeakRef<gtk4::Widget>>,
+}
+
 enum GuardedFileIndexBuildOutcome {
     /// Boxed so the cancelled variant does not pay for the index guard and
     /// metrics that only a completed build carries.
@@ -71,7 +88,7 @@ impl LushtextWindow {
             if let Some(focused) = gtk4::prelude::GtkWindowExt::focus(self) {
                 weak.set(Some(&focused));
             }
-            imp.saved_focus.replace(Some(weak));
+            imp.palette_runtime.borrow_mut().saved_focus = Some(weak);
 
             // Covers the case window activation cannot: a build or checkout
             // that completed while the user never left the application. The
@@ -168,7 +185,7 @@ impl LushtextWindow {
     fn restore_saved_focus(&self) {
         // The saved widget or the editor fallback may be staged content.
         self.ensure_composed(StagedSurface::Content);
-        let saved = self.imp().saved_focus.take();
+        let saved = self.imp().palette_runtime.borrow_mut().saved_focus.take();
         let target = saved.as_ref().and_then(glib::WeakRef::upgrade).or_else(|| {
             self.active_editor()
                 .map(|e| e.source_view().clone().upcast::<gtk4::Widget>())
@@ -197,7 +214,12 @@ impl LushtextWindow {
                         &window.imp().settings,
                     ),
                 };
-                let start = window.imp().file_index_builds.borrow_mut().submit(request);
+                let start = window
+                    .imp()
+                    .palette_runtime
+                    .borrow_mut()
+                    .file_index_builds
+                    .submit(request);
                 if let Some(start) = start {
                     window.start_file_index_build(start);
                 } else {
@@ -228,8 +250,11 @@ impl LushtextWindow {
                 },
             );
         let Some(reservation) = reservation else {
-            debug_assert!(self.imp().file_index_admission.borrow().is_none());
-            self.imp().file_index_admission.replace(Some(start));
+            {
+                let mut palette_runtime = self.imp().palette_runtime.borrow_mut();
+                debug_assert!(palette_runtime.file_index_admission.is_none());
+                palette_runtime.file_index_admission = Some(start);
+            }
             let window_weak = self.downgrade();
             self.imp()
                 .file_index_capacity_wakeup
@@ -297,7 +322,13 @@ impl LushtextWindow {
     }
 
     fn retry_file_index_admission(&self) {
-        let Some(start) = self.imp().file_index_admission.borrow_mut().take() else {
+        let Some(start) = self
+            .imp()
+            .palette_runtime
+            .borrow_mut()
+            .file_index_admission
+            .take()
+        else {
             return;
         };
         self.start_file_index_build(start);
@@ -306,15 +337,21 @@ impl LushtextWindow {
     fn finish_cancelled_file_index_admission(&self) {
         let cancelled = self
             .imp()
-            .file_index_admission
+            .palette_runtime
             .borrow()
+            .file_index_admission
             .as_ref()
             .is_some_and(|start| start.cancellation.is_cancelled());
         if !cancelled {
             return;
         }
         self.imp().file_index_capacity_wakeup.cancel();
-        let start = self.imp().file_index_admission.borrow_mut().take();
+        let start = self
+            .imp()
+            .palette_runtime
+            .borrow_mut()
+            .file_index_admission
+            .take();
         if let Some(start) = start {
             self.finish_file_index_build(start.generation, GuardedFileIndexBuildOutcome::Cancelled);
         }
@@ -330,9 +367,9 @@ impl LushtextWindow {
         // must learn from a slow pass even when its result was discarded.
         super::attention_refresh::note_attention_refresh_settled();
         let (accepted, next) = {
-            let mut builds = self.imp().file_index_builds.borrow_mut();
-            let accepted = builds.is_current(generation);
-            let next = builds.finish(generation);
+            let mut palette_runtime = self.imp().palette_runtime.borrow_mut();
+            let accepted = palette_runtime.file_index_builds.is_current(generation);
+            let next = palette_runtime.file_index_builds.finish(generation);
             (accepted, next)
         };
 

@@ -19,7 +19,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub use super::local_history_error::LocalHistoryError;
-use super::local_history_error::{path_is_present, scan_dir_entries};
+use super::local_history_error::{PathPresence, path_presence, scan_dir_entries};
 use crate::persistence::app_data_layout::{
     AppDataLayout, AppDataLocation, lineage_index_file_name,
 };
@@ -131,139 +131,21 @@ pub enum LocalHistoryPreviewLoadOutcome {
 }
 
 /// One request admitted as the sole active preview load.
-#[derive(Debug)]
-pub struct LocalHistoryPreviewStart {
-    /// Monotonic selection generation.
-    pub generation: HistoryPreviewGeneration,
-    /// Compact path and snapshot identity.
-    pub request: LocalHistoryPreviewRequest,
-    /// Cancellation token shared with the worker.
-    pub cancellation: LocalHistoryPreviewCancellation,
-}
-
-#[derive(Debug)]
-struct ActiveLocalHistoryPreview {
-    generation: HistoryPreviewGeneration,
-    cancellation: LocalHistoryPreviewCancellation,
-}
-
-#[derive(Debug)]
-struct PendingLocalHistoryPreview {
-    generation: HistoryPreviewGeneration,
-    request: LocalHistoryPreviewRequest,
-}
+pub type LocalHistoryPreviewStart = crate::coordination::single_flight::SingleFlightStart<
+    LocalHistoryPreviewRequest,
+    HistoryPreviewGeneration,
+>;
 
 /// Scalar one-active/one-latest ownership evidence.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LocalHistoryPreviewCoordinatorSnapshot {
-    /// Active worker count, always zero or one.
-    pub active: usize,
-    /// Latest retained request count, always zero or one.
-    pub pending: usize,
-    /// Peak active count.
-    pub active_high_water: usize,
-    /// Peak pending count.
-    pub pending_high_water: usize,
-    /// Workers started over the coordinator lifetime.
-    pub started: usize,
-    /// Successful cancellation transitions requested.
-    pub cancellation_requests: usize,
-}
+pub type LocalHistoryPreviewCoordinatorSnapshot =
+    crate::coordination::single_flight::SingleFlightSnapshot;
 
 /// Serialize preview loads while retaining only the latest superseding selection.
-#[derive(Debug, Default)]
-pub struct LocalHistoryPreviewCoordinator {
-    current_generation: HistoryPreviewGeneration,
-    active: Option<ActiveLocalHistoryPreview>,
-    pending: Option<PendingLocalHistoryPreview>,
-    snapshot: LocalHistoryPreviewCoordinatorSnapshot,
-}
-
-impl LocalHistoryPreviewCoordinator {
-    /// Submit a selection, starting immediately or replacing the latest slot.
-    pub fn submit(
-        &mut self,
-        request: LocalHistoryPreviewRequest,
-    ) -> Option<LocalHistoryPreviewStart> {
-        self.current_generation = self.current_generation.next();
-        let generation = self.current_generation;
-        if let Some(active) = self.active.as_ref() {
-            if active.cancellation.cancel() {
-                self.snapshot.cancellation_requests =
-                    self.snapshot.cancellation_requests.saturating_add(1);
-            }
-            self.pending = Some(PendingLocalHistoryPreview {
-                generation,
-                request,
-            });
-            self.snapshot.pending_high_water = self.snapshot.pending_high_water.max(1);
-            None
-        } else {
-            Some(self.start(generation, request))
-        }
-    }
-
-    /// Finish the active generation and start the latest retained selection.
-    pub fn finish(
-        &mut self,
-        generation: HistoryPreviewGeneration,
-    ) -> Option<LocalHistoryPreviewStart> {
-        if self.active.as_ref().map(|active| active.generation) != Some(generation) {
-            return None;
-        }
-        self.active = None;
-        self.pending
-            .take()
-            .map(|pending| self.start(pending.generation, pending.request))
-    }
-
-    /// Cancel active work and discard any pending selection.
-    pub fn invalidate(&mut self) {
-        self.current_generation = self.current_generation.next();
-        if let Some(active) = self.active.as_ref()
-            && active.cancellation.cancel()
-        {
-            self.snapshot.cancellation_requests =
-                self.snapshot.cancellation_requests.saturating_add(1);
-        }
-        self.pending = None;
-    }
-
-    /// Return whether a completion or install still belongs to the latest selection.
-    #[must_use]
-    pub fn is_current(&self, generation: HistoryPreviewGeneration) -> bool {
-        self.current_generation == generation
-    }
-
-    /// Return scalar ownership evidence without exposing paths or snapshot IDs.
-    #[must_use]
-    pub fn snapshot(&self) -> LocalHistoryPreviewCoordinatorSnapshot {
-        LocalHistoryPreviewCoordinatorSnapshot {
-            active: usize::from(self.active.is_some()),
-            pending: usize::from(self.pending.is_some()),
-            ..self.snapshot
-        }
-    }
-
-    fn start(
-        &mut self,
-        generation: HistoryPreviewGeneration,
-        request: LocalHistoryPreviewRequest,
-    ) -> LocalHistoryPreviewStart {
-        let cancellation = LocalHistoryPreviewCancellation::default();
-        self.active = Some(ActiveLocalHistoryPreview {
-            generation,
-            cancellation: cancellation.clone(),
-        });
-        self.snapshot.started = self.snapshot.started.saturating_add(1);
-        self.snapshot.active_high_water = self.snapshot.active_high_water.max(1);
-        LocalHistoryPreviewStart {
-            generation,
-            request,
-            cancellation,
-        }
-    }
-}
+pub type LocalHistoryPreviewCoordinator =
+    crate::coordination::single_flight::SingleFlightCoordinator<
+        LocalHistoryPreviewRequest,
+        HistoryPreviewGeneration,
+    >;
 
 /// Test-only switch for deterministic obsolete-lineage cleanup failures.
 ///
@@ -510,6 +392,17 @@ pub fn capture_snapshot_for_path(
 /// snapshot body and index were durably written and the snapshot survived
 /// retention.
 ///
+/// Outcome of preserving a stale draft snapshot in local history.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnapshotPreservation {
+    /// Snapshot was captured and persisted in the lineage document.
+    Stored,
+    /// Snapshot was skipped (for example carriage returns needing normalization or not retained).
+    Skipped,
+}
+
+/// Persist one already-stored snapshot copy under `data_dir` for `path`.
+///
 /// # Errors
 ///
 /// Returns an error if the document identity cannot be resolved or the snapshot
@@ -520,10 +413,10 @@ pub fn preserve_snapshot_for_path(
     text: &str,
     origin: LocalHistorySnapshotOrigin,
     captured_at_millis: UnixMillis,
-) -> Result<bool, LocalHistoryError> {
+) -> Result<SnapshotPreservation, LocalHistoryError> {
     // Normalization rewrites exactly the carriage returns.
     if text.contains('\r') {
-        return Ok(false);
+        return Ok(SnapshotPreservation::Skipped);
     }
     let _guard = local_history_lock()
         .lock()
@@ -539,13 +432,18 @@ pub fn preserve_snapshot_for_path(
         Some(captured_at_millis),
     )?;
     let LocalHistoryCaptureOutcome::Stored(meta) = outcome else {
-        return Ok(false);
+        return Ok(SnapshotPreservation::Skipped);
     };
     let document = load_document_for_identity(data_dir, identity)?;
-    Ok(document
+    if document
         .snapshots
         .iter()
-        .any(|stored| stored.snapshot_id == meta.snapshot_id))
+        .any(|stored| stored.snapshot_id == meta.snapshot_id)
+    {
+        Ok(SnapshotPreservation::Stored)
+    } else {
+        Ok(SnapshotPreservation::Skipped)
+    }
 }
 
 /// List snapshot metadata for the saved document, newest first.
@@ -665,7 +563,7 @@ pub fn move_path_tree(
         .lock()
         .map_err(|_| LocalHistoryError::LockPoisoned)?;
     let base_dir = local_history_dir(data_dir);
-    if !path_is_present(&base_dir)? {
+    if !path_presence(&base_dir)?.is_present() {
         return Ok(0);
     }
 
@@ -816,7 +714,7 @@ fn reconcile_lineages_locked(
 ) -> Result<LocalHistoryReconcileReport, LocalHistoryError> {
     let mut report = LocalHistoryReconcileReport::default();
     let base_dir = local_history_dir(data_dir);
-    if !path_is_present(&base_dir)? {
+    if !path_presence(&base_dir)?.is_present() {
         return Ok(report);
     }
 
@@ -1011,7 +909,7 @@ fn repair_history_index_from_snapshots(
     _index_path: &Path,
     identity: DocumentSidecarIdentity,
 ) -> Result<LocalHistoryIndexRepair, LocalHistoryError> {
-    if !path_is_present(document_dir)? {
+    if !path_presence(document_dir)?.is_present() {
         return Ok(LocalHistoryIndexRepair::Skipped(
             "lineage directory is missing".to_string(),
         ));
@@ -1233,7 +1131,7 @@ fn enforce_global_retention_locked(
     retention: RetentionPolicy,
 ) -> Result<(), LocalHistoryError> {
     let base_dir = local_history_dir(data_dir);
-    if !path_is_present(&base_dir)? {
+    if !path_presence(&base_dir)?.is_present() {
         return Ok(());
     }
 
@@ -1337,7 +1235,7 @@ fn migrate_loaded_document(
         return Ok(());
     }
 
-    if !path_is_present(&target_dir)? {
+    if !path_presence(&target_dir)?.is_present() {
         if let Some(parent) = target_dir.parent() {
             fs_write::create_dir_all_durable(parent)
                 .map_err(|e| LocalHistoryError::create_dir(parent, e))?;
@@ -1371,12 +1269,12 @@ fn migrate_loaded_document(
     for meta in &loaded.document.snapshots {
         let from = snapshot_path(&loaded.dir, &meta.snapshot_id);
         let to = snapshot_path(&target_dir, &meta.snapshot_id);
-        let source_present = path_is_present(&from)?;
-        let target_present = path_is_present(&to)?;
-        if !source_present && !target_present {
+        let source_presence = path_presence(&from)?;
+        let target_presence = path_presence(&to)?;
+        if source_presence == PathPresence::Missing && target_presence == PathPresence::Missing {
             continue;
         }
-        if source_present && !target_present {
+        if source_presence == PathPresence::Present && target_presence == PathPresence::Missing {
             // Prefer rename to preserve metadata. Copy only when the rename
             // failed because the lineages are on different filesystems: any
             // other failure, including a parent sync after the rename took

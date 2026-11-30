@@ -214,24 +214,18 @@ fn deliver(completed: CompletedTask) {
     }
 }
 
-/// The current run of back-to-back completions: how many ran, when the
+/// Active run of back-to-back completions: how many ran, when the
 /// first started, and when the last finished. Main-thread only, like the
 /// delivery source.
-#[derive(Clone, Copy, Default)]
-struct CompletionRun {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveCompletionRun {
     delivered: usize,
-    started: Option<Instant>,
-    last_delivered_at: Option<Instant>,
+    started: Instant,
+    last_delivered_at: Instant,
 }
 
 thread_local! {
-    static COMPLETION_RUN: Cell<CompletionRun> = const {
-        Cell::new(CompletionRun {
-            delivered: 0,
-            started: None,
-            last_delivered_at: None,
-        })
-    };
+    static COMPLETION_RUN: Cell<Option<ActiveCompletionRun>> = const { Cell::new(None) };
     /// Main-thread slab holding non-`Send` `(state, then)` closures keyed by task id.
     ///
     /// Wrapped in `ManuallyDrop` so still-in-flight entries whose workers outlive
@@ -289,13 +283,9 @@ impl Drop for CompletionUnwindGuard {
 /// The delivery source's dispatch: run the oldest completion, then stay
 /// attached while more are waiting, or yield once the run has aged.
 fn deliver_one_completion() -> glib::ControlFlow {
-    let mut run = COMPLETION_RUN.get();
-    if run
-        .last_delivered_at
-        .is_some_and(|last| last.elapsed() >= COMPLETION_RUN_BUDGET)
-    {
-        run = CompletionRun::default();
-    }
+    let mut run = COMPLETION_RUN
+        .get()
+        .filter(|active| active.last_delivered_at.elapsed() < COMPLETION_RUN_BUDGET);
     let next = {
         let mut lane = lock_completions();
         if lane.queue.is_empty() {
@@ -303,14 +293,13 @@ fn deliver_one_completion() -> glib::ControlFlow {
             COMPLETION_RUN.set(run);
             return glib::ControlFlow::Break;
         }
-        if run.delivered >= COMPLETIONS_BEFORE_YIELD
-            || run
-                .started
-                .is_some_and(|started| started.elapsed() >= COMPLETION_RUN_BUDGET)
-        {
+        if run.is_some_and(|active| {
+            active.delivered >= COMPLETIONS_BEFORE_YIELD
+                || active.started.elapsed() >= COMPLETION_RUN_BUDGET
+        }) {
             // Aged across a momentary empty queue: leave `lane.armed = true` and
             // the waiting item in the queue, yield once, and resume fresh.
-            COMPLETION_RUN.set(CompletionRun::default());
+            COMPLETION_RUN.set(None);
             drop(lane);
             yield_to_lower_priorities();
             return glib::ControlFlow::Break;
@@ -324,10 +313,17 @@ fn deliver_one_completion() -> glib::ControlFlow {
     let mut unwind_guard = CompletionUnwindGuard {
         disarmed_normally: false,
     };
-    let started = *run.started.get_or_insert_with(Instant::now);
+    let now = Instant::now();
+    let active = run.get_or_insert(ActiveCompletionRun {
+        delivered: 0,
+        started: now,
+        last_delivered_at: now,
+    });
     run_completion(completed);
-    run.delivered += 1;
-    run.last_delivered_at = Some(Instant::now());
+    active.delivered += 1;
+    active.last_delivered_at = Instant::now();
+    let started = active.started;
+    let delivered = active.delivered;
     let mut lane = lock_completions();
     if lane.queue.is_empty() {
         lane.armed = false;
@@ -336,12 +332,12 @@ fn deliver_one_completion() -> glib::ControlFlow {
         return glib::ControlFlow::Break;
     }
     drop(lane);
-    if run.delivered >= COMPLETIONS_BEFORE_YIELD || started.elapsed() >= COMPLETION_RUN_BUDGET {
+    if delivered >= COMPLETIONS_BEFORE_YIELD || started.elapsed() >= COMPLETION_RUN_BUDGET {
         // Aged: detach (the lane stays `armed`, so workers do not attach a
         // second source) and come back after the main loop has reached lower
         // priorities once, or after the deadline.
         unwind_guard.disarmed_normally = true;
-        COMPLETION_RUN.set(CompletionRun::default());
+        COMPLETION_RUN.set(None);
         yield_to_lower_priorities();
         return glib::ControlFlow::Break;
     }
@@ -774,7 +770,7 @@ mod tests {
         lock_pending_tasks().clear();
         PENDING_COUNT.store(0, Ordering::SeqCst);
         WAKE_ARMED.store(false, Ordering::SeqCst);
-        COMPLETION_RUN.set(CompletionRun::default());
+        COMPLETION_RUN.set(None);
         COMPLETION_SLAB.with(|slab| slab.borrow_mut().clear());
         if let Some((hop, deadline)) = YIELD_SOURCES.take() {
             hop.remove();
@@ -1575,7 +1571,7 @@ mod tests {
         assert_eq!(active_worker_count(), 1);
         // Reset the 8-completion aging counter from the 8 gate workers so the
         // 9th delivery executes immediately instead of yielding first.
-        COMPLETION_RUN.set(CompletionRun::default());
+        COMPLETION_RUN.set(None);
         open_gate(&saturated_gate);
         let deadline = Instant::now() + Duration::from_secs(2);
         while lock_completions().queue.is_empty() && Instant::now() < deadline {
@@ -1601,5 +1597,23 @@ mod tests {
         iterate(2);
         ACTIVE_THREADS.store(0, Ordering::Relaxed);
         clear_pending_tasks();
+    }
+
+    #[test]
+    fn active_completion_run_ages_and_resets_when_exhausted() {
+        let _counter_guard = lock_counter();
+        clear_pending_tasks();
+        assert_eq!(COMPLETION_RUN.get(), None);
+
+        let now = Instant::now();
+        COMPLETION_RUN.set(Some(ActiveCompletionRun {
+            delivered: 8,
+            started: now,
+            last_delivered_at: now,
+        }));
+        let active = COMPLETION_RUN.get().expect("run should be active");
+        assert_eq!(active.delivered, 8);
+        clear_pending_tasks();
+        assert_eq!(COMPLETION_RUN.get(), None);
     }
 }

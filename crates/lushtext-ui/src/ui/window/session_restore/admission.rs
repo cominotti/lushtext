@@ -65,12 +65,38 @@ pub(in crate::ui::window) enum CloseSafetyPhase {
     BypassPending,
 }
 
+/// Typed identifier for one sequential multi-editor close-save session.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui::window) struct CloseSaveSessionId(u64);
+
 /// Active sequential multi-editor close-save session identity.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::ui::window) enum CloseSaveSessionPhase {
     #[default]
     Idle,
-    Active(u64),
+    Active(CloseSaveSessionId),
+}
+
+/// Consolidated scalar generations, counters, and close-safety state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::ui::window) struct SessionFlags {
+    /// Monotonic identity allocated before each bounded restore generation.
+    pub(super) next_restore_generation: RestoreGeneration,
+    /// Last generation's terminal or cancellation counters, retained after the
+    /// runtime that owned them is taken.
+    pub(super) last_restore_outcome: Option<SessionRestoreTurnMetrics>,
+    /// Aggregate tab-derived projection rebuilds, retained for boundedness proof.
+    pub(in crate::ui::window) tab_projection_publications: u64,
+    /// User/CLI tab-selection intent accepted since window construction.
+    pub(in crate::ui::window) selection_generation: SelectionGeneration,
+    /// Suppresses generation changes for restore-owned transient selections.
+    pub(in crate::ui::window) applying_restore_selection: bool,
+    /// Close-safety gate (`Idle`, `Inflight`, or `BypassPending`).
+    pub(in crate::ui::window) close_safety: CloseSafetyPhase,
+    /// Monotonic identity source for sequential multi-editor close saves.
+    next_close_save_identity: CloseSaveSessionId,
+    /// Current close-save batch allowed to admit and publish completion.
+    close_save_session: CloseSaveSessionPhase,
 }
 
 /// Session-persistence state for the main window shell.
@@ -82,28 +108,27 @@ pub struct SessionState {
     pub(super) restore_phase: RefCell<SessionRestorePhase>,
     /// One paced admission wakeup before startup recovery I/O begins.
     pub(super) restore_capacity_wakeup: crate::ui::plain_disposal::ProgressDisposalCapacityWakeup,
-    /// Monotonic identity allocated before each bounded restore generation.
-    pub(super) next_restore_generation: Cell<RestoreGeneration>,
-    /// Last generation's terminal or cancellation counters, retained after the
-    /// runtime that owned them is taken.
-    pub(super) last_restore_outcome: Cell<Option<SessionRestoreTurnMetrics>>,
-    /// Aggregate tab-derived projection rebuilds, retained for boundedness proof.
-    pub(in crate::ui::window) tab_projection_publications: Cell<u64>,
-    /// User/CLI tab-selection intent accepted since window construction.
-    pub(in crate::ui::window) selection_generation: Cell<SelectionGeneration>,
-    /// Suppresses generation changes for restore-owned transient selections.
-    pub(in crate::ui::window) applying_restore_selection: Cell<bool>,
+    /// Consolidated scalar generations, close-safety state, and outcomes.
+    pub(in crate::ui::window) flags: Cell<SessionFlags>,
     /// Session-file save failure state (`Healthy` or `Failed`).
     pub(super) save_failure: RefCell<SessionSaveFailurePhase>,
-    /// Close-safety gate (`Idle`, `Inflight`, or `BypassPending`).
-    pub(in crate::ui::window) close_safety: Cell<CloseSafetyPhase>,
-    /// Monotonic identity source for sequential multi-editor close saves.
-    next_close_save_identity: Cell<u64>,
-    /// Current close-save batch allowed to admit and publish completion.
-    close_save_session: Cell<CloseSaveSessionPhase>,
 }
 
 impl SessionState {
+    pub(in crate::ui::window) fn flags(&self) -> SessionFlags {
+        self.flags.get()
+    }
+
+    pub(in crate::ui::window) fn update_flags<R>(
+        &self,
+        f: impl FnOnce(&mut SessionFlags) -> R,
+    ) -> R {
+        let mut flags = self.flags.get();
+        let out = f(&mut flags);
+        self.flags.set(flags);
+        out
+    }
+
     pub(in crate::ui::window) fn is_restoring(&self) -> bool {
         !matches!(*self.restore_phase.borrow(), SessionRestorePhase::Idle)
     }
@@ -124,7 +149,7 @@ impl SessionState {
     }
 
     pub(in crate::ui::window) fn is_close_safety_inflight(&self) -> bool {
-        self.close_safety.get() == CloseSafetyPhase::Inflight
+        self.flags.get().close_safety == CloseSafetyPhase::Inflight
     }
 
     /// Return the latest session-save failure message, if any.
@@ -138,37 +163,43 @@ impl SessionState {
     }
 
     pub(in crate::ui::window) fn take_close_safety_bypass(&self) -> bool {
-        if self.close_safety.get() == CloseSafetyPhase::BypassPending {
-            self.close_safety.set(CloseSafetyPhase::Idle);
-            true
-        } else {
-            false
-        }
+        self.update_flags(|f| {
+            if f.close_safety == CloseSafetyPhase::BypassPending {
+                f.close_safety = CloseSafetyPhase::Idle;
+                true
+            } else {
+                false
+            }
+        })
     }
 
     pub(in crate::ui::window) fn begin_close_save_session(&self) -> u64 {
-        let identity = self.next_close_save_identity.get().wrapping_add(1);
-        self.next_close_save_identity.set(identity);
-        self.close_save_session
-            .set(CloseSaveSessionPhase::Active(identity));
-        identity
+        self.update_flags(|f| {
+            let identity = CloseSaveSessionId(f.next_close_save_identity.0.wrapping_add(1));
+            f.next_close_save_identity = identity;
+            f.close_save_session = CloseSaveSessionPhase::Active(identity);
+            identity.0
+        })
     }
 
     pub(in crate::ui::window) fn close_save_session_is_current(&self, identity: u64) -> bool {
-        self.close_save_session.get() == CloseSaveSessionPhase::Active(identity)
+        self.flags.get().close_save_session
+            == CloseSaveSessionPhase::Active(CloseSaveSessionId(identity))
     }
 
     pub(in crate::ui::window) fn finish_close_save_session(&self, identity: u64) {
-        if self.close_save_session_is_current(identity) {
-            self.close_save_session.set(CloseSaveSessionPhase::Idle);
-        }
+        self.update_flags(|f| {
+            if f.close_save_session == CloseSaveSessionPhase::Active(CloseSaveSessionId(identity)) {
+                f.close_save_session = CloseSaveSessionPhase::Idle;
+            }
+        });
     }
 
     #[cfg(any(test, feature = "test-utils"))]
     pub(in crate::ui::window) fn active_close_save_identity(&self) -> Option<u64> {
-        match self.close_save_session.get() {
+        match self.flags.get().close_save_session {
             CloseSaveSessionPhase::Idle => None,
-            CloseSaveSessionPhase::Active(id) => Some(id),
+            CloseSaveSessionPhase::Active(id) => Some(id.0),
         }
     }
 
@@ -295,8 +326,11 @@ impl LushtextWindow {
         }
 
         let state = &self.imp().session;
-        let generation = state.next_restore_generation.get().next();
-        state.next_restore_generation.set(generation);
+        let generation = state.update_flags(|f| {
+            let next = f.next_restore_generation.next();
+            f.next_restore_generation = next;
+            next
+        });
         let selection_policy = if self.imp().tab_view.n_pages() > 0 {
             RestoreSelectionPolicy::PreserveExisting
         } else {
@@ -313,7 +347,7 @@ impl LushtextWindow {
             .selected_page()
             .map(|page| page.downgrade());
         let policy = SessionRestorePolicy::new(generation, session.tabs, session.active_tab_index);
-        let selection_generation = state.selection_generation.get();
+        let selection_generation = state.flags().selection_generation;
 
         self.begin_tab_projection_refresh_batch();
         state.restore_phase.replace(SessionRestorePhase::Restoring {
@@ -356,9 +390,9 @@ impl LushtextWindow {
             .with_restore_runtime(|runtime| {
                 (runtime.policy.generation() == generation
                     && runtime.selection_generation
-                        != self.imp().session.selection_generation.get())
-                .then(|| self.imp().tab_view.selected_page())
-                .flatten()
+                        != self.imp().session.flags().selection_generation)
+                    .then(|| self.imp().tab_view.selected_page())
+                    .flatten()
             })
             .flatten();
         let Some(turn) = self.imp().session.with_restore_runtime_mut(|runtime| {
@@ -450,14 +484,14 @@ impl LushtextWindow {
                 (runtime.policy.generation() == generation
                     && runtime.preserve_existing_selection
                     && runtime.selection_generation
-                        == self.imp().session.selection_generation.get())
-                .then(|| {
-                    runtime
-                        .selected_before
-                        .as_ref()
-                        .and_then(glib::WeakRef::upgrade)
-                })
-                .flatten()
+                        == self.imp().session.flags().selection_generation)
+                    .then(|| {
+                        runtime
+                            .selected_before
+                            .as_ref()
+                            .and_then(glib::WeakRef::upgrade)
+                    })
+                    .flatten()
             })
             .flatten();
         if let Some(page) = selected {

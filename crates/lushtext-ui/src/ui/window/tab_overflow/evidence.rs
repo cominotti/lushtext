@@ -71,10 +71,8 @@ pub struct TabOverflowEvidence {
     pub guard_cancellations: u32,
     /// Whether the reveal of the selected tab after a restore still runs.
     pub selection_reveal_pending: bool,
-    /// Whether the strip shows the whole selected tab; `None` while the strip
-    /// is hidden, the selected page is pinned or absent, or its tab has no
-    /// bounds (`LushtextWindow::selected_tab_in_view`).
-    pub selected_tab_in_view: Option<bool>,
+    /// Whether the strip shows the whole selected tab (`LushtextWindow::selected_tab_in_view`).
+    pub selected_tab_in_view: super::SelectedTabVisibility,
     /// The unpinned adjustment in whole pixels, when the scroller exists.
     pub extent: Option<StripScrollExtent>,
     /// Whether the bar lays out right to left.
@@ -157,8 +155,8 @@ pub fn tab_overflow_evidence(window: &LushtextWindow) -> TabOverflowEvidence {
         ],
         animation_active,
         repeat_active,
-        reconcile_pending: state.reconcile.pending() || state.waiting_for_terminal.get(),
-        reconcile_waits_for_terminal: state.waiting_for_terminal.get(),
+        reconcile_pending: state.reconcile.pending() || state.flags().waiting_for_terminal,
+        reconcile_waits_for_terminal: state.flags().waiting_for_terminal,
         guard_cancellations,
         selection_reveal_pending,
         selected_tab_in_view: window.selected_tab_in_view(),

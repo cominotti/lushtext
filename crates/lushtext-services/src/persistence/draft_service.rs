@@ -1500,7 +1500,7 @@ fn recoverable_draft_inventory_with_candidate(
                         "draft manifest repair was cancelled during entry classification"
                             .to_string(),
                     );
-                    return false;
+                    return std::ops::ControlFlow::Break(());
                 }
                 if entry.file_name == manifest_file_name() {
                     continue;
@@ -1550,7 +1550,7 @@ fn recoverable_draft_inventory_with_candidate(
                         "draft manifest repair exceeded the {}-entry body inventory bound",
                         policy.max_entries,
                     ));
-                    return false;
+                    return std::ops::ControlFlow::Break(());
                 }
                 let retained_bytes = Bytes::from_usize_saturating(
                     MANIFEST_REPAIR_ENTRY_OVERHEAD_BYTES
@@ -1571,7 +1571,7 @@ fn recoverable_draft_inventory_with_candidate(
                         "draft manifest repair exceeded the {}-byte metadata bound",
                         policy.max_metadata_bytes.as_bytes(),
                     ));
-                    return false;
+                    return std::ops::ControlFlow::Break(());
                 }
                 metrics.retained_metadata_bytes = metrics
                     .retained_metadata_bytes
@@ -1582,7 +1582,7 @@ fn recoverable_draft_inventory_with_candidate(
                     // The body's own mtime is when the edits were last saved.
                     let saved_at = fs_metadata::file_facts(&entry.path)
                         .ok()
-                        .and_then(|facts| facts.modified_at.map(|ts| ts.secs))
+                        .and_then(|facts| facts.modified_at().map(|ts| ts.secs))
                         .unwrap_or_else(UnixSecs::now);
                     attributed_copies.push((draft_id.clone(), saved_at));
                     saved_at
@@ -1602,7 +1602,7 @@ fn recoverable_draft_inventory_with_candidate(
                 represented_ids.insert(draft_id);
                 metrics.manifest_entries_retained = manifest.drafts.len();
             }
-            true
+            std::ops::ControlFlow::Continue(())
         },
     );
     let visit = match visit {
@@ -1629,7 +1629,7 @@ fn recoverable_draft_inventory_with_candidate(
     if let Some(detail) = classification_stop {
         return partial_draft_inventory(manifest, metrics, ambiguous_bodies, detail);
     }
-    if !visit.reached_terminal {
+    if !visit.reached_terminal() {
         return partial_draft_inventory(
             manifest,
             metrics,
@@ -1660,8 +1660,8 @@ fn recoverable_draft_inventory_with_candidate(
             };
         }
     };
-    if initial_facts.identity != final_facts.identity
-        || initial_facts.modified_at != final_facts.modified_at
+    if initial_facts.identity() != final_facts.identity()
+        || initial_facts.modified_at() != final_facts.modified_at()
         || initial_facts.byte_size != final_facts.byte_size
     {
         return partial_draft_inventory(
@@ -2096,8 +2096,10 @@ pub fn preserve_stale_draft_body(
             LocalHistorySnapshotOrigin::Periodic,
             UnixMillis::new(entry.saved_at_secs.get().saturating_mul(1000)),
         ) {
-            Ok(true) => preservation = StaleDraftPreservation::LocalHistory,
-            Ok(false) => {}
+            Ok(local_history_service::SnapshotPreservation::Stored) => {
+                preservation = StaleDraftPreservation::LocalHistory;
+            }
+            Ok(local_history_service::SnapshotPreservation::Skipped) => {}
             Err(error) => tracing::warn!(
                 "Local history could not keep stale draft {}: {error}",
                 entry.draft_id

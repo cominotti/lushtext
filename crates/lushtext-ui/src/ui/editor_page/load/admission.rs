@@ -277,19 +277,20 @@ fn begin_load_request_now(
     }
 
     let file_path = path.to_path_buf();
-    let error_state = policy::load_failure_state(editor.imp().load_state.get());
+    let error_state = policy::load_failure_state(editor.load_state());
     retirement::cancel_noninstall_load_resources(editor);
     editor
         .imp()
         .load
         .callbacks
-        .planning_terminal
-        .replace(planning_terminal);
-    editor.imp().file_path.replace(Some(file_path.clone()));
-    editor.imp().canonical_file_path.borrow_mut().take();
-    editor.imp().file_size.set(None);
-    editor.imp().load_state.set(EditorLoadState::Loading);
-    editor.imp().latest_load_failed.set(false);
+        .one_shot
+        .borrow_mut()
+        .planning_terminal = planning_terminal;
+    editor
+        .imp()
+        .backing
+        .borrow_mut()
+        .set_pending_load(file_path.clone());
     editor.notify_memory_policy_changed();
     editor.refresh_accessibility_metadata();
     editor.stop_file_monitor();
@@ -394,14 +395,13 @@ impl PlanningJoin {
                 editor.set_requested_language_guess(Some(&guess));
             }
         }
-        editor
-            .imp()
-            .load
-            .pending_formatting
-            .set(self.editorconfig.map_or(
-                super::watch::PendingEditorConfig::None,
-                super::watch::PendingEditorConfig::Overrides,
-            ));
+        let pending_formatting = self.editorconfig.map_or(
+            super::watch::PendingEditorConfig::None,
+            super::watch::PendingEditorConfig::Overrides,
+        );
+        editor.imp().load.update_facts(|facts| {
+            facts.pending_formatting = pending_formatting;
+        });
     }
 }
 
@@ -493,7 +493,15 @@ pub(super) fn retire_load_identity(editor: &LushtextEditorPage) {
 
 /// Release the background planning owner, whichever path reached the terminal.
 pub(super) fn finish_load_planning(editor: &LushtextEditorPage) {
-    if let Some(callback) = editor.imp().load.callbacks.planning_terminal.take() {
+    let callback = editor
+        .imp()
+        .load
+        .callbacks
+        .one_shot
+        .borrow_mut()
+        .planning_terminal
+        .take();
+    if let Some(callback) = callback {
         callback();
     }
 }

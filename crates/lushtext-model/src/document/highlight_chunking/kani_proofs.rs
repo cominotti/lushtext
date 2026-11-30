@@ -14,9 +14,9 @@
 //! `core-post-open-settle`).
 
 use super::{
-    AnalysisExtent, ChunkFacts, ChunkGate, ChunkStep, ChunkWaitState, HIGHLIGHT_CHUNK_BYTES,
-    HighlightInstallOrder, MAX_SYNTAX_PARAGRAPH_BYTES, chunk_gate, highlight_install_order_with,
-    next_chunk_step,
+    AnalysisExtent, AttachStage, ChunkFacts, ChunkGate, ChunkStep, ChunkWaitState,
+    HIGHLIGHT_CHUNK_BYTES, HighlightInstallOrder, MAX_SYNTAX_PARAGRAPH_BYTES, chunk_gate,
+    highlight_install_order_with, next_chunk_step,
 };
 use crate::document::buffer_replacement::{PacedSlice, ParagraphLength, SliceBudget};
 use crate::document::document_scale::{MODEL_MARKDOWN_CAP, SyntaxLanguage};
@@ -155,24 +155,23 @@ fn without_the_paragraph_bound_a_slice_exceeds_the_cut() {
 fn a_highlighted_chunk_follows_the_attach_and_the_analysis() {
     let facts = ChunkFacts {
         chunks_inserted: kani::any(),
-        attach_requested: kani::any(),
-        attach_pending: kani::any(),
-        language_attached: kani::any(),
-        analysed_to_end: kani::any(),
-        waited: kani::any(),
+        attach: kani::any(),
+        analysis: kani::any(),
+        wait: kani::any(),
     };
     let gate = chunk_gate(facts);
     if facts.chunks_inserted > 0 {
         if gate == ChunkGate::Insert {
-            assert!(facts.attach_requested && !facts.attach_pending);
-            assert!(facts.language_attached);
-            assert!(facts.analysed_to_end || facts.waited);
+            assert!(facts.attach == AttachStage::Attached);
+            assert!(
+                facts.analysis == AnalysisExtent::ToEnd || facts.wait == ChunkWaitState::Waited
+            );
         }
-        if !facts.attach_requested {
+        if facts.attach == AttachStage::NotRequested {
             assert_eq!(gate, ChunkGate::RequestAttach);
         }
         if gate == ChunkGate::InsertUnhighlighted {
-            assert!(!facts.language_attached && !facts.attach_pending);
+            assert!(facts.attach == AttachStage::Unavailable);
         }
     } else {
         assert_eq!(gate, ChunkGate::Insert);
@@ -228,14 +227,29 @@ fn a_chunked_install_finishes_even_without_coverage_or_a_language() {
             pending = true;
             pending_age = 0;
         }
-        let analysed: bool = kani::any();
+        let attach = if !requested {
+            AttachStage::NotRequested
+        } else if pending {
+            AttachStage::Pending
+        } else if language {
+            AttachStage::Attached
+        } else {
+            AttachStage::Unavailable
+        };
+        let analysis = if kani::any() {
+            AnalysisExtent::ToEnd
+        } else {
+            AnalysisExtent::Partial
+        };
         let facts = ChunkFacts {
             chunks_inserted: inserted,
-            attach_requested: requested,
-            attach_pending: pending,
-            language_attached: language,
-            analysed_to_end: analysed,
-            waited,
+            attach,
+            analysis,
+            wait: if waited {
+                ChunkWaitState::Waited
+            } else {
+                ChunkWaitState::Initial
+            },
         };
         match chunk_gate(facts) {
             ChunkGate::Insert | ChunkGate::InsertUnhighlighted => {
