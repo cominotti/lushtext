@@ -1,10 +1,23 @@
 import "list"
 
-invowk_version: ">=0.19.0"
+invowk_version: ">=0.20.0"
+default_shell:  "/bin/bash"
 
 _plat_linux: [{name: "linux"}]
 
-_env_allow: [
+_watch_rust: {
+	patterns: ["crates/**/*.rs", "Cargo.toml", "Cargo.lock"]
+	ignore: ["target/**", "build/**"]
+	debounce: "500ms"
+}
+
+_watch_blueprint: {
+	patterns: ["resources/ui/**/*.blp"]
+	ignore: ["target/**", "build/**"]
+	debounce: "500ms"
+}
+
+_env_allow_base: [
 	// System / shell / XDG / display / D-Bus / toolchain
 	"PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "COLORTERM", "LANG",
 	"LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TZ", "TMPDIR",
@@ -13,7 +26,6 @@ _env_allow: [
 	"DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "NO_AT_BRIDGE",
 	"GTK_A11Y", "G_MESSAGES_DEBUG", "GSK_RENDERER", "GDK_BACKEND",
 	"LIBGL_ALWAYS_SOFTWARE", "XCURSOR_PATH",
-	"SSH_AUTH_SOCK", "GNUPGHOME", "GPG_TTY",
 	"CARGO", "CARGO_HOME", "RUSTUP_HOME", "RUSTC", "RUSTC_WRAPPER", "RUSTFLAGS",
 	"RUSTDOCFLAGS", "CARGO_TARGET_DIR", "CARGO_BUILD_JOBS", "CARGO_BUILD_BUILD_DIR",
 	"CARGO_BUILD_RUSTC_WRAPPER", "CARGO_INCREMENTAL", "CARGO_TERM_COLOR",
@@ -24,7 +36,7 @@ _env_allow: [
 	"GITHUB_ENV", "GITHUB_PATH", "GITHUB_EVENT_NAME", "GITHUB_RUN_ID",
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 	"GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
-	// LushText workflow / verification / heavy / packaging / smoke / Sonar vars (excluding SONAR_TOKEN and private keys)
+	// LushText workflow / verification / heavy / packaging / smoke / Sonar vars (excluding credentials & signing keys)
 	"LUSHTEXT_BUILD_CACHE", "LUSHTEXT_PRECOMMIT", "LUSHTEXT_REQUIRE_PYTHON_TOOLS",
 	"LUSHTEXT_ALLOW_NON_HEAVY", "LUSHTEXT_HEAVY_ENVELOPE", "LUSHTEXT_HEAVY_HELD",
 	"LUSHTEXT_HEAVY_SLICE", "LUSHTEXT_HEAVY_MEMORY_MAX",
@@ -71,16 +83,15 @@ _env_allow: [
 	"FLATPAK_REMOTE", "FLATPAK_REMOTE_URL", "FLATPAK_STATE_DIR",
 	"FLATPAK_BUILD_DIR", "FLATPAK_SOURCE_DIR",
 	"COMINOTTI_FLATPAK_COMMIT", "COMINOTTI_FLATPAK_PUBLIC_KEY",
-	"COMINOTTI_FLATPAK_GPG_KEY", "COMINOTTI_FLATPAK_GPG_HOMEDIR",
 	"COMINOTTI_FLATPAK_SKIP_BUILD", "COMINOTTI_FLATPAK_OUT_DIR",
 	"COMINOTTI_FLATPAK_VERIFY_INSTALL", "COMINOTTI_FLATPAK_PAGES_MAX_FILE_BYTES",
 	"COMINOTTI_FLATPAK_PAGES_MAX_FILES", "COMINOTTI_FLATPAK_PAGES_LARGEST_COUNT",
-	"FLATHUB_MANIFEST_OUT_DIR", "FLATHUB_MANIFEST_COMMIT", "FLATHUB_VERIFICATION_TOKEN",
+	"FLATHUB_MANIFEST_OUT_DIR", "FLATHUB_MANIFEST_COMMIT",
 	"INCLUDE_FLATPAK", "RESET_GSETTINGS", "ALLOW_RUNNING", "ASSUME_YES",
 	"FUZZ_TARGETS", "FUZZ_OPERATION_TARGET", "FUZZ_SMOKE_RUNS",
 	"FUZZ_SMOKE_SECONDS", "FUZZ_SMOKE_MAX_LEN",
 	"UPDATE_DEPS_COOLDOWN_TOOLCHAIN", "UPDATE_DEPS_COOLDOWN_AGE",
-	"VERSION", "TYPE", "DRY_RUN", "RELEASE_NOTES_FILE", "YES", "PRERELEASE", "PROMOTE", "ARGS",
+	"VERSION", "TYPE", "DRY_RUN", "RELEASE_NOTES_FILE", "YES", "PRERELEASE", "PROMOTE",
 	"SONAR_HOST_URL", "SONAR_PROJECT_KEY", "SONAR_BRANCH", "SONAR_PULL_REQUEST",
 	"SONAR_PAGE_SIZE", "SONAR_EXPECTED_REVISION", "SONAR_WAIT_SECONDS",
 	"SONAR_POLL_INTERVAL", "SONAR_USER_HOME",
@@ -89,13 +100,25 @@ _env_allow: [
 _rt_native: [{
 	name:              "native"
 	env_inherit_mode:  "allow"
-	env_inherit_allow: _env_allow
+	env_inherit_allow: _env_allow_base
+}]
+
+_rt_release: [{
+	name:              "native"
+	env_inherit_mode:  "allow"
+	env_inherit_allow: list.Concat([_env_allow_base, ["SSH_AUTH_SOCK", "GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY"]])
+}]
+
+_rt_packaging: [{
+	name:              "native"
+	env_inherit_mode:  "allow"
+	env_inherit_allow: list.Concat([_env_allow_base, ["GNUPGHOME", "GPG_TTY", "COMINOTTI_FLATPAK_GPG_KEY", "COMINOTTI_FLATPAK_GPG_HOMEDIR", "FLATHUB_VERIFICATION_TOKEN"]])
 }]
 
 _rt_sonar: [{
 	name:              "native"
 	env_inherit_mode:  "allow"
-	env_inherit_allow: list.Concat([_env_allow, ["SONAR_TOKEN"]])
+	env_inherit_allow: list.Concat([_env_allow_base, ["SONAR_TOKEN"]])
 }]
 
 cmds: [
@@ -129,6 +152,7 @@ cmds: [
 		flags: [
 			{name: "toolchain", type: "string", description: "Nightly Cranelift toolchain override"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh build-fast"}
 			runtimes:  _rt_native
@@ -183,6 +207,7 @@ cmds: [
 		name:        "check fmt"
 		category:    "check"
 		description: "Check formatting across workspace and widget test modules"
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh check-fmt"}
 			runtimes:  _rt_native
@@ -219,6 +244,7 @@ cmds: [
 		flags: [
 			{name: "pkg", type: "string", description: "Workspace package name (default: lushtext-ui)"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh check-pkg"}
 			runtimes:  _rt_native
@@ -831,6 +857,7 @@ cmds: [
 		flags: [
 			{name: "filter", type: "string", description: "Unit test filter"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/test-tasks.sh unit"}
 			runtimes:  _rt_native
@@ -858,6 +885,7 @@ cmds: [
 			{name: "pkg", type: "string", description: "Workspace package name (default: lushtext-ui)"},
 			{name: "filter", type: "string", description: "Unit test filter"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/test-tasks.sh pkg"}
 			runtimes:  _rt_native
@@ -873,6 +901,7 @@ cmds: [
 			{name: "filter", type: "string", description: "Unit test filter"},
 			{name: "toolchain", type: "string", description: "Nightly Cranelift toolchain override"},
 		]
+		watch: _watch_rust
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh test-fast"}
 			runtimes:  _rt_native
@@ -894,7 +923,7 @@ cmds: [
 		category:    "test"
 		description: "Run deeper opt-in property tests with configurable case count"
 		flags: [
-			{name: "cases", type: "string", description: "Generated cases per property (default: 512)"},
+			{name: "cases", type: "int", description: "Generated cases per property (default: 512)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/test-tasks.sh prop-deep"}
@@ -993,7 +1022,7 @@ cmds: [
 		category:    "smoke"
 		description: "Build release responsiveness-probes measurement binary"
 		flags: [
-			{name: "jobs", type: "string", description: "Parallel Cargo build jobs override (capped at 16 by default)"},
+			{name: "jobs", type: "int", description: "Parallel Cargo build jobs override (capped at 16 by default)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/smoke-ui.sh responsiveness-build"}
@@ -1144,7 +1173,7 @@ cmds: [
 		description: "Run lightweight Criterion performance smoke lane"
 		flags: [
 			{name: "artifact-dir", type: "string", description: "Smoke artifact directory (default: build/smoke)"},
-			{name: "group", type: "string", description: "Optional performance group (search-index or io-recovery)"},
+			{name: "group", type: "string", validation: "^(search-index|io-recovery)$", description: "Optional performance group (search-index or io-recovery)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/smoke-ui.sh performance"}
@@ -1158,7 +1187,7 @@ cmds: [
 		description: "Run long-line responsiveness lane (quick or full tier)"
 		flags: [
 			{name: "artifact-dir", type: "string", description: "Smoke artifact directory (default: build/smoke)"},
-			{name: "tier", type: "string", description: "Responsiveness tier: quick or full (default: quick)"},
+			{name: "tier", type: "string", validation: "^(quick|full)$", description: "Responsiveness tier: quick or full (default: quick)"},
 			{name: "cases", type: "string", description: "Comma-separated responsiveness case subset"},
 		]
 		implementations: [{
@@ -1193,7 +1222,7 @@ cmds: [
 			{name: "shard", type: "string", description: "Shard name or all (default: all)"},
 			{name: "target-dir", type: "string", description: "Kani cargo target dir (default: target/kani)"},
 			{name: "measure", type: "string", description: "Measurement JSON output path"},
-			{name: "build-jobs", type: "string", description: "Kani Cargo build jobs (default: 4)"},
+			{name: "build-jobs", type: "int", description: "Kani Cargo build jobs (default: 4)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/mutants-bench-fuzz.sh kani"}
@@ -1207,9 +1236,9 @@ cmds: [
 		description: "Measure proof strength (Kani vs cargo-mutants tests oracle)"
 		flags: [
 			{name: "module", type: "string", description: "Oracle module path or all (default: all)"},
-			{name: "tier", type: "string", description: "Tier: ci or all (default: ci)"},
+			{name: "tier", type: "string", validation: "^(ci|all)$", description: "Tier: ci or all (default: ci)"},
 			{name: "shard", type: "string", description: "Optional k/n shard slice"},
-			{name: "arm", type: "string", description: "Oracle arm: tests, kani, or both (default: both)"},
+			{name: "arm", type: "string", validation: "^(tests|kani|both)$", description: "Oracle arm: tests, kani, or both (default: both)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/mutants-bench-fuzz.sh proof-strength"}
@@ -1223,7 +1252,7 @@ cmds: [
 		description: "List proof-strength mutant population without running verification"
 		flags: [
 			{name: "module", type: "string", description: "Oracle module path or all (default: all)"},
-			{name: "tier", type: "string", description: "Tier: ci or all (default: ci)"},
+			{name: "tier", type: "string", validation: "^(ci|all)$", description: "Tier: ci or all (default: ci)"},
 		]
 		implementations: [{
 			script: {content: "./scripts/mutants-bench-fuzz.sh proof-strength-list"}
@@ -1377,7 +1406,7 @@ cmds: [
 		category:    "gtk-axioms"
 		description: "Run one GTK axiom sample interactively or with --check"
 		flags: [
-			{name: "axiom", type: "string", description: "Axiom ID (e.g. A28)"},
+			{name: "axiom", type: "string", validation: "^[Aa]?0*[1-9][0-9]*$", description: "Axiom ID (e.g. A28)"},
 			{name: "check", type: "bool", default_value: "false", description: "Run headless --check verdict instead of interactive window"},
 		]
 		implementations: [{
@@ -1408,6 +1437,7 @@ cmds: [
 		name:        "blueprint generate"
 		category:    "blueprint"
 		description: "Regenerate GtkBuilder .ui files from Blueprint sources"
+		watch: _watch_blueprint
 		implementations: [{
 			script: {content: "echo 'Generating GtkBuilder templates from Blueprint sources...' && ./scripts/blueprint-templates.sh generate"}
 			runtimes:  _rt_native
@@ -1711,7 +1741,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh flathub-verify-domain"}
-			runtimes:  _rt_native
+			runtimes:  _rt_packaging
 			platforms: _plat_linux
 		}]
 	},
@@ -1736,7 +1766,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-repo"}
-			runtimes:  _rt_native
+			runtimes:  _rt_packaging
 			platforms: _plat_linux
 		}]
 	},
@@ -1746,7 +1776,7 @@ fi
 		description: "Verify generated Cominotti Flatpak repository metadata and refs"
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-verify"}
-			runtimes:  _rt_native
+			runtimes:  _rt_packaging
 			platforms: _plat_linux
 		}]
 	},
@@ -1756,7 +1786,7 @@ fi
 		description: "Verify generated Cominotti Flatpak artifacts fit Cloudflare Pages limits"
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-limits"}
-			runtimes:  _rt_native
+			runtimes:  _rt_packaging
 			platforms: _plat_linux
 		}]
 	},
@@ -1766,7 +1796,7 @@ fi
 		description: "Strict smoke check for installable refs in generated Cominotti repo"
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-smoke"}
-			runtimes:  _rt_native
+			runtimes:  _rt_packaging
 			platforms: _plat_linux
 		}]
 	},
@@ -1776,7 +1806,7 @@ fi
 		description: "Run unit-style checks for Cominotti Flatpak repo tooling"
 		implementations: [{
 			script: {content: "./scripts/flatpak-tasks.sh cominotti-test"}
-			runtimes:  _rt_native
+			runtimes:  _rt_packaging
 			platforms: _plat_linux
 		}]
 	},
@@ -1804,11 +1834,9 @@ fi
 		name:        "snap verify-identity"
 		category:    "packaging"
 		description: "Verify Snap confinement, plugs, and common-id linkage"
-		flags: [
-			{name: "args", type: "string", description: "Snap file or extra arguments"},
-		]
+		passthrough: true
 		implementations: [{
-			script: {content: "./scripts/flatpak-tasks.sh snap-verify-identity"}
+			script: {content: "./scripts/flatpak-tasks.sh snap-verify-identity \"$@\""}
 			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]
@@ -1839,7 +1867,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh release"}
-			runtimes:  _rt_native
+			runtimes:  _rt_release
 			platforms: _plat_linux
 		}]
 	},
@@ -1849,7 +1877,7 @@ fi
 		description: "Compute next version and run release flow"
 		flags: [
 			{name: "type", type: "string", validation: "^(major|minor|patch)$", description: "SemVer bump component: major, minor, or patch"},
-			{name: "prerelease", type: "string", description: "Pre-release label: alpha, beta, or rc"},
+			{name: "prerelease", type: "string", validation: "^(alpha|beta|rc)$", description: "Pre-release label: alpha, beta, or rc"},
 			{name: "promote", type: "bool", default_value: "false", description: "Promote current prerelease to stable"},
 			{name: "release-notes-file", type: "string", description: "Markdown release notes file path"},
 			{name: "yes", type: "bool", default_value: "false", description: "Skip interactive confirmation"},
@@ -1857,7 +1885,7 @@ fi
 		]
 		implementations: [{
 			script: {content: "./scripts/dev-tasks.sh release-bump"}
-			runtimes:  _rt_native
+			runtimes:  _rt_release
 			platforms: _plat_linux
 		}]
 	},

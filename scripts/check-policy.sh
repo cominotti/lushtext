@@ -270,7 +270,7 @@ run_one() {
         invowkfile)
             echo "Checking invowkfile.cue schema, security audit, and driver shellcheck..."
             invowk validate ./invowkfile.cue
-            invowk audit --severity medium ./invowkfile.cue
+            invowk audit --severity low ./invowkfile.cue
             run_shellcheck scripts/check-python-hygiene.sh scripts/check-policy.sh \
                 scripts/smoke-kill-points-build.sh scripts/smoke-ui.sh \
                 scripts/check-smoke-proof.sh scripts/verify-local.sh \

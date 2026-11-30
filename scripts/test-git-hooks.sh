@@ -76,7 +76,7 @@ init_fixture() {
     mkdir -p "$repo/scripts" "$repo/docs" "$repo/crates/lushtext-ui/src/ui"
     cp "$REPO_ROOT/scripts/precommit-scope.py" "$repo/scripts/precommit-scope.py"
     chmod +x "$repo/scripts/precommit-scope.py"
-    printf 'invowk_version: ">=0.19.0"\n' >"$repo/invowkfile.cue"
+    printf 'invowk_version: ">=0.20.0"\n' >"$repo/invowkfile.cue"
 
     git -C "$repo" add -A
     git -C "$repo" -c core.hooksPath=/dev/null commit -q -m "initial"
