@@ -836,7 +836,8 @@ pub(super) fn run_open_editor_capture_turn(
     if !done {
         return glib::ControlFlow::Continue;
     }
-    if let Some(mut active) = owner.active.borrow_mut().take() {
+    let active = owner.active.borrow_mut().take();
+    if let Some(mut active) = active {
         let _ = active.source.take();
         (active.on_done)(active.capture);
     }

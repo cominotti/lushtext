@@ -43,7 +43,7 @@ use core::num::NonZeroU64;
 
 use lushtext_model::document::document_scale::L_PROTECT;
 use lushtext_model::document::protected_fold::HEAD_CAP;
-use lushtext_model::values::ProtectedViewGeneration;
+use lushtext_model::values::{Bytes, CharCount, ProtectedViewGeneration};
 
 #[cfg(kani)]
 mod kani_proofs;
@@ -1210,8 +1210,8 @@ impl FindBatchLimits {
 pub(crate) struct FindMatch {
     pub(crate) paragraph: u64,
     pub(crate) column: u64,
-    pub(crate) match_chars: u64,
-    pub(crate) preview_bytes: u64,
+    pub(crate) match_chars: CharCount,
+    pub(crate) preview_bytes: Bytes,
 }
 
 /// A match admitted for publication: its preview is cut to the limits' record
@@ -1257,8 +1257,8 @@ pub(crate) const fn admit_find_record(found: FindMatch, limits: FindBatchLimits)
     AdmittedRecord {
         paragraph: found.paragraph,
         column: found.column,
-        match_chars: found.match_chars,
-        bytes: min_u64(found.preview_bytes, limits.max_record_bytes.as_bytes()),
+        match_chars: found.match_chars.as_chars(),
+        bytes: min_u64(found.preview_bytes.as_bytes(), limits.max_record_bytes()),
     }
 }
 
@@ -2340,8 +2340,8 @@ mod tests {
                     FindMatch {
                         paragraph: i as u64,
                         column: 2 * i as u64,
-                        match_chars: 3,
-                        preview_bytes,
+                        match_chars: CharCount::new(3),
+                        preview_bytes: Bytes::from_bytes(preview_bytes),
                     },
                     limits,
                 )
@@ -2371,8 +2371,8 @@ mod tests {
             FindMatch {
                 paragraph: 9,
                 column: 1_000_000,
-                match_chars: 12,
-                preview_bytes: 900,
+                match_chars: CharCount::new(12),
+                preview_bytes: Bytes::from_bytes(900),
             },
             limits,
         );
@@ -2389,8 +2389,8 @@ mod tests {
             FindMatch {
                 paragraph: 0,
                 column: 0,
-                match_chars: 1,
-                preview_bytes: 5,
+                match_chars: CharCount::new(1),
+                preview_bytes: Bytes::from_bytes(5),
             },
             limits,
         );

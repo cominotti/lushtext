@@ -631,11 +631,16 @@ impl std::error::Error for InvalidTabWidth {}
 
 /// Validated GtkSourceView/EditorConfig tab width in spaces (`1..=12`).
 #[repr(transparent)]
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
 #[serde(transparent)]
 pub struct TabWidth(u8);
+
+impl<'de> serde::Deserialize<'de> for TabWidth {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = u8::deserialize(deserializer)?;
+        Self::try_new(raw).map_err(serde::de::Error::custom)
+    }
+}
 
 const _: () = assert!(core::mem::size_of::<TabWidth>() == core::mem::size_of::<u8>());
 
@@ -765,5 +770,11 @@ mod tests {
         assert!(TabWidth::try_new(13).is_err());
         assert_eq!(TabWidth::try_new(8).expect("valid tab width").as_u32(), 8);
         assert_eq!(TabWidth::from_u32_clamped(99).get(), 12);
+        assert!(serde_json::from_str::<TabWidth>("0").is_err());
+        assert!(serde_json::from_str::<TabWidth>("13").is_err());
+        assert_eq!(
+            serde_json::from_str::<TabWidth>("4").expect("valid serialized tab width"),
+            TabWidth::FOUR
+        );
     }
 }

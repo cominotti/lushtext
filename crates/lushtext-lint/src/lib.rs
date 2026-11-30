@@ -173,5 +173,8 @@ fn collect_rust_files(root: &Path, scan_roots: &[String]) -> Result<Vec<PathBuf>
 
 fn normalize_rel_path(root: &Path, path: &Path) -> String {
     let rel = path.strip_prefix(root).unwrap_or(path);
-    rel.to_string_lossy().replace('\\', "/")
+    rel.to_string_lossy()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_string()
 }

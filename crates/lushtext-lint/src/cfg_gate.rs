@@ -4,8 +4,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use syn::meta::ParseNestedMeta;
-use syn::{Attribute, File, Item};
+use syn::punctuated::Punctuated;
+use syn::{Attribute, Expr, File, Item, Lit, Meta, Token};
 
 use crate::config::RuleId;
 
@@ -24,9 +24,6 @@ pub fn is_non_production_path(rel_path: &str) -> bool {
     segments
         .iter()
         .any(|seg| matches!(*seg, "tests" | "benches" | "fuzz" | "examples"))
-        || rel_path.ends_with("/tests.rs")
-        || rel_path.ends_with("_tests.rs")
-        || rel_path.ends_with("/test_harness.rs")
 }
 
 /// Walks crate roots (`src/lib.rs`, `src/main.rs`) and collects every `.rs` file path
@@ -155,18 +152,13 @@ fn resolve_external_mod_file(attrs: &[Attribute], dir: &Path, name: &str) -> Opt
 /// Returns `true` if `#[cfg(...)]` or test/proof attributes gate this item out of production.
 pub fn attrs_have_verification_gate(attrs: &[Attribute]) -> bool {
     attrs.iter().any(|attr| {
-        if attr.path().is_ident("test") {
+        if attr.path().is_ident("test") || path_to_string(attr.path()) == "kani::proof" {
             return true;
         }
-        let path_str = path_to_string(attr.path());
-        if path_str == "kani::proof" || path_str == "cfg_attr" {
-            if path_str == "kani::proof" {
-                return true;
-            }
-            return cfg_attr_has_gate(attr);
-        }
-        if attr.path().is_ident("cfg") {
-            return cfg_predicate_is_gated(attr);
+        if attr.path().is_ident("cfg")
+            && let Ok(meta) = attr.parse_args::<Meta>()
+        {
+            return meta_node_is_gated(&meta);
         }
         false
     })
@@ -179,19 +171,16 @@ pub fn attrs_have_negated_test_gate(attrs: &[Attribute]) -> bool {
         if !attr.path().is_ident("cfg") {
             return false;
         }
-        let mut negated_test = false;
-        let _ = attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("not") {
-                let mut inner = false;
-                let _ = meta.parse_nested_meta(|nested| {
-                    inner = meta_is_gated(&nested);
-                    Ok(())
-                });
-                negated_test = inner;
-            }
-            Ok(())
-        });
-        negated_test
+        let Ok(Meta::List(list)) = attr.parse_args::<Meta>() else {
+            return false;
+        };
+        if !list.path.is_ident("not") {
+            return false;
+        }
+        let Ok(inner) = list.parse_args::<Meta>() else {
+            return false;
+        };
+        meta_node_is_gated(&inner)
     })
 }
 
@@ -201,8 +190,8 @@ pub fn suppressed_rules(attrs: &[Attribute]) -> BTreeSet<RuleId> {
     for attr in attrs {
         if attr.path().is_ident("doc")
             && let Ok(nv) = attr.meta.require_name_value()
-            && let syn::Expr::Lit(expr_lit) = &nv.value
-            && let syn::Lit::Str(lit) = &expr_lit.lit
+            && let Expr::Lit(expr_lit) = &nv.value
+            && let Lit::Str(lit) = &expr_lit.lit
         {
             let text = lit.value();
             if let Some((_, rest)) = text.split_once("lushtext-lint: allow(")
@@ -217,21 +206,17 @@ pub fn suppressed_rules(attrs: &[Attribute]) -> BTreeSet<RuleId> {
             continue;
         }
         let _ = attr.parse_nested_meta(|meta| {
-            extract_rule_from_meta(&meta, &mut rules);
+            let mut segs = meta.path.segments.iter();
+            if let (Some(first), Some(second), None) = (segs.next(), segs.next(), segs.next())
+                && first.ident == "lushtext_lint"
+                && let Some(rule) = RuleId::parse(&second.ident.to_string())
+            {
+                rules.insert(rule);
+            }
             Ok(())
         });
     }
     rules
-}
-
-fn extract_rule_from_meta(meta: &ParseNestedMeta<'_>, rules: &mut BTreeSet<RuleId>) {
-    let mut segs = meta.path.segments.iter();
-    if let (Some(first), Some(second), None) = (segs.next(), segs.next(), segs.next())
-        && first.ident == "lushtext_lint"
-        && let Some(rule) = RuleId::parse(&second.ident.to_string())
-    {
-        rules.insert(rule);
-    }
 }
 
 /// Returns `true` if the parsed Rust file contains a top-level `#![cfg(test)]`.
@@ -239,55 +224,43 @@ pub fn file_has_crate_test_gate(file: &File) -> bool {
     attrs_have_verification_gate(&file.attrs)
 }
 
-fn cfg_attr_has_gate(attr: &Attribute) -> bool {
-    let mut gated = false;
-    let mut first = true;
-    let _ = attr.parse_nested_meta(|meta| {
-        if first {
-            first = false;
-            gated = meta_is_gated(&meta);
+fn meta_node_is_gated(meta: &Meta) -> bool {
+    match meta {
+        Meta::Path(path) => {
+            path.is_ident("test") || path.is_ident("kani") || path.is_ident("fuzzing")
         }
-        Ok(())
-    });
-    gated
-}
-
-fn cfg_predicate_is_gated(attr: &Attribute) -> bool {
-    let mut gated = false;
-    let _ = attr.parse_nested_meta(|meta| {
-        gated = meta_is_gated(&meta);
-        Ok(())
-    });
-    gated
-}
-
-fn meta_is_gated(meta: &ParseNestedMeta<'_>) -> bool {
-    if meta.path.is_ident("test") || meta.path.is_ident("kani") || meta.path.is_ident("fuzzing") {
-        return true;
-    }
-    if meta.path.is_ident("feature") {
-        if let Ok(value) = meta.value()
-            && let Ok(syn::Lit::Str(lit)) = value.parse::<syn::Lit>()
-        {
-            return matches!(
-                lit.value().as_str(),
-                "test-utils" | "smoke-tests" | "testing" | "bench" | "property-tests" | "fuzzing"
-            );
+        Meta::NameValue(nv) => {
+            nv.path.is_ident("feature")
+                && matches!(
+                    &nv.value,
+                    Expr::Lit(expr_lit)
+                        if matches!(
+                            &expr_lit.lit,
+                            Lit::Str(lit) if matches!(
+                                lit.value().as_str(),
+                                "test-utils"
+                                    | "smoke-tests"
+                                    | "testing"
+                                    | "bench"
+                                    | "property-tests"
+                                    | "fuzzing"
+                            )
+                        )
+                )
         }
-        return false;
-    }
-    if meta.path.is_ident("any") || meta.path.is_ident("all") {
-        let mut inner_results = Vec::new();
-        let _ = meta.parse_nested_meta(|nested| {
-            inner_results.push(meta_is_gated(&nested));
-            Ok(())
-        });
-        if meta.path.is_ident("any") {
-            return !inner_results.is_empty() && inner_results.into_iter().all(|v| v);
+        Meta::List(list) if list.path.is_ident("any") || list.path.is_ident("all") => {
+            let Ok(nested) = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
+            else {
+                return false;
+            };
+            if list.path.is_ident("any") {
+                !nested.is_empty() && nested.iter().all(meta_node_is_gated)
+            } else {
+                nested.iter().any(meta_node_is_gated)
+            }
         }
-        return inner_results.into_iter().any(|v| v);
+        Meta::List(_) => false,
     }
-    false
 }
 
 fn path_to_string(path: &syn::Path) -> String {

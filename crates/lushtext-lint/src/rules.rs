@@ -36,7 +36,7 @@ pub fn check_file(
     config: &LintConfig,
     violations: &mut Vec<Violation>,
 ) {
-    let local_aliases = collect_file_type_aliases(&file.items);
+    let local_aliases = collect_level_type_aliases(&file.items);
     let mut visitor = FileRuleVisitor {
         rel_path,
         config,
@@ -50,24 +50,16 @@ pub fn check_file(
     visitor.visit_file(file);
 }
 
-fn collect_file_type_aliases(items: &[syn::Item]) -> AliasMap<'_> {
+fn collect_level_type_aliases(items: &[syn::Item]) -> AliasMap<'_> {
     let mut map = AliasMap::new();
-    collect_aliases_recursive(items, &mut map);
+    extend_level_type_aliases(items, &mut map);
     map
 }
 
-fn collect_aliases_recursive<'a>(items: &'a [syn::Item], map: &mut AliasMap<'a>) {
+fn extend_level_type_aliases<'a>(items: &'a [syn::Item], map: &mut AliasMap<'a>) {
     for item in items {
-        match item {
-            syn::Item::Type(ItemType { ident, ty, .. }) => {
-                map.insert(ident.to_string(), ty);
-            }
-            syn::Item::Mod(item_mod) => {
-                if let Some((_, inner)) = &item_mod.content {
-                    collect_aliases_recursive(inner, map);
-                }
-            }
-            _ => {}
+        if let syn::Item::Type(ItemType { ident, ty, .. }) = item {
+            map.insert(ident.to_string(), ty);
         }
     }
 }
@@ -359,10 +351,16 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
     fn visit_item_mod(&mut self, node: &'ast ItemMod) {
         let prev_gated = self.gated_depth;
         let prev_supp = self.suppressed.clone();
+        let prev_aliases = self.aliases.clone();
         if attrs_have_verification_gate(&node.attrs) {
             self.gated_depth += 1;
         }
         self.suppressed.extend(suppressed_rules(&node.attrs));
+        if self.gated_depth == 0
+            && let Some((_, inner)) = &node.content
+        {
+            extend_level_type_aliases(inner, &mut self.aliases);
+        }
 
         let name = node.ident.to_string();
         if is_ungated_test_seam_name(&name) {
@@ -377,6 +375,7 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
         visit::visit_item_mod(self, node);
         self.gated_depth = prev_gated;
         self.suppressed = prev_supp;
+        self.aliases = prev_aliases;
     }
 
     fn visit_item_struct(&mut self, node: &'ast ItemStruct) {
@@ -402,6 +401,8 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
         self.check_struct_tagged_union(node);
         self.check_struct_gtk_lush_sentinels(node);
 
+        // Evidence telemetry structs intentionally project plain scalar counters
+        // (`*_us`, `*_bytes`, `*_chars`) for observability snapshots.
         if is_boundary_visibility(&node.vis)
             && !name.ends_with("Evidence")
             && let Fields::Named(fields) = &node.fields
@@ -448,6 +449,7 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
             );
         }
 
+        // Evidence telemetry enums intentionally project plain scalar counters.
         if is_boundary_visibility(&node.vis) && !enum_name.ends_with("Evidence") {
             for variant in &node.variants {
                 if attrs_have_verification_gate(&variant.attrs) {
@@ -525,7 +527,7 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
         self.suppressed.extend(suppressed_rules(&node.attrs));
 
         let fname = node.sig.ident.to_string();
-        self.in_exempt_fn = is_ptr_identity_constructor(&fname);
+        self.in_exempt_fn = is_ptr_identity_constructor(self.rel_path, &fname);
         let is_fallback_noop =
             attrs_have_negated_test_gate(&node.attrs) && fn_body_is_pure_noop(&node.block);
         if is_ungated_test_seam_name(&fname)
@@ -619,7 +621,7 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
             self.gated_depth += 1;
         }
         self.suppressed.extend(suppressed_rules(&node.attrs));
-        self.in_exempt_fn = is_ptr_identity_constructor(&node.sig.ident.to_string());
+        self.in_exempt_fn = is_ptr_identity_constructor(self.rel_path, &node.sig.ident.to_string());
         visit::visit_impl_item_fn(self, node);
         self.gated_depth = prev_gated;
         self.suppressed = prev_supp;
@@ -667,7 +669,6 @@ impl<'a, 'ast> Visit<'ast> for FileRuleVisitor<'a, 'ast> {
 
     fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
         if self.rel_path.starts_with("crates/gtk-lush/")
-            && !self.in_exempt_fn
             && matches!(node.op, syn::BinOp::Eq(_) | syn::BinOp::Ne(_))
             && (is_sentinel_literal(&node.left) || is_sentinel_literal(&node.right))
             && (expr_looks_like_state_or_gen(&node.left)
@@ -760,10 +761,13 @@ fn is_trivial_stub_expr(expr: &Expr) -> bool {
     }
 }
 
-fn is_ptr_identity_constructor(name: &str) -> bool {
+fn is_ptr_identity_constructor(rel_path: &str, name: &str) -> bool {
     matches!(
-        name,
-        "editor_id" | "store_key" | "widget_ptr_key" | "from_widget_ptr" | "ptr_key"
+        (rel_path, name),
+        (
+            "crates/lushtext-ui/src/ui/mod.rs",
+            "widget_ptr_key" | "store_key"
+        ) | ("crates/lushtext-ui/src/ui/editor_page/mod.rs", "editor_id")
     )
 }
 

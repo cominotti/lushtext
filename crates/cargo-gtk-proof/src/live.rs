@@ -348,14 +348,20 @@ fn run_mutter_child_with_programs(
     fs::write(case_dir.join("app.pid"), format!("{}\n", app.id()))
         .map_err(|error| format!("cannot write app pid: {error}"))?;
 
-    let result = if let Some(code) = app.wait_for_exit(APP_LAUNCH_SETTLE)? {
-        Err(format!("LushText exited during launch with status {code}"))
-    } else {
-        if first_frame_shell {
-            capture_first_frame_shell_steps(&case, &case_dir)
-        } else {
-            let client = wait_for_initial_automation(&case_dir)?;
-            capture_case_steps(&client, &case, &case_dir)
+    let result = match app.wait_for_exit(APP_LAUNCH_SETTLE)? {
+        Some(process::ProcessExit::Exited(code)) => {
+            Err(format!("LushText exited during launch with status {code}"))
+        }
+        Some(process::ProcessExit::TerminatedBySignal | process::ProcessExit::TimedOut) => {
+            Err("LushText was terminated by signal during launch".to_string())
+        }
+        None => {
+            if first_frame_shell {
+                capture_first_frame_shell_steps(&case, &case_dir)
+            } else {
+                let client = wait_for_initial_automation(&case_dir)?;
+                capture_case_steps(&client, &case, &case_dir)
+            }
         }
     };
     let _ = app.terminate(PROCESS_CLEANUP_TIMEOUT);

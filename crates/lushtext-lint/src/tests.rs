@@ -185,9 +185,9 @@ fn raw_widget_ptr_cast_flags_direct_casts_and_allows_constructors() {
     );
 
     assert_rule_clean(
-        "crates/lushtext-ui/src/ui/editor_page/mod.rs",
+        "crates/lushtext-ui/src/ui/mod.rs",
         r#"
-        pub fn widget_ptr_key(w: &Widget) -> usize {
+        pub(crate) fn widget_ptr_key(w: &Widget) -> usize {
             w.as_ptr() as usize
         }
         "#,
@@ -281,13 +281,23 @@ fn verify_policy_enforces_max_count_and_strict_mode() {
     assert!(verify_policy(&report, &config, true).is_err());
 }
 
+struct TempDirGuard(std::path::PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[test]
 fn scan_workspace_inherits_module_tree_test_utils_gates() {
-    let temp = std::env::temp_dir().join(format!("lushtext-lint-tree-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&temp);
-    fs::create_dir_all(temp.join("crates/demo/src")).expect("create temp dir");
+    let temp = TempDirGuard(
+        std::env::temp_dir().join(format!("lushtext-lint-tree-{}", std::process::id())),
+    );
+    let _ = fs::remove_dir_all(&temp.0);
+    fs::create_dir_all(temp.0.join("crates/demo/src")).expect("create temp dir");
     fs::write(
-        temp.join("crates/demo/src/lib.rs"),
+        temp.0.join("crates/demo/src/lib.rs"),
         r#"
         #[cfg(feature = "test-utils")]
         pub mod test_policy;
@@ -295,7 +305,7 @@ fn scan_workspace_inherits_module_tree_test_utils_gates() {
     )
     .expect("write lib.rs");
     fs::write(
-        temp.join("crates/demo/src/test_policy.rs"),
+        temp.0.join("crates/demo/src/test_policy.rs"),
         r#"
         pub fn expose_for_test() {}
         "#,
@@ -303,11 +313,64 @@ fn scan_workspace_inherits_module_tree_test_utils_gates() {
     .expect("write test_policy.rs");
 
     let config = LintConfig::default();
-    let report = scan_workspace(&temp, &config, &[]).expect("scan succeeds");
+    let report = scan_workspace(&temp.0, &config, &[]).expect("scan succeeds");
     assert!(
         report.violations.is_empty(),
         "gated child module must inherit #[cfg(feature = \"test-utils\")], got: {:?}",
         report.violations
     );
-    let _ = fs::remove_dir_all(&temp);
+}
+
+#[test]
+fn cfg_attr_does_not_gate_and_compound_cfg_and_test_aliases_stay_scoped() {
+    assert_rule_fires(
+        "crates/lushtext-ui/src/ui/window/sample/policy.rs",
+        r#"
+        #[cfg_attr(kani, derive(kani::Arbitrary))]
+        pub struct RestoreFacts {
+            pub legacy_flag: Option<bool>,
+        }
+        "#,
+        RuleId::BoundaryOptionResultBool,
+    );
+
+    assert_rule_clean(
+        "crates/lushtext-services/src/sample.rs",
+        r#"
+        #[cfg(all(target_os = "linux", test))]
+        pub fn helper_for_test() {}
+        "#,
+        RuleId::UngatedTestSeams,
+    );
+
+    assert_rule_clean(
+        "crates/lushtext-services/src/sample.rs",
+        r#"
+        #[cfg(test)]
+        mod tests {
+            type usize = u8;
+        }
+        pub fn byte_helper(count: usize) -> usize {
+            count
+        }
+        "#,
+        RuleId::RawWidgetPtrCast,
+    );
+
+    assert_eq!(
+        crate::normalize_rel_path(
+            std::path::Path::new("/repo"),
+            std::path::Path::new("./crates/gtk-lush/widgets/src/sample.rs"),
+        ),
+        "crates/gtk-lush/widgets/src/sample.rs"
+    );
+    assert_rule_fires(
+        "crates/gtk-lush/widgets/src/sample.rs",
+        r#"
+        fn check_sentinel(state: u64) -> bool {
+            state == u64::MAX
+        }
+        "#,
+        RuleId::GtkLushStateSentinels,
+    );
 }

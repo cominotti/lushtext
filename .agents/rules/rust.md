@@ -515,10 +515,13 @@ Zero-cost `#[repr(transparent)]`, `Copy`, `const fn` domain value types live in
 `lushtext_model::values`:
 
 - **Units (`values/units.rs`)**: `Bytes(u64)`, `Sp(i32)`, `Micros(u64)`,
-  `UnixSecs(u64)`, `UnixMillis(u64)`, `MonotonicMicros(u64)`, `CharCount(u64)`,
-  `LineIndex(u32)`, `LineNumber(NonZeroU64)`, and `TabWidth` (`1..=12`) with
-  saturating/checked arithmetic and compile-time `size_of` layout assertions
-  (`const _: () = assert!(...)`).
+  `CharCount(u64)`, `LineIndex(u32)`, `LineNumber(NonZeroU64)`, and `TabWidth`
+  (`1..=12`, validated on `try_new` and `Deserialize`) with saturating/checked
+  arithmetic and compile-time `size_of` layout assertions (`const _: () =
+  assert!(...)`).
+- **Timestamps (`values/timestamps.rs`)**: `UnixSecs(u64)`, `UnixMillis(u64)`,
+  and `MonotonicMicros(i64)` with checked/saturating elapsed math and
+  `#[serde(transparent)]`.
 - **Generations & IDs (`values/generations.rs`, `values/ids.rs`)**: generated via
   `define_generation!` (monotonic `.next()` via `wrapping_add(1)`) and
   `define_id!` (`EditorId`, `DraftId`, `SnapshotId`, `StoreKey`, `WidgetPtrKey`,

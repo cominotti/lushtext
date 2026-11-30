@@ -113,7 +113,10 @@ impl LoggedChild {
     }
 
     /// Wait briefly for natural child exit without forcing cleanup.
-    pub(crate) fn wait_for_exit(&mut self, timeout: Duration) -> Result<Option<i32>, String> {
+    pub(crate) fn wait_for_exit(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<Option<ProcessExit>, String> {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(status) = self
@@ -122,7 +125,10 @@ impl LoggedChild {
                 .map_err(|error| format!("cannot poll child process: {error}"))?
             {
                 self.finish_logging()?;
-                return Ok(status.code());
+                let exit = status
+                    .code()
+                    .map_or(ProcessExit::TerminatedBySignal, ProcessExit::Exited);
+                return Ok(Some(exit));
             }
             if Instant::now() >= deadline {
                 return Ok(None);
@@ -503,7 +509,7 @@ mod tests {
             .wait_for_exit(Duration::from_secs(1))
             .expect("wait for child");
 
-        assert_eq!(exit_code, Some(7));
+        assert_eq!(exit_code, Some(ProcessExit::Exited(7)));
         assert!(
             fs::read_to_string(&log_path)
                 .expect("log text")
@@ -555,9 +561,22 @@ mod tests {
             .expect("wait for child");
         let log_text = fs::read_to_string(&log_path).expect("log text");
 
-        assert_eq!(exit_code, Some(0));
+        assert_eq!(exit_code, Some(ProcessExit::Exited(0)));
         assert!(fs::metadata(&log_path).expect("log metadata").len() < 70_000);
         assert!(log_text.contains("[truncated "));
+    }
+
+    #[test]
+    fn logged_child_wait_for_exit_distinguishes_signal_from_timeout() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let log_path = tempdir.path().join("signal-child.log");
+
+        let mut child = start_logged_child("/bin/sh", &["-c", "kill -KILL $$"], &[], &log_path)
+            .expect("logged child");
+        let exit = child
+            .wait_for_exit(Duration::from_secs(1))
+            .expect("wait for signaled child");
+        assert_eq!(exit, Some(ProcessExit::TerminatedBySignal));
     }
 
     #[test]

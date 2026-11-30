@@ -153,9 +153,13 @@ fn split_view_restore_facts(window: &super::LushtextWindow) -> SplitViewRestoreF
     let settings = &window.imp().settings;
     SplitViewRestoreFacts {
         migrated: settings.boolean(keys::SPLIT_VIEW_LAYOUT_MIGRATED),
-        legacy_sidebar_visible: settings
-            .user_value(keys::SIDEBAR_VISIBLE)
-            .map(|_| settings.boolean(keys::SIDEBAR_VISIBLE)),
+        legacy_sidebar_visible: match settings.user_value(keys::SIDEBAR_VISIBLE) {
+            None => super::policy::LegacySidebarVisibility::Unset,
+            Some(_) if settings.boolean(keys::SIDEBAR_VISIBLE) => {
+                super::policy::LegacySidebarVisibility::Visible
+            }
+            Some(_) => super::policy::LegacySidebarVisibility::Hidden,
+        },
         current_width: Sp::new(current_window_width(window)),
         stored_workspace_visible: settings.boolean(keys::WORKSPACE_SIDEBAR_VISIBLE),
         stored_properties_visible: settings.boolean(keys::PROPERTIES_SIDEBAR_VISIBLE),

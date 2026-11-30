@@ -221,14 +221,17 @@ impl MonotonicMicros {
     /// Add `delta`, saturating at `i64::MAX`.
     #[must_use]
     pub const fn saturating_add(self, delta: Micros) -> Self {
-        let step = delta.as_us();
-        #[expect(clippy::cast_possible_wrap, reason = "step is clamped to <= i64::MAX")]
-        let clamped = if step > i64::MAX as u64 {
+        let sum = (self.0 as i128).saturating_add(delta.as_us() as i128);
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "clamped to <= i64::MAX above and delta >= 0"
+        )]
+        let clamped = if sum > i64::MAX as i128 {
             i64::MAX
         } else {
-            step as i64
+            sum as i64
         };
-        Self(self.0.saturating_add(clamped))
+        Self(clamped)
     }
 
     /// Return elapsed [`Micros`] from `self` to `later` if `later >= self` without overflow.
@@ -285,6 +288,14 @@ mod tests {
         assert_eq!(m0.checked_elapsed(m1), Some(Micros::from_us(250)));
         assert_eq!(m1.checked_elapsed(m0), None);
         assert_eq!(m1.saturating_elapsed(m0), Micros::ZERO);
+        assert_eq!(
+            MonotonicMicros::new(-10).saturating_add(Micros::from_us((i64::MAX as u64) + 10)),
+            MonotonicMicros::new(i64::MAX)
+        );
+        assert_eq!(
+            MonotonicMicros::new(i64::MIN).saturating_add(Micros::from_us(u64::MAX)),
+            MonotonicMicros::new(i64::MAX)
+        );
         assert_eq!(serde_json::to_string(&UnixSecs::new(7)).expect("json"), "7");
     }
 }

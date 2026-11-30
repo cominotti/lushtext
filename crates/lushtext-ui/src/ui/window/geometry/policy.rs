@@ -562,6 +562,22 @@ fn dual_sidebar_window_width_for_center(center_width_sp: Sp, workspace_width_sp:
     Sp::new(i32::try_from(width).unwrap_or(i32::MAX))
 }
 
+/// Stored legacy `sidebar-visible` value when migrating an unmigrated profile.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub(in crate::ui::window) enum LegacySidebarVisibility {
+    #[default]
+    Unset,
+    Hidden,
+    Visible,
+}
+
+impl LegacySidebarVisibility {
+    const fn visible_or_default(self) -> bool {
+        !matches!(self, Self::Hidden)
+    }
+}
+
 /// The stored facts the split-view restore is planned from, all float-free.
 ///
 /// The adapter (`execution::split_view_restore_facts`) reads GSettings once;
@@ -573,7 +589,7 @@ pub(in crate::ui::window) struct SplitViewRestoreFacts {
     /// `split-view-layout-migrated`.
     pub(in crate::ui::window) migrated: bool,
     /// The legacy `sidebar-visible` value when the user ever stored one.
-    pub(in crate::ui::window) legacy_sidebar_visible: Option<bool>,
+    pub(in crate::ui::window) legacy_sidebar_visible: LegacySidebarVisibility,
     /// The window width the restore sizes the panes against.
     pub(in crate::ui::window) current_width: Sp,
     /// `workspace-sidebar-visible` as stored.
@@ -631,7 +647,7 @@ pub(in crate::ui::window) fn plan_split_view_restore(
         )
     } else {
         (
-            facts.legacy_sidebar_visible.unwrap_or(true),
+            facts.legacy_sidebar_visible.visible_or_default(),
             false,
             WorkspaceSidebarWidthPreset::DEFAULT,
         )
@@ -667,7 +683,7 @@ pub(in crate::ui::window) fn legacy_split_view_restore(
     let mut preset = facts.stored_workspace_preset;
     // migrate_split_view_settings
     if !facts.migrated {
-        workspace_visible = facts.legacy_sidebar_visible.unwrap_or(true);
+        workspace_visible = facts.legacy_sidebar_visible.visible_or_default();
         preset = WorkspaceSidebarWidthPreset::DEFAULT;
         properties_visible = false;
     }
@@ -1503,13 +1519,16 @@ mod tests {
 mod restore_plan_tests {
     use lushtext_model::values::Sp;
 
-    use super::{SplitViewRestoreFacts, legacy_split_view_restore, plan_split_view_restore};
+    use super::{
+        LegacySidebarVisibility, SplitViewRestoreFacts, legacy_split_view_restore,
+        plan_split_view_restore,
+    };
     use crate::ui::sidebar::width_preset::WorkspaceSidebarWidthPreset;
 
     fn facts(migrated: bool) -> SplitViewRestoreFacts {
         SplitViewRestoreFacts {
             migrated,
-            legacy_sidebar_visible: None,
+            legacy_sidebar_visible: LegacySidebarVisibility::Unset,
             current_width: Sp::new(1280),
             stored_workspace_visible: true,
             stored_properties_visible: true,
@@ -1526,11 +1545,18 @@ mod restore_plan_tests {
 
     #[test]
     fn a_fresh_profile_takes_the_legacy_intent_and_the_default_preset() {
-        for legacy in [None, Some(false), Some(true)] {
+        for legacy in [
+            LegacySidebarVisibility::Unset,
+            LegacySidebarVisibility::Hidden,
+            LegacySidebarVisibility::Visible,
+        ] {
             let mut fresh = facts(false);
             fresh.legacy_sidebar_visible = legacy;
             let plan = plan_split_view_restore(fresh);
-            assert_eq!(plan.workspace_visible, legacy.unwrap_or(true));
+            assert_eq!(
+                plan.workspace_visible,
+                !matches!(legacy, LegacySidebarVisibility::Hidden)
+            );
             assert!(!plan.properties_visible);
             assert_eq!(plan.workspace_preset, WorkspaceSidebarWidthPreset::DEFAULT);
         }
