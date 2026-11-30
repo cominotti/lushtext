@@ -545,7 +545,11 @@ fn any_step_budget() -> SliceBudget {
     kani::assume((1..=8).contains(&bytes) && (1..=3).contains(&chars));
     SliceBudget {
         bytes,
-        chars: if limited { chars } else { u64::MAX },
+        chars: if limited {
+            Some(CharCount::new(chars))
+        } else {
+            None
+        },
     }
 }
 

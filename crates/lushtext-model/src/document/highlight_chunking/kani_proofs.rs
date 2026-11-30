@@ -70,7 +70,7 @@ fn the_install_order_is_chunked_exactly_where_stated() {
 #[kani::proof]
 fn a_chunked_language_is_gated_above_its_attach_threshold_only_by_the_scale() {
     let language = any_language();
-    let cap = any_markdown_cap();
+    let cap = any_markdown_cap().map(crate::values::Bytes::as_bytes);
     assert!(language.attach_after_install_threshold() <= language.syntax_size_threshold_with(cap));
     if !language.chunk_highlighted_with(cap) {
         assert_eq!(
