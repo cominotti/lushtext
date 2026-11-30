@@ -44,14 +44,14 @@ pub fn collect_gated_module_files(root: &Path, scan_roots: &[String]) -> HashSet
             .filter(|e| e.file_type().is_file())
         {
             let path = entry.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
                 continue;
             };
             if matches!(name, "lib.rs" | "main.rs")
                 && path
                     .parent()
                     .and_then(|p| p.file_name())
-                    .and_then(|n| n.to_str())
+                    .and_then(std::ffi::OsStr::to_str)
                     == Some("src")
             {
                 walk_module_file(path, false, &mut gated_files, &mut visited);
@@ -117,7 +117,10 @@ fn walk_items_for_modules(
 
 fn module_children_dir(file_path: &Path) -> PathBuf {
     let parent = file_path.parent().unwrap_or_else(|| Path::new("."));
-    let stem = file_path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let stem = file_path
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .unwrap_or("");
     if matches!(stem, "lib" | "main" | "mod") {
         parent.to_path_buf()
     } else {

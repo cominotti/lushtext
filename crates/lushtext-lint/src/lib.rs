@@ -145,7 +145,7 @@ fn collect_rust_files(root: &Path, scan_roots: &[String]) -> Result<Vec<PathBuf>
             ));
         }
         if candidate.is_file() {
-            if candidate.extension().and_then(|e| e.to_str()) == Some("rs")
+            if candidate.extension().and_then(std::ffi::OsStr::to_str) == Some("rs")
                 && seen.insert(candidate.clone())
             {
                 out.push(candidate);
@@ -158,7 +158,7 @@ fn collect_rust_files(root: &Path, scan_roots: &[String]) -> Result<Vec<PathBuf>
             .filter(|e| e.file_type().is_file())
         {
             let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) == Some("rs")
+            if p.extension().and_then(std::ffi::OsStr::to_str) == Some("rs")
                 && !p.components().any(|c| c.as_os_str() == "target")
             {
                 let pb = p.to_path_buf();
