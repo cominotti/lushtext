@@ -36,8 +36,22 @@ the shared workstation, and which verification runs a change makes, is in
 
 ## Dev Builds
 
-Use `invowk cmd` commands for development; `invowk cmd` prints the catalogue. For
-fast single-package feedback loops during local editing, `invowk cmd check clippy-pkg`,
+Use `invowk cmd` commands for development; `invowk cmd` prints the catalogue.
+Fast local loops (`check fmt`, `check pkg`, `test pkg`, `test unit`, `test fast`,
+`build fast`, and `blueprint generate`) define scoped `watch` patterns so
+`invowk cmd --ivk-watch` (`-W`) re-runs on relevant source edits while ignoring
+`target/**` and `build/**`, and `invowk completion <bash|zsh|fish> --alias <name> --prefix "cmd"`
+can generate wrapper shell completions.
+
+When modifying `invowkfile.cue` or Invowk task wiring, follow the Invowk `0.20.0`
+authoring and verification loop:
+1. Consult `invowk agent guide` and `invowk agent schema invowkfile` before changing CUE fields.
+2. Validate syntax, tree rules, and command names with `invowk validate ./invowkfile.cue`.
+3. Inspect runtime/env resolution without side effects via `invowk cmd --ivk-dry-run <command>`.
+4. Run `invowk audit --severity low ./invowkfile.cue` (enforced by `invowk cmd check invowkfile`).
+5. Keep host environment inheritance scoped to least-privilege runtime profiles (`_rt_native`, `_rt_release`, `_rt_cominotti_signing`, `_rt_flathub_domain`, `_rt_sonar`) rather than adding credentials to `_env_allow_base`.
+
+For fast single-package feedback loops during local editing, `invowk cmd check clippy-pkg`,
 `invowk cmd check pkg`, and `invowk cmd test pkg` accept `PKG=<crate>` (defaulting to
 `lushtext-ui`, with `--filter <substring>` on `invowk cmd test pkg`), keeping the shared
 `target/` debug fingerprints intact; `invowk cmd build fast` and `invowk cmd test fast`
@@ -1310,7 +1324,7 @@ blocks: `CARGO_DENY_VERSION=0.19.8`, `CARGO_NEXTEST_VERSION=0.9.151`,
 (with `CARGO_PUBLIC_API_SHA256=80f55cea…7511`, the crate's checksum, and
 `CARGO_PUBLIC_API_OPENSSL_SYS_VERSION=0.9.118`, its one lockfile override; see
 the GTK Lush Family Foundation section), `GTK_LUSH_MSRV=1.98.0`, and `GTK_LUSH_PUBLIC_API_TOOLCHAIN=nightly-2026-06-01`;
-`KANI_VERSION` comes from the `invowkfile.cue`. Update the pin and rerun the affected
+`KANI_VERSION` and `[tools.invowk]` come from `scripts/tooling-pins.toml`. Update the pin and rerun the affected
 local validation command when intentionally refreshing a tool.
 
 **When bumping gtk-rs:** update the Fedora version in `ci.yml` and

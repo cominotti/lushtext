@@ -185,7 +185,7 @@ run_one() {
             ;;
         end-user-smoke-workflow)
             echo "Checking end-user smoke workflow matrix..."
-            ./scripts/check-end-user-smoke-workflow.py
+            ./scripts/check-end-user-smoke-workflow.py --self-test
             python3 scripts/smoke_warning_classifiers.py --self-test
             ;;
         workflow-timeouts)
