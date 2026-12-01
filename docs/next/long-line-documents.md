@@ -5383,7 +5383,7 @@ and this section the posture and the evidence.
 
 ## ZI `zoom-indicator-and-gesture-controls` (non-inferiority verdict, 2026-12-01)
 
-- **Status:** implemented on branch `zoom-indicator-and-gesture-controls` (`976fc36c`) against `main` (`32b5456c`). Design: `openspec/changes/zoom-indicator-and-gesture-controls/design.md`. Timing artifacts: `.claude/handoffs/zoom-indicator-and-gesture-controls/` (`timing-verdict.md`, `timing-rounds.log`, `timing-quiet.log`).
+- **Status:** implemented on branch `zoom-indicator-and-gesture-controls` (`976fc36c`) against `main` (`32b5456c`), archived `2026-12-01`. Design: `openspec/changes/archive/2026-12-01-zoom-indicator-and-gesture-controls/design.md`. Timing artifacts: `.claude/handoffs/zoom-indicator-and-gesture-controls/` (`timing-verdict.md`, `timing-rounds.log`, `timing-quiet.log`).
 - **Axioms added & verified:** **A136** (`textview.tab-content-preview-surface.<class> > text { font-size: <zoom>%; }` scales proportional Markdown preview prose without double-scaling embedded `.monospace` code blocks or reloading CSS providers; verified on GNOME 50/51/nightly SDKs + host), **A137** (`PropagationPhase::Capture` `EventControllerScroll` with `BOTH_AXES` intercepts `Ctrl+Scroll` over nested scrollers without leaking scroll offsets while forwarding plain wheel/touchpad scroll; verified on host and cleanly skipped in container SDKs).
 - **Timing verdict (`Verdict class: non-inferiority`, 4 kept interleaved rounds `main-r1 -> branch-r1 -> main-r2 -> branch-r2` on reference CPUs `8-23`, `quiet-gate.py` `run_busy` `1.13–2.34 < 4.0`, plain variant, 3 reps/round): MET.**
   - `dense/2000/wrap-on` `zoom-step`: `main` `30,235 µs` vs branch `29,576 µs` (`−659 µs`)
