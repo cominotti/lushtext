@@ -176,6 +176,38 @@ The record is
   the triggers are in the deferral inventory. The models stay in
   `formal/evaluation/verus/` as disposable evidence.
 
+**Measured on 2026-12-01: Complementary Verification Lanes (Phase B).** Phase B
+of `evaluate-complementary-verification-lanes` measured three complementary
+lanes outside CBMC without touching `crates/` or `.github/`. The decision
+record is [`formal-verification-complementary-lanes.md`](./formal-verification-complementary-lanes.md).
+
+- **Track B1 (ESBMC `v8.8` over Kani `0.68.0` GOTO binaries): Reject/Defer.**
+  `esbmc --binary` requires `--function <mangled>` and
+  `--ignore-property-class reachability_check --ignore-property-class cover`,
+  matches 7/8 `widgets-geometry` and 2/3 `core-replace-protocol` harnesses,
+  but **fails calibration** by timing out (`180 s` cap) on
+  `slice_covers_the_visible_intersection_on_whole_pixels` (`183.1 s`) and
+  `an_apply_run_keeps_every_target_recoverable` (`183.0 s`, `7,176 MiB` —
+  `>30 min` / ~42% RAM unbounded), and hits 180 s / `14,336 MiB` ceilings on
+  `minimap` and `replace/stream` probes (`settings_write_batch` `--k-induction`
+  passed in `7.0 s` / `329 MiB`).
+- **Track B2 (`stateright-shared` + `tasks-concurrency`): Adopt-in-follow-up.**
+  Running `stateright 0.31.0` directly against `journal_model.rs` inside an
+  ephemeral detached scratch worktree reproduces L1 (`0.4 s`), K8 (`0.1 s`),
+  `TwoWindowScope` at 7 actions (`3.4 s` / `42 MiB` / `3,317,157` states), and
+  `SingleWindowScope` at 8 actions (`171.5 s` / `4,620 MiB` / `287,640,515`
+  states) with zero `env.rs` drift; `tasks-concurrency` (`loom 0.7.3` +
+  `stateright 0.31.0`) catches wakeup, `CompletionUnwindGuard`, and
+  `SlotGuard` main-thread invariants on `crates/gtk-lush/tasks/src/lib.rs` in
+  `<1 s`.
+- **Track B3 (ASan/LSan on C/FFI boundaries): Adopt-in-follow-up (local /
+  nightly).** With `nightly-2026-08-21` `-Z sanitizer=address`,
+  `scripts/heavy.sh --mem 16G` (no `RLIMIT_AS`), and minimal DSO suppressions
+  (`formal/evaluation/asan/lsan.supp`: `libfontconfig.so`, `libglib-2.0.so`)
+  scoped solely to the test binary, OOB/UAF calibration probes fail as
+  expected (`0.1 s`) and all three GTK/GLib C/FFI probes pass (`0.1 s`–`4.3 s`,
+  `13`–`318 MiB` RSS).
+
 ## 3. Phases
 
 **Final lane run (2026-09-23, `make kani`, all five shards, Kani 0.68.0 /

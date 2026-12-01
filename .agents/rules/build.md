@@ -644,14 +644,16 @@ are in [`testing.md`](./testing.md). This section covers the lane.
 - **Tool.** Kani is the programme's **only** formal tool
   (`docs/next/formal-verification.md` §2). Do not add a second specification
   language without a recorded maintainer decision. The disposable Quint vs
-  TLA+ and Verus evaluation models in `formal/evaluation/` run only through
-  the local-only `invowk cmd kani formal-eval` (`FORMAL_EVAL_TARGET=verus-*` for
-  Verus, run directly, never inside one `heavy.sh`: the script wraps each
-  check in its own `heavy.sh` call), which is never a prerequisite of `invowk cmd check`, `invowk cmd check policy`,
-  `test`, `kani`, or `end-user-smoke`. `formal/evaluation/verus/proofs` and
-  `formal/evaluation/verus/drift` are standalone packages in the root
-  `Cargo.toml` `exclude`, built with Verus's pinned rustc and with the
-  workspace toolchain respectively.
+  TLA+, Verus, and complementary-lane evaluation models in
+  `formal/evaluation/` run only through the local-only
+  `invowk cmd formal eval` (`invowk cmd kani formal-eval` alias;
+  `--target verus-*`, `esbmc-*`, `b2-shared`, `b2-tasks`, `b2-all`,
+  `asan-probe`, `phase-b-all`, run directly, never inside one `heavy.sh`: the
+  script wraps each build/check in its own `heavy.sh --mem 16G` call), which
+  is never a prerequisite of `invowk cmd check`, `invowk cmd check policy`,
+  `test`, `kani`, or `end-user-smoke`. Standalone packages under
+  `formal/evaluation/` (`verus/proofs`, `verus/drift`, `stateright-shared`,
+  `tasks-concurrency`) stay excluded in the root `Cargo.toml`.
 - **Pin.** `[rust].kani_version` in `scripts/tooling-pins.toml`, currently `0.68.0` (CBMC 6.11.0), is
   the only copy: `.github/workflows/kani.yml`'s `shards` job derives it from
   the `invowkfile.cue`. Kani pins its own nightly, independent of
