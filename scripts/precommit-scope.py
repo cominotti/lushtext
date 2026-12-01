@@ -5,12 +5,13 @@
 Design D8 of openspec/changes/archive/2026-11-15-reduce-build-disk-writes.
 
 Usage:
-  scripts/precommit-scope.py docs-only                 # exit 0 only for a staged docs-only commit
-  scripts/precommit-scope.py docs-only-range BASE HEAD # exit 0 only when BASE...HEAD is non-empty and all docs
-  scripts/precommit-scope.py tooling-only              # exit 0 only for a staged docs/allowlisted-tooling commit
-  scripts/precommit-scope.py verify-scope-range B H    # print docs-only | tooling-only | full (fail-closed)
-  scripts/precommit-scope.py verify-scope-worktree [B] # print docs-only | tooling-only | full (fail-closed)
-  scripts/precommit-scope.py gtk-lush-changed          # exit 0 when staged diff touches GTK Lush family crates
+  scripts/precommit-scope.py docs-only                   # exit 0 only for a staged docs-only commit
+  scripts/precommit-scope.py docs-only-range BASE HEAD   # exit 0 only when BASE...HEAD is non-empty and all docs
+  scripts/precommit-scope.py tooling-only                # exit 0 only for a staged docs/allowlisted-tooling commit
+  scripts/precommit-scope.py verify-scope-range B H      # print docs-only | tooling-only | full (fail-closed)
+  scripts/precommit-scope.py verify-scope-worktree [B]   # print docs-only | tooling-only | full (fail-closed)
+  scripts/precommit-scope.py self-tests-needed-worktree [B] # exit 0 when tooling/CI/toolchain diffs need self-tests
+  scripts/precommit-scope.py gtk-lush-changed            # exit 0 when staged diff touches GTK Lush family crates
   scripts/precommit-scope.py gtk-lush-changed-range B H
   scripts/precommit-scope.py axioms-changed            # exit 0 when staged diff touches GTK axioms or headless runner
   scripts/precommit-scope.py axioms-changed-range B H
@@ -97,12 +98,37 @@ TOOLING_ONLY_CONFIG_EXACT = frozenset(
         "ruff.toml",
         "ty.toml",
         "scripts/lint-advisory-policy.toml",
+        ".agents/skills/skill-policy.toml",
+    }
+)
+TOOLING_ONLY_WORKFLOW_EXACT = frozenset(
+    {
+        ".claude/workflows/programme-change.js",
+        ".claude/workflows/programme-change.test.mjs",
     }
 )
 TOOLING_ONLY_RUNTIME_ONLY_EXACT = frozenset(
     {
         "scripts/sonar-local.sh",
         "scripts/lint-advisory.py",
+    }
+)
+DOCS_ONLY_FORBIDDEN_SUFFIXES = (".py", ".sh", ".js", ".mjs", ".rs")
+DOCS_ONLY_SKILL_SCRIPTS_RE = re.compile(r"^\.agents/skills/[^/]+/scripts/")
+SELF_TEST_TRIGGER_PREFIXES = (
+    "scripts/",
+    ".githooks/",
+    ".github/",
+    ".claude/workflows/",
+    "build-aux/",
+)
+SELF_TEST_TRIGGER_EXACT = frozenset(
+    {
+        "invowkfile.cue",
+        "rust-toolchain.toml",
+        "ruff.toml",
+        "ty.toml",
+        "sonar-project.properties",
     }
 )
 TOOLING_ONLY_SCRIPT_EXACT = frozenset(
@@ -152,7 +178,10 @@ TOOLING_ONLY_SCRIPT_EXACT = frozenset(
     }
 )
 TOOLING_ONLY_EXACT = (
-    TOOLING_ONLY_CONFIG_EXACT | TOOLING_ONLY_RUNTIME_ONLY_EXACT | TOOLING_ONLY_SCRIPT_EXACT
+    TOOLING_ONLY_CONFIG_EXACT
+    | TOOLING_ONLY_WORKFLOW_EXACT
+    | TOOLING_ONLY_RUNTIME_ONLY_EXACT
+    | TOOLING_ONLY_SCRIPT_EXACT
 )
 TOOLING_ONLY_PREFIXES = (".githooks/",)
 AXIOMS_PREFIXES = (
@@ -215,10 +244,12 @@ def allowlisted(rel: str) -> bool:
     rel = rel.replace("\\", "/")
     if rel.startswith(("../", "/")):
         return False
-    # Runtime smoke helper scripts executed by run-accessibility-smoke.sh and
-    # run-visual-smoke.sh must stay off the docs-only allowlist so verify-local
-    # and pre-commit cannot short-circuit them.
-    if rel.startswith(".agents/skills/gtk-agentic-debugging/scripts/"):
+    # All skill scripts, workflow scripts/tests, and skill policy manifest stay off docs-only.
+    if DOCS_ONLY_SKILL_SCRIPTS_RE.match(rel):
+        return False
+    if rel.startswith(".claude/workflows/") or rel == ".agents/skills/skill-policy.toml":
+        return False
+    if rel.endswith(DOCS_ONLY_FORBIDDEN_SUFFIXES):
         return False
     # Normative GTK axiom ledger changes drive GTK Axioms CI and verify-local.
     if rel == AXIOM_LEDGER_PATH:
@@ -229,10 +260,29 @@ def allowlisted(rel: str) -> bool:
     return "/" not in rel and rel.endswith(".md")
 
 
+def is_self_test_trigger_path(rel: str) -> bool:
+    """Whether a changed path requires running pure script self-test suites."""
+    norm = rel.replace("\\", "/")
+    if norm in SELF_TEST_TRIGGER_EXACT:
+        return True
+    if norm.startswith(SELF_TEST_TRIGGER_PREFIXES):
+        return True
+    return bool(DOCS_ONLY_SKILL_SCRIPTS_RE.match(norm))
+
+
+def self_tests_needed_worktree(repo: Path, base_ref: str | None = "origin/main") -> tuple[bool, str]:
+    """Fail-closed query: return True when tooling, CI, toolchain, or force flags require self-tests."""
+    if os.environ.get("VERIFY_FORCE_FULL") == "1":
+        return True, "VERIFY_FORCE_FULL=1"
+    if os.environ.get("LUSHTEXT_FORCE_SELF_TESTS") == "1":
+        return True, "LUSHTEXT_FORCE_SELF_TESTS=1"
+    return _worktree_matches(repo, base_ref or "origin/main", is_self_test_trigger_path, "self-tests")
+
+
 def tooling_allowlisted(rel: str) -> bool:
     """Whether `rel` is on the docs-only or exact-path tooling-only allowlist."""
     norm = rel.replace("\\", "/")
-    if norm.startswith(("../", "/")):
+    if norm.startswith(("../", "/")) or norm.endswith(".rs"):
         return False
     return allowlisted(norm) or norm in TOOLING_ONLY_EXACT or norm.startswith(TOOLING_ONLY_PREFIXES)
 
@@ -267,8 +317,20 @@ def _git_env() -> dict[str, str]:
     return env
 
 
+def _git_safe_args(repo: Path) -> list[str]:
+    args = ["-c", f"safe.directory={repo}"]
+    resolved = repo.resolve()
+    if resolved != repo:
+        args.extend(["-c", f"safe.directory={resolved}"])
+    return args
+
+
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=_git_env())
+    return subprocess.run(
+        ["git", *_git_safe_args(repo), "-C", str(repo), *args],
+        capture_output=True,
+        env=_git_env(),
+    )
 
 
 def docs_only(repo: Path) -> tuple[bool, str]:
@@ -532,14 +594,14 @@ def _working_tree_hash(repo: Path) -> tuple[bool, str, str | None]:
         env = _git_env()
         env["GIT_INDEX_FILE"] = str(Path(tmp) / "index")
         add = subprocess.run(
-            ["git", "-C", str(repo), "add", "-A"],
+            ["git", *_git_safe_args(repo), "-C", str(repo), "add", "-A"],
             capture_output=True,
             env=env,
         )
         if add.returncode != 0:
             return False, "failed to hash working tree", None
         wt = subprocess.run(
-            ["git", "-C", str(repo), "write-tree"],
+            ["git", *_git_safe_args(repo), "-C", str(repo), "write-tree"],
             capture_output=True,
             env=env,
         )
@@ -884,9 +946,14 @@ def _parse_run_suite_checks(text: str, mode_name: str) -> list[str] | None:
             continue
         if stripped == ";;":
             break
-        if stripped.startswith("run_suite"):
+        suite_prefix = None
+        if stripped.startswith("run_parallel_suite"):
+            suite_prefix = "run_parallel_suite"
+        elif stripped.startswith("run_suite"):
+            suite_prefix = "run_suite"
+        if suite_prefix is not None:
             collecting = True
-            rest = stripped[len("run_suite") :].strip()
+            rest = stripped[len(suite_prefix) :].strip()
             if rest.endswith("\\"):
                 items.extend(rest[:-1].split())
             elif rest:
@@ -910,33 +977,55 @@ def _invowk_policy_findings(invowkfile: Path, check_policy_sh: Path, repo: Path 
         return ["missing scripts/check-policy.sh"]
 
     invowk_text = invowkfile.read_text(encoding="utf-8")
-    for expected in ('"./scripts/check-policy.sh full"', '"./scripts/check-policy.sh scripts"', '"./scripts/check-policy.sh docs"'):
-        if expected not in invowk_text:
-            findings.append(f"invowkfile.cue is missing {expected}")
+    for mode in ("full", "repo", "self-tests", "scripts", "docs"):
+        if not re.search(rf"\./scripts/check-policy\.sh\s+{re.escape(mode)}\b", invowk_text):
+            findings.append(f"invowkfile.cue is missing ./scripts/check-policy.sh {mode}")
 
     policy_text = check_policy_sh.read_text(encoding="utf-8")
     cases = _parse_run_one_cases(policy_text)
-    full_checks = _parse_run_suite_checks(policy_text, "full")
+    repo_checks = _parse_run_suite_checks(policy_text, "repo")
+    self_test_checks = _parse_run_suite_checks(policy_text, "self-tests")
     scripts_checks = _parse_run_suite_checks(policy_text, "scripts")
-    if full_checks is None:
-        return [*findings, "scripts/check-policy.sh is missing full) run_suite list"]
+    if repo_checks is None:
+        return [*findings, "scripts/check-policy.sh is missing repo) run_suite/run_parallel_suite list"]
+    if self_test_checks is None:
+        return [*findings, "scripts/check-policy.sh is missing self-tests) run_suite/run_parallel_suite list"]
     if scripts_checks is None:
-        return [*findings, "scripts/check-policy.sh is missing scripts) run_suite list"]
+        return [*findings, "scripts/check-policy.sh is missing scripts) run_suite/run_parallel_suite list"]
 
+    full_universe = set(repo_checks) | set(self_test_checks)
     excluded_from_scripts = {"hakari", "rust-ast-policy", "visual-proof-policy", "blueprint"}
-    missing = sorted((set(full_checks) - excluded_from_scripts) - set(scripts_checks))
-    if missing:
-        findings.append(f"check-policy.sh scripts) is missing full) check(s): {', '.join(missing)}")
+    scripts_substitutes = {"ui-template-contract"}
+    missing_from_scripts = sorted((full_universe - excluded_from_scripts) - set(scripts_checks))
+    if missing_from_scripts:
+        findings.append(f"check-policy.sh scripts) is missing full check(s): {', '.join(missing_from_scripts)}")
+    missing_from_full = sorted((set(scripts_checks) - scripts_substitutes) - full_universe)
+    if missing_from_full:
+        findings.append(f"check-policy.sh repo)/self-tests) is missing scripts check(s): {', '.join(missing_from_full)}")
     forbidden = sorted(set(scripts_checks) & excluded_from_scripts)
     if forbidden:
         findings.append(f"check-policy.sh scripts) must not include Cargo/Blueprint check(s): {', '.join(forbidden)}")
 
+    orphans = sorted(set(cases) - (full_universe | scripts_substitutes))
+    if orphans:
+        findings.append(f"check-policy.sh run_one() has orphan check(s): {', '.join(orphans)}")
+
+    def _mode_body(mode: str) -> str:
+        m_mode = re.search(rf"^\s*{re.escape(mode)}\)\s*$", policy_text, re.M)
+        if m_mode is None:
+            return ""
+        end_idx = policy_text.find(";;", m_mode.end())
+        return policy_text[m_mode.start() : end_idx] if end_idx != -1 else policy_text[m_mode.start() :]
+
+    self_test_body = _mode_body("self-tests")
+    scripts_body = _mode_body("scripts")
+    if "./scripts/install-ci-tool.sh --self-test" not in self_test_body:
+        findings.append("check-policy.sh self-tests) must run ./scripts/install-ci-tool.sh --self-test")
+    if "./scripts/install-ci-tool.sh --self-test" not in scripts_body:
+        findings.append("check-policy.sh scripts) must run ./scripts/install-ci-tool.sh --self-test")
+
     body_chunks = [cases.get(name, "") for name in scripts_checks]
-    m_scripts = re.search(r"^\s*scripts\)\s*$", policy_text, re.M)
-    if m_scripts is not None:
-        end_idx = policy_text.find(";;", m_scripts.end())
-        if end_idx != -1:
-            body_chunks.append(policy_text[m_scripts.start() : end_idx])
+    body_chunks.append(scripts_body)
     joined = "\n".join(body_chunks)
     if repo is not None:
         for driver in sorted(set(re.findall(r"scripts/[A-Za-z0-9_.-]+\.sh", joined))):
@@ -947,6 +1036,26 @@ def _invowk_policy_findings(invowkfile: Path, check_policy_sh: Path, repo: Path 
     for script in sorted(TOOLING_ONLY_SCRIPT_EXACT):
         if script not in joined:
             findings.append(f"tooling-only script {script} is not exercised by check-policy.sh scripts)")
+    if TOOLING_ONLY_WORKFLOW_EXACT and "scripts/check-workflow-scripts.sh" not in joined:
+        findings.append("tooling-only workflow scripts are not exercised by scripts/check-workflow-scripts.sh in scripts)")
+    return findings
+
+
+def _zero_rs_allowlist_findings(repo: Path) -> list[str]:
+    findings: list[str] = []
+    for source in rust_sources(repo):
+        rel = source.relative_to(repo).as_posix()
+        if allowlisted(rel) or tooling_allowlisted(rel):
+            findings.append(f"Rust source {rel} matched docs-only or tooling-only allowlist")
+    for sample in (
+        "docs/generated.rs",
+        "openspec/sample.rs",
+        ".agents/sample.rs",
+        ".claude/sample.rs",
+        ".githooks/helper.rs",
+    ):
+        if allowlisted(sample) or tooling_allowlisted(sample):
+            findings.append(f"synthetic Rust path {sample} matched docs-only or tooling-only allowlist")
     return findings
 
 
@@ -954,6 +1063,7 @@ def check_includes(repo: Path) -> list[str]:
     findings = []
     for source in rust_sources(repo):
         findings += include_findings(repo, source, source.read_text(encoding="utf-8", errors="replace"))
+    findings += _zero_rs_allowlist_findings(repo)
     findings += _smoke_overlap_findings(repo)
     findings += _invowk_policy_findings(repo / "invowkfile.cue", repo / "scripts/check-policy.sh", repo)
     return findings
@@ -1030,7 +1140,8 @@ def self_test() -> None:
             'pub const X: &str = include_str!("../../docs/x.md");\n': True,
             'pub const X: &str = include_str!(\n    "../../docs/x.md"\n);\n': True,
             '#![doc = include_str!("../../README.md")]\n': True,
-            '#[path = "../../docs/m.rs"]\nmod m;\n': True,
+            '#[path = "../../docs/m.inc"]\nmod m;\n': True,
+            '#[path = "../../docs/m.rs"]\nmod m;\n': False,
             '#![doc = include_str!("../README.md")]\n': False,
             'const X: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/x.md"));\n': True,
             'const X: &str = include_str!(r#"../../openspec/a.md"#);\n': True,
@@ -1359,16 +1470,80 @@ def self_test() -> None:
         bad_invowk.write_text('cmds: [{name: "check policy"}]\n')
         bad_cp = scratch / "bad_check_policy.sh"
         bad_cp.write_text(
-            "run_one() {\n    case \"$name\" in\n        foo)\n            echo none\n            ;;\n    esac\n}\n"
-            "case \"$mode\" in\n    full)\n        run_suite \\\n            foo\n        ;;\n"
-            "    scripts)\n        run_suite \\\n            bar\n        ;;\nesac\n"
+            "run_one() {\n    case \"$name\" in\n        foo)\n            echo none\n            ;;\n        orphan-case)\n            echo orphan\n            ;;\n    esac\n}\n"
+            "case \"$mode\" in\n    repo)\n        run_parallel_suite \\\n            foo\n        ;;\n"
+            "    self-tests)\n        run_suite \\\n            bar\n        ;;\n"
+            "    scripts)\n        run_suite \\\n            baz\n        ;;\nesac\n"
         )
         cp_findings = _invowk_policy_findings(bad_invowk, bad_cp)
-        assert any("check-policy.sh scripts) is missing full) check(s): foo" in msg for msg in cp_findings), cp_findings
+        assert any("check-policy.sh scripts) is missing full check(s): bar, foo" in msg for msg in cp_findings), cp_findings
+        assert any("check-policy.sh repo)/self-tests) is missing scripts check(s): baz" in msg for msg in cp_findings), cp_findings
+        assert any("check-policy.sh run_one() has orphan check(s): orphan-case" in msg for msg in cp_findings), cp_findings
         assert any("is not exercised by check-policy.sh scripts)" in msg for msg in cp_findings), cp_findings
         assert any("invowkfile.cue is missing" in msg for msg in cp_findings), cp_findings
         missing_findings = _invowk_policy_findings(scratch / "missing.cue", bad_cp)
         assert any("missing missing.cue" in msg for msg in missing_findings), missing_findings
+
+        # Option E & Option A classifier tests: executables excluded from docs-only, workflows -> tooling-only,
+        # skill scripts -> full, and self-tests-needed-worktree canonical triggers fail closed.
+        for wf_path in (".claude/workflows/programme-change.js", ".claude/workflows/programme-change.test.mjs", ".agents/skills/skill-policy.toml"):
+            assert not allowlisted(wf_path), wf_path
+            assert tooling_allowlisted(wf_path), wf_path
+        for full_path in (
+            ".agents/skills/gtk-agentic-debugging/scripts/atspi-click-button.py",
+            ".agents/skills/publish-release/scripts/collect-release-context.sh",
+            ".agents/skills/publish-release/scripts/validate-release-notes.py",
+            "docs/helper.py",
+            "openspec/check.sh",
+            ".agents/custom.js",
+            ".claude/helper.mjs",
+        ):
+            assert not allowlisted(full_path), full_path
+            assert not tooling_allowlisted(full_path), full_path
+        assert not _zero_rs_allowlist_findings(fixture)
+
+        st_repo = fresh(scratch, "self-tests-trigger")
+        st_base = subprocess.run(
+            ["git", "-C", str(st_repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        (st_repo / "crates/c/src/pure.rs").write_text("pub fn pure() {}\n")
+        needed, why_st = self_tests_needed_worktree(st_repo, st_base)
+        assert not needed, f"pure Rust diff unexpectedly needed self-tests: {why_st}"
+        run(st_repo, "add", "crates/c/src/pure.rs")
+        run(st_repo, "-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "rust")
+        assert not self_tests_needed_worktree(st_repo, st_base)[0]
+
+        for trig in (
+            "scripts/check-policy.sh",
+            ".githooks/pre-commit",
+            ".github/workflows/ci.yml",
+            ".agents/skills/publish-release/scripts/validate-release-notes.py",
+            ".claude/workflows/programme-change.js",
+            "build-aux/meson.build",
+            "invowkfile.cue",
+            "rust-toolchain.toml",
+            "ruff.toml",
+            "ty.toml",
+            "sonar-project.properties",
+        ):
+            tpath = st_repo / trig
+            tpath.parent.mkdir(parents=True, exist_ok=True)
+            tpath.write_text("# trigger\n")
+            assert self_tests_needed_worktree(st_repo, st_base)[0], f"trigger {trig} failed to request self-tests"
+            tpath.unlink()
+
+        os.environ["LUSHTEXT_FORCE_SELF_TESTS"] = "1"
+        try:
+            assert self_tests_needed_worktree(st_repo, st_base)[0]
+        finally:
+            os.environ.pop("LUSHTEXT_FORCE_SELF_TESTS", None)
+        os.environ["VERIFY_FORCE_FULL"] = "1"
+        try:
+            assert self_tests_needed_worktree(st_repo, st_base)[0]
+        finally:
+            os.environ.pop("VERIFY_FORCE_FULL", None)
+        assert self_tests_needed_worktree(st_repo, "missing-ref")[0]
 
         bad_smoke = scratch / "bad_smoke"
         (bad_smoke / "scripts").mkdir(parents=True)
@@ -1424,6 +1599,11 @@ def main(argv: list[str]) -> int:
         print(f"precommit-scope: {scope}: {why}", file=sys.stderr)
         print(scope)
         return 0
+    if argv and argv[0] == "self-tests-needed-worktree" and len(argv) in (1, 2):
+        base = argv[1] if len(argv) == 2 and argv[1] else "origin/main"
+        needed, why = self_tests_needed_worktree(Path.cwd(), base)
+        print(f"precommit-scope: self-tests {'needed' if needed else 'skipped'}: {why}", file=sys.stderr)
+        return 0 if needed else 1
     if len(argv) == 3 and argv[0] == "gtk-lush-changed-range":
         changed, why = gtk_lush_changed_range(Path.cwd(), argv[1], argv[2])
         print(f"precommit-scope: gtk-lush {'changed' if changed else 'unchanged'}: {why}", file=sys.stderr)

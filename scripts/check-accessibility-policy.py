@@ -90,9 +90,17 @@ def main() -> int:
     return 0
 
 
+def _git_safe_args(repo_root: Path) -> list[str]:
+    args = ["-c", f"safe.directory={repo_root}"]
+    resolved = repo_root.resolve()
+    if resolved != repo_root:
+        args.extend(["-c", f"safe.directory={resolved}"])
+    return args
+
+
 def run_git(args: list[str]) -> str:
     return subprocess.run(
-        ["git", *args],
+        ["git", *_git_safe_args(REPO_ROOT), *args],
         cwd=REPO_ROOT,
         check=True,
         stdout=subprocess.PIPE,

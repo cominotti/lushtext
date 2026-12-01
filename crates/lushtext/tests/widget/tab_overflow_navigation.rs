@@ -47,9 +47,28 @@ fn timing(repeat_delay_ms: u32, repeat_interval_ms: u32) {
     });
 }
 
+fn close_window(window: &LushtextWindow) {
+    window.close();
+    assert!(
+        wait_until_or_false(SETTLE, || {
+            !window.is_visible() && !window.session_restore_evidence().close_safety_inflight
+        }),
+        "the window finished closing"
+    );
+    flush_events();
+}
+
 fn window_at(width: i32) -> LushtextWindow {
     ensure_gtk_init();
     timing(0, 0);
+    // Every `test_window()` creates a fresh `LushtextApplication`, so a later
+    // window in the same test would otherwise restore an earlier window's
+    // persisted `session.json` from the child's shared `LUSHTEXT_DATA_DIR`.
+    lushtext_services::persistence::session_service::save(
+        &lushtext_services::persistence::json_store::data_dir(),
+        &SessionData::default(),
+    )
+    .expect("clear persisted session before fresh window");
     // The tab box's own appear, close and scroll animations do not reliably
     // advance in presented widget tests either; with animations off
     // Libadwaita completes each at once, so every state below is terminal.
@@ -58,6 +77,16 @@ fn window_at(width: i32) -> LushtextWindow {
         .set_gtk_enable_animations(false);
     let window = test_window_with_restored_size(width, 700);
     present_window(&window);
+    // Let the window's startup data flow and empty initial session restore finish
+    // before any test calls `restore_session_for_test`, so `load_session_and_drafts`
+    // cannot cancel an in-flight test restore mid-flight.
+    crate::common::wait_for_startup_data_flow(&window);
+    assert!(
+        wait_until_or_false(Duration::from_secs(10), || {
+            !window.session_restore_evidence().restoring
+        }),
+        "the window's startup session restore finished before the test began"
+    );
     window
 }
 
@@ -172,7 +201,10 @@ fn restore_and_settle(window: &LushtextWindow, session: SessionData) {
         wait_until_or_false(Duration::from_secs(20), || {
             window.imp().tab_view.n_pages() == count && !window.session_restore_evidence().restoring
         }),
-        "the restore reached its terminal"
+        "the restore reached its terminal: n_pages={}, count={}, session={:?}",
+        window.imp().tab_view.n_pages(),
+        count,
+        window.session_restore_evidence(),
     );
     settled(window);
 }
@@ -203,8 +235,7 @@ fn first_overflowing_count(width: i32) -> usize {
         open_tabs(&probe, 1);
         count += 1;
     }
-    probe.close();
-    flush_events();
+    close_window(&probe);
     count
 }
 
@@ -749,12 +780,14 @@ fn test_a_restore_leaves_the_selected_tab_in_view() {
         lushtext_ui::ui::window::SelectedTabVisibility::OutOfView,
         "the evidence reports the selected tab out of view at the strip's end"
     );
+    close_window(&window);
 
     // Shape 2: a tab in the middle of the strip.
     let window = window_at(1000);
     let dir = tempfile::tempdir().expect("session tempdir");
     restore_and_settle(&window, restored_session(dir.path(), 40, 20));
     assert_selected_tab_in_view(&window, "middle of forty");
+    close_window(&window);
 
     // Shape 3: only the last tab overflows, so the selected first tab was
     // still on screen when the restore's last attach scrolled away from it.
@@ -1019,6 +1052,7 @@ fn test_all_tabs_count_follows_open_and_close_and_a_restore_publishes_it_once() 
     flush_events();
     settled(&window);
     assert_eq!(evidence(&window).all_tabs_count, 2);
+    close_window(&window);
 
     let restored = window_at(1000);
     let dir = tempfile::tempdir().expect("session tempdir");
@@ -1798,6 +1832,7 @@ fn test_a_restore_behind_focus_mode_shows_the_selected_tab_when_the_strip_return
             &window,
             &format!("tab {active} of forty, restored behind Focus Mode"),
         );
+        close_window(&window);
     }
 }
 

@@ -119,12 +119,10 @@ jobs:
       - name: Setup pinned tooling
         uses: ./.github/actions/setup-tooling
         with:
-          tools: invowk ruff ty
+          tools: invowk
           cache-key-os: ubuntu
 
       - name: Run docs-only policy audits
-        env:
-          LUSHTEXT_REQUIRE_PYTHON_TOOLS: "1"
         run: invowk cmd check policy-docs
 
   lint-tooling:
@@ -138,8 +136,6 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.0
-        with:
-          components: rustfmt
 
       - name: Setup pinned tooling
         uses: ./.github/actions/setup-tooling
@@ -178,6 +174,7 @@ jobs:
             gettext \
             git \
             gzip \
+            nodejs \
             python3 \
             ripgrep \
             tar
@@ -272,6 +269,9 @@ jobs:
 
       - name: Cargo public-api install script self-test
         run: invowk cmd check cargo-public-api-install
+
+      - name: Additional repository policy audits
+        run: invowk cmd check policy-repo --ci
 
       - name: Rustdoc lint gate
         run: |
@@ -700,7 +700,9 @@ jobs:
         # `github-outputs` runs the same membership and budget checks as
         # `invowk cmd check widget-shards` and exits non-zero before exporting
         # anything if one fails, so a broken table runs no shard.
-        run: ./scripts/widget-shards.py github-outputs >> "$GITHUB_OUTPUT"
+        run: |
+          ./scripts/run-widget-tests.sh --self-test
+          ./scripts/widget-shards.py github-outputs >> "$GITHUB_OUTPUT"
 
   widget-tests:
     # One job per shard of scripts/widget-shards.py: the whole suite run
@@ -753,9 +755,7 @@ jobs:
         # runs exactly this shard's tests and fails unless the harness
         # selected exactly that many; it records the step's wall time and
         # per-test durations for the table's budget.
-        run: |
-          ./scripts/run-widget-tests.sh --self-test
-          ./scripts/widget-shards.py run "${{ matrix.shard }}" --measure "widget-measure-${{ matrix.shard }}.json"
+        run: ./scripts/widget-shards.py run "${{ matrix.shard }}" --measure "widget-measure-${{ matrix.shard }}.json"
 
       - name: Upload the shard measurement
         if: always()

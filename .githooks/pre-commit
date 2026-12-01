@@ -27,12 +27,12 @@ command -v invowk >/dev/null 2>&1 || {
 # checkout's .githooks, so this hook also runs in worktrees whose branch
 # predates the classifier: without it there, the full gate runs.
 if [[ -x ./scripts/precommit-scope.py ]] && ./scripts/precommit-scope.py docs-only; then
-    echo "Docs-only commit: rustfmt + zero-compile policy audits (Clippy skipped: no Rust build input staged)"
+    echo "Docs-only commit: zero-compile doc policy audits (rustfmt and Clippy skipped: no Rust build input staged)"
     exec env -C "$repo_root" invowk cmd verify pre-commit-docs
 fi
 
 if [[ -x ./scripts/precommit-scope.py ]] && ./scripts/precommit-scope.py tooling-only; then
-    echo "Tooling-only commit: rustfmt + zero-compile script policy audits (Clippy skipped: allowlisted scripts only)"
+    echo "Tooling-only commit: zero-compile script policy audits (rustfmt and Clippy skipped: allowlisted scripts only)"
     exec env -C "$repo_root" invowk cmd verify pre-commit-tooling
 fi
 

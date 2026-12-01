@@ -313,8 +313,8 @@ inside one `heavy.sh`.
 commit ...` (`heavy.sh` does not pass stdin, so give the message with `-F`), or
 by hand `flock -s target/responsiveness-measure.intent true && flock -s
 target/responsiveness-measure.lock git commit ...` from the main checkout. A
-docs-only commit skips Clippy via `invowk cmd verify pre-commit-docs` (`invowk cmd check fmt` +
-zero-Cargo `invowk cmd check policy-docs`). The
+docs-only commit skips `check fmt` and Clippy via `invowk cmd verify pre-commit-docs` (zero-Cargo
+`invowk cmd check policy-docs`). The
 gate order before a commit is in [`testing.md`](./testing.md).
 
 **Waiting.** Use `scripts/wait-for.sh`, or `tail --pid=<pid> -f /dev/null` / a

@@ -11,6 +11,50 @@ cd "$repo_root"
 TEMP_SCOPE=./scripts/with-temp-scope.sh
 FLATPAK_MANIFEST=build-aux/dev.cominotti.lushtext.Flatpak.json
 
+resolve_policy_jobs() {
+    local raw="${LUSHTEXT_POLICY_JOBS:-4}"
+    if ! [[ "$raw" =~ ^[1-9][0-9]*$ ]]; then
+        echo "check-policy: invalid LUSHTEXT_POLICY_JOBS='$raw' (expected positive integer)" >&2
+        exit 2
+    fi
+    POLICY_JOBS=$raw
+}
+
+resolve_policy_jobs
+POLICY_TMP_ROOT=""
+POLICY_COORD_PID=""
+POLICY_PIDS=()
+
+cleanup_policy_tmp() {
+    local pid
+    if [[ -n "${POLICY_COORD_PID:-}" ]]; then
+        pkill -TERM -P "$POLICY_COORD_PID" 2>/dev/null || true
+        kill -TERM "$POLICY_COORD_PID" 2>/dev/null || true
+        wait "$POLICY_COORD_PID" 2>/dev/null || true
+        POLICY_COORD_PID=""
+    fi
+    if (( ${#POLICY_PIDS[@]} > 0 )); then
+        for pid in "${POLICY_PIDS[@]}"; do
+            pkill -TERM -P "$pid" 2>/dev/null || true
+            kill -TERM "$pid" 2>/dev/null || true
+        done
+        for pid in "${POLICY_PIDS[@]}"; do
+            wait "$pid" 2>/dev/null || true
+        done
+    fi
+    POLICY_PIDS=()
+    if [[ -n "$POLICY_TMP_ROOT" && -d "$POLICY_TMP_ROOT" ]]; then
+        rm -rf -- "$POLICY_TMP_ROOT"
+    fi
+    POLICY_TMP_ROOT=""
+}
+
+on_policy_signal() {
+    local sig_rc=$1
+    cleanup_policy_tmp
+    exit "$sig_rc"
+}
+
 run_shellcheck() {
     if command -v shellcheck >/dev/null 2>&1; then
         shellcheck -x "$@"
@@ -89,20 +133,35 @@ run_one() {
             PYTHONDONTWRITEBYTECODE=1 python3 -I ./scripts/quiet-gate.py --self-test
             PYTHONDONTWRITEBYTECODE=1 python3 -I ./scripts/check-fast-lane.py --self-test
             ;;
+        wait-for-audit)
+            echo "Checking banned process-pattern wait usage..."
+            ./scripts/wait-for.sh --audit-repo
+            ;;
+        fast-lane-audit)
+            echo "Checking fast-lane exclusions against Kani harnesses and ORACLES..."
+            PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/check-fast-lane.py --audit-repo
+            ;;
+        build-cache-audit)
+            echo "Auditing single-helper build cache discipline..."
+            ./scripts/build-cache.sh audit
+            ;;
         build-cache-helpers)
             echo "Checking the build-cache helpers..."
             run_shellcheck scripts/build-cache.sh scripts/test-address-space-runner.sh scripts/rustc-passthrough.sh scripts/run-mutants.sh scripts/test-git-hooks.sh .githooks/pre-commit .githooks/pre-push
             ./scripts/build-cache.sh --self-test
-            ./scripts/build-cache.sh audit
             PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/mutants-mirror.py --self-test
             ./scripts/test-address-space-runner.sh --self-test
-            PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/precommit-scope.py --self-test
             ./scripts/run-mutants.sh --self-test
             ;;
         precommit-scope)
-            echo "Checking the pre-commit scope allowlist and git hooks..."
+            echo "Checking the pre-commit scope allowlist invariants..."
             PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/precommit-scope.py check-includes
+            ;;
+        git-hooks-self-tests)
+            echo "Checking pre-commit scope classifier, policy runner, and git hooks..."
+            PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/precommit-scope.py --self-test
             ./scripts/test-git-hooks.sh
+            ./scripts/check-policy.sh --self-test
             ;;
         python-hygiene)
             ./scripts/check-python-hygiene.sh "$@"
@@ -145,6 +204,10 @@ run_one() {
             echo "Checking the threshold inventory..."
             ./scripts/check-threshold-kinds.py --self-test
             ./scripts/check-threshold-kinds.py
+            ;;
+        responsiveness-policy-sync)
+            echo "Checking responsiveness lane constant sync with load policy..."
+            PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/responsiveness-smoke-driver.py check-policy-sync
             ;;
         responsiveness-lane)
             echo "Checking responsiveness lane fixtures and derivation..."
@@ -255,7 +318,11 @@ run_one() {
             ;;
         agent-docs)
             echo "Checking agent documentation..."
-            ./scripts/check-agent-docs.sh
+            if [[ "${CHECK_POLICY_AGGREGATE:-0}" == "1" ]]; then
+                ./scripts/check-agent-docs.sh --no-nested-audits
+            else
+                ./scripts/check-agent-docs.sh
+            fi
             ;;
         agent-skills)
             echo "Checking maintained agent skills..."
@@ -299,51 +366,298 @@ run_suite() {
     done
 }
 
+run_parallel_suite() {
+    resolve_policy_jobs
+    local runner="${POLICY_RUNNER_FN:-run_one}"
+    local checks=("$@")
+    local rc=0 was_errexit=0
+    [[ $- == *e* ]] && was_errexit=1
+
+    if [[ "$POLICY_JOBS" -eq 1 || "${#checks[@]}" -le 1 ]]; then
+        set +e
+        (
+            set -euo pipefail
+            local check
+            for check in "${checks[@]}"; do
+                "$runner" "$check"
+            done
+        )
+        rc=$?
+        if [[ "$was_errexit" -eq 1 ]]; then
+            set -e
+        fi
+        return "$rc"
+    fi
+
+    local total=${#checks[@]}
+
+    # Run coordinator asynchronously so parent INT/TERM interrupts wait cleanly
+    # and removes POLICY_TMP_ROOT without touching caller EXIT traps (or inside $(...)).
+    POLICY_TMP_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/lushtext-policy-$$-XXXXXX")
+    POLICY_COORD_PID=""
+    set +e
+    trap 'on_policy_signal 130' INT
+    trap 'on_policy_signal 143' TERM
+
+    (
+        set -euo pipefail
+        local idx=0 active=0 check pid job_rc=0 failed=0 i
+        POLICY_PIDS=()
+        trap 'cleanup_policy_tmp' EXIT INT TERM
+
+        for check in "${checks[@]}"; do
+            (
+                set -euo pipefail
+                # EXIT trap preserves errexit inside multi-step `run_one()` arms.
+                # shellcheck disable=SC2064 # expand POLICY_TMP_ROOT and idx when spawning worker
+                trap "printf '%s\n' \"\$?\" >\"$POLICY_TMP_ROOT/$idx.rc\"" EXIT
+                exec >"$POLICY_TMP_ROOT/$idx.log" 2>&1
+                "$runner" "$check"
+            ) &
+            pid=$!
+            POLICY_PIDS+=("$pid")
+            idx=$((idx + 1))
+            active=$((active + 1))
+            if [[ "$active" -ge "$POLICY_JOBS" ]]; then
+                wait -n 2>/dev/null || true
+                active=$((active - 1))
+            fi
+        done
+
+        for pid in "${POLICY_PIDS[@]}"; do
+            wait "$pid" 2>/dev/null || true
+        done
+        POLICY_PIDS=()
+
+        for ((i = 0; i < total; i++)); do
+            if [[ -f "$POLICY_TMP_ROOT/$i.log" ]]; then
+                cat "$POLICY_TMP_ROOT/$i.log"
+            fi
+            if [[ -f "$POLICY_TMP_ROOT/$i.rc" ]]; then
+                job_rc=$(<"$POLICY_TMP_ROOT/$i.rc")
+            else
+                job_rc=1
+            fi
+            if [[ "$job_rc" -ne 0 ]]; then
+                failed=1
+            fi
+        done
+
+        exit "$failed"
+    ) &
+    POLICY_COORD_PID=$!
+    wait "$POLICY_COORD_PID"
+    rc=$?
+    POLICY_COORD_PID=""
+    trap - INT TERM
+    cleanup_policy_tmp
+    if [[ "$was_errexit" -eq 1 ]]; then
+        set -e
+    fi
+    return "$rc"
+}
+
+run_repo_ci() {
+    export CHECK_POLICY_AGGREGATE=1
+    run_parallel_suite \
+        settings-writes font-zoom-registration signal-connections thresholds \
+        kill-point-gating terminology accessibility-policy automation-docs \
+        flatpak-permissions end-user-smoke-workflow agent-docs workflow-scripts \
+        precommit-scope build-cache-audit wait-for-audit fast-lane-audit \
+        responsiveness-policy-sync
+}
+
+self_test_runner() {
+    set -euo pipefail
+    local tmp_dir
+    tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/lushtext-policy-selftest-$$-XXXXXX")
+    # shellcheck disable=SC2064 # expand now so exit removes this scratch root
+    trap "rm -rf '$tmp_dir'" EXIT
+
+    local order_log="$tmp_dir/order.log"
+    _stub_run_one() {
+        local item=$1
+        printf 'start:%s\n' "$item" >>"$order_log"
+        case "$item" in
+            a) sleep 0.35; echo "out:a" ;;
+            b) sleep 0.35; echo "out:b" ;;
+            c) sleep 0.35; echo "out:c" ;;
+            d) sleep 0.35; echo "out:d" ;;
+            fail-item) sleep 0.05; echo "out:fail-item"; return 1 ;;
+            multi-fail) echo "out:multi-fail"; false; true ;;
+            *) sleep 2 ;;
+        esac
+        printf 'end:%s\n' "$item" >>"$order_log"
+    }
+
+    # 1. Parallel jobs=4 preserves deterministic replay order and beats serial wall time (4 * 0.35s = 1.40s).
+    local t_start_ms t_end_ms elapsed_ms out_par
+    : >"$order_log"
+    t_start_ms=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+    out_par=$(TMPDIR="$tmp_dir" LUSHTEXT_POLICY_JOBS=4 POLICY_RUNNER_FN=_stub_run_one \
+        run_parallel_suite a b c d)
+    t_end_ms=$(python3 -c 'import time; print(int(time.monotonic()*1000))')
+    elapsed_ms=$((t_end_ms - t_start_ms))
+    [[ "$elapsed_ms" -lt 1000 ]] || { echo "check-policy self-test: LUSHTEXT_POLICY_JOBS=4 was not concurrent (${elapsed_ms}ms)" >&2; return 1; }
+    [[ "$out_par" == $'out:a\nout:b\nout:c\nout:d' ]] || { echo "check-policy self-test: out-of-order replay: $out_par" >&2; return 1; }
+    if compgen -G "$tmp_dir/lushtext-policy-*" >/dev/null; then
+        echo "check-policy self-test: leftover temp dir after parallel success" >&2
+        return 1
+    fi
+
+    # 2. Single and multi-command failures preserve errexit, replay complete logs, and clean temp dir.
+    local fail_out fail_rc=0 multi_rc=0
+    set +e
+    fail_out=$(TMPDIR="$tmp_dir" LUSHTEXT_POLICY_JOBS=4 POLICY_RUNNER_FN=_stub_run_one \
+        run_parallel_suite a fail-item c 2>&1)
+    fail_rc=$?
+    set -e
+    [[ "$fail_rc" -ne 0 ]] || { echo "check-policy self-test: worker failure did not propagate" >&2; return 1; }
+    grep -Fq "out:fail-item" <<<"$fail_out" || { echo "check-policy self-test: missing failing log" >&2; return 1; }
+    grep -Fq "out:c" <<<"$fail_out" || { echo "check-policy self-test: missing trailing log after failure" >&2; return 1; }
+    set +e
+    TMPDIR="$tmp_dir" LUSHTEXT_POLICY_JOBS=4 POLICY_RUNNER_FN=_stub_run_one \
+        run_parallel_suite a multi-fail >/dev/null 2>&1
+    multi_rc=$?
+    set -e
+    [[ "$multi_rc" -ne 0 ]] || { echo "check-policy self-test: errexit was suppressed in parallel worker (multi-fail passed)" >&2; return 1; }
+    if compgen -G "$tmp_dir/lushtext-policy-*" >/dev/null; then
+        echo "check-policy self-test: leftover temp dir after parallel failure" >&2
+        return 1
+    fi
+
+    # 3. Serial fallback LUSHTEXT_POLICY_JOBS=1 preserves strict sequential start/end ordering and propagates failures.
+    : >"$order_log"
+    TMPDIR="$tmp_dir" LUSHTEXT_POLICY_JOBS=1 POLICY_RUNNER_FN=_stub_run_one \
+        run_parallel_suite a b >/dev/null
+    [[ "$(<"$order_log")" == $'start:a\nend:a\nstart:b\nend:b' ]] || {
+        echo "check-policy self-test: LUSHTEXT_POLICY_JOBS=1 did not serialize" >&2
+        return 1
+    }
+    local serial_fail_rc=0
+    set +e
+    TMPDIR="$tmp_dir" LUSHTEXT_POLICY_JOBS=1 POLICY_RUNNER_FN=_stub_run_one \
+        run_parallel_suite multi-fail a >/dev/null 2>&1
+    serial_fail_rc=$?
+    set -e
+    [[ "$serial_fail_rc" -ne 0 ]] || { echo "check-policy self-test: LUSHTEXT_POLICY_JOBS=1 masked multi-fail" >&2; return 1; }
+
+    # 4. Invalid LUSHTEXT_POLICY_JOBS fails closed with exit 2.
+    local bad_rc=0
+    (LUSHTEXT_POLICY_JOBS=0 resolve_policy_jobs) >/dev/null 2>&1 || bad_rc=$?
+    [[ "$bad_rc" -eq 2 ]] || { echo "check-policy self-test: invalid jobs gave $bad_rc, expected 2" >&2; return 1; }
+
+    # 5. SIGTERM cleans temporary directories without leaking.
+    bash -c '
+        source "'"$repo_root"'/scripts/check-policy.sh"
+        slow_stub() { sleep 5; }
+        export TMPDIR="'"$tmp_dir"'" LUSHTEXT_POLICY_JOBS=2 POLICY_RUNNER_FN=slow_stub
+        run_parallel_suite x y
+    ' &
+    local bg_pid=$!
+    local wait_i=0
+    while [[ "$wait_i" -lt 40 ]]; do
+        if compgen -G "$tmp_dir/lushtext-policy-*" >/dev/null; then
+            break
+        fi
+        sleep 0.05
+        wait_i=$((wait_i + 1))
+    done
+    kill -TERM "$bg_pid" 2>/dev/null || true
+    wait "$bg_pid" 2>/dev/null || true
+    if compgen -G "$tmp_dir/lushtext-policy-*" >/dev/null; then
+        echo "check-policy self-test: leftover temp dir after SIGTERM" >&2
+        return 1
+    fi
+
+    echo "check-policy self-test: ok (J=4 concurrent ordered replay, errexit multi-fail & failure propagation, J=1 serial, invalid jobs refused, SIGTERM temp cleanup)"
+}
+
+if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
+    return 0
+fi
+
 mode=${1-}
 case "$mode" in
-    full)
-        run_suite \
+    --self-test)
+        self_test_runner
+        ;;
+    repo)
+        shift
+        if [[ "${1-}" == "--ci" ]]; then
+            shift
+            [[ $# -eq 0 ]] || { echo "usage: $0 repo [--ci]" >&2; exit 2; }
+            run_repo_ci
+            exit 0
+        fi
+        [[ $# -eq 0 ]] || { echo "usage: $0 repo [--ci]" >&2; exit 2; }
+        export CHECK_POLICY_AGGREGATE=1
+        run_parallel_suite \
             invowkfile \
-            filesystem-boundary hexagonal-boundaries domain-value-types error-contracts \
-            idiomatic-state arc-safety rust-ast-policy temp-scope rustc-frontend-threads \
-            flatpak-install-origin flatpak-source-tree agent-helpers build-cache-helpers \
-            precommit-scope python-hygiene hakari session-hygiene \
-            cargo-public-api-install settings-writes font-zoom-registration \
-            signal-connections thresholds responsiveness-lane kani-shards miri-lane \
-            widget-shards gtk-axioms blueprint automation-docs flatpak-permissions \
+            filesystem-boundary domain-value-types error-contracts \
+            idiomatic-state arc-safety precommit-scope python-hygiene \
+            session-hygiene settings-writes font-zoom-registration \
+            signal-connections thresholds kani-shards widget-shards \
+            gtk-axioms automation-docs flatpak-permissions \
             end-user-smoke-workflow workflow-timeouts flatpak-ci-builds \
-            explicit-simd workflow-boundaries accessibility-policy \
-            visual-proof-policy gtk-lush-policy gtk-lush-adoption-matrix \
-            automation-client terminology kill-point-gating workflow-scripts \
-            agent-docs
+            workflow-boundaries accessibility-policy gtk-lush-policy \
+            gtk-lush-adoption-matrix terminology kill-point-gating \
+            workflow-scripts agent-docs build-cache-audit wait-for-audit \
+            fast-lane-audit responsiveness-policy-sync
+        run_suite \
+            rust-ast-policy hakari visual-proof-policy hexagonal-boundaries \
+            explicit-simd agent-skills blueprint
+        ;;
+    self-tests)
+        run_suite \
+            temp-scope rustc-frontend-threads flatpak-install-origin \
+            flatpak-source-tree flatpak-identity-verifier agent-helpers \
+            build-cache-helpers git-hooks-self-tests cargo-public-api-install \
+            responsiveness-lane miri-lane automation-client release-helper
+        ./scripts/install-ci-tool.sh --self-test
+        ;;
+    full)
+        "$0" repo
+        if python3 -B ./scripts/precommit-scope.py self-tests-needed-worktree "${SMOKE_PROOF_BASE_REF:-origin/main}"; then
+            "$0" self-tests
+        else
+            echo "Pure app/doc diff vs ${SMOKE_PROOF_BASE_REF:-origin/main}: skipping pure tooling script --self-test suites (run 'invowk cmd check policy-self-tests' or set LUSHTEXT_FORCE_SELF_TESTS=1 to force)."
+        fi
         ;;
     scripts)
-        run_suite \
+        export CHECK_POLICY_AGGREGATE=1
+        run_parallel_suite \
             invowkfile \
-            filesystem-boundary hexagonal-boundaries domain-value-types error-contracts \
-            idiomatic-state arc-safety temp-scope rustc-frontend-threads \
-            flatpak-install-origin flatpak-source-tree agent-helpers build-cache-helpers \
-            precommit-scope python-hygiene session-hygiene \
-            cargo-public-api-install settings-writes font-zoom-registration \
-            signal-connections thresholds responsiveness-lane kani-shards miri-lane \
-            widget-shards gtk-axioms ui-template-contract automation-docs \
-            flatpak-permissions end-user-smoke-workflow workflow-timeouts \
-            flatpak-ci-builds explicit-simd workflow-boundaries \
-            accessibility-policy gtk-lush-policy gtk-lush-adoption-matrix \
-            automation-client terminology kill-point-gating workflow-scripts \
-            agent-docs agent-skills
+            filesystem-boundary domain-value-types error-contracts \
+            idiomatic-state arc-safety precommit-scope python-hygiene \
+            session-hygiene settings-writes font-zoom-registration \
+            signal-connections thresholds kani-shards widget-shards \
+            gtk-axioms ui-template-contract automation-docs flatpak-permissions \
+            end-user-smoke-workflow workflow-timeouts flatpak-ci-builds \
+            workflow-boundaries accessibility-policy gtk-lush-policy \
+            gtk-lush-adoption-matrix terminology kill-point-gating \
+            workflow-scripts agent-docs build-cache-audit wait-for-audit \
+            fast-lane-audit responsiveness-policy-sync
+        run_suite \
+            hexagonal-boundaries explicit-simd agent-skills
+        export CHECK_POLICY_AGGREGATE=0
+        run_suite \
+            temp-scope rustc-frontend-threads flatpak-install-origin \
+            flatpak-source-tree flatpak-identity-verifier agent-helpers \
+            build-cache-helpers git-hooks-self-tests cargo-public-api-install \
+            responsiveness-lane miri-lane automation-client release-helper
         echo "Checking pure-script visual-proof policy shim and CI tool installer..."
         ./scripts/check-visual-proof-policy.py --self-test --shim-only
         ./scripts/install-ci-tool.sh --self-test
         ;;
     docs)
+        export CHECK_POLICY_AGGREGATE=1
+        run_parallel_suite \
+            workflow-scripts agent-docs terminology thresholds \
+            filesystem-boundary accessibility-policy automation-docs \
+            workflow-boundaries gtk-lush-policy gtk-lush-adoption-matrix
         run_suite \
-            invowkfile \
-            workflow-scripts agent-docs agent-skills workflow-timeouts \
-            flatpak-ci-builds precommit-scope python-hygiene terminology \
-            thresholds filesystem-boundary accessibility-policy automation-docs \
-            end-user-smoke-workflow workflow-boundaries gtk-axioms \
-            gtk-lush-policy gtk-lush-adoption-matrix
+            agent-skills
         ;;
     only)
         shift
@@ -351,7 +665,7 @@ case "$mode" in
         run_one "$@"
         ;;
     *)
-        echo "usage: $0 full | scripts | docs | only <check-name> [args...]" >&2
+        echo "usage: $0 repo [--ci] | self-tests | full | scripts | docs | only <check-name> [args...] | --self-test" >&2
         exit 2
         ;;
 esac

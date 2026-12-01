@@ -248,8 +248,9 @@ a helper a test must remember to call first
   plus `scripts/lushtext-automation.py` and the executable smoke/AT-SPI scripts
   in `accessibility_source_fingerprint.py`. Pure Markdown documentation files
   (`docs/*.md`) stay outside runtime smoke fingerprints and are audited statically
-  by `invowk cmd check accessibility-policy` (`--static-only`), `invowk cmd check automation-docs`, and
-  `invowk cmd check end-user-smoke-workflow` (including under `invowk cmd check policy-docs`). Per
+  by `invowk cmd check accessibility-policy` (`--static-only`) and `invowk cmd check automation-docs`
+  (including under `invowk cmd check policy-docs`), plus `invowk cmd check end-user-smoke-workflow`
+  (under `invowk cmd check policy-repo` / `policy-scripts`). Per
   2026-11-18 Decision 7,
   `crates/lushtext/tests/widget/` is excluded from both smoke fingerprints
   while retained in `is_policy_path` (static accessibility policy audits +
@@ -267,8 +268,15 @@ a helper a test must remember to call first
   Python script changes pass `invowk cmd check python-hygiene` (zero-dependency
   Sonar-parity AST + regex checks plus pinned `ruff` and `ty` configured in
   `ruff.toml`, `ty.toml`, and `scripts/tooling-pins.toml`; fails closed on
-  missing tools in CI or whenever Python/config files changed; all in
-  `invowk cmd check policy`).
+  missing tools in CI or whenever Python/config files changed; in
+  `invowk cmd check policy-repo` and `policy-scripts`, omitted from
+  `policy-docs` since no `*.py` file matches `docs-only`). Repo invariant
+  audits (`policy-repo`) run read-only checks with fixed `LUSHTEXT_POLICY_JOBS=4`
+  (serialized for Cargo checks) and clean `mktemp -d` log dirs on `EXIT`/`INT`/`TERM`;
+  pure script `--self-test` suites (`policy-self-tests`, including `agent-helpers`
+  live systemd probes) run serialized locally whenever tooling/CI/toolchain paths
+  change (`precommit-scope.py self-tests-needed-worktree`). Keep any newly added
+  repo-wide scan in `policy-repo`, not buried solely inside a script `--self-test`.
 - **Path-keyed gates.** A gate is path-keyed when a configuration file or policy
   implementation selects what it protects by naming files literally (exact
   path, an explicit scope entry, a `line:column` anchor) rather than by a

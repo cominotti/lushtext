@@ -1708,7 +1708,7 @@ run_accessibility_capture "workspace-search" \
     --wait-window-action set-search-panel-query \
     --window-string-action set-search-panel-query=needle \
     --wait-predicate search-complete \
-    --wait-atspi-text "Workspace search query"
+    --wait-atspi-text "3 results in 1 files"
 assert_anchor "workspace-search" "workspace search" "entry" "Workspace search query"
 assert_anchor "workspace-search" "workspace search" "list" "Workspace search results"
 assert_anchor "workspace-search" "workspace search" "status bar" "3 results in 1 files"

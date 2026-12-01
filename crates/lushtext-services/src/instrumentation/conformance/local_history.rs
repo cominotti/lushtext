@@ -1236,18 +1236,43 @@ impl HistoryEnv {
             fixture::rename(&old_path, &new_path);
         }
 
-        let preexisting_unindexed_ok: HashSet<String> = self
-            .lineages
-            .iter()
-            .filter(|(_, lineage)| {
-                (lineage.health == IndexHealth::Clean && !lineage.unindexed_bodies.is_empty())
-                    || matches!(
-                        lineage.health,
-                        IndexHealth::MissingIndexWithBodies | IndexHealth::CorruptAmbiguous
-                    )
-            })
-            .map(|(sidecar_id, _)| sidecar_id.clone())
-            .collect();
+        let mut preexisting_unindexed_bodies: BTreeMap<String, HashSet<SnapshotId>> =
+            BTreeMap::new();
+        for (sidecar_id, lineage) in self.lineages.iter().chain(self.mismatched_dirs.iter()) {
+            let ids: Vec<SnapshotId> =
+                if lineage.health == IndexHealth::Clean && !lineage.unindexed_bodies.is_empty() {
+                    lineage
+                        .unindexed_bodies
+                        .iter()
+                        .map(|(id, _)| id.clone())
+                        .collect()
+                } else if matches!(
+                    lineage.health,
+                    IndexHealth::MissingIndexWithBodies | IndexHealth::CorruptAmbiguous
+                ) {
+                    lineage.all_known_body_ids().into_iter().collect()
+                } else {
+                    Vec::new()
+                };
+            if ids.is_empty() {
+                continue;
+            }
+            preexisting_unindexed_bodies
+                .entry(sidecar_id.clone())
+                .or_default()
+                .extend(ids.iter().cloned());
+            if let Some((d, c)) = crate::notes::note_storage::rebase_identity_paths(
+                &lineage.identity,
+                &old_path,
+                &new_path,
+            ) {
+                let target_id = DocumentSidecarIdentity::from_paths(d, c);
+                preexisting_unindexed_bodies
+                    .entry(target_id.sidecar_id.as_str().to_string())
+                    .or_default()
+                    .extend(ids);
+            }
+        }
 
         // Only the merge branch in `migrate_loaded_document` triggers `remove_obsolete_lineage`
         // (and `CrossDevice` per-snapshot copy fallback). Determine if merge branch applies.
@@ -1382,17 +1407,22 @@ impl HistoryEnv {
                     && !self
                         .pending_cleanup_dirs
                         .contains(&self.doc_dir_for_id(sidecar_id))
-                    && !preexisting_unindexed_ok.contains(sidecar_id)
-                    && !lineage.unindexed_bodies.is_empty()
                 {
-                    return Err(Self::err(
-                        step_idx,
-                        op,
-                        format!(
-                            "fault-free move_path_tree left {} unindexed snapshot body(ies) in clean lineage {sidecar_id}",
-                            lineage.unindexed_bodies.len()
-                        ),
-                    ));
+                    let allowed = preexisting_unindexed_bodies.get(sidecar_id);
+                    let unexpected = lineage
+                        .unindexed_bodies
+                        .iter()
+                        .filter(|(id, _)| !allowed.is_some_and(|set| set.contains(id)))
+                        .count();
+                    if unexpected > 0 {
+                        return Err(Self::err(
+                            step_idx,
+                            op,
+                            format!(
+                                "fault-free move_path_tree left {unexpected} unindexed snapshot body(ies) in clean lineage {sidecar_id}"
+                            ),
+                        ));
+                    }
                 }
             }
         }
@@ -2057,5 +2087,164 @@ mod tests {
             check_local_history_script(root.path(), DEFAULT_TEST_CAPS, &ops)
                 .unwrap_or_else(|e| panic!("fault at ScopeWide({call}) failed: {e}"));
         }
+    }
+
+    #[test]
+    fn regression_move_tree_preserves_preexisting_unindexed_body_across_dir_rename() {
+        let root = TempDir::new().expect("tempdir");
+        let ops = [
+            LocalHistoryIndexedOp {
+                op_index: 367_241_921_449_770,
+                doc_idx: 0,
+                payload_idx: 0,
+                dedup: false,
+                origin_idx: 0,
+                backdate_ms: 0,
+                snapshot_idx: 0,
+                route: MoveRoute::FileAToB,
+                cross_device: false,
+                fail_cleanup: false,
+                corruption: CorruptionKind::MalformedJson,
+                max_lineages: 1,
+                fault: HistoryFault::None,
+            },
+            LocalHistoryIndexedOp {
+                op_index: 10_333_663_595_222_615_568,
+                doc_idx: 3,
+                payload_idx: 0,
+                dedup: false,
+                origin_idx: 0,
+                backdate_ms: 0,
+                snapshot_idx: 5_573_237,
+                route: MoveRoute::DirSubToMoved,
+                cross_device: false,
+                fail_cleanup: true,
+                corruption: CorruptionKind::MissingIndex,
+                max_lineages: 4,
+                fault: HistoryFault::WriteSyncDir,
+            },
+            LocalHistoryIndexedOp {
+                op_index: 3_102_996_904_338_218_104,
+                doc_idx: 1,
+                payload_idx: 3,
+                dedup: true,
+                origin_idx: 2,
+                backdate_ms: 86_400_000,
+                snapshot_idx: 15_194_668_812_616_070_841,
+                route: MoveRoute::DirSubToMoved,
+                cross_device: false,
+                fail_cleanup: true,
+                corruption: CorruptionKind::MissingIndex,
+                max_lineages: 4,
+                fault: HistoryFault::None,
+            },
+            LocalHistoryIndexedOp {
+                op_index: 14_261_862_679_419_354_791,
+                doc_idx: 1,
+                payload_idx: 4,
+                dedup: true,
+                origin_idx: 0,
+                backdate_ms: 5_000,
+                snapshot_idx: 1_236_969_912_963_595_139,
+                route: MoveRoute::FileAToB,
+                cross_device: true,
+                fail_cleanup: false,
+                corruption: CorruptionKind::MismatchedDirectory,
+                max_lineages: 3,
+                fault: HistoryFault::None,
+            },
+            LocalHistoryIndexedOp {
+                op_index: 12_340_448_208_592_640_975,
+                doc_idx: 3,
+                payload_idx: 1,
+                dedup: true,
+                origin_idx: 0,
+                backdate_ms: 0,
+                snapshot_idx: 11_881_458_384_017_205_813,
+                route: MoveRoute::DirSubToMoved,
+                cross_device: true,
+                fail_cleanup: false,
+                corruption: CorruptionKind::MalformedJson,
+                max_lineages: 4,
+                fault: HistoryFault::None,
+            },
+            LocalHistoryIndexedOp {
+                op_index: 725_332_979_234_270_939,
+                doc_idx: 3,
+                payload_idx: 1,
+                dedup: false,
+                origin_idx: 1,
+                backdate_ms: 86_400_000,
+                snapshot_idx: 13_503_529_715_356_712_149,
+                route: MoveRoute::DirMovedToSub,
+                cross_device: false,
+                fail_cleanup: false,
+                corruption: CorruptionKind::MalformedJson,
+                max_lineages: 3,
+                fault: HistoryFault::ScopeWide(17),
+            },
+            LocalHistoryIndexedOp {
+                op_index: 18_084_160_518_530_629_865,
+                doc_idx: 1,
+                payload_idx: 2,
+                dedup: false,
+                origin_idx: 1,
+                backdate_ms: 86_400_000,
+                snapshot_idx: 15_625_022_444_339_697_275,
+                route: MoveRoute::FileBToA,
+                cross_device: true,
+                fail_cleanup: false,
+                corruption: CorruptionKind::MalformedJson,
+                max_lineages: 2,
+                fault: HistoryFault::None,
+            },
+            LocalHistoryIndexedOp {
+                op_index: 3_331_652_025_211_277_304,
+                doc_idx: 3,
+                payload_idx: 2,
+                dedup: false,
+                origin_idx: 2,
+                backdate_ms: 86_400_000,
+                snapshot_idx: 17_282_685_110_730_174_470,
+                route: MoveRoute::DirMovedToSub,
+                cross_device: false,
+                fail_cleanup: false,
+                corruption: CorruptionKind::DeleteOneBody,
+                max_lineages: 1,
+                fault: HistoryFault::None,
+            },
+            LocalHistoryIndexedOp {
+                op_index: 2_426_503_545_242_159_702,
+                doc_idx: 2,
+                payload_idx: 3,
+                dedup: true,
+                origin_idx: 3,
+                backdate_ms: 5_000,
+                snapshot_idx: 12_985_823_687_083_078_427,
+                route: MoveRoute::DirMovedToSub,
+                cross_device: false,
+                fail_cleanup: false,
+                corruption: CorruptionKind::MalformedJson,
+                max_lineages: 2,
+                fault: HistoryFault::None,
+            },
+            LocalHistoryIndexedOp {
+                op_index: 1_174_273_059_922_031_627,
+                doc_idx: 1,
+                payload_idx: 4,
+                dedup: true,
+                origin_idx: 1,
+                backdate_ms: 0,
+                snapshot_idx: 1_595_867_749_134_050_553,
+                route: MoveRoute::FileAToB,
+                cross_device: true,
+                fail_cleanup: false,
+                corruption: CorruptionKind::MismatchedDirectory,
+                max_lineages: 4,
+                fault: HistoryFault::None,
+            },
+        ];
+        check_local_history_indexed_script(root.path(), DEFAULT_TEST_CAPS, &ops)
+            .expect("rebased dir rename preserves pre-existing unindexed crash evidence");
     }
 }
