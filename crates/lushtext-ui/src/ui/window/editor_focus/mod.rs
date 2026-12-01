@@ -306,4 +306,18 @@ impl LushtextWindow {
             }
         });
     }
+
+    /// Immediately return keyboard focus to the active document surface
+    /// (rendered Markdown preview in preview-only mode, otherwise the active editor).
+    pub(super) fn focus_active_document_surface(&self) {
+        self.ensure_composed(StagedSurface::Content);
+        if self.imp().preview().is_preview_only() {
+            let preview_view = self.imp().markdown_preview.text_view();
+            preview_view.grab_focus();
+            return;
+        }
+        if let Some(editor) = self.active_editor() {
+            editor.source_view().grab_focus();
+        }
+    }
 }

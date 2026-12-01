@@ -120,7 +120,9 @@ mod seams;
 mod test_policy;
 
 pub(crate) use execution::CompositionState;
-pub(crate) use execution::{drop_pending_window_request, request_window};
+pub(crate) use execution::{
+    conceal_revealed_child_while_hidden, drop_pending_window_request, request_window,
+};
 pub use policy::StagedSurface;
 pub use seams::PendingWindowRequest;
 #[cfg(feature = "test-utils")]

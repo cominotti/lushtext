@@ -80,6 +80,51 @@ corresponding .blp file and regenerate this file with blueprint-compiler.
           </object>
         </child>
         <child>
+          <object class="GtkRevealer" id="zoom_revealer">
+            <property name="transition-type">3</property>
+            <property name="transition-duration">180</property>
+            <property name="reveal-child">false</property>
+            <property name="child">
+              <object class="GtkBox" id="zoom_container">
+                <property name="orientation">0</property>
+                <property name="spacing">0</property>
+                <property name="visible">false</property>
+                <child>
+                  <object class="GtkButton" id="zoom_button">
+                    <property name="label">100%</property>
+                    <property name="tooltip-text" translatable="yes">Reset Zoom</property>
+                    <property name="sensitive">false</property>
+                    <property name="can-focus">false</property>
+                    <property name="focusable">false</property>
+                    <property name="margin-start">6</property>
+                    <property name="margin-end">6</property>
+                    <property name="margin-top">3</property>
+                    <property name="margin-bottom">3</property>
+                    <property name="valign">3</property>
+                    <accessibility>
+                      <property name="label" translatable="yes">Reset zoom</property>
+                    </accessibility>
+                    <style>
+                      <class name="flat"/>
+                      <class name="caption"/>
+                      <class name="status-metadata-control"/>
+                      <class name="status-zoom-control"/>
+                    </style>
+                  </object>
+                </child>
+                <child>
+                  <object class="GtkSeparator" id="zoom_separator">
+                    <property name="orientation">1</property>
+                    <property name="margin-top">8</property>
+                    <property name="margin-bottom">8</property>
+                    <property name="accessible-role">43</property>
+                  </object>
+                </child>
+              </object>
+            </property>
+          </object>
+        </child>
+        <child>
           <object class="GtkButton" id="line_ending_button">
             <property name="label">LF</property>
             <property name="action-name">win.show-line-ending-controls</property>

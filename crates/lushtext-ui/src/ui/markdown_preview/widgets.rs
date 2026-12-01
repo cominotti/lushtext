@@ -53,21 +53,69 @@ impl LushtextMarkdownPreview {
         scroller.set_propagate_natural_height(false);
     }
 
+    fn apply_margins_if_changed(&self, margin: i32) -> bool {
+        let text_view = self.text_view();
+        let left_changed = text_view.left_margin() != margin;
+        let right_changed = text_view.right_margin() != margin;
+        if !left_changed && !right_changed {
+            return false;
+        }
+        self.imp()
+            .layout_ui
+            .borrow_mut()
+            .focus_mode_column
+            .applying_margins = true;
+        if left_changed {
+            text_view.set_left_margin(margin);
+        }
+        if right_changed {
+            text_view.set_right_margin(margin);
+        }
+        self.imp()
+            .layout_ui
+            .borrow_mut()
+            .focus_mode_column
+            .applying_margins = false;
+        true
+    }
+
+    /// Reapply the stored Focus Mode readable-column margins against the preview
+    /// text view's current allocation and font metrics when Focus Mode owns them.
+    ///
+    /// Returns whether either text-view margin changed so callers can schedule a
+    /// pre-paint allocation without re-entering `queue_code_block_width_refresh`.
+    pub(super) fn apply_focus_mode_readable_column_now(&self) -> bool {
+        let Some(target_columns) = self
+            .imp()
+            .layout_ui
+            .borrow()
+            .focus_mode_column
+            .target_columns
+        else {
+            return false;
+        };
+        let text_view = self.text_view();
+        let margin = readable_column_margin(
+            lushtext_model::values::Sp::new(text_view.width()),
+            approximate_char_width_pango_units(text_view.upcast_ref::<gtk4::Widget>()),
+            target_columns,
+        )
+        .as_sp();
+        self.apply_margins_if_changed(margin)
+    }
+
     /// Apply or clear Focus Mode readable-column margins for rendered Markdown.
     pub(crate) fn set_focus_mode_readable_column(&self, active: bool, target_columns: u32) {
-        let text_view = self.text_view();
+        let was_active = {
+            let mut layout = self.imp().layout_ui.borrow_mut();
+            let was_active = layout.focus_mode_column.target_columns.is_some();
+            layout.focus_mode_column.target_columns = active.then_some(target_columns);
+            was_active
+        };
         if active {
-            let margin = readable_column_margin(
-                lushtext_model::values::Sp::new(text_view.width()),
-                approximate_char_width_pango_units(text_view.upcast_ref::<gtk4::Widget>()),
-                target_columns,
-            )
-            .as_sp();
-            text_view.set_left_margin(margin);
-            text_view.set_right_margin(margin);
-        } else {
-            text_view.set_left_margin(16);
-            text_view.set_right_margin(16);
+            let _ = self.apply_focus_mode_readable_column_now();
+        } else if was_active {
+            let _ = self.apply_margins_if_changed(16);
         }
         self.queue_code_block_width_refresh();
     }

@@ -81,6 +81,22 @@ Adw.ShortcutsDialog shortcuts_dialog {
       title: _("Focus Mode");
       accelerator: "<Control><Shift>F11";
     }
+
+    Adw.ShortcutsItem {
+      title: _("Zoom In");
+      accelerator: "<Control>plus";
+    }
+
+    Adw.ShortcutsItem {
+      title: _("Zoom Out");
+      accelerator: "<Control>minus";
+    }
+
+    Adw.ShortcutsItem {
+      title: _("Reset Zoom");
+      subtitle: _("Also Ctrl+Scroll or two-finger pinch in editor or preview");
+      accelerator: "<Control>0";
+    }
   }
 
   Adw.ShortcutsSection {

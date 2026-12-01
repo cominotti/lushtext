@@ -163,6 +163,7 @@ SHARDS: dict[str, Shard] = {
             "reanalysis_pacing",
             "sidebar",
             "workspace_entry_visibility",
+            "zoom",
         ),
         tests=(
             "window::test_local_history_restore_defers_compactly_until_progress_capacity_clears",

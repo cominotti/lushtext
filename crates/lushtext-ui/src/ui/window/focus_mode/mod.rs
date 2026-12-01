@@ -167,12 +167,17 @@ impl LushtextWindow {
         }
     }
 
-    /// Reapply the Focus Mode readable-column policy to rendered Markdown.
-    pub(crate) fn refresh_focus_mode_preview_column(&self) {
+    /// Apply the Focus Mode readable-column policy to rendered Markdown immediately.
+    pub(crate) fn apply_focus_mode_preview_column_now(&self) {
         let target = self.imp().settings.uint(keys::FOCUS_MODE_TARGET_COLUMNS);
         self.imp()
             .markdown_preview
             .set_focus_mode_readable_column(preview_readable_column_applies(self), target);
+    }
+
+    /// Reapply the Focus Mode readable-column policy to rendered Markdown.
+    pub(crate) fn refresh_focus_mode_preview_column(&self) {
+        self.apply_focus_mode_preview_column_now();
         if self.imp().preview().is_preview_only() {
             self.queue_preview_layout_settle();
         }
@@ -213,6 +218,7 @@ impl LushtextWindow {
 
         // Stage 3 — present.
         self.present_focus_mode_state();
+        self.handle_focus_mode_zoom_transition(true);
         self.reveal_focus_mode_affordance_temporarily();
         self.announce_workflow_update(
             AnnouncementLane::StatusUpdate,
@@ -256,6 +262,7 @@ impl LushtextWindow {
 
         // Stage 3 — present.
         self.present_focus_mode_state();
+        self.handle_focus_mode_zoom_transition(false);
         self.sync_focus_mode_action_state();
         self.announce_workflow_update(
             AnnouncementLane::StatusUpdate,

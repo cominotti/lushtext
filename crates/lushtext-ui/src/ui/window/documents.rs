@@ -999,9 +999,11 @@ impl LushtextWindow {
                 e.save_line_ending().label()
             };
             imp.status_bar.set_line_ending_label(line_ending_label);
+            self.sync_zoom_status_for_tabs(true);
         } else {
             imp.status_bar.set_metadata_visible(false);
             imp.status_bar.set_editorconfig_active(false);
+            self.sync_zoom_status_for_tabs(false);
         }
         self.refresh_header_bar_with(editor.as_ref());
         self.update_discard_action();

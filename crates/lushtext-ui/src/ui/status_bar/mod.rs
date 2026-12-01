@@ -18,6 +18,23 @@ use lushtext_services::coordination::notifications::{NotificationSeverity, Statu
 
 pub use lushtext_services::coordination::notifications::NotificationSeverity as MessageKind;
 
+/// Observable snapshot of the status-bar zoom indicator for `WFR-ZOOM` evidence.
+#[cfg(feature = "test-utils")]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "read-only workflow evidence DTO"
+)]
+pub struct ZoomIndicatorSnapshot {
+    pub revealer_revealed: bool,
+    pub container_visible: bool,
+    pub button_sensitive: bool,
+    pub button_can_focus: bool,
+    pub button_accessible_hidden: bool,
+    pub button_highlighted: bool,
+    pub button_label: String,
+}
+
 /// Duration of the visible status-message acknowledgement pulse.
 ///
 /// This mirrors the CSS animation length: shorter values can be missed when
@@ -142,6 +159,114 @@ impl LushtextStatusBar {
     pub fn set_metadata_visible(&self, visible: bool) {
         self.imp().metadata_box.set_visible(visible);
         accessibility::set_hidden(&*self.imp().metadata_box, !visible);
+    }
+
+    /// Return the clickable zoom-reset indicator button inside `metadata_box`.
+    #[must_use]
+    pub fn zoom_button(&self) -> gtk4::Button {
+        self.imp().zoom_button.get()
+    }
+
+    /// Project the current `WFR-ZOOM` status-bar indicator phase onto the status bar.
+    pub(crate) fn render_zoom_indicator(
+        &self,
+        phase: crate::ui::window::zoom::policy::StatusZoomPhase,
+    ) {
+        use crate::ui::window::zoom::policy::StatusZoomPhase;
+
+        let imp = self.imp();
+        let button = &*imp.zoom_button;
+        match phase {
+            StatusZoomPhase::Hidden => {
+                button.set_sensitive(false);
+                button.set_can_focus(false);
+                button.set_focusable(false);
+                button.remove_css_class("zoom-highlight");
+                button.remove_css_class("zoom-lingering");
+                accessibility::set_hidden(button, true);
+                imp.zoom_revealer.set_reveal_child(false);
+            }
+            StatusZoomPhase::Visible { zoom, highlighted } => {
+                let text = format!("{zoom}%");
+                button.set_label(&text);
+                accessibility::set_labelled_description(
+                    button,
+                    "Reset zoom",
+                    &format!("Zoom level {text}. Activate to reset zoom to 100%"),
+                );
+                accessibility::set_value_text(button, &text);
+                button.set_sensitive(true);
+                button.set_can_focus(true);
+                button.set_focusable(true);
+                button.remove_css_class("zoom-lingering");
+                if highlighted {
+                    button.add_css_class("zoom-highlight");
+                } else {
+                    button.remove_css_class("zoom-highlight");
+                }
+                accessibility::set_hidden(button, false);
+                imp.zoom_revealer.set_reveal_child(true);
+            }
+            StatusZoomPhase::LingeringAtDefault { highlighted } => {
+                button.set_label("100%");
+                accessibility::set_value_text(button, "100%");
+                button.set_sensitive(false);
+                button.set_can_focus(false);
+                button.set_focusable(false);
+                button.add_css_class("zoom-lingering");
+                if highlighted {
+                    button.add_css_class("zoom-highlight");
+                } else {
+                    button.remove_css_class("zoom-highlight");
+                }
+                accessibility::set_hidden(button, true);
+                imp.zoom_revealer.set_reveal_child(true);
+            }
+        }
+    }
+
+    /// Read the status-bar zoom indicator state honestly through `try_get()`.
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub(crate) fn zoom_indicator_snapshot(&self) -> ZoomIndicatorSnapshot {
+        let imp = self.imp();
+        let revealer_revealed = imp
+            .zoom_revealer
+            .try_get()
+            .is_some_and(|revealer| revealer.reveals_child());
+        let container_visible = imp
+            .zoom_container
+            .try_get()
+            .is_some_and(|container| container.is_visible());
+        let (
+            button_sensitive,
+            button_can_focus,
+            button_accessible_hidden,
+            button_highlighted,
+            button_label,
+        ) = imp.zoom_button.try_get().map_or(
+            (false, false, true, false, String::new()),
+            |button| {
+                (
+                    button.is_sensitive(),
+                    button.can_focus(),
+                    gtk4::test_accessible_has_state(&button, gtk4::AccessibleState::Hidden),
+                    button.has_css_class("zoom-highlight"),
+                    button
+                        .label()
+                        .map_or_else(String::new, |label| label.to_string()),
+                )
+            },
+        );
+        ZoomIndicatorSnapshot {
+            revealer_revealed,
+            container_visible,
+            button_sensitive,
+            button_can_focus,
+            button_accessible_hidden,
+            button_highlighted,
+            button_label,
+        }
     }
 
     /// Mirror the workspace-sidebar state into the visible toggle button.

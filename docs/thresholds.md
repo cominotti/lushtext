@@ -1199,6 +1199,12 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-ui/src/ui/window/focus_mode/policy.rs` | `MIN_FOCUS_MARGIN` | 24 | out: geometry | UI geometry in sp or px (D1) |
 | `crates/lushtext-ui/src/ui/window/focus_mode/policy.rs` | `PANGO_UNITS_PER_PIXEL` | 1,024 | external fact | exact, cited from its source |
 
+### `crates/lushtext-ui/src/ui/window/geometry/mod.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-ui/src/ui/window/geometry/mod.rs` | `WORKSPACE_SIDEBAR_TRANSITION_SETTLE_DELAY_MS` | 260 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
+
 ### `crates/lushtext-ui/src/ui/window/geometry/policy.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
@@ -1212,23 +1218,11 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-ui/src/ui/window/geometry/policy.rs` | `MIN_EDITOR_CONTENT_WIDTH_SP` | 620 | out: geometry | UI geometry in sp or px (D1) |
 | `crates/lushtext-ui/src/ui/window/geometry/policy.rs` | `DUAL_PANE_LAYOUT_OVERHEAD_SP` | 32 | out: geometry | UI geometry in sp or px (D1) |
 
-### `crates/lushtext-ui/src/ui/window/geometry/mod.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-ui/src/ui/window/geometry/mod.rs` | `WORKSPACE_SIDEBAR_TRANSITION_SETTLE_DELAY_MS` | 260 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
-
 ### `crates/lushtext-ui/src/ui/window/imp.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
 |---|---|---|---|---|
 | `crates/lushtext-ui/src/ui/window/imp.rs` | `LushtextWindow::record_layout_probe_span::LAYOUT_PROBE_SPANS` | 16 | out: structural | enum length, bucket or worker count, or capacity hint (D1) |
-
-### `crates/lushtext-ui/src/ui/window/preview.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-ui/src/ui/window/preview.rs` | `PREVIEW_SETTLE_DELAY_MS` | 16 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
 
 ### `crates/lushtext-ui/src/ui/window/local_history/policy.rs`
 
@@ -1301,6 +1295,7 @@ marking new ones `UNCLASSIFIED`; review the diff).
 
 | File | Constant | Value | Kind | Rounding or reason |
 |---|---|---|---|---|
+| `crates/lushtext-ui/src/ui/window/preview.rs` | `PREVIEW_SETTLE_DELAY_MS` | 16 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
 | `crates/lushtext-ui/src/ui/window/preview.rs` | `PREVIEW_SIDEBAR_ALLOCATION_MAX_FRAMES` | 8 | coverage window | power of two, rounded up |
 
 ### `crates/lushtext-ui/src/ui/window/recent_documents_journal.rs`
@@ -1355,11 +1350,19 @@ marking new ones `UNCLASSIFIED`; review the diff).
 |---|---|---|---|---|
 | `crates/lushtext-ui/src/ui/window/tab_overflow/scroll_execution.rs` | `TAB_SCROLLER_LOOKUP_DEPTH` | 3 | external fact | the depth of Libadwaita's `AdwTabBar` template (bar → revealer → box → scrolled window), ledger A132 |
 
-### `crates/lushtext-ui/src/ui/window/zoom.rs`
+### `crates/lushtext-ui/src/ui/window/zoom/policy.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
 |---|---|---|---|---|
-| `crates/lushtext-ui/src/ui/window/zoom.rs` | `ZOOM_MIN` | 50 | out: percent | zoom grid (D1) |
-| `crates/lushtext-ui/src/ui/window/zoom.rs` | `ZOOM_MAX` | 400 | out: percent | zoom grid (D1) |
-| `crates/lushtext-ui/src/ui/window/zoom.rs` | `ZOOM_STEP` | 10 | out: percent | zoom grid (D1) |
-| `crates/lushtext-ui/src/ui/window/zoom.rs` | `ZOOM_DEFAULT` | 100 | out: percent | zoom grid (D1) |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `ZOOM_HIGHLIGHT_DURATION_MS` | 400 | out: time | time unit; brief zoom indicator highlight duration (`400 ms`) |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `ZOOM_LINGER_DURATION_MS` | 1,000 | out: time | time unit; `100%` linger duration before collapsing (`1,000 ms`) |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `FOCUS_MODE_ZOOM_PILL_DURATION_MS` | 1,200 | out: time | time unit; Focus Mode bottom-right zoom pill reveal duration (`1,200 ms`) |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `SCROLL_UNITS_PER_MILLI` | 1,000 | out: factor | fixed-point milli-unit conversion factor |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `WHEEL_SCROLL_STEP_MILLI` | 1,000 | out: factor | discrete notched wheel delta per `10%` zoom step |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `SURFACE_SCROLL_STEP_MILLI` | 32,000 | out: geometry | touchpad surface delta per `10%` zoom step (`32 px` in milli-px) |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `PINCH_SCALE_UNIT_MILLI` | 1,000 | out: factor | neutral `1.0x` pinch scale in milli-scale |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `PINCH_DEADZONE_MILLI` | 50 | out: percent | initial `±5%` pinch deadzone before stepping off `base_zoom` |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `PINCH_HYSTERESIS_MILLI` | 20 | out: percent | `±2%` hysteresis band around `10%` grid midpoints |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `PERCENT_MILLI_UNIT` | 1,000 | out: factor | fixed-point milli-percent conversion factor |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `GRID_STEP_MILLI` | 10,000 | out: percent | `10%` zoom step expressed in milli-percent |
+| `crates/lushtext-ui/src/ui/window/zoom/policy.rs` | `HALF_GRID_MILLI` | 5,000 | out: percent | half of `GRID_STEP_MILLI` for nearest-step rounding |

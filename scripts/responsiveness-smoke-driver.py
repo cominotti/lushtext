@@ -4910,7 +4910,7 @@ def derive(rows: list[dict], budgets: dict, slack: int | None, rd_available: boo
     describe("V_batch", "largest line length x A31 rows per 2000 px batch whose dense validation stalls <= B_interact (scroll and Page Down as their excess over the dense reference case, a full screen of 120-character lines, or as measured without it; background as its excess over the baseline/small post-open stall)", dense_outcome, [r["case"] for r in rows if r.get("group") == "dense"])
 
     if rows_per_batch:
-        # Minimum editor zoom is 50 % (ui/window/zoom.rs ZOOM_MIN), which halves
+        # Minimum editor zoom is 50 % (ui/window/zoom/policy.rs ZOOM_MIN), which halves
         # the row height and doubles the rows a 2000 px batch validates.
         r_batch = {"value": rows_per_batch * 2, "rows_per_batch_default_zoom": rows_per_batch, "row_height_px_default": row_height, "note": "A31 rows at the probe font scaled to the 50 % minimum zoom"}
     else:

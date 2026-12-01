@@ -56,7 +56,7 @@ palette, or a direct shortcut. The complete in-app list lives under
 | Markdown preview-only mode | `Alt+P` |
 | Toggle minimap | `Ctrl+Shift+M` |
 | Cycle invisible-character display | `Ctrl+Shift+I` |
-| Zoom in / out / reset | `Ctrl++`, `Ctrl+-`, `Ctrl+0` |
+| Zoom in / out / reset | `Ctrl++`, `Ctrl+-`, `Ctrl+0`, status-bar indicator click (resets to `100%` and returns focus to document), `Ctrl+Scroll`, or two-finger pinch in editor or Markdown preview |
 
 Common GTK navigation also applies:
 

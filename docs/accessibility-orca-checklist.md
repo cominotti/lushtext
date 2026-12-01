@@ -43,6 +43,7 @@ the exact host, GTK, AT-SPI, Orca, compositor, or fixture limitation.
 | Matrix rows | Workflow | Expected Orca behavior | Outcome | Caveats | Automated artifacts |
 | --- | --- | --- | --- | --- | --- |
 | A11Y-SHELL-NO-CONTEXT, A11Y-SHELL-REPRESENTATIVE | Shell navigation, header controls, tab strip, status bar | Orca reports product-facing control names, active document identity, toggle states, and status metadata without document body text. | | | |
+| A11Y-ZOOM-CONTROLS | Status-bar zoom indicator, linger, Focus Mode zoom pill, `Ctrl+Scroll` / pinch | Orca hears throttled `Zoom <N>%` updates, reads `Reset zoom` + `<N>%` value text while zoom differs from `100%`, hears no phantom control when `zoom == 100%` (including during `100%` linger collapse) or when entering/exiting Focus Mode, and returns to the active document surface on indicator reset. | | | |
 | A11Y-EDITOR-REPRESENTATIVE | Editor focus, typing, caret feedback, selection feedback | Orca reaches the editable GtkSourceView region and reports text editing feedback from GTK/GtkSourceView. | | | |
 | A11Y-EDITOR-BUSY, A11Y-EDITOR-ERROR, A11Y-EDITOR-LARGE-READONLY | Editor loading, saving, failed load/save, large-file readonly policy | Orca reports readonly, busy, error, or policy state and the safe next action without repeated noise. | | | |
 | A11Y-EDITOR-SEARCH | In-tab search and replace | Orca reports query/replacement fields, result counts, no-result or invalid state, next/previous controls, and editor focus after dismissal. | | | |

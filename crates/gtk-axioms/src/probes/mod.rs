@@ -46,6 +46,8 @@ pub(crate) mod a132;
 pub(crate) mod a133;
 pub(crate) mod a134;
 pub(crate) mod a135;
+pub(crate) mod a136;
+pub(crate) mod a137;
 pub(crate) mod a14;
 pub(crate) mod a15;
 pub(crate) mod a16;
@@ -264,6 +266,8 @@ pub use a134::{
     popover_frames_in_child, probe_a134,
 };
 pub use a135::probe_a135;
+pub use a136::{PreviewZoomFixture, ZOOM_150_CLASS, ZOOM_DESCENDANT_BAD_CLASS, probe_a136};
+pub use a137::probe_a137;
 
 /// Settle after an adjustment or height change, before reading it back.
 pub(crate) const LAYOUT_SETTLE: Duration = Duration::from_millis(200);

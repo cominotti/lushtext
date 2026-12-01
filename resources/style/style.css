@@ -324,6 +324,36 @@ listview.workspace-file-tree row:focus {
   margin: 6px 9px;
 }
 
+/* Status-bar zoom indicator: tabular numerals and bounded width keep adjacent metadata stable. */
+.status-bar .status-zoom-control {
+  font-variant-numeric: tabular-nums;
+  min-width: 44px;
+  min-height: 26px;
+  padding: 0 6px;
+  color: @window_fg_color;
+  transition: background-color 180ms ease-out, color 180ms ease-out;
+}
+
+.status-bar .status-zoom-control.zoom-highlight {
+  background-color: alpha(@accent_bg_color, 0.22);
+  color: @accent_color;
+}
+
+.status-bar .status-zoom-control.zoom-lingering {
+  color: @dim_label_color;
+}
+
+/* Focus Mode ephemeral bottom-right zoom pill: compact, high-contrast, pointer-transparent. */
+.focus-mode-zoom-pill {
+  font-variant-numeric: tabular-nums;
+  padding: 6px 12px;
+  border-radius: 9999px;
+  background-color: alpha(@headerbar_bg_color, 0.92);
+  color: @window_fg_color;
+  border: 1px solid @borders;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
+}
+
 /* Sidebar separator */
 .sidebar > separator {
   min-height: 1px;

@@ -8,6 +8,7 @@ use gtk_lush_axioms::SampleFlags;
 mod a01_a11;
 mod a112_a135;
 mod a12_a22;
+mod a136_a137;
 mod a23_a45;
 mod a46_a66;
 mod a67_a86;
@@ -821,6 +822,20 @@ pub const SAMPLES: &[SampleEntry] = &[
         name: "a135_tree_expander_queries_expandability_on_every_bind",
         flags: &SampleFlags::NONE,
         build: a112_a135::a135::build,
+        mode: None,
+    },
+    SampleEntry {
+        id: 136,
+        name: "a136_preview_percentage_zoom_child_combinator_spares_anchored_code_views",
+        flags: &SampleFlags::NONE,
+        build: a136_a137::a136::build,
+        mode: None,
+    },
+    SampleEntry {
+        id: 137,
+        name: "a137_capture_scroll_intercepts_ctrl_over_nested_scroller",
+        flags: &SampleFlags::NONE,
+        build: a136_a137::a137::build,
         mode: None,
     },
 ];

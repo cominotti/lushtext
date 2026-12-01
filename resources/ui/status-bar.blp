@@ -74,6 +74,49 @@ template $LushtextStatusBar: Box {
       visible: false;
     }
 
+    Revealer zoom_revealer {
+      transition-type: slide_left;
+      transition-duration: 180;
+      reveal-child: false;
+
+      child: Box zoom_container {
+        orientation: horizontal;
+        spacing: 0;
+        visible: false;
+
+        Button zoom_button {
+          label: "100%";
+          tooltip-text: _("Reset Zoom");
+          sensitive: false;
+          can-focus: false;
+          focusable: false;
+          margin-start: 6;
+          margin-end: 6;
+          margin-top: 3;
+          margin-bottom: 3;
+          valign: center;
+
+          accessibility {
+            label: _("Reset zoom");
+          }
+
+          styles [
+            "flat",
+            "caption",
+            "status-metadata-control",
+            "status-zoom-control",
+          ]
+        }
+
+        Separator zoom_separator {
+          orientation: vertical;
+          margin-top: 8;
+          margin-bottom: 8;
+          accessible-role: presentation;
+        }
+      };
+    }
+
     Button line_ending_button {
       label: "LF";
       action-name: "win.show-line-ending-controls";

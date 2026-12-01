@@ -226,6 +226,7 @@ impl ObjectImpl for LushtextEditorPage {
         crate::ui::responsiveness_probe::observe_editor(&self.source_view);
         self.obj().setup_settle_watch();
         crate::ui::font_zoom::follow_editor_font(&*self.source_view);
+        crate::ui::window::install_surface_zoom_gestures(&self.scrolled_window);
         self.obj().setup_editor_preferences_and_signals(&buffer);
         self.obj().setup_minimap();
         self.obj().setup_allocation_reflow_observers();

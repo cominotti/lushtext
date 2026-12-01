@@ -5380,3 +5380,14 @@ and this section the posture and the evidence.
   - PR 5 (`perf/sidebar-expansion-cap-kept-refill-and-a118`) — **D10** empty-store expansion warm-up cap (`FIRST_BATCH_ROWS` = 32 per frame in `scan_execution.rs`), **P2** kept-run refill reconciliation (`kept_at` / `kept_run_offset` in `lushtext-services/src/file_tree.rs` and `scan_execution.rs`), and GTK axiom **A118**.
 
 
+
+## ZI `zoom-indicator-and-gesture-controls` (non-inferiority verdict, 2026-12-01)
+
+- **Status:** implemented on branch `zoom-indicator-and-gesture-controls` (`976fc36c`) against `main` (`32b5456c`), archived `2026-12-01`. Design: `openspec/changes/archive/2026-12-01-zoom-indicator-and-gesture-controls/design.md`. Timing artifacts: `.claude/handoffs/zoom-indicator-and-gesture-controls/` (`timing-verdict.md`, `timing-rounds.log`, `timing-quiet.log`).
+- **Axioms added & verified:** **A136** (`textview.tab-content-preview-surface.<class> > text { font-size: <zoom>%; }` scales proportional Markdown preview prose without double-scaling embedded `.monospace` code blocks or reloading CSS providers; verified on GNOME 50/51/nightly SDKs + host), **A137** (`PropagationPhase::Capture` `EventControllerScroll` with `BOTH_AXES` intercepts `Ctrl+Scroll` over nested scrollers without leaking scroll offsets while forwarding plain wheel/touchpad scroll; verified on host and cleanly skipped in container SDKs).
+- **Timing verdict (`Verdict class: non-inferiority`, 4 kept interleaved rounds `main-r1 -> branch-r1 -> main-r2 -> branch-r2` on reference CPUs `8-23`, `quiet-gate.py` `run_busy` `1.13–2.34 < 4.0`, plain variant, 3 reps/round): MET.**
+  - `dense/2000/wrap-on` `zoom-step`: `main` `30,235 µs` vs branch `29,576 µs` (`−659 µs`)
+  - `restyle-populated/sidebar-300` `zoom-step`: `main` `29,656 µs` vs branch `29,568 µs` (`−88 µs`)
+  - `restyle-populated/sidebar-empty` `zoom-step`: `main` `29,728 µs` vs branch `29,516 µs` (`−212 µs`)
+  - `markdown/preview` `background` / `click`: `main` `23,088` / `7,354 µs` vs branch `13,634` / `7,937 µs` (`−9,455` / `+582 µs`, within `B_SETTLE_US` / `B_INTERACT_US` and the `1,000 µs` noise band).
+- `NEW CHANGE PROPOSED: zoom-indicator-and-gesture-controls-improvement-verdict` — follow-up ledger placeholder per `.agents/rules/verification-runs.md` ("Timing campaigns"); this change claims `non-inferiority` only and asserts no speed-up over `main`.

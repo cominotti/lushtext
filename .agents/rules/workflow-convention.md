@@ -241,6 +241,7 @@ and raising one is a reviewed edit to this table and the script together:
 | `model/document/protected_fold.rs` | `forbid` | 0 |
 | `ui/editor_page/protected_view/policy.rs` | `forbid` | 0 |
 | `ui/window/tab_overflow/policy.rs` | `forbid` | 0 |
+| `ui/window/zoom/policy.rs` | `forbid` | 0 |
 
 `ui/window/local_history/policy.rs` and `ui/window/focus_mode/policy.rs` apply the rule retroactively to the other migrated workflows whose
 policy holds geometry: the local-history viewer geometry and size display, and

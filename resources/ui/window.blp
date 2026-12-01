@@ -330,6 +330,32 @@ template $LushtextWindow: Adw.ApplicationWindow {
           }
         };
       }
+
+      [overlay]
+      Revealer focus_mode_zoom_revealer {
+        halign: end;
+        valign: end;
+        margin-end: 16;
+        margin-bottom: 16;
+        can-focus: false;
+        can-target: false;
+        reveal-child: false;
+        transition-type: crossfade;
+        transition-duration: 160;
+
+        // Invisible whenever the revealer conceals it (ledger A49).
+        child: Label focus_mode_zoom_label {
+          visible: false;
+          label: "100%";
+          can-focus: false;
+          can-target: false;
+
+          styles [
+            "caption",
+            "focus-mode-zoom-pill",
+          ]
+        };
+      }
     }
 
     // Bottom status bar: always visible, spans full window width.

@@ -123,6 +123,12 @@ pub struct LushtextWindow {
     /// Button that exits Focus Mode.
     #[template_child]
     pub leave_focus_mode_button: TemplateChild<gtk4::Button>,
+    /// Revealer that presents the bottom-right Focus Mode ephemeral zoom pill.
+    #[template_child]
+    pub focus_mode_zoom_revealer: TemplateChild<gtk4::Revealer>,
+    /// Non-interactive label inside `focus_mode_zoom_revealer` (accessible-hidden state synced via `ui::accessibility`).
+    #[template_child]
+    pub focus_mode_zoom_label: TemplateChild<gtk4::Label>,
     /// Dedicated secondary menu for bookmark and note workflows.
     #[template_child]
     pub notes_menu_button: TemplateChild<gtk4::MenuButton>,
@@ -208,6 +214,8 @@ pub struct LushtextWindow {
     pub(crate) notification_projection: super::notifications::NotificationProjectionState,
     /// Search-progress lease state used by the status-bar notification flow.
     pub search_progress: SearchProgressState,
+    /// `WFR-ZOOM`'s global zoom workflow state and timers.
+    pub(crate) zoom: super::zoom::ZoomState,
     /// Split-view breakpoint and width-sync coordination handles.
     pub(super) split_layout: SplitLayoutHandles,
 }

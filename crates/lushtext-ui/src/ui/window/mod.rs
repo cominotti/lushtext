@@ -51,7 +51,7 @@ mod tab_overflow;
 mod tab_strip;
 mod transient_dismissal;
 mod workspace_scope;
-mod zoom;
+pub(crate) mod zoom;
 
 use crate::config::keys;
 use glib::Object;
@@ -63,7 +63,8 @@ pub use attention_refresh::{AttentionSurfaces, ModalSurfaceGuard};
 pub use composition::evidence::CompositionEvidence;
 pub use composition::policy::{CompositionStage, StageSet};
 pub(crate) use composition::{
-    PendingWindowRequest, StagedSurface, drop_pending_window_request, request_window,
+    PendingWindowRequest, StagedSurface, conceal_revealed_child_while_hidden,
+    drop_pending_window_request, request_window,
 };
 #[cfg(feature = "test-utils")]
 pub use composition::{set_composition_collapsed_for_test, set_composition_hold_before_for_test};
@@ -165,6 +166,13 @@ pub use transient_dismissal::evidence::{TransientDismissalEvidence, transient_di
 pub use transient_dismissal::policy::{
     EscapeOutcome, TransientDismissal, TransientSurfaceSnapshot,
 };
+#[cfg(feature = "test-utils")]
+pub use zoom::evidence::{ZoomEvidence, zoom_evidence};
+pub(crate) use zoom::install_surface_zoom_gestures;
+#[cfg(feature = "test-utils")]
+pub use zoom::policy::{FocusModePillState, ScrollUnit, StatusZoomPhase};
+#[cfg(feature = "test-utils")]
+pub use zoom::test_policy::{ZoomScrollInputOverride, ZoomTestTiming, set_zoom_test_timing};
 
 pub use preview::{PreviewPresentation, PreviewSurface};
 
@@ -311,8 +319,8 @@ impl LushtextWindow {
         });
         stages.run("print_action", || print::setup_print_action(&window));
         stages.run("zoom", || {
-            zoom::setup_zoom_actions(&window);
-            zoom::setup_zoom_controls(&window);
+            window.setup_zoom_actions();
+            window.setup_zoom_controls();
         });
         stages.run("search_panel", || search::setup_search_panel(&window));
         stages.run("notification_sweep", || {

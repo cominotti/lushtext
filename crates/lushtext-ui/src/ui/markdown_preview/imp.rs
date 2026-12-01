@@ -77,10 +77,20 @@ impl ObjectImpl for LushtextMarkdownPreview {
         let is_dark = libadwaita::StyleManager::default().is_dark();
         create_or_update_tags(&self.text_view.buffer(), is_dark);
         self.apply_accessibility_metadata();
+        crate::ui::font_zoom::follow_preview_zoom(&*self.text_view);
+        crate::ui::window::install_surface_zoom_gestures(&self.scrolled_window);
         self.obj().setup_link_interaction();
         self.layout_ui.borrow_mut().background_opacity = crate::ui::settings_writes::shared()
             .double(crate::config::keys::TAB_CONTENT_OPACITY)
             .clamp(0.0, 1.0);
+
+        crate::ui::settings_writes::connect_changed_for(
+            &*self.obj(),
+            crate::config::keys::ZOOM_LEVEL,
+            |preview, _| {
+                preview.queue_code_block_width_refresh();
+            },
+        );
 
         crate::ui::settings_writes::connect_changed_for(
             &*self.obj(),
@@ -135,7 +145,14 @@ impl ObjectImpl for LushtextMarkdownPreview {
             let obj_weak = self.obj().downgrade();
             self.text_view
                 .connect_notify_local(Some(property_name), move |_, _| {
-                    if let Some(obj) = obj_weak.upgrade() {
+                    if let Some(obj) = obj_weak.upgrade()
+                        && !obj
+                            .imp()
+                            .layout_ui
+                            .borrow()
+                            .focus_mode_column
+                            .applying_margins
+                    {
                         obj.queue_code_block_width_refresh();
                     }
                 });
