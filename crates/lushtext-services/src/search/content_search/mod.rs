@@ -6,6 +6,9 @@
 //! separate modules: streaming search execution and on-disk replace/undo flows.
 
 mod preview;
+#[cfg(any(kani, test, feature = "test-utils"))]
+pub(crate) mod replace;
+#[cfg(not(any(kani, test, feature = "test-utils")))]
 mod replace;
 mod search;
 

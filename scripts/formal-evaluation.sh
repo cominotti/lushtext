@@ -1,45 +1,50 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Reproduce the Quint vs TLA+ evaluation (docs/next/formal-verification-quint-vs-tlaplus.md)
-# and the Verus evaluation (docs/next/formal-verification-verus.md).
+# Reproduce the Quint vs TLA+ evaluation (docs/next/formal-verification-quint-vs-tlaplus.md),
+# the Verus evaluation (docs/next/formal-verification-verus.md), and the Phase B
+# complementary-lane evaluation (docs/next/formal-verification-complementary-lanes.md).
 #
 # LOCAL ONLY. This script is not a prerequisite of check, check-policy, test,
 # kani, or end-user-smoke, and no CI workflow calls it. The models it runs
 # (formal/evaluation/) are disposable evaluation models, not maintained
 # properties; Kani stays the single maintained formal tool.
 #
-# Usage: scripts/formal-evaluation.sh {install|t1|t2|t3|all|report-data|versions}
-#        scripts/formal-evaluation.sh {verus-install|verus-versions|verus-v1|verus-v2|verus-v3|verus-drift|verus-classify|verus-all}
+# Usage: scripts/formal-evaluation.sh --self-test
+#        scripts/formal-evaluation.sh [--target] {install|t1|t2|t3|all|report-data|versions}
+#        scripts/formal-evaluation.sh [--target] {verus-install|verus-versions|verus-v1|verus-v2|verus-v3|verus-drift|verus-classify|verus-all}
+#        scripts/formal-evaluation.sh [--target] {esbmc-install|esbmc-versions|esbmc-check|b2-shared|b2-tasks|b2-all|asan-probe|phase-b-all}
 #        scripts/formal-evaluation.sh measure NAME pass|violation -- CMD...
+#        scripts/formal-evaluation.sh tla-measure NAME pass|violation -- CMD...
 #        scripts/formal-evaluation.sh verus-measure NAME pass|violation -- CMD...
+#        scripts/formal-evaluation.sh b-measure NAME pass|violation -- CMD...
 #
-# The verus-* targets run several checks each. Run them directly, in the
-# inherited cpuset (no taskset pin), and never inside one scripts/heavy.sh
-# call: the script wraps every check,
-# and every cargo build a target needs, in its own `scripts/heavy.sh --mem 16G`
-# call (.agents/rules/verification-runs.md, "Shared-machine agent work").
+# Every checker target wraps each build and each solver/checker run in its own
+# `scripts/heavy.sh --mem <cap>` call so ESBMC, Java/TLC/Apalache, Quint, Verus,
+# Stateright, Loom and ASan probes enter host memory admission under
+# user-lushtext-heavy.slice rather than competing uncapped in the toolbox
+# cgroup. Never wrap the multi-check aggregate targets in one outer heavy.sh.
 #
 # Environment:
-#   FORMAL_EVAL_TIMEOUT   seconds per check (default 1800, the 30-minute cap
-#                         the report uses)
-#   FORMAL_EVAL_MEM_MB    process-tree RSS ceiling in MiB (default 24576; 14336,
-#                         2 GiB under heavy.sh's 16G scope, for verus-*)
-#   FORMAL_EVAL_T2_DEPTHS space-separated K8 depths for t2 (default "6 8")
-#   FORMAL_EVAL_DIR       tools and runs root (default build/formal-evaluation)
-#   FORMAL_EVAL_WORKERS   TLC workers (default 1, comparable with Kani's
-#                         single-threaded solver; "auto" for every core).
-#                         A value other than 1 suffixes run names with -wN.
-#   VERUS_RELEASE         Verus release for verus-* (default the one the report
-#                         records; the newest rolling one for re-verification)
-#   VERUS_DRIFT_REV       commit verus-drift compares the copies against
-#                         (default the commit they were copied from)
-#   FORMAL_EVAL_HEAVY_MEM heavy.sh --mem cap for each verus-* check and build
-#                         (default 16G; with a smaller cap, set FORMAL_EVAL_MEM_MB
-#                         2 GiB under it)
-#   FORMAL_EVAL_OBLIGATION  for a verus-measure run expecting `violation`: a
-#                         regular expression the failing obligation must match,
-#                         so a different failure is not counted as the named one
+#   FORMAL_EVAL_TIMEOUT        seconds per check (default 1800, 30 minutes)
+#   FORMAL_EVAL_MEM_MB         process-tree RSS ceiling in MiB (default 14336,
+#                              2 GiB under heavy.sh's 16G scope)
+#   FORMAL_EVAL_ESBMC_TIMEOUT  seconds per ESBMC check (default 180)
+#   FORMAL_EVAL_ESBMC_MEMLIMIT ESBMC self-abort limit (default ${MEM_MB}m)
+#   FORMAL_EVAL_T2_DEPTHS      space-separated K8 depths for t2 (default "6 8")
+#   FORMAL_EVAL_DIR            tools and runs root (default build/formal-evaluation)
+#   FORMAL_EVAL_WORKERS        bounded TLC worker threads, 1..4 (default 1; "auto"
+#                              and values > 4 are refused to bound JVM memory/CPU).
+#                              A value other than 1 suffixes run names with -wN.
+#   VERUS_RELEASE              Verus release for verus-* (default the one the report
+#                              records; the newest rolling one for re-verification)
+#   VERUS_DRIFT_REV            commit verus-drift compares the copies against
+#                              (default the commit they were copied from)
+#   FORMAL_EVAL_HEAVY_MEM      heavy.sh --mem cap for each check and build
+#                              (default 16G; keep FORMAL_EVAL_MEM_MB >= 2 GiB below)
+#   FORMAL_EVAL_OBLIGATION     for a verus-measure run expecting `violation`: a
+#                              regular expression the failing obligation must match,
+#                              so a different failure is not counted as the named one
 #
 # Requires bash 5 (EPOCHREALTIME), curl, sha256sum, setsid, ps, npm/node, java;
 # for verus-*: unzip, rustup, git, patch, rustfmt.
@@ -62,12 +67,13 @@ declare -A SHA256=(
   [tla2tools.jar]=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
   [apalache-0.62.2.tgz]=765f610537281a0f25b8c30f2554f19523e2859c824e80e62276653ee23c10e2
   [apalache-0.58.3.tgz]=ba622db9538aebf942cc7a7815f942a6b2b419012707e16dfdc25a73ff95d0a5
+  [esbmc-linux.zip]=6ca6ea531ce680924145fd3058fc3a22a8485153dea0ccd7e4a213cf59da230a
 )
 
 TIMEOUT=${FORMAL_EVAL_TIMEOUT:-1800}
-MEM_MB=${FORMAL_EVAL_MEM_MB:-24576}
+MEM_MB=${FORMAL_EVAL_MEM_MB:-14336}
 WORKERS=${FORMAL_EVAL_WORKERS:-1}
-# TLC's heap, direct or through Quint: three quarters of the tree ceiling.
+# TLC and Apalache JVM heap: three quarters of the tree ceiling, always bounded.
 TLC_HEAP_MB=$((MEM_MB * 3 / 4))
 
 QUINT="$TOOLS/quint/node_modules/.bin/quint"
@@ -76,15 +82,25 @@ APALACHE="$TOOLS/apalache/apalache-$APALACHE_VERSION/bin/apalache-mc"
 export QUINT_HOME="$TOOLS/quint-home"
 TLC_CONFIG="$RUNS/tlc-config.json"
 
-# The two checker command prefixes every tier shares, so their flags cannot
-# drift between tiers.
+# The checker command prefixes every tier shares, so their flags and JVM heap
+# caps cannot drift between tiers.
 TLC=(java -XX:+UseParallelGC "-Xmx${TLC_HEAP_MB}m" -cp "$TLA_JAR" tlc2.TLC -workers "$WORKERS")
 QUINT_TLC=("$QUINT" verify --backend tlc --tlc-config "$TLC_CONFIG"
   --apalache-version "$APALACHE_FOR_QUINT_VERSION" --verbosity 3)
+JVM_HEAP_ENV=(env "JVM_ARGS=-Xmx${TLC_HEAP_MB}m" "JAVA_OPTS=-Xmx${TLC_HEAP_MB}m" "JAVA_TOOL_OPTIONS=-Xmx${TLC_HEAP_MB}m")
 
 die() {
   echo "formal-evaluation: $*" >&2
   exit 1
+}
+
+validate_eval_budgets() {
+  [[ $WORKERS =~ ^[1-4]$ ]] ||
+    die "FORMAL_EVAL_WORKERS must be an integer 1..4 (got '$WORKERS'; 'auto' and unconstrained worker counts are disallowed)"
+  [[ $MEM_MB =~ ^[0-9]+$ && $MEM_MB -gt 0 ]] ||
+    die "FORMAL_EVAL_MEM_MB must be a positive integer (got '$MEM_MB')"
+  [[ $TIMEOUT =~ ^[0-9]+$ && $TIMEOUT -gt 0 ]] ||
+    die "FORMAL_EVAL_TIMEOUT must be a positive integer (got '$TIMEOUT')"
 }
 
 require_tools() {
@@ -97,7 +113,7 @@ require_tools() {
   command -v node >/dev/null || missing+=("node (20 or newer)")
   if ((${#missing[@]})); then
     echo "formal-evaluation: missing tools: ${missing[*]}" >&2
-    echo "Run: scripts/formal-evaluation.sh install   (or: invowk cmd kani formal-eval --target install)" >&2
+    echo "Run: invowk cmd formal eval --target install  (or: scripts/formal-evaluation.sh install)" >&2
     exit 2
   fi
 }
@@ -143,7 +159,7 @@ cmd_install() {
   ln -sfn "../../apalache/apalache-$APALACHE_FOR_QUINT_VERSION" \
     "$QUINT_HOME/apalache-dist-$APALACHE_FOR_QUINT_VERSION/apalache"
   # The first simulator run downloads Quint's Rust evaluator into QUINT_HOME.
-  "$QUINT" run --max-samples 1 --max-steps 1 "$MODELS/quint/move_rename.qnt" >/dev/null
+  "${HEAVY[@]}" "$QUINT" run --max-samples 1 --max-steps 1 "$MODELS/quint/move_rename.qnt" >/dev/null
   echo "installed in $((SECONDS - start)) s; $(du -sh "$TOOLS" | cut -f1) under $TOOLS"
   cmd_versions
 }
@@ -157,7 +173,7 @@ cmd_versions() {
   done
   echo "apalache $("$APALACHE" version 2>/dev/null | tail -n 1)"
   echo "apalache for quint $APALACHE_FOR_QUINT_VERSION"
-  echo "tlc $(java -cp "$TLA_JAR" tlc2.TLC 2>&1 | sed -n 's/^TLC2 Version \(.*\)/\1/p' | head -n 1)"
+  echo "tlc $(java -Xmx256m -cp "$TLA_JAR" tlc2.TLC 2>&1 | sed -n 's/^TLC2 Version \(.*\)/\1/p' | head -n 1)"
   echo "java $(java -version 2>&1 | head -n 1)"
   echo "node $(node --version)"
 }
@@ -171,6 +187,9 @@ measure() {
     die "usage: measure NAME pass|violation -- CMD..."
   local name=$1 expect=$2
   shift 3
+  if [[ -z ${LUSHTEXT_MEMORY_CAP_KIB:-} && ${CI:-false} != true && ${FORMAL_EVAL_ALLOW_UNCAPPED:-0} != 1 ]]; then
+    die "measure ($name) must run inside scripts/heavy.sh (LUSHTEXT_MEMORY_CAP_KIB is unset)"
+  fi
   [[ $WORKERS == 1 ]] || name+="-w$WORKERS"
   local dir="$RUNS/$name"
   mkdir -p "$dir"
@@ -245,9 +264,9 @@ classify() { # output status reason
   elif grep -qE '^VERIFICATION:- (FAILED|SUCCESSFUL)' "$out"; then
     # A scratch Kani run (the evaluation's Kani-first attempts).
     if grep -q '^VERIFICATION:- FAILED' "$out"; then echo violation; elif ((status == 0)); then echo pass; else printf '%s\n' "error($status)"; fi
-  elif grep -qE 'is violated|was violated|were violated|\[violation\]|Found [0-9]+ error|found a counterexample|Invariant violated|failed [0-9]+ test|[0-9]+ failing|: VIOLATED' "$out"; then
+  elif grep -qE 'ERROR: AddressSanitizer:|ERROR: LeakSanitizer:|verdict=VIOLATED|VERIFICATION FAILED|is violated|was violated|were violated|\[violation\]|Found [0-9]+ error|found a counterexample|Invariant violated|failed [0-9]+ test|[0-9]+ failing|: VIOLATED' "$out"; then
     echo violation
-  elif grep -qE 'No error has been found|\[ok\] No violation found|NoError|[0-9]+ passing|^wall_seconds=' "$out" && ((status == 0)); then
+  elif grep -qE 'No error has been found|\[ok\] No violation found|NoError|[0-9]+ passing|^wall_seconds=|VERIFICATION SUCCESSFUL|verdict=HOLDS|test result: ok\.|"verdict":"holds"|^OK: ' "$out" && ((status == 0)); then
     echo pass
   else
     # A classification value on stdout for the caller, not a diagnostic.
@@ -278,56 +297,65 @@ prepare() { # tools present, runs directory, and Quint's TLC runtime config
   printf '{"workers": "%s", "maxHeap": "-Xmx%dm"}\n' "$WORKERS" "$TLC_HEAP_MB" >"$TLC_CONFIG"
 }
 
+run_tla_measure() { # name expect -- cmd...
+  validate_eval_budgets
+  "${HEAVY[@]}" env FORMAL_EVAL_TIMEOUT="$TIMEOUT" FORMAL_EVAL_MEM_MB="$MEM_MB" \
+    FORMAL_EVAL_WORKERS="$WORKERS" "$0" tla-measure "$@"
+}
+
 cmd_t1() {
+  validate_eval_budgets
   prepare
   local q="$MODELS/quint/write_protocol.qnt" mr="$MODELS/quint/move_rename.qnt"
   local t="$MODELS/tlaplus" ok=0
   # Quint: simulator, Apalache (through Quint), TLC (through Quint).
-  measure t1-quint-sim-production pass -- "$QUINT" run "$q" --invariant safety --max-steps 20 --max-samples 200000 || ok=1
-  measure t1-quint-sim-mutant violation -- "$QUINT" run "$q" --init initSkipsTempSync --invariant runWriteAssertions --max-steps 20 --max-samples 200000 || ok=1
-  measure t1-quint-apalache-production pass -- "$QUINT" verify "$q" --apalache-version "$APALACHE_FOR_QUINT_VERSION" --max-steps 17 --invariant safety || ok=1
-  measure t1-quint-apalache-mutant violation -- "$QUINT" verify "$q" --apalache-version "$APALACHE_FOR_QUINT_VERSION" --init initSkipsTempSync --max-steps 17 --invariant runWriteAssertions || ok=1
-  measure t1-quint-tlc-production pass -- "${QUINT_TLC[@]}" "$q" --invariant safety || ok=1
-  measure t1-quint-tlc-mutant violation -- "${QUINT_TLC[@]}" "$q" --init initSkipsTempSync --invariant runWriteAssertions || ok=1
-  measure t1-quint-tlc-liveness-fair pass -- "${QUINT_TLC[@]}" "$q" --temporal eventuallyTerminalFair || ok=1
-  measure t1-quint-tlc-liveness-unfair violation -- "${QUINT_TLC[@]}" "$q" --temporal eventuallyTerminal || ok=1
-  measure t1-quint-tlc-move-rename pass -- "${QUINT_TLC[@]}" "$mr" --invariant safety || ok=1
+  run_tla_measure t1-quint-sim-production pass -- "$QUINT" run "$q" --invariant safety --max-steps 20 --max-samples 200000 || ok=1
+  run_tla_measure t1-quint-sim-mutant violation -- "$QUINT" run "$q" --init initSkipsTempSync --invariant runWriteAssertions --max-steps 20 --max-samples 200000 || ok=1
+  run_tla_measure t1-quint-apalache-production pass -- "${JVM_HEAP_ENV[@]}" "$QUINT" verify "$q" --apalache-version "$APALACHE_FOR_QUINT_VERSION" --max-steps 17 --invariant safety || ok=1
+  run_tla_measure t1-quint-apalache-mutant violation -- "${JVM_HEAP_ENV[@]}" "$QUINT" verify "$q" --apalache-version "$APALACHE_FOR_QUINT_VERSION" --init initSkipsTempSync --max-steps 17 --invariant runWriteAssertions || ok=1
+  run_tla_measure t1-quint-tlc-production pass -- "${QUINT_TLC[@]}" "$q" --invariant safety || ok=1
+  run_tla_measure t1-quint-tlc-mutant violation -- "${QUINT_TLC[@]}" "$q" --init initSkipsTempSync --invariant runWriteAssertions || ok=1
+  run_tla_measure t1-quint-tlc-liveness-fair pass -- "${QUINT_TLC[@]}" "$q" --temporal eventuallyTerminalFair || ok=1
+  run_tla_measure t1-quint-tlc-liveness-unfair violation -- "${QUINT_TLC[@]}" "$q" --temporal eventuallyTerminal || ok=1
+  run_tla_measure t1-quint-tlc-move-rename pass -- "${QUINT_TLC[@]}" "$mr" --invariant safety || ok=1
   # TLA+ (PlusCal): TLC, and Apalache on the annotated wrapper.
-  measure t1-tlc-production pass -- "${TLC[@]}" -config "$t/WriteProtocol.cfg" "$t/WriteProtocol.tla" || ok=1
-  measure t1-tlc-mutant violation -- "${TLC[@]}" -config "$t/WriteProtocolSkipsTempSync.cfg" "$t/WriteProtocol.tla" || ok=1
-  measure t1-tlc-liveness-unfair violation -- "${TLC[@]}" -config "$t/WriteProtocolNoFairness.cfg" "$t/WriteProtocol.tla" || ok=1
-  measure t1-tlc-move-rename pass -- "${TLC[@]}" -config "$t/MoveRename.cfg" "$t/MoveRename.tla" || ok=1
-  measure t1-apalache-tla-production pass -- "$APALACHE" check --cinit=CInitProduction --init=Init --next=Next --inv=Safety --length=17 "$t/MC_WriteProtocolApalache.tla" || ok=1
-  measure t1-apalache-tla-mutant violation -- "$APALACHE" check --cinit=CInitMutant --init=Init --next=Next --inv=RunWriteAssertions --length=17 "$t/MC_WriteProtocolApalache.tla" || ok=1
+  run_tla_measure t1-tlc-production pass -- "${TLC[@]}" -config "$t/WriteProtocol.cfg" "$t/WriteProtocol.tla" || ok=1
+  run_tla_measure t1-tlc-mutant violation -- "${TLC[@]}" -config "$t/WriteProtocolSkipsTempSync.cfg" "$t/WriteProtocol.tla" || ok=1
+  run_tla_measure t1-tlc-liveness-unfair violation -- "${TLC[@]}" -config "$t/WriteProtocolNoFairness.cfg" "$t/WriteProtocol.tla" || ok=1
+  run_tla_measure t1-tlc-move-rename pass -- "${TLC[@]}" -config "$t/MoveRename.cfg" "$t/MoveRename.tla" || ok=1
+  run_tla_measure t1-apalache-tla-production pass -- "${JVM_HEAP_ENV[@]}" "$APALACHE" check --cinit=CInitProduction --init=Init --next=Next --inv=Safety --length=17 "$t/MC_WriteProtocolApalache.tla" || ok=1
+  run_tla_measure t1-apalache-tla-mutant violation -- "${JVM_HEAP_ENV[@]}" "$APALACHE" check --cinit=CInitMutant --init=Init --next=Next --inv=RunWriteAssertions --length=17 "$t/MC_WriteProtocolApalache.tla" || ok=1
   return $ok
 }
 
 cmd_t2() {
+  validate_eval_budgets
   prepare
   local q="$MODELS/quint/journal.qnt" t="$MODELS/tlaplus" ok=0 depth
-  measure t2-quint-test-k8-traces pass -- "$QUINT" test "$q" --main k8_traces || ok=1
-  measure t2-quint-tlc-k3-8 pass -- "${QUINT_TLC[@]}" "$q" --main k3_8 --invariant invariants || ok=1
-  measure t2-tlc-k3-8 pass -- "${TLC[@]}" -config "$t/Journal_k3_8.cfg" "$t/Journal.tla" || ok=1
+  run_tla_measure t2-quint-test-k8-traces pass -- "$QUINT" test "$q" --main k8_traces || ok=1
+  run_tla_measure t2-quint-tlc-k3-8 pass -- "${QUINT_TLC[@]}" "$q" --main k3_8 --invariant invariants || ok=1
+  run_tla_measure t2-tlc-k3-8 pass -- "${TLC[@]}" -config "$t/Journal_k3_8.cfg" "$t/Journal.tla" || ok=1
   for depth in ${FORMAL_EVAL_T2_DEPTHS:-6 8}; do
-    measure "t2-quint-tlc-k8-$depth" violation -- "${QUINT_TLC[@]}" "$q" --main "k8_$depth" --invariant invariants || ok=1
-    measure "t2-tlc-k8-$depth" violation -- "${TLC[@]}" -config "$t/Journal_k8_$depth.cfg" "$t/Journal.tla" || ok=1
+    run_tla_measure "t2-quint-tlc-k8-$depth" violation -- "${QUINT_TLC[@]}" "$q" --main "k8_$depth" --invariant invariants || ok=1
+    run_tla_measure "t2-tlc-k8-$depth" violation -- "${TLC[@]}" -config "$t/Journal_k8_$depth.cfg" "$t/Journal.tla" || ok=1
   done
   return $ok
 }
 
 cmd_t3() {
+  validate_eval_budgets
   prepare
   local q="$MODELS/quint/data_dir_lock.qnt" t="$MODELS/tlaplus" ok=0 cfg base name expect args
   for cfg in "$t"/DataDirLock_*.cfg; do
     base=$(basename "$cfg" .cfg)
     expect=$(sed -n 's/^\\\* expect: \(pass\|violation\)$/\1/p' "$cfg")
     [[ -n $expect ]] || die "$cfg has no '\\* expect: pass|violation' header"
-    measure "t3-tlc-${base#DataDirLock_}" "$expect" -- "${TLC[@]}" -config "$cfg" "$t/DataDirLock.tla" || ok=1
+    run_tla_measure "t3-tlc-${base#DataDirLock_}" "$expect" -- "${TLC[@]}" -config "$cfg" "$t/DataDirLock.tla" || ok=1
   done
   while IFS='|' read -r name expect args; do
     [[ -z $name || $name == \#* ]] && continue
     # shellcheck disable=SC2086 # the argument list is word-split on purpose
-    measure "t3-quint-$name" "$expect" -- "${QUINT_TLC[@]}" "$q" $args || ok=1
+    run_tla_measure "t3-quint-$name" "$expect" -- "${QUINT_TLC[@]}" "$q" $args || ok=1
   done <"$MODELS/quint/data_dir_lock.checks"
   return $ok
 }
@@ -644,7 +672,403 @@ cmd_verus_drift() {
   return $ok
 }
 
+# --- Phase B (evaluate-complementary-verification-lanes) ----------------------
+
+ESBMC_VERSION=8.8
+ESBMC_URL="https://github.com/esbmc/esbmc/releases/download/v${ESBMC_VERSION}/esbmc-linux.zip"
+ESBMC_HOME="$TOOLS/esbmc"
+ESBMC_BIN="$ESBMC_HOME/bin/esbmc"
+ESBMC_GOTO_DIR="$EVAL_DIR/esbmc-goto"
+ESBMC_TIMEOUT=${FORMAL_EVAL_ESBMC_TIMEOUT:-180}
+ESBMC_MEM_MB=${FORMAL_EVAL_ESBMC_MEM_MB:-$((MEM_MB > 14336 ? 14336 : MEM_MB))}
+ESBMC_MEMLIMIT=${FORMAL_EVAL_ESBMC_MEMLIMIT:-${ESBMC_MEM_MB}m}
+
+require_esbmc() {
+  local missing=()
+  [[ -x $ESBMC_BIN ]] || missing+=("esbmc $ESBMC_VERSION")
+  command -v cargo-kani >/dev/null || missing+=("cargo-kani")
+  if ((${#missing[@]})); then
+    echo "formal-evaluation: missing tools: ${missing[*]}" >&2
+    echo "Run: invowk cmd formal eval --target esbmc-install  (or: scripts/formal-evaluation.sh esbmc-install)" >&2
+    exit 2
+  fi
+}
+
+cmd_esbmc_install() {
+  command -v unzip >/dev/null || die "unzip is required"
+  mkdir -p "$TOOLS"
+  local start=$SECONDS zip="$TOOLS/esbmc-linux.zip" unpack
+  if [[ ! -x $ESBMC_BIN ]]; then
+    if [[ ! -f $zip ]]; then
+      fetch "$ESBMC_URL" "$zip"
+    fi
+    verify_sha "$zip" esbmc-linux.zip
+    unpack=$(mktemp -d "$TOOLS/esbmc-unpack.XXXXXX")
+    unzip -q "$zip" -d "$unpack"
+    rm -rf "$ESBMC_HOME"
+    mv "$unpack/release" "$ESBMC_HOME"
+    rm -rf "$unpack"
+  fi
+  echo "installed in $((SECONDS - start)) s; $(du -sh "$ESBMC_HOME" | cut -f1) under $ESBMC_HOME"
+  cmd_esbmc_versions
+}
+
+cmd_esbmc_versions() {
+  require_esbmc
+  echo "esbmc $("$ESBMC_BIN" --version 2>&1)"
+  echo "esbmc archive $ESBMC_URL (sha256 ${SHA256[esbmc-linux.zip]})"
+  echo "kani $(cargo kani --version 2>&1 | tr '\n' ' ')"
+}
+
+esbmc_run_harness() { # name expect substring [extra-esbmc-args...]
+  validate_eval_budgets
+  local name=$1 expect=$2 substr=$3
+  shift 3
+  local out func
+  out=$(find "$ESBMC_GOTO_DIR/build" -type f -name "*${substr}*.out" ! -name "*.symtab.out" | sort | head -n 1 || true)
+  [[ -n $out ]] || die "no GOTO binary matching '$substr' under $ESBMC_GOTO_DIR/build"
+  local sym
+  sym=$(basename "$out" .out)
+  func="_${sym#*__}"
+  "${HEAVY[@]}" env FORMAL_EVAL_TIMEOUT="$ESBMC_TIMEOUT" FORMAL_EVAL_MEM_MB="$ESBMC_MEM_MB" \
+    "$0" b-measure "$name" "$expect" -- \
+    "$ESBMC_BIN" --binary --ignore-property-class reachability_check --ignore-property-class cover \
+    --memlimit "$ESBMC_MEMLIMIT" --timeout "${ESBMC_TIMEOUT}s" \
+    --function "$func" "$@" "$out"
+}
+
+cmd_esbmc_check() {
+  require_esbmc
+  mkdir -p "$ESBMC_GOTO_DIR/build" "$RUNS"
+  local ok=0
+
+  # Emit Kani 0.68.0 GOTO binaries for widgets-geometry, core-replace-protocol,
+  # core-minimap-binning, core-replace-stream, and core-second-writer (settings_write_batch).
+  "${HEAVY[@]}" env LUSHTEXT_RUSTC_FRONTEND_THREADS=0 \
+    CARGO_BUILD_BUILD_DIR="$ESBMC_GOTO_DIR/build" \
+    cargo kani --only-codegen --keep-temps --target-dir "$ESBMC_GOTO_DIR" \
+    -p gtk-lush-widgets \
+    --harness kani_proofs::no_input_panics \
+    --harness kani_proofs::whole_pixel_band_stays_inside_the_widget \
+    --harness kani_proofs::resting_bin_never_requests \
+    --harness kani_proofs::requests_are_at_least_epsilon \
+    --harness kani_proofs::slice_lies_inside_content_on_whole_pixels \
+    --harness kani_proofs::slice_covers_the_visible_intersection_on_whole_pixels \
+    --harness kani_proofs::slice_containment_fails_for_general_f64 \
+    --harness kani_proofs::request_landing_fails_for_general_f64 || ok=1
+
+  "${HEAVY[@]}" env LUSHTEXT_RUSTC_FRONTEND_THREADS=0 \
+    CARGO_BUILD_BUILD_DIR="$ESBMC_GOTO_DIR/build" \
+    cargo kani --only-codegen --keep-temps --target-dir "$ESBMC_GOTO_DIR" \
+    -p lushtext-services \
+    --harness search::content_search::replace::protocol::kani_proofs:: \
+    --harness search::content_search::replace::stream::utf8::kani_proofs:: || ok=1
+
+  "${HEAVY[@]}" env LUSHTEXT_RUSTC_FRONTEND_THREADS=0 \
+    CARGO_BUILD_BUILD_DIR="$ESBMC_GOTO_DIR/build" \
+    cargo kani --only-codegen --keep-temps --target-dir "$ESBMC_GOTO_DIR" \
+    -p lushtext-model \
+    --harness persistence::settings_write_batch::kani_proofs:: || ok=1
+
+  "${HEAVY[@]}" env LUSHTEXT_RUSTC_FRONTEND_THREADS=0 \
+    CARGO_BUILD_BUILD_DIR="$ESBMC_GOTO_DIR/build" \
+    cargo kani --only-codegen --keep-temps --target-dir "$ESBMC_GOTO_DIR" \
+    -p lushtext-ui \
+    --harness ui::editor_page::minimap::policy::kani_proofs::marker_rows_groups_partition_the_band_three_rows || ok=1
+
+  # Calibration: widgets-geometry
+  esbmc_run_harness b1-widgets-no-input-panics pass 15no_input_panics || ok=1
+  esbmc_run_harness b1-widgets-whole-pixel-band pass 40whole_pixel_band_stays_inside_the_widget || ok=1
+  esbmc_run_harness b1-widgets-resting-bin pass 26resting_bin_never_requests || ok=1
+  esbmc_run_harness b1-widgets-epsilon pass 29requests_are_at_least_epsilon || ok=1
+  esbmc_run_harness b1-widgets-slice-lies pass 41slice_lies_inside_content_on_whole_pixels || ok=1
+  esbmc_run_harness b1-widgets-slice-covers pass 53slice_covers_the_visible_intersection_on_whole_pixels || ok=1
+  esbmc_run_harness b1-widgets-slice-f64-fail violation 39slice_containment_fails_for_general_f64 || ok=1
+  esbmc_run_harness b1-widgets-request-f64-fail violation 37request_landing_fails_for_general_f64 || ok=1
+
+  # Calibration: core-replace-protocol
+  esbmc_run_harness b1-replace-shrink pass 40shrink_removes_the_entry_before_the_body || ok=1
+  esbmc_run_harness b1-replace-undo pass 53undo_writes_only_to_a_file_holding_the_replaced_bytes || ok=1
+  esbmc_run_harness b1-replace-apply pass 43an_apply_run_keeps_every_target_recoverable || ok=1
+
+  # CBMC-ceiling / induction probes (bounded by ESBMC_TIMEOUT)
+  esbmc_run_harness b1-minimap-3row-groups pass marker_rows_groups_partition_the_band_three_rows || ok=1
+  esbmc_run_harness b1-replace-stream-byte-scan pass the_byte_scan_matches_core_from_utf8 || ok=1
+  esbmc_run_harness b1-replace-stream-utf8-seams pass utf8_seams_do_not_depend_on_the_chunk_size || ok=1
+  esbmc_run_harness b1-settings-write-batch pass a_flush_never_drops_the_latest_value_or_re_emits_a_persisted_one --k-induction || ok=1
+  return $ok
+}
+
+# --- Track B2: stateright-shared + tasks-concurrency --------------------------
+
+cleanup_b2_scratch() {
+  local scratch="$EVAL_DIR/scratch/b2-shared"
+  if [[ -d $scratch ]]; then
+    git -C "$REPO_ROOT" worktree remove --force "$scratch" >/dev/null 2>&1 || rm -rf -- "$scratch"
+  fi
+}
+
+cmd_b2_shared() {
+  local scratch="$EVAL_DIR/scratch/b2-shared"
+  local pkg_src="$MODELS/stateright-shared"
+  local target_dir="$EVAL_DIR/target-stateright-shared"
+  local bin="$target_dir/release/lushtext-journal-stateright-shared"
+  mkdir -p "$EVAL_DIR/scratch" "$RUNS"
+  cleanup_b2_scratch
+  trap cleanup_b2_scratch EXIT INT TERM
+
+  git -C "$REPO_ROOT" worktree add --detach "$scratch" HEAD >/dev/null
+  git -C "$scratch" apply "$pkg_src/journal_model_pub.patch" || die "journal_model_pub.patch failed to apply"
+  mkdir -p "$scratch/formal/evaluation/stateright-shared"
+  cp -r "$pkg_src/." "$scratch/formal/evaluation/stateright-shared/"
+
+  "${HEAVY[@]}" env CARGO_TARGET_DIR="$target_dir" \
+    cargo build --release --manifest-path "$scratch/formal/evaluation/stateright-shared/Cargo.toml"
+
+  if [[ ! -f $pkg_src/Cargo.lock && -f $scratch/formal/evaluation/stateright-shared/Cargo.lock ]]; then
+    cp "$scratch/formal/evaluation/stateright-shared/Cargo.lock" "$pkg_src/Cargo.lock"
+  fi
+
+  local ok=0
+  "${HEAVY[@]}" "$0" b-measure b2-shared-l1-6 violation -- "$bin" --mode l1 --l1-steps 6 || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-shared-l1-7 pass -- "$bin" --mode l1 --l1-steps 7 || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-shared-k3-k8-6-dfs violation -- "$bin" --mode k3-k8 --max-steps 6 --threads 8 --strategy dfs --finish-when-k8 || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-shared-k3-k8-7-dfs violation -- "$bin" --mode k3-k8 --max-steps 7 --threads 8 --strategy dfs --finish-when-k8 || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-shared-single-window-8 pass -- "$bin" --mode single-window --max-steps 8 --threads 8 --strategy dfs || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-shared-two-window-7 pass -- "$bin" --mode two-window --max-steps 7 --threads 8 --strategy dfs || ok=1
+
+  cleanup_b2_scratch
+  trap - EXIT INT TERM
+  return $ok
+}
+
+cmd_b2_tasks() {
+  local pkg="$MODELS/tasks-concurrency"
+  local target_dir="$EVAL_DIR/target-tasks-concurrency"
+  local bin="$target_dir/release/gtk-lush-tasks-concurrency-eval"
+  mkdir -p "$RUNS"
+
+  "${HEAVY[@]}" env CARGO_TARGET_DIR="$target_dir" \
+    cargo build --release --manifest-path "$pkg/Cargo.toml"
+
+  local ok=0
+  "${HEAVY[@]}" "$0" b-measure b2-tasks-loom pass -- \
+    env CARGO_TARGET_DIR="$target_dir" \
+    cargo test --release --manifest-path "$pkg/Cargo.toml" --test loom_protocol -- --nocapture || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-clean-3 pass -- \
+    "$bin" --mutant none --limit 2 --spawns 3 --before-yield 2 || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-clean-5 pass -- \
+    "$bin" --mutant none --limit 2 --spawns 5 --before-yield 2 || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-chained pass -- \
+    "$bin" --mutant none --limit 2 --spawns 3 --before-yield 2 --chained || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-skip-unwind violation -- \
+    "$bin" --mutant skip-unwind-guard --limit 2 --spawns 3 --before-yield 2 || ok=1
+  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-worker-slab violation -- \
+    "$bin" --mutant worker-slab --limit 2 --spawns 3 --before-yield 2 || ok=1
+  return $ok
+}
+
+# --- Track B3: ASan/LSan on C/FFI GTK boundary -------------------------------
+
+asan_nightly_pin() {
+  python3 -I - "$REPO_ROOT/scripts/tooling-pins.toml" <<'PY'
+import sys, tomllib
+from pathlib import Path
+rust = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8")).get("rust", {})
+pin = rust.get("miri_toolchain") or rust.get("cranelift_toolchain") or ""
+if not pin:
+    raise SystemExit("missing [rust].miri_toolchain / cranelift_toolchain in scripts/tooling-pins.toml")
+print(pin)
+PY
+}
+
+extract_test_bin() { # target-name
+  python3 -I -c '
+import json, sys
+want = sys.argv[1].replace("-", "_")
+exe = ""
+for line in sys.stdin:
+    try:
+        msg = json.loads(line)
+    except json.JSONDecodeError:
+        continue
+    if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name", "").replace("-", "_") == want and msg.get("executable"):
+        exe = msg["executable"]
+if not exe:
+    sys.exit(f"executable for target {want!r} not found in cargo json output")
+print(exe)
+' "$1"
+}
+
+cmd_asan_probe() {
+  command -v rustup >/dev/null || die "rustup is required"
+  local nightly supp target_asan target_base ok=0
+  nightly=$(asan_nightly_pin)
+  supp="$MODELS/asan/lsan.supp"
+  target_asan="$EVAL_DIR/target-asan"
+  target_base="$EVAL_DIR/target-asan-baseline"
+  mkdir -p "$EVAL_DIR/asan-oob-probe" "$RUNS"
+
+  # Never run ASan under RLIMIT_AS / --address-space: ASan reserves ~20 TiB virtual shadow memory.
+  # Wrap each build and each check inside its own heavy.sh --mem 16G call.
+  cat >"$EVAL_DIR/asan-oob-probe/probe.rs" <<'EOF'
+use std::alloc::{Layout, alloc, dealloc};
+
+fn main() {
+    let mode = std::env::args().nth(1).unwrap_or_else(|| String::from("oob"));
+    let layout = Layout::from_size_align(8, 1).expect("valid layout");
+    unsafe {
+        let ptr = alloc(layout);
+        if mode == "uaf" {
+            dealloc(ptr, layout);
+            std::ptr::write_volatile(ptr, 0x42);
+        } else {
+            std::ptr::write_volatile(ptr.add(8), 0x42);
+            dealloc(ptr, layout);
+        }
+    }
+}
+EOF
+  "${HEAVY[@]}" rustc "+$nightly" -Z sanitizer=address -g -O \
+    "$EVAL_DIR/asan-oob-probe/probe.rs" -o "$EVAL_DIR/asan-oob-probe/probe"
+
+  "${HEAVY[@]}" "$0" b-measure b3-asan-calibration-oob violation -- \
+    "$EVAL_DIR/asan-oob-probe/probe" oob || ok=1
+  "${HEAVY[@]}" "$0" b-measure b3-asan-calibration-uaf violation -- \
+    "$EVAL_DIR/asan-oob-probe/probe" uaf || ok=1
+
+  # Build unsanitized gtk-lush-session once so headless-session helpers stay unsanitized.
+  local session_bin
+  session_bin=$("${HEAVY[@]}" env CARGO_TARGET_DIR="$target_base" \
+    cargo build -p gtk-lush-proof-harness --bin gtk-lush-session --message-format=json-render-diagnostics --quiet | extract_test_bin gtk-lush-session)
+
+  # Build baseline binaries (pinned workspace toolchain) and ASan binaries (pinned nightly).
+  local ui_base_bin ui_asan_bin widget_base_bin widget_asan_bin axiom_base_bin axiom_asan_bin
+  ui_base_bin=$("${HEAVY[@]}" env CARGO_TARGET_DIR="$target_base" \
+    cargo test -p lushtext-ui --lib --no-run --message-format=json-render-diagnostics --quiet | extract_test_bin lushtext-ui)
+  ui_asan_bin=$("${HEAVY[@]}" env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER \
+    CARGO_TARGET_DIR="$target_asan" RUSTFLAGS="-Z sanitizer=address" \
+    cargo "+$nightly" test --target x86_64-unknown-linux-gnu -p lushtext-ui --lib --no-run --message-format=json-render-diagnostics --quiet | extract_test_bin lushtext-ui)
+
+  widget_base_bin=$("${HEAVY[@]}" env CARGO_TARGET_DIR="$target_base" \
+    cargo test -p lushtext --test widget --no-run --message-format=json-render-diagnostics --quiet | extract_test_bin widget)
+  widget_asan_bin=$("${HEAVY[@]}" env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER \
+    CARGO_TARGET_DIR="$target_asan" RUSTFLAGS="-Z sanitizer=address" \
+    cargo "+$nightly" test --target x86_64-unknown-linux-gnu -p lushtext --test widget --no-run --message-format=json-render-diagnostics --quiet | extract_test_bin widget)
+
+  axiom_base_bin=$("${HEAVY[@]}" env CARGO_TARGET_DIR="$target_base" \
+    cargo build -p gtk-lush-axioms --example sample --message-format=json-render-diagnostics --quiet | extract_test_bin sample)
+  axiom_asan_bin=$("${HEAVY[@]}" env -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER \
+    CARGO_TARGET_DIR="$target_asan" RUSTFLAGS="-Z sanitizer=address" \
+    cargo "+$nightly" build --target x86_64-unknown-linux-gnu -p gtk-lush-axioms --example sample --message-format=json-render-diagnostics --quiet | extract_test_bin sample)
+
+  # Target 1: responsiveness_probe watchdog GSource FFI tests
+  "${HEAVY[@]}" "$0" b-measure b3-baseline-responsiveness-probe pass -- \
+    "$ui_base_bin" ui::responsiveness_probe::watchdog::tests || ok=1
+  "${HEAVY[@]}" "$0" b-measure b3-asan-responsiveness-probe pass -- \
+    env "LSAN_OPTIONS=suppressions=$supp" \
+    "$ui_asan_bin" ui::responsiveness_probe::watchdog::tests || ok=1
+
+  # Target 2: surrounding_text widget test under headless session (LSAN/ASAN scoped to test binary only)
+  "${HEAVY[@]}" "$0" b-measure b3-baseline-surrounding-text pass -- \
+    env -u DISPLAY -u WAYLAND_DISPLAY \
+    GTK_LUSH_SESSION_BIN="$session_bin" \
+    GDK_BACKEND=wayland \
+    LUSHTEXT_WIDGET_HEADLESS_RUNNER=1 \
+    LUSHTEXT_WIDGET_HEADLESS_MONITOR=2560x1600 \
+    "$REPO_ROOT/scripts/with-temp-scope.sh" --session-runtime widget -- \
+    "$REPO_ROOT/scripts/headless-session" run --profile widget --inherit-runtime-dir --monitor 2560x1600 -- \
+    "$widget_base_bin" --exact document_scale::test_surrounding_text_is_a_bounded_window_around_the_cursor || ok=1
+  "${HEAVY[@]}" "$0" b-measure b3-asan-surrounding-text pass -- \
+    env -u DISPLAY -u WAYLAND_DISPLAY \
+    GTK_LUSH_SESSION_BIN="$session_bin" \
+    GDK_BACKEND=wayland \
+    LUSHTEXT_WIDGET_HEADLESS_RUNNER=1 \
+    LUSHTEXT_WIDGET_HEADLESS_MONITOR=2560x1600 \
+    "$REPO_ROOT/scripts/with-temp-scope.sh" --session-runtime widget -- \
+    "$REPO_ROOT/scripts/headless-session" run --profile widget --inherit-runtime-dir --monitor 2560x1600 -- \
+    env "LSAN_OPTIONS=suppressions=$supp" \
+    "$widget_asan_bin" --exact document_scale::test_surrounding_text_is_a_bounded_window_around_the_cursor || ok=1
+
+  # Target 3: gtk-axioms sample --axiom a37 --check under headless session
+  "${HEAVY[@]}" "$0" b-measure b3-baseline-gtk-axioms-a37 pass -- \
+    env -u DISPLAY -u WAYLAND_DISPLAY \
+    GTK_LUSH_SESSION_BIN="$session_bin" \
+    GTK_LUSH_AXIOMS_HEADLESS=1 \
+    NO_AT_BRIDGE=1 \
+    GTK_A11Y=test \
+    ADW_DISABLE_PORTAL=1 \
+    GDK_DEBUG=no-portals \
+    GTK_USE_PORTAL=0 \
+    GTK_IM_MODULE=gtk-im-context-simple \
+    GSK_RENDERER=cairo \
+    GTK_LUSH_AXIOMS_INCLUDE_SLOW=0 \
+    GDK_BACKEND=wayland \
+    "$REPO_ROOT/scripts/with-temp-scope.sh" --session-runtime axioms -- \
+    "$REPO_ROOT/scripts/headless-session" run --profile widget --inherit-runtime-dir --monitor 1280x1024 -- \
+    "$axiom_base_bin" --axiom a37 --check || ok=1
+  "${HEAVY[@]}" "$0" b-measure b3-asan-gtk-axioms-a37 pass -- \
+    env -u DISPLAY -u WAYLAND_DISPLAY \
+    GTK_LUSH_SESSION_BIN="$session_bin" \
+    GTK_LUSH_AXIOMS_HEADLESS=1 \
+    NO_AT_BRIDGE=1 \
+    GTK_A11Y=test \
+    ADW_DISABLE_PORTAL=1 \
+    GDK_DEBUG=no-portals \
+    GTK_USE_PORTAL=0 \
+    GTK_IM_MODULE=gtk-im-context-simple \
+    GSK_RENDERER=cairo \
+    GTK_LUSH_AXIOMS_INCLUDE_SLOW=0 \
+    GDK_BACKEND=wayland \
+    "$REPO_ROOT/scripts/with-temp-scope.sh" --session-runtime axioms -- \
+    "$REPO_ROOT/scripts/headless-session" run --profile widget --inherit-runtime-dir --monitor 1280x1024 -- \
+    env "LSAN_OPTIONS=suppressions=$supp" \
+    "$axiom_asan_bin" --axiom a37 --check || ok=1
+
+  return $ok
+}
+
+eval_target=
+if [[ ${1:-} == --target ]]; then
+  (($# >= 2)) || { echo "formal-evaluation: missing value for --target" >&2; exit 64; }
+  eval_target=$2
+  shift 2
+  (($# == 0)) || { echo "formal-evaluation: unexpected arguments after --target: $*" >&2; exit 64; }
+elif (($# == 0)); then
+  eval_target=${INVOWK_FLAG_TARGET:-${FORMAL_EVAL_TARGET:-}}
+  if [[ -z $eval_target && -n ${INVOWK_CMD_NAME:-} ]]; then
+    eval_target=t1
+  fi
+fi
+
+if [[ -n $eval_target ]]; then
+  set -- "$eval_target"
+fi
+
+cmd_self_test() {
+  validate_eval_budgets
+  [[ ${MEM_MB} == 14336 && ${TLC_HEAP_MB} == 10752 && ${ESBMC_MEMLIMIT} == 14336m && ${ESBMC_TIMEOUT} == 180 ]] ||
+    die "self-test: unexpected default ceilings (MEM_MB=$MEM_MB TLC_HEAP_MB=$TLC_HEAP_MB ESBMC_MEMLIMIT=$ESBMC_MEMLIMIT ESBMC_TIMEOUT=$ESBMC_TIMEOUT)"
+  [[ " ${TLC[*]} " == *" -Xmx10752m "* ]] || die "self-test: TLC prefix missing -Xmx"
+  [[ " ${JVM_HEAP_ENV[*]} " == *"JVM_ARGS=-Xmx10752m"* && " ${JVM_HEAP_ENV[*]} " == *"JAVA_TOOL_OPTIONS=-Xmx10752m"* ]] ||
+    die "self-test: JVM_HEAP_ENV missing -Xmx"
+  if (WORKERS=auto; validate_eval_budgets 2>/dev/null); then
+    die "self-test: FORMAL_EVAL_WORKERS=auto must be rejected"
+  fi
+  if (WORKERS=5; validate_eval_budgets 2>/dev/null); then
+    die "self-test: FORMAL_EVAL_WORKERS=5 must be rejected"
+  fi
+  local self_tmp status=0
+  self_tmp=$(mktemp -d "${TMPDIR:-/tmp}/lushtext-formal-eval-selftest-XXXXXX")
+  trap 'rm -rf -- "${self_tmp:-}"' RETURN
+  env -u LUSHTEXT_MEMORY_CAP_KIB CI=false FORMAL_EVAL_ALLOW_UNCAPPED=0 FORMAL_EVAL_DIR="$self_tmp" \
+    "$0" b-measure self-test pass -- true >/dev/null 2>&1 || status=$?
+  ((status != 0)) || die "self-test: uncapped measure succeeded without LUSHTEXT_MEMORY_CAP_KIB"
+  echo "formal-evaluation self-test: ok (MEM_MB=$MEM_MB TLC_HEAP_MB=$TLC_HEAP_MB ESBMC_MEMLIMIT=$ESBMC_MEMLIMIT WORKERS=1..4 HEAVY_ENFORCED)"
+}
+
 case ${1:-} in
+  --self-test) cmd_self_test ;;
   install) cmd_install ;;
   versions) cmd_versions ;;
   t1) cmd_t1 ;;
@@ -673,11 +1097,37 @@ case ${1:-} in
     cmd_verus_v3 || status=1
     exit $status
     ;;
-  # The measured run verus_check wraps in heavy.sh: the Verus ceilings, and no
-  # Quint/TLA+ tools required.
-  verus-measure)
+  esbmc-install) cmd_esbmc_install ;;
+  esbmc-versions) cmd_esbmc_versions ;;
+  esbmc-check) cmd_esbmc_check ;;
+  b2-shared) cmd_b2_shared ;;
+  b2-tasks) cmd_b2_tasks ;;
+  b2-all)
+    status=0
+    cmd_b2_shared || status=1
+    cmd_b2_tasks || status=1
+    exit $status
+    ;;
+  asan-probe) cmd_asan_probe ;;
+  phase-b-all)
+    status=0
+    cmd_esbmc_check || status=1
+    cmd_b2_shared || status=1
+    cmd_b2_tasks || status=1
+    cmd_asan_probe || status=1
+    exit $status
+    ;;
+  tla-measure)
     shift
-    MEM_MB=${FORMAL_EVAL_MEM_MB:-14336}
+    validate_eval_budgets
+    prepare
+    measure "$@"
+    ;;
+  # The measured run verus_check / Phase B checks wrap in heavy.sh: 14336 MiB
+  # RSS ceiling, no Quint/TLA+ tools required.
+  verus-measure|b-measure)
+    shift
+    validate_eval_budgets
     mkdir -p "$RUNS"
     measure "$@"
     ;;
@@ -685,14 +1135,18 @@ case ${1:-} in
   # prepare writes $TLC_CONFIG, so "${QUINT_TLC[@]}"-shaped commands work here.
   measure)
     shift
+    validate_eval_budgets
     prepare
     measure "$@"
     ;;
   *)
-    echo "usage: $0 {install|versions|t1|t2|t3|all|report-data}" >&2
+    echo "usage: $0 {--self-test|install|versions|t1|t2|t3|all|report-data}" >&2
     echo "       $0 {verus-install|verus-versions|verus-v1|verus-v2|verus-v3|verus-drift|verus-classify|verus-all}" >&2
+    echo "       $0 {esbmc-install|esbmc-versions|esbmc-check|b2-shared|b2-tasks|b2-all|asan-probe|phase-b-all}" >&2
     echo "       $0 measure NAME pass|violation -- CMD..." >&2
+    echo "       $0 tla-measure NAME pass|violation -- CMD..." >&2
     echo "       $0 verus-measure NAME pass|violation -- CMD..." >&2
+    echo "       $0 b-measure NAME pass|violation -- CMD..." >&2
     exit 64
     ;;
 esac

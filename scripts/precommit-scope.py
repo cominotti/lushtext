@@ -142,6 +142,7 @@ TOOLING_ONLY_SCRIPT_EXACT = frozenset(
         "scripts/install-ci-tool.sh",
         "scripts/proof-strength.py",
         "scripts/quiet-gate.py",
+        "scripts/run-miri.sh",
         "scripts/test-agent-topology.py",
         "scripts/test-git-hooks.sh",
         "scripts/test-gtk-debug-config.py",

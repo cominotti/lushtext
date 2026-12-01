@@ -109,10 +109,6 @@ pub(crate) enum ActionAt {
     },
     /// The `nth` action named `name` of any run of `kind` since the plan was
     /// installed.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "only unit tests address an action by name")
-    )]
     Named {
         kind: ProtocolKind,
         name: &'static str,
@@ -157,7 +153,6 @@ impl TapPlan {
 
     /// Also run `hook` just before the addressed action executes.
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code, reason = "only unit tests install hooks"))]
     pub(crate) fn before_action(mut self, at: ActionAt, hook: impl FnOnce() + 'static) -> Self {
         self.hooks.push((at, Box::new(hook)));
         self

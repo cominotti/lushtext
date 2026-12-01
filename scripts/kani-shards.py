@@ -49,6 +49,8 @@ TOOLING_PINS = REPO_ROOT / "scripts/tooling-pins.toml"
 # The crates that own checked code, and each crate's source root. A harness's
 # Kani name is its module path below the crate root plus its function name.
 PACKAGES = {
+    "gtk-lush-settle": REPO_ROOT / "crates/gtk-lush/settle/src",
+    "gtk-lush-viewport": REPO_ROOT / "crates/gtk-lush/viewport/src",
     "gtk-lush-widgets": REPO_ROOT / "crates/gtk-lush/widgets/src",
     "lushtext-model": REPO_ROOT / "crates/lushtext-model/src",
     "lushtext-services": REPO_ROOT / "crates/lushtext-services/src",
@@ -280,6 +282,14 @@ REPLACE_MEASURED_IN = "runs 44330495557, 44338924357 (max of the two)"
 # core-multi-window 11.89 / 12.74 min (3.90 GiB).
 SHELL_CONFORMANCE_MEASURED_IN = "runs 45870574779, 45876967219 (max of the two)"
 STREAM_REPLACE_RAISED_IN = "; raised by runs 44330495557, 44338924357 (max of the two)"
+# expand-kani-coverage-and-multi-window-admission added core-held-input,
+# core-single-flight, and gtk-lush-primitives and updated core-journal-and-write,
+# core-multi-window, and core-replace-protocol (env_model extraction): measured by
+# two parallel dispatched kani.yml runs on `9deedc85` (46542730544 and 46542736615,
+# max of the two rounded up to 0.1). Any older shard exceeded by these two runs
+# is raised (`EXPAND_KANI_COVERAGE_RAISED_IN`) and none is lowered.
+EXPAND_KANI_COVERAGE_MEASURED_IN = "runs 46542730544, 46542736615 (max of the two)"
+EXPAND_KANI_COVERAGE_RAISED_IN = "; raised by runs 46542730544, 46542736615 (max of the two)"
 REPLACE_PROTOCOL_CI_MINUTES = 2.8
 REPLACE_PROTOCOL_CI_PEAK_GIB = 1.7
 REPLACE_STREAM_CI_MINUTES = 4.8
@@ -333,12 +343,13 @@ SHARDS: dict[str, Shard] = {
         "gtk-lush-widgets",
         ("kani_proofs::slice_loop_rests_with_three_bins",),
         gate="scheduled",
-        ci_minutes=17.4,
+        ci_minutes=17.6,
         ci_peak_gib=1.8,
         measured_in=(
             CLOSED_LOOP_MEASURED_IN
             + CLOSE_PROTECTED_FINAL_RAISED_IN
             + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
+            + EXPAND_KANI_COVERAGE_RAISED_IN
         ),
     ),
     "widgets-slice-loop-requests": Shard(
@@ -365,13 +376,14 @@ SHARDS: dict[str, Shard] = {
         "gtk-lush-widgets",
         ("kani_proofs::slice_loop_honours_a_request_with_two_bins",),
         gate="scheduled",
-        ci_minutes=18.7,
+        ci_minutes=23.0,
         ci_peak_gib=2.5,
         measured_in=(
             CLOSED_LOOP_MEASURED_IN
             + PROOF_STRENGTH_RAISED_IN
             + CLOSE_PROTECTED_FINAL_RAISED_IN
             + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
+            + EXPAND_KANI_COVERAGE_RAISED_IN
         ),
     ),
     "widgets-slice-loop-pairs": Shard(
@@ -381,17 +393,17 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_bin_allocation_",
         ),
         gate="scheduled",
-        ci_minutes=24.9,
+        ci_minutes=25.0,
         ci_peak_gib=2.1,
-        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN,
+        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     "widgets-slice-loop-pairs-two": Shard(
         "gtk-lush-widgets",
         ("kani_proofs::slice_bin_decision_",),
         gate="scheduled",
-        ci_minutes=9.0,
+        ci_minutes=9.3,
         ci_peak_gib=1.7,
-        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN,
+        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     "widgets-slice-loop-unbounded": Shard(
         "gtk-lush-widgets",
@@ -420,9 +432,9 @@ SHARDS: dict[str, Shard] = {
             "filesystem::write_protocol::kani_proofs::",
         ),
         gate="scheduled",
-        ci_minutes=21.9,
+        ci_minutes=23.8,
         ci_peak_gib=4.6,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     # verify-multi-window-draft-journal added the journal lane to the model,
     # which made the two L1 harnesses too slow to share the journal shard.
@@ -434,9 +446,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-services",
         ("persistence::draft_service::kani_proofs::a_dirty_editor_becomes_clean_without_faults",),
         gate="scheduled",
-        ci_minutes=15.8,
-        ci_peak_gib=7.4,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        ci_minutes=17.7,
+        ci_peak_gib=7.5,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     "core-journal-liveness-bound": Shard(
         "lushtext-services",
@@ -452,9 +464,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-services",
         ("persistence::draft_service::kani_proofs::a_second_writer_",),
         gate="scheduled",
-        ci_minutes=7.6,
+        ci_minutes=8.7,
         ci_peak_gib=4.2,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
         extra_packages=(
             (
                 "lushtext-model",
@@ -471,9 +483,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-services",
         ("persistence::draft_service::kani_proofs::journal_invariants_hold_across_two_windows",),
         gate="scheduled",
-        ci_minutes=12.8,
-        ci_peak_gib=3.9,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        ci_minutes=13.3,
+        ci_peak_gib=4.4,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     "core-memory-policy": Shard(
         "lushtext-model",
@@ -537,9 +549,14 @@ SHARDS: dict[str, Shard] = {
         "lushtext-ui",
         ("ui::editor_page::load::policy::kani_proofs::",),
         gate="scheduled",
-        ci_minutes=17.2,
+        ci_minutes=17.6,
         ci_peak_gib=2.0,
-        measured_in=CLOSE_PROTECTED_MEASURED_IN + CLOSE_PROTECTED_FINAL_RAISED_IN + STREAM_REPLACE_RAISED_IN,
+        measured_in=(
+            CLOSE_PROTECTED_MEASURED_IN
+            + CLOSE_PROTECTED_FINAL_RAISED_IN
+            + STREAM_REPLACE_RAISED_IN
+            + EXPAND_KANI_COVERAGE_RAISED_IN
+        ),
         extra_packages=(
             (
                 "lushtext-model",
@@ -597,8 +614,8 @@ SHARDS: dict[str, Shard] = {
         ),
         gate="scheduled",
         ci_minutes=15.1,
-        ci_peak_gib=8.3,
-        measured_in=DOCUMENT_SCALE_MEASURED_IN + STREAM_REPLACE_RAISED_IN,
+        ci_peak_gib=8.9,
+        measured_in=DOCUMENT_SCALE_MEASURED_IN + STREAM_REPLACE_RAISED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     # Split by the fit order: each inductive watch step takes 11-13 local
     # minutes and about 10 GiB (CaDiCaL), so together they measured 38 local
@@ -631,9 +648,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-ui",
         ("ui::window::geometry::kani_proofs::shell_loop_",),
         gate="scheduled",
-        ci_minutes=11.2,
-        ci_peak_gib=2.6,
-        measured_in=CLOSED_LOOP_MEASURED_IN + STREAM_REPLACE_RAISED_IN,
+        ci_minutes=15.3,
+        ci_peak_gib=3.8,
+        measured_in=CLOSED_LOOP_MEASURED_IN + STREAM_REPLACE_RAISED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),    # Split by design D12's rule (the whole group is over the 15-minute
     # pull-request margin): the density bound (H1, H1w, H1c, H1x) gates pull
     # requests, the fold shape, UTF-8, column and slicing harnesses are scheduled.
@@ -753,6 +770,31 @@ SHARDS: dict[str, Shard] = {
         ci_peak_gib=REPLACE_STREAM_CI_PEAK_GIB,
         measured_in=REPLACE_MEASURED_IN,
     ),
+    "core-held-input": Shard(
+        "lushtext-model",
+        ("document::held_input::kani_proofs::",),
+        gate="scheduled",
+        ci_minutes=1.7,
+        ci_peak_gib=1.0,
+        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
+    ),
+    "core-single-flight": Shard(
+        "lushtext-services",
+        ("coordination::single_flight::core::kani_proofs::",),
+        gate="scheduled",
+        ci_minutes=2.1,
+        ci_peak_gib=1.0,
+        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
+    ),
+    "gtk-lush-primitives": Shard(
+        "gtk-lush-settle",
+        ("kani_proofs::",),
+        gate="scheduled",
+        ci_minutes=1.8,
+        ci_peak_gib=1.7,
+        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
+        extra_packages=(("gtk-lush-viewport", ("kani_proofs::",)),),
+    ),
 }
 
 
@@ -858,6 +900,10 @@ _WATCH = "document::paragraph_profile_watch::kani_proofs::"
 _FOLD = "document::protected_fold::kani_proofs::"
 _PV = "ui::editor_page::protected_view::policy::kani_proofs::"
 _PI = "document::protected_install::kani_proofs::"
+_HELD_INPUT = "document::held_input::kani_proofs::"
+_SINGLE_FLIGHT = "coordination::single_flight::core::kani_proofs::"
+_GTK_SETTLE = "kani_proofs::"
+_GTK_VIEWPORT = "kani_proofs::"
 _SHELL_POLICY_HARNESSES = (
     _h(_SHELL + "focus_mode_renders_no_secondary_surface", 0.11, "ci"),
     _h(_SHELL + "layout_never_renders_an_unrequested_surface", 0.2, "ci"),
@@ -1195,6 +1241,56 @@ ORACLES: dict[str, Oracle] = {
             _h(_REPLACE_UTF8 + "utf8_seams_do_not_depend_on_the_chunk_size", REPLACE_UTF8_SEAMS_SECONDS, "ci"),
         ),
     ),
+    "crates/lushtext-model/src/document/held_input.rs": Oracle(
+        _MODEL,
+        (
+            _h(_HELD_INPUT + "held_episode_and_dispositions_satisfy_contracts", 0.51, "ci"),
+            _h(_HELD_INPUT + "held_text_hold_respects_cap_atomically", 5.33, "ci"),
+            _h(_HELD_INPUT + "held_text_truncate_to_preserves_utf8_and_ignores_non_boundaries", 8.41, "ci"),
+            _h(_HELD_INPUT + "held_text_delete_surrounding_is_panic_free_and_preserves_utf8", 16.82, "ci"),
+        ),
+    ),
+    "crates/lushtext-services/src/coordination/single_flight/core.rs": Oracle(
+        _SERVICES,
+        (
+            _h(_SINGLE_FLIGHT + "single_flight_core_invariants_hold_over_six_steps", 9.05, "ci"),
+        ),
+    ),
+    "crates/gtk-lush/settle/src/lib.rs": Oracle(
+        "gtk-lush-settle",
+        (
+            _h(_GTK_SETTLE + "generation_gate_advances_and_invalidates_with_wrap_around", 0.11, "ci"),
+        ),
+        functions=(
+            "GenerationGate::advance",
+            "GenerationGate::invalidate",
+            "GenerationGate::is_current",
+            "TimerToken::value",
+        ),
+    ),
+    "crates/gtk-lush/viewport/src/lib.rs": Oracle(
+        "gtk-lush-viewport",
+        (
+            _h(_GTK_VIEWPORT + "rest_edge_state_axes_are_independent", 0.06, "ci"),
+            _h(_GTK_VIEWPORT + "page_size_filter_ignores_non_finite_without_poisoning", 2.37, "ci"),
+            _h(_GTK_VIEWPORT + "rests_at_lower_handles_arbitrary_and_finite_f64", 3.37, "ci"),
+            _h(_GTK_VIEWPORT + "rest_state_nested_pauses_and_value_recording", 8.53, "ci"),
+        ),
+        functions=(
+            "RestEdgeState::has",
+            "RestEdgeState::with",
+            "RestState::record_value",
+            "RestState::set_at_lower",
+            "RestState::at_lower",
+            "RestState::pause",
+            "RestState::is_paused",
+            "RestPause::finish",
+            "<impl Drop for RestPause>::drop",
+            "rests_at_lower",
+            "initial_observed_page_size",
+            "accept_page_size_change",
+        ),
+    ),
 }
 
 # Harnesses deliberately outside every oracle list, each with its reason.
@@ -1219,6 +1315,18 @@ NOT_ORACLE_HARNESSES: dict[str, str] = {
         "pins the retired pre-fix Open-button breakpoint, a model inside the harness "
         "file, not a property of the shipped policy"
     ),
+    _HELD_INPUT + "unguarded_hold_without_cap_check_exceeds_cap": (
+        "pins why HeldText::hold must enforce HELD_TEXT_CAP_BYTES; models an unguarded "
+        "push_str inside the harness file, not the shipped function"
+    ),
+    _SINGLE_FLIGHT + "finish_without_active_generation_match_drops_active": (
+        "pins why SingleFlightCore::finish must match active.generation; models an "
+        "unguarded stale finish inside the harness file, not the shipped function"
+    ),
+    _GTK_SETTLE + "generation_gate_saturating_advance_collides_at_u32_max": (
+        "pins why GenerationGate::advance must wrap rather than saturate at u32::MAX; "
+        "models saturating_add inside the harness file, not the shipped function"
+    ),
 }
 
 # Modules a harness file imports from that are not oracles, each with its reason.
@@ -1239,6 +1347,10 @@ NOT_ORACLE_MODULES: dict[str, str] = {
     "crates/lushtext-services/src/filesystem/write_protocol/disk_model.rs": (
         "the write harnesses' disk model, shared with the write-shell conformance "
         "driver; verification code, not a checked core"
+    ),
+    "crates/lushtext-services/src/search/content_search/replace/protocol/env_model.rs": (
+        "the replace-protocol harnesses' disk model, shared with the replace-shell "
+        "conformance driver; verification code, not a checked core"
     ),
 }
 

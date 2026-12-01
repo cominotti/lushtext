@@ -859,6 +859,18 @@ self_test_cleanup() {
     done
     systemctl --user stop "${units[@]}" "${self_test_slices[@]}" >/dev/null 2>&1 || true
     systemctl --user revert "${units[@]}" "${self_test_slices[@]}" >/dev/null 2>&1 || true
+    local parent cg tasks sub
+    for parent in user-lushtext-heavy-selftest.slice lushtext-heavy-selftest.slice lushtext-heavy.slice lushtext.slice; do
+        cg=$(systemctl --user show -p ControlGroup --value "$parent" 2>/dev/null || true)
+        if [ -n "$cg" ] && [ -d "/sys/fs/cgroup$cg" ]; then
+            tasks=$(cat "/sys/fs/cgroup$cg/cgroup.procs" 2>/dev/null || true)
+            [ -z "$tasks" ] || continue
+            sub=$(find "/sys/fs/cgroup$cg" -mindepth 1 -maxdepth 1 -type d 2>/dev/null || true)
+            [ -z "$sub" ] || continue
+        fi
+        systemctl --user stop "$parent" >/dev/null 2>&1 || true
+        systemctl --user revert "$parent" >/dev/null 2>&1 || true
+    done
     for slice in "${self_test_slices[@]}"; do
         rm -rf "${QUEUE_ROOT:?}/$slice"
         for entry in "$QUEUE_ROOT/${slice%.slice}"-env*.slice; do

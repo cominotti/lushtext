@@ -37,6 +37,7 @@ kani_version = "0.68.0"
 cargo_nextest_version = "0.9.151"
 cargo_deny_version = "0.19.8"
 cranelift_toolchain = "nightly-2026-08-21"
+miri_toolchain = "nightly-2026-08-21"
 update_deps_cooldown_toolchain = "1.100.0"
 update_deps_cooldown_age = "7 days"
 

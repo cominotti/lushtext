@@ -1,0 +1,6 @@
+# Minimal LeakSanitizer suppressions for one-time C driver / library allocations
+# (Fontconfig cache and GLib type/quark tables, which ship stripped on Fedora so
+# LSan's fast unwinder records shared-object paths rather than symbol names).
+# Rust crate frames are never suppressed here.
+leak:libfontconfig.so
+leak:libglib-2.0.so

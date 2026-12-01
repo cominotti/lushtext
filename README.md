@@ -763,9 +763,13 @@ draft-journal invariants, and deferral inventory — is recorded in
 [`docs/next/formal-verification.md`](docs/next/formal-verification.md). Its
 only tool is [Kani](https://github.com/model-checking/kani): `#[cfg(kani)]`
 harnesses beside the code they check prove the slice-bin geometry and feedback
-loop, the draft journal's decision core under crashes and restarts (with one
-window and with two windows of one application), and the
-durable-write protocol's crash atomicity, plus the pure policies with the
+loop (`gtk-lush-widgets`), `GenerationGate` and `RestState`/`rests_at_lower`
+primitives (`gtk-lush-settle`, `gtk-lush-viewport`), the held-typing buffer and
+dispositions (`held_input`), single-flight core transitions
+(`single_flight::core`), the draft journal's decision core under crashes and
+restarts (with one window and with two windows of one application, including
+draft-id claim and orphan-cleanup ownership), and the
+durable-write and Replace All protocols' crash atomicity, plus the pure policies with the
 longest visual-bug and data-safety history: the live editor-memory budget, the
 minimap fit functions, the adaptive-shell layout and breakpoint, the
 workspace-sidebar width presets, the side-by-side preview-width clamp, and the
@@ -777,23 +781,30 @@ need no Kani install. CI runs every shard of the lane weekly and on dispatch,
 and the fast shards gated `pull-request` (among them `widgets-geometry` and
 `core-geometry-policies`) on every pull request, within per-shard wall-time and
 memory budgets measured on the CI runner and recorded in
-`scripts/kani-shards.py`. Two measured, local-only evaluations kept Kani as
-the only maintained tool: a comparison of Quint and TLA+ on the same protocols
-([`docs/next/formal-verification-quint-vs-tlaplus.md`](docs/next/formal-verification-quint-vs-tlaplus.md))
-and an evaluation of the Verus deductive verifier on unbounded claims
-([`docs/next/formal-verification-verus.md`](docs/next/formal-verification-verus.md)).
-Both rerun through `invowk cmd kani formal-eval`, and their disposable models live
-in `formal/evaluation/`.
+`scripts/kani-shards.py`. Three measured, local-only evaluations kept Kani as
+the only maintained formal verification tool: Quint vs TLA+
+([`docs/next/formal-verification-quint-vs-tlaplus.md`](docs/next/formal-verification-quint-vs-tlaplus.md)),
+Verus on unbounded claims
+([`docs/next/formal-verification-verus.md`](docs/next/formal-verification-verus.md)),
+and complementary ESBMC / shared-model `stateright` + `loom` / ASan+LSan lanes
+([`docs/next/formal-verification-complementary-lanes.md`](docs/next/formal-verification-complementary-lanes.md)),
+reproducible through `invowk cmd formal eval` (`invowk cmd kani formal-eval` alias)
+over disposable models in `formal/evaluation/`. A surgical Miri UB lane
+(`invowk cmd formal miri`, `.github/workflows/miri.yml`) complements Kani on unsafe
+AVX2 scans (`+avx2,+popcnt` anti-false-green guard) and pure model/service cores
+under Stacked and Tree Borrows.
 
 Kani proves the pure cores; shell conformance checks that the imperative code
 driving them obeys them. A test-only tap at the one protocol loop and at every
 fallible filesystem call records each action and injects faults and crashes,
-and `crates/lushtext-services/src/instrumentation/conformance/` replays both the real
-durable-write primitives (`write_shell.rs`) and the draft journal (`draft_service.rs`)
-through their proven cores and the same models the Kani harnesses run, after
-every action (an exhaustive enumeration in `invowk cmd test`, generated properties
-`shell_conformance_write.rs` and `shell_conformance_drafts.rs` plus its reach
-test in `invowk cmd test prop`).
+and `crates/lushtext-services/src/instrumentation/conformance/` replays the real
+durable-write primitives (`write_shell.rs`), draft journal (`draft_service.rs`),
+Replace All files/backup (`replace_shell.rs`), and local-history store
+(`local_history.rs`) through their proven cores and shared/reference models
+after every action (an exhaustive enumeration in `invowk cmd test`, generated
+properties `shell_conformance_write.rs`, `shell_conformance_drafts.rs`,
+`shell_conformance_replace.rs`, and `shell_conformance_local_history.rs` plus
+their reach tests in `invowk cmd test prop`).
 
 `invowk cmd kani proof-strength` measures how much of each Kani-checked module the
 proofs actually pin: it runs cargo-mutants' mutants of the module against its

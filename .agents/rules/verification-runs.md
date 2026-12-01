@@ -198,17 +198,32 @@ every worktree (resolved from `git rev-parse --git-common-dir`;
 `target/responsiveness-measure.lock`.
 
 - **Heavy work** — `cargo build`/`check`/`clippy`/`test`, `invowk cmd test`, Kani,
-  cargo-mutants, proof-strength, smoke lanes, and `git commit` (its hook runs
-  Clippy) — goes through `scripts/heavy.sh`. It takes one place in the
-  admission order (a ticket, kept across its retries; none when its command
-  runs in place, inside a capped scope or an envelope), waits, holding
-  nothing, until `scripts/with-memory-cap.sh --wait-admissible <cap>` would
-  admit the cap (default `12G`), probes `INTENT` shared, takes `LOCK` shared
-  for the one command, sets its compiler parallelism (`CARGO_BUILD_JOBS` =
-  its CPUs up to 16 and 8 front-end threads when it is the only holder of
-  `LOCK`, 4 jobs and 1 thread otherwise: [`build.md`](./build.md), "Compiler
-  parallelism"), and runs it as a child inside `scripts/with-memory-cap.sh
-  <cap>`. That admission is the real one and checks once: if another
+  cargo-mutants, proof-strength, Miri (`invowk cmd formal miri`), smoke lanes,
+  formal verification checkers and evaluations (`esbmc`, `java` for
+  TLC/Apalache/Quint, `quint`, `verus`/`z3`, `stateright`/`loom`, ASan probes),
+  and `git commit` (its hook runs Clippy) — goes through `scripts/heavy.sh`. It
+  takes one place in the admission order (a ticket, kept across its retries;
+  none when its command runs in place, inside a capped scope or an envelope),
+  waits, holding nothing, until `scripts/with-memory-cap.sh --wait-admissible
+  <cap>` would admit the cap (default `12G`), probes `INTENT` shared, takes
+  `LOCK` shared for the one command, sets its compiler parallelism
+  (`CARGO_BUILD_JOBS` = its CPUs up to 16 and 8 front-end threads when it is
+  the only holder of `LOCK`, 4 jobs and 1 thread otherwise:
+  [`build.md`](./build.md), "Compiler parallelism"), and runs it as a child
+  inside `scripts/with-memory-cap.sh <cap>`. Never launch `esbmc`, `java`
+  (TLC/Quint/Apalache), `verus`, `z3`, or ad-hoc solver probes loose in the
+  toolbox cgroup or without bounded memory/concurrency:
+  - Every `esbmc`, `verus`, `quint`, `java` (TLC/Apalache), `stateright`, `loom`,
+    or ASan check runs under `scripts/heavy.sh --mem <cap>` (one per check via
+    `scripts/formal-evaluation.sh`, never an uncapped multi-check sweep).
+  - Every `java` invocation (TLC or Apalache, direct or via Quint) passes an
+    explicit `-Xmx` at most `3/4` of `heavy.sh`'s cap (via `TLC_HEAP_MB` /
+    `JVM_ARGS` / `JAVA_TOOL_OPTIONS` / `tlc-config.json`) and bounded
+    concurrency (`FORMAL_EVAL_WORKERS` in `1..4`, never `"auto"` and never
+    fanning out concurrent JVMs outside admission control).
+  - Every `esbmc` invocation passes explicit `--memlimit` aligned below
+    `heavy.sh`'s cap (default `14336m` under `--mem 16G`) and `--timeout`
+    (default `180s`) so ESBMC aborts cleanly before swap thrashing. That admission is the real one and checks once: if another
   admission took the memory since the probe, it starts nothing, and
   `heavy.sh` releases `LOCK`, waits for memory holding nothing and retries,
   re-reading the parallelism after `LOCK` each time. A command's own exit 75
@@ -245,6 +260,7 @@ every worktree (resolved from `git rev-parse --git-common-dir`;
   | `invowk cmd mutants smoke`, `invowk cmd mutants diff`, `invowk cmd mutants full` | `heavy.sh --envelope <MUTANTS_MEMORY_MAX>` (36G by default) |
   | `invowk cmd kani` | `heavy.sh --envelope 16G` (`KANI_MEMORY_MAX`; `heavy.sh -- invowk cmd kani` runs it in place at 12G) |
   | `invowk cmd kani proof-strength` | `heavy.sh --envelope 16G` (`PROOF_STRENGTH_MEMORY_MAX`) |
+  | `invowk cmd formal miri` | `heavy.sh --envelope 12G` (`MIRI_MEMORY_MAX`; `run-miri.sh --exec-scoped` owns its `12G` scope) |
 
   `--mem none` is only for commands that admit nothing (`git commit`, the CI
   image lane, Docker). Any other capped admission above 1G whose process

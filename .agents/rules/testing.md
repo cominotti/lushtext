@@ -337,7 +337,19 @@ Verification (Kani)".
   the `ORACLES` table (or an explicit `NOT_ORACLE_*` exception) of
   `scripts/kani-shards.py`; `invowk cmd check kani-shards` fails otherwise. Run new
   harnesses through `invowk cmd kani`, never a bare `cargo kani`, so the memory cap
-  applies.
+  applies. Note that pure GTK Lush primitives (`gtk-lush-settle`,
+  `gtk-lush-viewport`, `gtk-lush-widgets`) also carry `kani_proofs.rs` modules
+  with `// SPDX-License-Identifier: MIT OR Apache-2.0` headers.
+
+## Surgical Miri UB Check
+
+Changes touching unsafe SIMD kernels (`crates/lushtext-services/src/editor_io/text_scans/health_avx2.rs`)
+or pure model/service state machines run `scripts/heavy.sh --envelope 12G -- invowk cmd formal miri --scope all --borrows both`
+(`--scope simd` enables `-C target-feature=+avx2,+popcnt` and fails if
+`miri_executes_avx2_kernel_without_skipping` silently skips the kernel). Keep Miri
+isolated to FFI-free scopes (`model` and `simd` under strict isolation;
+`services` under `-Zmiri-disable-isolation` with FFI/syscall exclusions) and do
+not add Miri flags or workarounds into GTK widget code.
 
 ## GTK Axiom Probes and Samples
 

@@ -667,6 +667,94 @@ pub const fn window_may_journal_draft(claim: DraftClaim) -> bool {
     !matches!(claim, DraftClaim::OtherWindow)
 }
 
+/// Observed claim-registry state for one draft id when a window asks to claim it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum DraftClaimOwner {
+    /// The window is not joined to a process draft journal.
+    Unjoined,
+    /// No window currently claims the draft id.
+    None,
+    /// The asking window already claims the draft id.
+    SameWindow,
+    /// Another live window claims the draft id and still has an editor for it.
+    OtherWindowWithEditor,
+    /// Another window was recorded as owner, but no longer lives or holds an editor for it.
+    OtherWindowWithoutEditor,
+}
+
+/// Resolution of a window's draft-id claim request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DraftClaimResolution {
+    /// Resulting claim owned by this request (`ThisWindow` or `OtherWindow`).
+    pub claim: DraftClaim,
+    /// Whether the caller should record the asking window as the new claim owner.
+    pub assign_to_asking_window: bool,
+}
+
+/// Decide the claim and registry update for a window requesting a draft id.
+#[must_use]
+pub const fn resolve_draft_claim(owner: DraftClaimOwner) -> DraftClaimResolution {
+    match owner {
+        DraftClaimOwner::Unjoined | DraftClaimOwner::OtherWindowWithEditor => {
+            DraftClaimResolution {
+                claim: DraftClaim::OtherWindow,
+                assign_to_asking_window: false,
+            }
+        }
+        DraftClaimOwner::SameWindow => DraftClaimResolution {
+            claim: DraftClaim::ThisWindow,
+            assign_to_asking_window: false,
+        },
+        DraftClaimOwner::None | DraftClaimOwner::OtherWindowWithoutEditor => DraftClaimResolution {
+            claim: DraftClaim::ThisWindow,
+            assign_to_asking_window: true,
+        },
+    }
+}
+
+/// Observed process-wide orphan-cleanup ownership state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum CleanupOwnerState {
+    /// The window is not joined to a process draft journal.
+    Unjoined,
+    /// No window currently owns process orphan cleanup.
+    None,
+    /// The asking window already owns process orphan cleanup.
+    ThisWindow,
+    /// Another live window currently owns process orphan cleanup.
+    OtherWindow,
+}
+
+/// Decision for a window asking whether it owns process orphan cleanup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CleanupOwnershipDecision {
+    /// Whether the asking window owns process orphan cleanup.
+    pub owns_cleanup: bool,
+    /// Whether the caller should record the asking window as cleanup owner.
+    pub assign_to_asking_window: bool,
+}
+
+/// Decide process orphan-cleanup ownership and assignment for a window.
+#[must_use]
+pub const fn resolve_cleanup_owner(state: CleanupOwnerState) -> CleanupOwnershipDecision {
+    match state {
+        CleanupOwnerState::Unjoined | CleanupOwnerState::OtherWindow => CleanupOwnershipDecision {
+            owns_cleanup: false,
+            assign_to_asking_window: false,
+        },
+        CleanupOwnerState::None => CleanupOwnershipDecision {
+            owns_cleanup: true,
+            assign_to_asking_window: true,
+        },
+        CleanupOwnerState::ThisWindow => CleanupOwnershipDecision {
+            owns_cleanup: true,
+            assign_to_asking_window: false,
+        },
+    }
+}
+
 /// What a window's startup data flow does with the session and its drafts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StartupRestore {
@@ -1103,6 +1191,77 @@ mod tests {
         assert_eq!(
             commit_authority(DraftManifestCompleteness::Partial, true),
             DraftManifestAuthority::Untrusted(DraftManifestCompleteness::Partial)
+        );
+    }
+
+    #[test]
+    fn resolve_draft_claim_covers_every_owner_state() {
+        assert_eq!(
+            resolve_draft_claim(DraftClaimOwner::Unjoined),
+            DraftClaimResolution {
+                claim: DraftClaim::OtherWindow,
+                assign_to_asking_window: false,
+            }
+        );
+        assert_eq!(
+            resolve_draft_claim(DraftClaimOwner::None),
+            DraftClaimResolution {
+                claim: DraftClaim::ThisWindow,
+                assign_to_asking_window: true,
+            }
+        );
+        assert_eq!(
+            resolve_draft_claim(DraftClaimOwner::SameWindow),
+            DraftClaimResolution {
+                claim: DraftClaim::ThisWindow,
+                assign_to_asking_window: false,
+            }
+        );
+        assert_eq!(
+            resolve_draft_claim(DraftClaimOwner::OtherWindowWithEditor),
+            DraftClaimResolution {
+                claim: DraftClaim::OtherWindow,
+                assign_to_asking_window: false,
+            }
+        );
+        assert_eq!(
+            resolve_draft_claim(DraftClaimOwner::OtherWindowWithoutEditor),
+            DraftClaimResolution {
+                claim: DraftClaim::ThisWindow,
+                assign_to_asking_window: true,
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_cleanup_owner_covers_every_owner_state() {
+        assert_eq!(
+            resolve_cleanup_owner(CleanupOwnerState::Unjoined),
+            CleanupOwnershipDecision {
+                owns_cleanup: false,
+                assign_to_asking_window: false,
+            }
+        );
+        assert_eq!(
+            resolve_cleanup_owner(CleanupOwnerState::None),
+            CleanupOwnershipDecision {
+                owns_cleanup: true,
+                assign_to_asking_window: true,
+            }
+        );
+        assert_eq!(
+            resolve_cleanup_owner(CleanupOwnerState::ThisWindow),
+            CleanupOwnershipDecision {
+                owns_cleanup: true,
+                assign_to_asking_window: false,
+            }
+        );
+        assert_eq!(
+            resolve_cleanup_owner(CleanupOwnerState::OtherWindow),
+            CleanupOwnershipDecision {
+                owns_cleanup: false,
+                assign_to_asking_window: false,
+            }
         );
     }
 }

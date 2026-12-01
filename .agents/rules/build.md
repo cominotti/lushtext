@@ -622,18 +622,20 @@ call index, or by action name), never a new thread-local. A new fallible
 primitive in `sys.rs` goes through `tap::call`, or the pin in
 `backend_tap/tests.rs` fails.
 
-**Conformance properties** (`verify-shell-conformance-against-proven-cores`).
+**Conformance properties** (`verify-shell-conformance-against-proven-cores`,
+`extend-shell-conformance-replace-and-history`).
 `crates/lushtext-services/src/instrumentation/conformance/` (`write_shell.rs`,
-`draft_service.rs`) holds drivers that take a caller-owned root and the
-operations to run, and name neither `proptest` nor `tempfile`; strategies,
-each case's `TempDir`, the 256-iter / 45 s shrink budget (`max_shrink_iters =
-256`, `max_shrink_time = 45_000`), and the deterministic reach-floor test live
-in `crates/lushtext-services/tests/properties/` (`shell_conformance_write.rs`,
-`shell_conformance_drafts.rs`). Operations are generated **enabled-indexed**:
-an index picks one of the actions the run (or the model) enables, modulo their
-count, so every script is valid and proptest's own shrinking stays sound. A
-shrunk divergence is committed as a failing deterministic `#[test]` before its
-fix.
+`draft_service.rs`, `replace_shell.rs`, `local_history.rs`) holds drivers that
+take a caller-owned root and the operations to run, and name neither `proptest`
+nor `tempfile`; strategies, each case's `TempDir`, the 256-iter / 45 s shrink
+budget (`max_shrink_iters = 256`, `max_shrink_time = 45_000`), and the deterministic
+reach-floor tests live in `crates/lushtext-services/tests/properties/`
+(`shell_conformance_write.rs`, `shell_conformance_drafts.rs`,
+`shell_conformance_replace.rs`, `shell_conformance_local_history.rs`). Operations
+are generated **enabled-indexed**: an index picks one of the actions the run (or
+the model) enables, modulo their count, so every script is valid and proptest's own
+shrinking stays sound. A shrunk divergence is committed as a failing deterministic
+`#[test]` before its fix.
 
 ## Formal Verification (Kani)
 
@@ -644,14 +646,16 @@ are in [`testing.md`](./testing.md). This section covers the lane.
 - **Tool.** Kani is the programme's **only** formal tool
   (`docs/next/formal-verification.md` §2). Do not add a second specification
   language without a recorded maintainer decision. The disposable Quint vs
-  TLA+ and Verus evaluation models in `formal/evaluation/` run only through
-  the local-only `invowk cmd kani formal-eval` (`FORMAL_EVAL_TARGET=verus-*` for
-  Verus, run directly, never inside one `heavy.sh`: the script wraps each
-  check in its own `heavy.sh` call), which is never a prerequisite of `invowk cmd check`, `invowk cmd check policy`,
-  `test`, `kani`, or `end-user-smoke`. `formal/evaluation/verus/proofs` and
-  `formal/evaluation/verus/drift` are standalone packages in the root
-  `Cargo.toml` `exclude`, built with Verus's pinned rustc and with the
-  workspace toolchain respectively.
+  TLA+, Verus, and complementary-lane evaluation models in
+  `formal/evaluation/` run only through the local-only
+  `invowk cmd formal eval` (`invowk cmd kani formal-eval` alias;
+  `--target verus-*`, `esbmc-*`, `b2-shared`, `b2-tasks`, `b2-all`,
+  `asan-probe`, `phase-b-all`, run directly, never inside one `heavy.sh`: the
+  script wraps each build/check in its own `heavy.sh --mem 16G` call), which
+  is never a prerequisite of `invowk cmd check`, `invowk cmd check policy`,
+  `test`, `kani`, or `end-user-smoke`. Standalone packages under
+  `formal/evaluation/` (`verus/proofs`, `verus/drift`, `stateright-shared`,
+  `tasks-concurrency`) stay excluded in the root `Cargo.toml`.
 - **Pin.** `[rust].kani_version` in `scripts/tooling-pins.toml`, currently `0.68.0` (CBMC 6.11.0), is
   the only copy: `.github/workflows/kani.yml`'s `shards` job derives it from
   the `invowkfile.cue`. Kani pins its own nightly, independent of
@@ -730,7 +734,8 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   programme record.
 - **Shared environment models.** A model the harnesses and a conformance
   driver both run lives beside its core, outside `kani_proofs.rs`
-  (`write_protocol/disk_model.rs`, `draft_service/journal_model.rs`): every
+  (`write_protocol/disk_model.rs`, `draft_service/journal_model.rs`,
+  `replace/protocol/env_model.rs`): every
   choice is an argument or goes through a `Choices` trait, which the
   harnesses answer with `kani::any()`/`kani::assume` and the drivers with
   what the real backend or service did. Such a module is excluded from the
@@ -739,6 +744,16 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   after-rename/dir-sync failures. A divergence between a shell and its model is
   classified (shell, environment model, or core defect) and recorded in the
   programme record.
+- **Surgical Miri UB lane.** `invowk cmd formal miri` (`scripts/run-miri.sh`)
+  runs Miri under both Stacked and Tree Borrows on pure/SIMD scopes (`simd`
+  with `-C target-feature=+avx2,+popcnt` and `health_avx2.rs`'s `#[cfg(miri)]`
+  anti-false-green guard; `model`; `services` with `-Zmiri-disable-isolation` and
+  FFI/syscall/exhaustive skips), using `[rust].miri_toolchain` in
+  `scripts/tooling-pins.toml` (`MIRI_MEMORY_MAX`, default `12G`), unsetting
+  `RUSTC_WRAPPER` / `CARGO_BUILD_RUSTC_WRAPPER`, and isolating `target/miri`.
+  Scheduled weekly and path-filtered on PRs/`main` via
+  `.github/workflows/miri.yml`; self-tested offline in
+  `invowk cmd check miri-lane`. Kani stays the single formal verification tool.
 - **Proof strength.** `ORACLES` in `scripts/kani-shards.py` maps every
   Kani-checked module (optionally scoped to named functions) to its harnesses,
   cheapest first, with each harness's measured local seconds and a `ci` or

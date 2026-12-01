@@ -56,7 +56,7 @@ use lushtext_model::persistence::draft::{
 };
 use lushtext_model::persistence::draft::{DraftManifest, DraftManifestAuthority};
 use lushtext_services::persistence::draft_service::journal_core::{
-    self, DraftClaim, JournalLaneAdmission, JournalLaneHolder,
+    self, CleanupOwnerState, DraftClaim, DraftClaimOwner, JournalLaneAdmission, JournalLaneHolder,
 };
 use lushtext_services::{persistence::draft_service, persistence::json_store};
 
@@ -550,26 +550,33 @@ impl LushtextWindow {
     /// it; a claim whose owner no longer has one passes to the asking window.
     pub(super) fn claim_draft_id(&self, draft_id: &DraftId) -> DraftClaim {
         let Some((key, journal)) = self.process_draft_journal() else {
-            return DraftClaim::OtherWindow;
+            return journal_core::resolve_draft_claim(DraftClaimOwner::Unjoined).claim;
         };
         let owner = journal.registry.borrow().claims.get(draft_id).copied();
-        match owner {
-            Some(owner) if owner == key => return DraftClaim::ThisWindow,
-            Some(owner)
+        let owner_state = match owner {
+            None => DraftClaimOwner::None,
+            Some(owner) if owner == key => DraftClaimOwner::SameWindow,
+            Some(owner) => {
+                // Lazy check: inspect peer tabs only when another window holds the claim.
                 if journal
                     .window(owner)
-                    .is_some_and(|window| window.has_editor_for_draft_id(draft_id)) =>
-            {
-                return DraftClaim::OtherWindow;
+                    .is_some_and(|window| window.has_editor_for_draft_id(draft_id))
+                {
+                    DraftClaimOwner::OtherWindowWithEditor
+                } else {
+                    DraftClaimOwner::OtherWindowWithoutEditor
+                }
             }
-            Some(_) | None => {}
+        };
+        let resolution = journal_core::resolve_draft_claim(owner_state);
+        if resolution.assign_to_asking_window {
+            journal
+                .registry
+                .borrow_mut()
+                .claims
+                .insert(draft_id.clone(), key);
         }
-        journal
-            .registry
-            .borrow_mut()
-            .claims
-            .insert(draft_id.clone(), key);
-        DraftClaim::ThisWindow
+        resolution.claim
     }
 
     /// Decide this window's startup restore: the first window of the process
@@ -592,15 +599,19 @@ impl LushtextWindow {
     /// first window that asks after the owner closed takes it over.
     pub(super) fn owns_process_orphan_cleanup(&self) -> bool {
         let Some((key, journal)) = self.process_draft_journal() else {
-            return false;
+            return journal_core::resolve_cleanup_owner(CleanupOwnerState::Unjoined).owns_cleanup;
         };
         journal.update_meta(|m| {
-            if let Some(owner) = m.cleanup_owner {
-                owner == key
-            } else {
+            let state = match m.cleanup_owner {
+                None => CleanupOwnerState::None,
+                Some(owner) if owner == key => CleanupOwnerState::ThisWindow,
+                Some(_) => CleanupOwnerState::OtherWindow,
+            };
+            let decision = journal_core::resolve_cleanup_owner(state);
+            if decision.assign_to_asking_window {
                 m.cleanup_owner = Some(key);
-                true
             }
+            decision.owns_cleanup
         })
     }
 

@@ -358,4 +358,65 @@ mod tests {
             assert_eq!(kernel(&text), (1, 0), "len {len}");
         }
     }
+
+    /// Miri anti-false-green and seam guard: fail loudly when `+avx2,+popcnt`
+    /// is missing instead of silently skipping, and exercise 65/66/130-byte
+    /// seams with candidate lead bytes inside `0..64` and across `63..65` so
+    /// `hit_masks` and its `+2` `_mm256_loadu_si256` loads always execute.
+    #[cfg(miri)]
+    #[test]
+    fn miri_executes_avx2_kernel_without_skipping() {
+        assert_eq!(count("\u{00A0}".as_bytes()), Some((1, 0)));
+
+        // 65-byte seam: `\u{00A0}` (`C2 A0`) and `\u{FEFF}` (`EF BB BF`) inside
+        // the first 64 bytes plus `\u{00A0}` spanning bytes `63..65`.
+        let mut seam_65 = [GROUND; 65];
+        seam_65[0..2].copy_from_slice("\u{00A0}".as_bytes());
+        seam_65[16..19].copy_from_slice("\u{FEFF}".as_bytes());
+        seam_65[63..65].copy_from_slice("\u{00A0}".as_bytes());
+        assert_eq!(
+            count(&seam_65),
+            Some(count_health_characters_memchr(&seam_65, 0))
+        );
+        assert_eq!(count(&seam_65), Some((2, 1)));
+
+        // 65-byte seam with only the `63..65` spanning `\u{00A0}`: its lead byte
+        // sits in `0..64`, forcing `hit_masks` entry if `BLOCK_READ` is off by 1.
+        let mut seam_65_tail_only = [GROUND; 65];
+        seam_65_tail_only[63..65].copy_from_slice("\u{00A0}".as_bytes());
+        assert_eq!(
+            count(&seam_65_tail_only),
+            Some(count_health_characters_memchr(&seam_65_tail_only, 0))
+        );
+        assert_eq!(count(&seam_65_tail_only), Some((1, 0)));
+
+        // 66-byte seam: exact `BLOCK_READ` boundary with leads in both halves
+        // and `\u{FEFF}` spanning `63..66`.
+        let mut seam_66 = [GROUND; 66];
+        seam_66[0..2].copy_from_slice("\u{00A0}".as_bytes());
+        seam_66[32..35].copy_from_slice("\u{FEFF}".as_bytes());
+        seam_66[63..66].copy_from_slice("\u{FEFF}".as_bytes());
+        assert_eq!(
+            count(&seam_66),
+            Some(count_health_characters_memchr(&seam_66, 0))
+        );
+        assert_eq!(count(&seam_66), Some((1, 2)));
+
+        // 130-byte seam: `SINGLE_LEADS` across both blocks and tail.
+        for lead in SINGLE_LEADS {
+            for hit in [
+                "\u{00A0}".as_bytes(),
+                "\u{200B}".as_bytes(),
+                "\u{FEFF}".as_bytes(),
+            ] {
+                let mut seam_130 = [GROUND; SINGLE_LEN];
+                seam_130[lead..lead + hit.len()].copy_from_slice(hit);
+                assert_eq!(
+                    count(&seam_130),
+                    Some(count_health_characters_memchr(&seam_130, 0)),
+                    "lead {lead}, hit {hit:02X?}"
+                );
+            }
+        }
+    }
 }

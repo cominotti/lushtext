@@ -135,13 +135,15 @@ exclude_globs = [
     "crates/**/kani_proofs/**",
     # The verification environment models the Kani harnesses and the shell
     # conformance tests share (`verify-shell-conformance-against-proven-cores`
-    # D1): the write disk model and the draft journal model. They are
-    # verification code, compiled only under `cfg(kani)`, `cfg(test)` and
-    # `test-utils`; a mutant inside one weakens the oracle, not a shipped
+    # D1, extended in `extend-shell-conformance-replace-and-history`): the
+    # write disk model, the draft journal model, and the Replace All disk model.
+    # They are verification code, compiled only under `cfg(kani)`, `cfg(test)`
+    # and `test-utils`; a mutant inside one weakens the oracle, not a shipped
     # behaviour, and proof strength measures the harnesses that use them.
     # Path-keyed: re-key these entries if the modules move.
     "crates/lushtext-services/src/filesystem/write_protocol/disk_model.rs",
     "crates/lushtext-services/src/persistence/draft_service/journal_model.rs",
+    "crates/lushtext-services/src/search/content_search/replace/protocol/env_model.rs",
 ]
 
 exclude_re = [
@@ -454,4 +456,18 @@ exclude_re = [
     "crates/lushtext-services/src/editor_io/text_scans/health_avx2\\.rs:.*replace && with \\|\\| in count$",
     "crates/lushtext-services/src/editor_io/text_scans/health_avx2\\.rs:.*replace && with \\|\\| in count_blocks$",
     "crates/lushtext-services/src/editor_io/text_scans/health_avx2\\.rs:[0-9]+:[0-9]+: replace \\+ with \\*$",
+    # Equivalent in `gtk-lush/viewport/src/lib.rs`:
+    # 1. `RestPause::finish(self)` takes ownership by value and only calls
+    #    `drop(self)`; replacing its body with `()` drops `self` at the end of
+    #    the same scope with identical observable semantics.
+    # 2. Replacing `||` with `&&` in `if !value.is_finite() || !lower.is_finite()`
+    #    inside `rests_at_lower` lets through only inputs where one operand is
+    #    finite and the other is non-finite: `(inf - finite).abs()` is `inf`
+    #    (not `<= 0.5`) and `(NaN - finite)` propagates the existing `NaN`
+    #    (also not `<= 0.5`), never creating a new `NaN` on subtraction, so both
+    #    return `false`. The `||` guard stays because when *both* operands are
+    #    infinite (`inf - inf`), skipping the guard generates a new `NaN` flagged
+    #    by Kani's `--nan-check`.
+    "crates/gtk-lush/viewport/src/lib\\.rs:.*replace RestPause::finish with \\(\\)",
+    "crates/gtk-lush/viewport/src/lib\\.rs:.*replace \\|\\| with && in rests_at_lower",
 ]

@@ -256,6 +256,14 @@ impl LocalHistoryReconcileReport {
     }
 }
 
+#[cfg(any(test, feature = "test-utils"))]
+mod caps;
+#[cfg(any(test, feature = "test-utils"))]
+pub use caps::{
+    LocalHistoryRetentionCaps, capture_snapshot_for_path_with_caps, move_path_tree_with_caps,
+    preserve_snapshot_for_path_with_caps,
+};
+
 #[derive(Debug, Clone, Copy)]
 struct RetentionPolicy {
     per_document_cap: usize,
@@ -414,6 +422,24 @@ pub fn preserve_snapshot_for_path(
     origin: LocalHistorySnapshotOrigin,
     captured_at_millis: UnixMillis,
 ) -> Result<SnapshotPreservation, LocalHistoryError> {
+    preserve_snapshot_for_path_with_retention(
+        data_dir,
+        path,
+        text,
+        origin,
+        captured_at_millis,
+        DEFAULT_RETENTION_POLICY,
+    )
+}
+
+fn preserve_snapshot_for_path_with_retention(
+    data_dir: &Path,
+    path: &Path,
+    text: &str,
+    origin: LocalHistorySnapshotOrigin,
+    captured_at_millis: UnixMillis,
+    retention: RetentionPolicy,
+) -> Result<SnapshotPreservation, LocalHistoryError> {
     // Normalization rewrites exactly the carriage returns.
     if text.contains('\r') {
         return Ok(SnapshotPreservation::Skipped);
@@ -428,7 +454,7 @@ pub fn preserve_snapshot_for_path(
         text,
         origin,
         LocalHistoryCapturePolicy::PreserveDuplicate,
-        DEFAULT_RETENTION_POLICY,
+        retention,
         Some(captured_at_millis),
     )?;
     let LocalHistoryCaptureOutcome::Stored(meta) = outcome else {
@@ -559,6 +585,15 @@ pub fn move_path_tree(
     old_path: &Path,
     new_path: &Path,
 ) -> Result<usize, LocalHistoryError> {
+    move_path_tree_with_retention(data_dir, old_path, new_path, DEFAULT_RETENTION_POLICY)
+}
+
+fn move_path_tree_with_retention(
+    data_dir: &Path,
+    old_path: &Path,
+    new_path: &Path,
+    retention: RetentionPolicy,
+) -> Result<usize, LocalHistoryError> {
     let _guard = local_history_lock()
         .lock()
         .map_err(|_| LocalHistoryError::LockPoisoned)?;
@@ -568,7 +603,7 @@ pub fn move_path_tree(
     }
 
     let mut migrated = 0usize;
-    let mut loaded_documents = load_all_documents_from_base(data_dir, &base_dir)?;
+    let mut loaded_documents = load_all_documents_from_base(&base_dir)?;
     for loaded in &mut loaded_documents {
         let Some((display_path, canonical_path)) =
             note_storage::rebase_identity_paths(&loaded.document.identity, old_path, new_path)
@@ -577,12 +612,12 @@ pub fn move_path_tree(
         };
 
         let new_identity = DocumentSidecarIdentity::from_paths(display_path, canonical_path);
-        migrate_loaded_document(data_dir, loaded, new_identity)?;
+        migrate_loaded_document(data_dir, loaded, new_identity, retention.per_document_cap)?;
         migrated += 1;
     }
 
     cleanup_empty_fallback_lineage(data_dir, old_path)?;
-    enforce_global_retention_locked(data_dir, DEFAULT_RETENTION_POLICY)?;
+    enforce_global_retention_locked(data_dir, retention)?;
     Ok(migrated)
 }
 
@@ -670,7 +705,16 @@ fn capture_snapshot_for_identity_at_locked(
 ) -> Result<LocalHistoryCaptureOutcome, LocalHistoryError> {
     let normalized = normalize_snapshot_text(text);
     let content_hash = stable_bytes_hash(normalized.as_bytes());
-    let mut document = load_document_for_identity(data_dir, identity.clone())?;
+    let load = load_document_for_identity_recovering(data_dir, identity.clone())?;
+    if load.outcome == crate::persistence::recovery_metadata::RecoveryLoadOutcome::PreservedDefault
+    {
+        let path = document_dir(data_dir, &identity).join(lineage_index_file_name());
+        return Err(LocalHistoryError::Inspect {
+            path,
+            source: std::io::Error::other("local-history index preserved in place"),
+        });
+    }
+    let mut document = load.value;
 
     if capture_policy == LocalHistoryCapturePolicy::DeduplicateLatest
         && document
@@ -701,8 +745,11 @@ fn capture_snapshot_for_identity_at_locked(
     document.identity = identity;
     document.snapshots.push(meta.clone());
     document.sort_newest_first();
-    trim_document_to_retention(&doc_dir, &mut document, retention.per_document_cap);
+    let pruned = trim_document_to_retention(&mut document, retention.per_document_cap);
+    // Persist the trimmed index before deleting pruned bodies so a failed
+    // index write never leaves `index.json` pointing at a removed snapshot.
     save_document_index(&doc_dir, &document)?;
+    remove_snapshot_files(&doc_dir, &pruned);
     enforce_global_retention_locked(data_dir, retention)?;
 
     Ok(LocalHistoryCaptureOutcome::Stored(meta))
@@ -782,7 +829,7 @@ fn reconcile_lineages_locked(
         let source_dir = loaded.dir.clone();
         let index_path = source_dir.join(lineage_index_file_name());
         let identity = loaded.document.identity.clone();
-        match migrate_loaded_document(data_dir, &mut loaded, identity) {
+        match migrate_loaded_document(data_dir, &mut loaded, identity, PER_DOCUMENT_SNAPSHOT_CAP) {
             Ok(()) => report.reconciled_lineages += 1,
             Err(error) => {
                 if is_obsolete_lineage_cleanup_error(&error) {
@@ -1114,16 +1161,14 @@ fn save_document_index(
 }
 
 fn trim_document_to_retention(
-    document_dir: &Path,
     document: &mut LocalHistoryDocument,
     per_document_cap: usize,
-) {
+) -> Vec<LocalHistorySnapshotMeta> {
     if document.snapshots.len() <= per_document_cap {
-        return;
+        return Vec::new();
     }
 
-    let removed: Vec<_> = document.snapshots.drain(per_document_cap..).collect();
-    remove_snapshot_files(document_dir, &removed);
+    document.snapshots.drain(per_document_cap..).collect()
 }
 
 fn enforce_global_retention_locked(
@@ -1135,7 +1180,7 @@ fn enforce_global_retention_locked(
         return Ok(());
     }
 
-    let mut documents = load_all_documents_from_base(data_dir, &base_dir)?;
+    let mut documents = load_all_documents_from_base(&base_dir)?;
     let total_snapshots: usize = documents
         .iter()
         .map(|loaded| loaded.document.snapshots.len())
@@ -1198,7 +1243,6 @@ fn enforce_global_retention_locked(
 }
 
 fn load_all_documents_from_base(
-    data_dir: &Path,
     base_dir: &Path,
 ) -> Result<Vec<LoadedHistoryDocument>, LocalHistoryError> {
     let mut documents = Vec::new();
@@ -1208,9 +1252,10 @@ fn load_all_documents_from_base(
             continue;
         }
 
-        let load = load_history_index(data_dir, &path.join(lineage_index_file_name()));
-        note_storage::trace_recovery_diagnostics(&load.diagnostics);
-        let Some(mut document) = load.value else {
+        let Some(mut document) = note_storage::peek_json_file::<LocalHistoryDocument>(
+            &path.join(lineage_index_file_name()),
+            RecoveryMetadataClass::LocalHistoryIndex,
+        ) else {
             continue;
         };
         document.sort_newest_first();
@@ -1226,9 +1271,18 @@ fn migrate_loaded_document(
     data_dir: &Path,
     loaded: &mut LoadedHistoryDocument,
     new_identity: DocumentSidecarIdentity,
+    per_document_cap: usize,
 ) -> Result<(), LocalHistoryError> {
     let target_dir = document_dir(data_dir, &new_identity);
     if loaded.dir == target_dir {
+        if let Some(disk_doc) =
+            load_history_index(data_dir, &loaded.dir.join(lineage_index_file_name())).value
+        {
+            if disk_doc.identity == new_identity {
+                return Ok(());
+            }
+            loaded.document = disk_doc;
+        }
         loaded.document.identity = new_identity;
         loaded.document.sort_newest_first();
         save_document_index(&loaded.dir, &loaded.document)?;
@@ -1249,21 +1303,28 @@ fn migrate_loaded_document(
         })?;
         loaded.dir = target_dir;
         loaded.document.identity = new_identity;
+        let mut present = Vec::with_capacity(loaded.document.snapshots.len());
+        for meta in &loaded.document.snapshots {
+            if path_presence(&snapshot_path(&loaded.dir, &meta.snapshot_id))?.is_present() {
+                present.push(meta.clone());
+            }
+        }
+        loaded.document.snapshots = present;
         loaded.document.sort_newest_first();
         save_document_index(&loaded.dir, &loaded.document)?;
         return Ok(());
     }
 
-    let target_index = target_dir.join(lineage_index_file_name());
-    let target_load = load_history_index(data_dir, &target_index);
-    note_storage::trace_recovery_diagnostics(&target_load.diagnostics);
-    let mut target_document = match target_load.value {
-        Some(mut document) => {
-            document.sort_newest_first();
-            document
-        }
-        None => LocalHistoryDocument::empty(new_identity.clone()),
-    };
+    let target_load = load_document_for_identity_recovering(data_dir, new_identity.clone())?;
+    if target_load.outcome
+        == crate::persistence::recovery_metadata::RecoveryLoadOutcome::PreservedDefault
+    {
+        return Err(LocalHistoryError::Inspect {
+            path: target_dir.join(lineage_index_file_name()),
+            source: std::io::Error::other("local-history index preserved in place"),
+        });
+    }
+    let mut target_document = target_load.value;
 
     let mut migrated_snapshots = Vec::new();
     for meta in &loaded.document.snapshots {
@@ -1299,8 +1360,9 @@ fn migrate_loaded_document(
     target_document.snapshots.extend(migrated_snapshots);
     deduplicate_snapshot_ids(&mut target_document.snapshots);
     target_document.sort_newest_first();
-    trim_document_to_retention(&target_dir, &mut target_document, PER_DOCUMENT_SNAPSHOT_CAP);
+    let pruned = trim_document_to_retention(&mut target_document, per_document_cap);
     save_document_index(&target_dir, &target_document)?;
+    remove_snapshot_files(&target_dir, &pruned);
     remove_obsolete_lineage(&loaded.dir)?;
     loaded.dir = target_dir;
     loaded.document = target_document;
@@ -2984,6 +3046,110 @@ mod tests {
         assert_eq!(
             unavailable_message(),
             "Local history is unavailable for files above 64 MiB"
+        );
+    }
+
+    #[test]
+    fn move_path_tree_merge_repairs_corrupt_target_index_and_preserves_target_snapshots() {
+        let dir = TempDir::new().expect("tempdir");
+        let old_path = seed_file(&dir, "workspace/old.txt", "old\n");
+        let new_path = seed_file(&dir, "workspace/new.txt", "new\n");
+
+        let source_meta = stored_meta(
+            capture_snapshot_for_path(
+                dir.path(),
+                &old_path,
+                "source snapshot\n",
+                LocalHistorySnapshotOrigin::Save,
+                LocalHistoryCapturePolicy::DeduplicateLatest,
+            )
+            .expect("capture source"),
+        );
+        let target_meta = stored_meta(
+            capture_snapshot_for_path(
+                dir.path(),
+                &new_path,
+                "target snapshot\n",
+                LocalHistorySnapshotOrigin::Save,
+                LocalHistoryCapturePolicy::DeduplicateLatest,
+            )
+            .expect("capture target"),
+        );
+
+        let target_dir = history_dir_for_path(dir.path(), &new_path);
+        fixture::write_text(
+            &target_dir.join(lineage_index_file_name()),
+            "not valid json",
+        );
+        fixture::rename(&old_path, &new_path);
+
+        let moved = move_path_tree(dir.path(), &old_path, &new_path).expect("merge move");
+        assert_eq!(moved, 1);
+
+        let listed_ids: Vec<SnapshotId> = list_snapshots_for_path(dir.path(), &new_path)
+            .expect("list merged target")
+            .into_iter()
+            .map(|m| m.snapshot_id)
+            .collect();
+        assert!(
+            listed_ids.contains(&target_meta.snapshot_id),
+            "repaired target snapshot must survive target-merge"
+        );
+        assert!(
+            listed_ids.contains(&source_meta.snapshot_id),
+            "migrated source snapshot must appear after target-merge"
+        );
+    }
+
+    #[test]
+    fn move_path_tree_merge_preserves_preserved_in_place_target_index_without_moving_source() {
+        let dir = TempDir::new().expect("tempdir");
+        let old_path = seed_file(&dir, "workspace/old.txt", "old\n");
+        let new_path = seed_file(&dir, "workspace/new.txt", "new\n");
+
+        let source_meta = stored_meta(
+            capture_snapshot_for_path(
+                dir.path(),
+                &old_path,
+                "source snapshot\n",
+                LocalHistorySnapshotOrigin::Save,
+                LocalHistoryCapturePolicy::DeduplicateLatest,
+            )
+            .expect("capture source"),
+        );
+        let _target_meta = stored_meta(
+            capture_snapshot_for_path(
+                dir.path(),
+                &new_path,
+                "target snapshot\n",
+                LocalHistorySnapshotOrigin::Save,
+                LocalHistoryCapturePolicy::DeduplicateLatest,
+            )
+            .expect("capture target"),
+        );
+
+        let source_dir = history_dir_for_path(dir.path(), &old_path);
+        let source_body = snapshot_path(&source_dir, &source_meta.snapshot_id);
+        let target_index =
+            history_dir_for_path(dir.path(), &new_path).join(lineage_index_file_name());
+        fixture::remove_file(&target_index);
+        fixture::create_dir_all(&target_index);
+        fixture::write_text(&target_index.join("marker.txt"), "keep-in-place");
+
+        let err = move_path_tree(dir.path(), &old_path, &new_path)
+            .expect_err("PreservedDefault target index must fail closed before merge");
+        assert!(
+            matches!(err, LocalHistoryError::Inspect { .. }),
+            "expected Inspect error for PreservedDefault target index, got {err:?}"
+        );
+        assert!(
+            fs_metadata::path_status(&target_index)
+                .is_ok_and(crate::filesystem::PathStatus::is_directory),
+            "preserved-in-place target index directory must remain untouched"
+        );
+        assert!(
+            fs_metadata::exists(&source_body),
+            "source snapshot body must remain in source lineage when merge fails closed"
         );
     }
 }

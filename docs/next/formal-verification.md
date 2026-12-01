@@ -176,6 +176,38 @@ The record is
   the triggers are in the deferral inventory. The models stay in
   `formal/evaluation/verus/` as disposable evidence.
 
+**Measured on 2026-12-01: Complementary Verification Lanes (Phase B).** Phase B
+of `evaluate-complementary-verification-lanes` measured three complementary
+lanes outside CBMC without touching `crates/` or `.github/`. The decision
+record is [`formal-verification-complementary-lanes.md`](./formal-verification-complementary-lanes.md).
+
+- **Track B1 (ESBMC `v8.8` over Kani `0.68.0` GOTO binaries): Reject/Defer.**
+  `esbmc --binary` requires `--function <mangled>` and
+  `--ignore-property-class reachability_check --ignore-property-class cover`,
+  matches 7/8 `widgets-geometry` and 2/3 `core-replace-protocol` harnesses,
+  but **fails calibration** by timing out (`180 s` cap) on
+  `slice_covers_the_visible_intersection_on_whole_pixels` (`183.1 s`) and
+  `an_apply_run_keeps_every_target_recoverable` (`183.0 s`, `7,176 MiB` —
+  `>30 min` / ~42% RAM unbounded), and hits 180 s / `14,336 MiB` ceilings on
+  `minimap` and `replace/stream` probes (`settings_write_batch` `--k-induction`
+  passed in `7.0 s` / `329 MiB`).
+- **Track B2 (`stateright-shared` + `tasks-concurrency`): Adopt-in-follow-up.**
+  Running `stateright 0.31.0` directly against `journal_model.rs` inside an
+  ephemeral detached scratch worktree reproduces L1 (`0.4 s`), K8 (`0.1 s`),
+  `TwoWindowScope` at 7 actions (`3.4 s` / `42 MiB` / `3,317,157` states), and
+  `SingleWindowScope` at 8 actions (`171.5 s` / `4,620 MiB` / `287,640,515`
+  states) with zero `env.rs` drift; `tasks-concurrency` (`loom 0.7.3` +
+  `stateright 0.31.0`) catches wakeup, `CompletionUnwindGuard`, and
+  `SlotGuard` main-thread invariants on `crates/gtk-lush/tasks/src/lib.rs` in
+  `<1 s`.
+- **Track B3 (ASan/LSan on C/FFI boundaries): Adopt-in-follow-up (local /
+  nightly).** With `nightly-2026-08-21` `-Z sanitizer=address`,
+  `scripts/heavy.sh --mem 16G` (no `RLIMIT_AS`), and minimal DSO suppressions
+  (`formal/evaluation/asan/lsan.supp`: `libfontconfig.so`, `libglib-2.0.so`)
+  scoped solely to the test binary, OOB/UAF calibration probes fail as
+  expected (`0.1 s`) and all three GTK/GLib C/FFI probes pass (`0.1 s`–`4.3 s`,
+  `13`–`318 MiB` RSS).
+
 ## 3. Phases
 
 **Final lane run (2026-09-23, `make kani`, all five shards, Kani 0.68.0 /
@@ -2995,6 +3027,32 @@ widening to `None | BeforeEffect | AfterEffect`), Kani re-runs, and final
     `260.12 s`, CI max `674.52 s`); CI runs `12.74m / 3.90 GiB` and
     `11.89m / 3.90 GiB` -> recorded **`12.8m / 3.9 GiB`**.
 
+### Phase 7 — Expanded Kani coverage, multi-window claim/cleanup unification, Miri UB lane, and Replace All / Local History conformance (2026-11-30)
+
+Phase A delivered three coordinated OpenSpec changes alongside the Phase B evaluation record:
+
+1. **Kani coverage & multi-window claim/cleanup unification (`expand-kani-coverage-and-multi-window-admission`):**
+   - Added `held_input/kani_proofs.rs` (5 harnesses, `core-held-input`), extracted `Arc`-free `single_flight/core.rs` + `kani_proofs.rs` (2 harnesses, `core-single-flight`, keeping `check-arc-safety` `arc_in_policy_or_kani=0`), added `gtk-lush-settle/src/kani_proofs.rs` (2 harnesses) + `gtk-lush-viewport/src/kani_proofs.rs` (4 harnesses) into `gtk-lush-primitives`, and moved draft-id claim resolution (`DraftClaimOwner` / `resolve_draft_claim`) and orphan-cleanup ownership (`CleanupOwnerState` / `resolve_cleanup_owner`) into `journal_core.rs` consumed by both `journal_model.rs` and `ui/window/drafts/admission.rs` (lazy short-circuit on `has_editor_for_draft_id`, preserving `Timing: none`).
+   - **`proof-strength --tier ci` triage across the 4 new oracle modules (`0` Kani survivors):**
+     `single_flight/core.rs` (`0` survivors), `gtk-lush/settle/src/lib.rs` (`0` survivors), `document/held_input.rs` (`9deedc85`, 8 initial survivors killed by asserting `HELD_TEXT_CAP_BYTES == 4096`, `char_count()`, `take()`, `RefuseNotice::should_notify()`, and the full `removal_disposition` truth table: `45 Both / 46 Either / 0 survivors`), and `gtk-lush/viewport/src/lib.rs` (`9deedc85`, `31 Both / 31 Either / 0 survivors` with the two strictly equivalent mutants `RestPause::finish -> ()` and `rests_at_lower` `|| -> &&` needed against Kani `inf - inf` `--nan-check` documented in `.cargo/mutants.toml`).
+   - **Dual `kani.yml` CI dispatches (`46542730544` & `46542736615`, all `41/41` jobs passed):**
+     updated `scripts/kani-shards.py` (`39` shards, `219` harnesses, `507.0` total CI runner-min, zero `PENDING DISPATCH`):
+     `core-held-input` `1.7m / 1.0 GiB` (`1.56 / 1.61m`),
+     `core-single-flight` `2.1m / 1.0 GiB` (`1.33 / 2.05m`),
+     `gtk-lush-primitives` `1.8m / 1.7 GiB` (`1.54 / 1.75m`),
+     `core-journal-and-write` `23.8m / 4.6 GiB` (`23.76 / 17.46m`),
+     `core-multi-window` `13.3m / 4.4 GiB` (`13.29 / 11.05m`),
+     `core-replace-protocol` `1.82 / 1.39m` at `0.95 GiB` (within recorded `2.8m / 1.7 GiB`); older shards whose runs rose (`widgets-slice-loop-rest-three` `17.6m`, `-requests-two` `23.0m`, `-pairs` `25.0m`, `-pairs-two` `9.3m`, `core-journal-liveness` `17.7m / 7.5 GiB`, `core-second-writer` `8.7m`, `core-post-open-settle` `17.6m`, `core-paragraph-profile` `8.9 GiB`, `core-shell-geometry` `15.3m / 3.8 GiB`) were raised, never lowered.
+
+2. **Surgical Miri UB lane (`add-surgical-miri-ub-lane`):**
+   - Pinned `miri_toolchain = "nightly-2026-08-21"` in `scripts/tooling-pins.toml`; added `scripts/run-miri.sh` (`--scope all|simd|model|services`, `--borrows stacked|tree|both`, clears `RUSTC_WRAPPER`, `12G` memory cap via `heavy.sh --envelope 12G`); wired `invowk cmd formal miri`, `invowk cmd formal eval`, `invowk cmd check miri-lane`, and `.github/workflows/miri.yml`.
+   - Verified `health_avx2.rs` `miri_executes_avx2_kernel_without_skipping` fails without `+avx2,+popcnt`, catches a temporary 1-byte `BLOCK_READ` OOB mutant (that passes `--release` silently) at line 119, and passes `--scope all --borrows both` (`simd` 3, `model` 319, `services` 96 under both Stacked and Tree Borrows; `1119 MiB` envelope peak).
+
+3. **Shell conformance extension (`extend-shell-conformance-replace-and-history`):**
+   - Extracted shared `replace/protocol/env_model.rs` (3 Kani harnesses verified at exact `14`/`10`/`4` bounds) and implemented `conformance/replace_shell.rs` + `shell_conformance_replace.rs` (`1.01 s` at 512 cases) and `conformance/local_history.rs` + `local_history_service/caps.rs` + `shell_conformance_local_history.rs` (`1.38 s` at 512 cases; default 64-case `shell_conformance_*` suite `0.14 s`).
+   - Discovered and fixed failing-first **four real shell defects** in `local_history_service.rs`: (a) `trim_document_to_retention` deleting `.txt` bodies before `save_document_index` persisted `index.json`; (b) `capture_snapshot_for_identity_at_locked` overwriting unreadable `PreservedDefault` indices; (c) `migrate_loaded_document` direct-rename leaving dangling entries & `move_path_tree` clobbering merged `target_dir/index.json` from stale `loaded_documents`; (d) `migrate_loaded_document` skipping `load_document_for_identity_recovering` / `PreservedDefault` fail-closed guards on target merges while `load_all_documents_from_base` quarantined target indices read-eagerly instead of peeking read-only (`note_storage::peek_json_file`). Caught all 4 scratch mutant calibrations in `0.05 s`–`0.40 s`.
+   - Hardened `scripts/formal-evaluation.sh` and `.agents/rules/{verification-runs,parallel-agent-work}.md` so every `esbmc`, `java` (TLC/Apalache/Quint), `verus`, `z3`, `stateright`, `loom`, and ASan probe runs inside `scripts/heavy.sh`, enforces bounded `-Xmx` (`<= 3/4` of cap) / worker concurrency (`1..4`) and explicit `esbmc --memlimit` + `--timeout`, and cleans empty `lushtext.slice` units in `with-memory-cap.sh --self-test`.
+
 ## 4. Deferral inventory
 
 - **Shell-conformance scope deferrals (`verify-shell-conformance-against-proven-cores`):**
@@ -3012,11 +3070,15 @@ widening to `None | BeforeEffect | AfterEffect`), Kani re-runs, and final
     holds no window state, and `TwoWindowScope` / K8 + `multi_window_drafts`
     widget tests already cover the process-wide coordinator. Reopen if process
     journal ownership moves into `lushtext-services`.
-  - *Replace All lockstep conformance driver (`replace/protocol.rs`):* deferred;
+  - ~~*Replace All lockstep conformance driver (`replace/protocol.rs`):* deferred;
     `replace/apply.rs` and `replace/tests.rs` already exercise `Protocol`
     under `backend_tap` hooks (including the three killed process-file
     survivors). Reopen when `replace/apply.rs` scheduling or undo protocol
-    changes materially.
+    changes materially.~~ **Closed 2026-11-30** by
+    `extend-shell-conformance-replace-and-history`: shared environment model in
+    `replace/protocol/env_model.rs`, lockstep driver in
+    `conformance/replace_shell.rs`, and `shell_conformance_replace.rs` property
+    suite (`invowk cmd test prop`).
   - *Mid-call draft crashes (K5) and power-loss semantics:* deferred to Kani
     (`journal_model` / `disk_model`) and `make crash-recovery-smoke` (real
     `SIGKILL`), because in-process tests cannot crash inside `manifest.lock`
@@ -3152,13 +3214,18 @@ widening to `None | BeforeEffect | AfterEffect`), Kani re-runs, and final
   confirmed, so no confirmed-other body is removed, but the window between
   that re-check and the removal is unguarded. No failing sequence is known;
   take it up with a design for acquiring the guard inside `place()`.
-- `verify-multi-window-draft-journal` follow-up: the per-application
+- ~~`verify-multi-window-draft-journal` follow-up: the per-application
   journal's claim resolution and cleanup-ownership decisions live in
   `ui/window/drafts/admission.rs`. The Kani multi-window model re-states them
   in the harness instead of calling production. Moving them into
   `journal_core` would make the two-window harness check the shipped
   decisions, as it already does for the journal decisions. It needs the
-  harness adapted and `core-multi-window` re-measured.
+  harness adapted and `core-multi-window` re-measured.~~ **Closed 2026-11-30**
+  by `expand-kani-coverage-and-multi-window-admission`: `journal_core` now owns
+  `DraftClaimOwner` / `resolve_draft_claim` and `CleanupOwnerState` /
+  `resolve_cleanup_owner`, driven by both `ui/window/drafts/admission.rs` and
+  `journal_model.rs`, and re-measured across CI runs `46542730544` and
+  `46542736615`.
 - Slice-bin residuals added by `extend-closed-loop-geometry-verification`
   (phase 3): a child request applied in the very allocation in which a window
   resize changes the band, after an outer scroll, is written back and erased

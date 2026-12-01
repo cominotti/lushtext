@@ -1,0 +1,19 @@
+# Disposable evaluation model (Track B2 of `evaluate-complementary-verification-lanes`).
+# Standalone: its own empty workspace table and Cargo.lock, and excluded from
+# the root workspace, so cargo-deny, hakari, Clippy, and nextest never see it.
+[package]
+name = "lushtext-journal-stateright-shared"
+version = "0.0.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+lushtext-model = { path = "../../../crates/lushtext-model", features = ["test-utils"] }
+lushtext-services = { path = "../../../crates/lushtext-services", features = ["test-utils"] }
+stateright = "0.31.0"
+
+[profile.release]
+debug = "line-tables-only"

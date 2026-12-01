@@ -41,6 +41,28 @@ The property-test target currently covers:
   `restore_apply >= 35`, `exec_cleanup >= 10`). Two-mutant calibration caught
   `preserve_stale_draft_body` skipping `set_aside::keep_copy` at case 2 (0.151 s)
   and `remove_manifest_entry` leaving the entry on disk at case 14 (0.241 s).
+- Shell conformance of Replace All & backup recovery
+  (`shell_conformance_replace.rs`, `extend-shell-conformance-replace-and-history`):
+  enabled-indexed scripts driving `apply_replacements_with`,
+  `undo_replacements`, and `search_backup::{shrink_journal_to, load_recovering, delete}`
+  under `backend_tap` (`BeforeEffect`/`AfterEffect`/`At(k)` faults, external
+  target divergence, and simulated crashes) replayed lockstep against
+  `ReplaceFileProtocol`, `ReplaceUndoProtocol`, `shrink_step`, and shared
+  `replace/protocol/env_model.rs` (`REPLACE_FILES = 3`). Measured wall time:
+  `0.14 s` together with the rest of `shell_conformance_*` in default 64-case
+  runs (`1.01 s` for `shell_conformance_replace` alone at `512` cases).
+  Mutant calibrations caught swapped `RemoveEntry`/`RemoveBody` paths (`0.24 s`)
+  and `HashCurrent::Replaced` on diverged undo (`0.40 s`).
+- Shell conformance of local history (`shell_conformance_local_history.rs`,
+  `extend-shell-conformance-replace-and-history`): enabled-indexed scripts
+  driving `local_history_service` (explicit `LocalHistoryRetentionCaps` `{3, 5}`
+  via `caps.rs`, deduplication, `preserve_snapshot_for_path_with_caps`,
+  `move_path_tree_with_caps` with `Injected::CrossDevice` and cleanup retry,
+  `reconcile_lineages_with_budget`, and corrupt/missing `index.json` recovery)
+  against `conformance/local_history.rs`'s `HistoryModel`. Measured wall time:
+  inside `0.14 s` default 64-case runs (`1.38 s` alone at `512` cases).
+  Mutant calibrations caught skipped CR/CRLF normalization (`0.05 s`) and
+  skipped global retention (`0.33 s`).
 
 Keep GTK widget construction, compositor behavior, D-Bus or portal state,
 filesystem watcher timing, file chooser flows, and live sessions out of this

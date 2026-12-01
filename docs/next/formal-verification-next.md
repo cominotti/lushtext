@@ -50,7 +50,11 @@ change adopts it.
 | 6 | `bound-draft-set-aside-retention` | Fix first: the E1 set-aside naming defect (a body counts as kept only under a byte-identical copy; Kani K9). Then N10 set-aside retention: no automatic deletion, a soft bound that asks for review, and the 256-entry listing bug fixed | — |
 | 7 | `add-sidebar-visual-proof-scenario` (**implemented 2026-10-10**) | N10 sidebar proof: the `reveal-workspace-path` action and the rendered-row pixel check. **Done**: `win.reveal-workspace-path`, the `workspace-path-revealed` readiness predicate, `ViewportSliceBin::outer_request_pending()`, and the `workspace-tree-reveal` scenario type with the `workspace-tree-rendered-row-anchors` invariant (programme record, §4) | — |
 | 8 | `apply-verification-altitude-redesigns` (**merged 2026-11-18, PR #117, `main` `8d4f5d7b`; archived 2026-11-18** as `openspec/changes/archive/2026-11-18-apply-verification-altitude-redesigns/`) | N8, as six groups that can be applied one at a time. **Done**: all six groups applied (the `Protocol` driver, one app-data layout owner, the unrestored-copy backoff, `WriteLabel` down to the temp name, the writable draft-candidate type, explicit smoke-binary roles); status per group under N8 | 1, 6 |
-| 9 | `verify-shell-conformance-against-proven-cores` (**implemented 2026-11-26, awaiting `kani.yml` dispatch**) | N11: the imperative shells checked against the Kani-proven cores used as oracles. **Done**: shared environment models, conformance tap, write-shell enumeration and property, Replace survivor tests, draft-service lockstep driver (`FaultDomain::Full`), widened `Fault` model + Kani exhibit, final Kani and `make proof-strength` runs (`write_protocol` 28/28, `journal_core` 33/33), and 8 shell/UI/reconciliation findings fixed failing-first; the GTK drafts coordination is deferred, not covered (programme record, Phase 6) | 1, 3 |
+| 9 | `verify-shell-conformance-against-proven-cores` (**implemented 2026-11-26**) | N11: the imperative shells checked against the Kani-proven cores used as oracles. **Done**: shared environment models, conformance tap, write-shell enumeration and property, Replace survivor tests, draft-service lockstep driver (`FaultDomain::Full`), widened `Fault` model + Kani exhibit, final Kani and `make proof-strength` runs (`write_protocol` 28/28, `journal_core` 33/33), and 8 shell/UI/reconciliation findings fixed failing-first; the GTK drafts coordination is deferred, not covered (programme record, Phase 6) | 1, 3 |
+| 10 | `expand-kani-coverage-and-multi-window-admission` (**implemented 2026-11-30**) | `held_input`, `single_flight/core`, `gtk-lush-{settle,viewport}` Kani coverage (`core-held-input`, `core-single-flight`, `gtk-lush-primitives`), `journal_core` claim/cleanup unification consumed by `journal_model.rs` and `ui/window/drafts/admission.rs`, `0` Kani survivors across all 4 oracle modules, dual `kani.yml` CI runs (`41/41`) | 3, 9 |
+| 11 | `add-surgical-miri-ub-lane` (**implemented 2026-11-30**) | Pinned `nightly-2026-08-21` Miri UB lane (`scripts/run-miri.sh`, `invowk cmd formal miri`, `.github/workflows/miri.yml`) verifying `health_avx2.rs` AVX2 kernel + pure `lushtext-model`/`lushtext-services` scopes under Stacked and Tree Borrows | — |
+| 12 | `extend-shell-conformance-replace-and-history` (**implemented 2026-11-30**) | Shared `replace/protocol/env_model.rs`, lockstep `replace_shell` and `local_history` conformance drivers (`512`-case properties + mutant calibrations), four failing-first `local_history_service.rs` fixes | 9 |
+| — | `evaluate-complementary-verification-lanes` (**Phase B implemented 2026-12-01**) | Empirical evaluation of ESBMC (`v8.8`) on Kani `0.68.0` GOTO binaries (Track B1), `stateright` over shared `journal_model.rs` plus `stateright`+`loom` over `gtk-lush-tasks` (Track B2), and ASan/LSan on GTK/GLib C/FFI boundaries (Track B3). Evaluation only. **Recorded**: [`formal-verification-complementary-lanes.md`](./formal-verification-complementary-lanes.md) — **Reject/Defer** ESBMC (calibration timeouts); **Adopt-in-follow-up** `stateright-shared`, `tasks-concurrency`, and optional/nightly ASan/LSan probes | — |
 | — | `evaluate-verus-for-unbounded-proofs` (**implemented 2026-11-15**; merged as `11769e02` (PR #107) and archived 2026-11-15) | The Verus deductive verifier on claims Kani holds only for bounded scopes, after the two Kani-first attempts. Evaluation only. **Done**: [`formal-verification-verus.md`](./formal-verification-verus.md) recommended keeping Kani alone, which the maintainer accepted on 2026-11-15, closing the evaluation without V2 and without a Kani follow-up; V1 reproduced its known answers, the Kani inductive step was not proved within budget, and V2 was not completed | — |
 | — | `evaluate-quint-and-tlaplus-empirically` (**implemented 2026-09-24**) | An empirical Quint vs TLA+ comparison, with open exploration. Evaluation only. **Done**: [`formal-verification-quint-vs-tlaplus.md`](./formal-verification-quint-vs-tlaplus.md) decided Kani only for maintained properties, TLA+ with TLC for the disposable N6 sketch, and no Quint; its E1 run found a set-aside defect, fixed first in change 6 | — |
 
@@ -336,6 +340,21 @@ measured them on T1 (the durable write), T2 (the two-process journal), and T3
     evidence shows it carrying the claim that would justify it.
   - Maintainer decision (2026-11-15): Kani alone; closed without V2, and
     revisited only on the triggers the record names.
+- **Complementary Verification Lanes (Phase B)** (measured 2026-12-01,
+  [`formal-verification-complementary-lanes.md`](./formal-verification-complementary-lanes.md)):
+  - **ESBMC (`v8.8`) over Kani `0.68.0` GOTO binaries (Track B1): Reject/Defer.**
+    Calibration harnesses (`slice_covers_the_visible_intersection_on_whole_pixels`,
+    `an_apply_run_keeps_every_target_recoverable`) and CBMC-ceiling loop targets
+    timed out at 180 s or hit the 14 GiB RSS watchdog where CBMC 6.11.0 succeeds.
+  - **`stateright-shared` + `tasks-concurrency` (Track B2): Adopt-in-follow-up.**
+    Driving real `journal_model.rs` in an ephemeral scratch worktree eliminates
+    `env.rs` drift (`0.1 s`–`3.4 s` for L1, K8, and `TwoWindowScope`);
+    `tasks-concurrency` verifies `gtk-lush-tasks` wakeup, slab, and unwind
+    invariants under `stateright` (`0.31.0`) and `loom` (`0.7.3`) in `<1 s`.
+  - **ASan/LSan on C/FFI boundaries (Track B3): Adopt-in-follow-up (local /
+    nightly).** Catches heap OOB/UAF probes and runs targeted GTK/GLib C/FFI
+    tests cleanly under `nightly-2026-08-21` without `RLIMIT_AS` using minimal
+    DSO suppressions (`libfontconfig.so`, `libglib-2.0.so`).
 - **Bend 2** (HigherOrderCO, September 2026): evaluated, and **not
   applicable**.
   - It verifies only Bend programs and cannot check Rust.

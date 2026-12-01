@@ -457,6 +457,8 @@ pub(crate) fn shrink_step(action: ShrinkAction, succeeded: bool) -> ShrinkAction
     }
 }
 
+#[cfg(any(kani, test, feature = "test-utils"))]
+pub(crate) mod env_model;
 #[cfg(kani)]
 mod kani_proofs;
 

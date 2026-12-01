@@ -467,6 +467,19 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-services/src/instrumentation/conformance/draft_service.rs` | `INITIAL_LAYOUT_BITS` | 8 | out: tool | proof tool, fixture, fuzz or test-helper data (D1) |
 | `crates/lushtext-services/src/instrumentation/conformance/draft_service.rs` | `BASE_MTIME_SECS` | 1,700,000,000 | out: tool | proof tool, fixture, fuzz or test-helper data (D1) |
 
+### `crates/lushtext-services/src/instrumentation/conformance/local_history.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-services/src/instrumentation/conformance/local_history.rs` | `HISTORY_DOCS` | 4 | out: tool | proof tool, fixture, fuzz or test-helper data (D1) |
+
+### `crates/lushtext-services/src/instrumentation/conformance/replace_shell.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-services/src/instrumentation/conformance/replace_shell.rs` | `REPLACE_FILES` | 3 | out: tool | proof tool, fixture, fuzz or test-helper data (D1) |
+| `crates/lushtext-services/src/instrumentation/conformance/replace_shell.rs` | `AMPLE_FREE_BYTES` | 1,099,511,627,776 | out: tool | proof tool, fixture, fuzz or test-helper data (D1) |
+
 ### `crates/lushtext-services/src/instrumentation/read_fault.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

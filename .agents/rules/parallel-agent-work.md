@@ -68,8 +68,13 @@ Change worktrees live in `.claude/worktrees/<change>`.
   A refused run is not a verdict; queue it.
 - Size parallelism by memory, never by `nproc`. Give each heavy command a
   `--mem` cap that fits its measured peak at its job and thread counts.
+  Formal checkers and evaluations (`esbmc`, `java` for TLC/Apalache/Quint,
+  `quint`, `verus`/`z3`, `stateright`/`loom`, ASan probes) follow the same
+  rule: never run them loose in the toolbox cgroup or without explicit
+  `-Xmx` / `--memlimit` and bounded worker concurrency
+  (`verification-runs.md`, "Shared-machine agent work").
   A command that admits its own scopes (`invowk cmd test`, `invowk cmd mutants *`,
-  `invowk cmd kani`, `invowk cmd kani proof-strength`) gets an `--envelope` instead, sized by
+  `invowk cmd kani`, `invowk cmd kani proof-strength`, `invowk cmd formal miri`) gets an `--envelope` instead, sized by
   the inner caps that run at once (`verification-runs.md`, "Shared-machine
   agent work", has the per-lane sizes). Admission then decides how many run
   at once, in arrival order: the slice budget, and MemAvailable at least cap
