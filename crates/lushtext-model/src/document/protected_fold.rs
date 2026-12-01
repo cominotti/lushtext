@@ -93,9 +93,9 @@ pub const N_HEAD: CharCount = CharCount::new(10_000);
 /// Kind: external fact; kept exact.
 pub const A28_MEASURED_ADVANCE_UNITS: u64 = 9_011;
 
-/// The largest zoom percentage the window offers (`ui/window/zoom.rs`'s
+/// The largest zoom percentage the window offers (`ui/window/zoom/policy.rs`'s
 /// `ZOOM_MAX`, 400). Zoom scales the monospace font size, so it scales the
-/// advance. A compile-time assertion in `zoom.rs` that its range stays within
+/// advance. A compile-time assertion in `ui/window/zoom/policy.rs` that its range stays within
 /// `R_FOLD_MIN_ZOOM_PERCENT..=A28_MAX_ZOOM_PERCENT` belongs to the first
 /// change of this programme that edits that GTK module (it needs the
 /// accessibility and visual lanes).
@@ -141,7 +141,7 @@ pub const A28_SAFE_CHARS: CharCount =
 /// Kind: derived; computed from the constants it names, not rounded.
 pub const R_FOLD: usize = R_BATCH;
 
-/// The smallest zoom percentage [`R_FOLD`] covers (`ui/window/zoom.rs`'s
+/// The smallest zoom percentage [`R_FOLD`] covers (`ui/window/zoom/policy.rs`'s
 /// `ZOOM_MIN`, 50; see [`A28_MAX_ZOOM_PERCENT`] for the pending assertion).
 pub const R_FOLD_MIN_ZOOM_PERCENT: u64 = 50;
 

@@ -23,8 +23,8 @@ use super::controls::{
 use super::policy::{
     FOCUS_MODE_ZOOM_PILL_DURATION_MS, FocusModePillState, FocusModePresence,
     PINCH_SCALE_UNIT_MILLI, SCROLL_UNITS_PER_MILLI, ScrollUnit, StatusZoomPhase, TabPresence,
-    TimerDirective, ZOOM_DEFAULT, ZOOM_HIGHLIGHT_DURATION_MS, ZOOM_LINGER_DURATION_MS, ZOOM_MAX,
-    ZOOM_MIN, ZOOM_STEP, accumulate_scroll_delta, clamp_zoom, quantize_pinch_zoom, step_zoom_by,
+    TimerDirective, ZOOM_DEFAULT, ZOOM_HIGHLIGHT_DURATION_MS, ZOOM_LINGER_DURATION_MS,
+    accumulate_scroll_delta, clamp_zoom, quantize_pinch_zoom, step_zoom_by,
     transition_on_focus_mode_changed, transition_on_highlight_elapsed,
     transition_on_linger_elapsed, transition_on_tab_presence, transition_on_zoom_changed,
     zoom_actions_enabled,
@@ -95,20 +95,33 @@ impl ZoomState {
     }
 }
 
+pub(super) fn current_zoom(settings: &gio::Settings) -> u32 {
+    clamp_zoom(settings.uint(keys::ZOOM_LEVEL))
+}
+
+pub(super) fn step_zoom_from_settings(settings: &gio::Settings, delta_steps: i32) {
+    let current = current_zoom(settings);
+    let next = step_zoom_by(current, delta_steps);
+    if next != current {
+        settings_writes::set_uint(keys::ZOOM_LEVEL, next);
+    }
+}
+
+pub(super) fn reset_zoom_setting() {
+    settings_writes::set_uint(keys::ZOOM_LEVEL, ZOOM_DEFAULT);
+}
+
 /// Register `zoom-in`, `zoom-out`, and `zoom-reset` window actions and keep their
 /// `enabled` state synchronized with `zoom-level`.
 pub(super) fn setup_zoom_actions(window: &LushtextWindow) {
     let settings = &window.imp().settings;
-    let initial = clamp_zoom(settings.uint(keys::ZOOM_LEVEL));
+    let initial = current_zoom(settings);
 
     let zoom_in = gio::SimpleAction::new("zoom-in", None);
     {
         let s = settings.clone();
         zoom_in.connect_activate(move |_, _| {
-            let current = clamp_zoom(s.uint(keys::ZOOM_LEVEL));
-            if current < ZOOM_MAX {
-                settings_writes::set_uint(keys::ZOOM_LEVEL, (current + ZOOM_STEP).min(ZOOM_MAX));
-            }
+            step_zoom_from_settings(&s, 1);
         });
     }
 
@@ -116,16 +129,13 @@ pub(super) fn setup_zoom_actions(window: &LushtextWindow) {
     {
         let s = settings.clone();
         zoom_out.connect_activate(move |_, _| {
-            let current = clamp_zoom(s.uint(keys::ZOOM_LEVEL));
-            if current > ZOOM_MIN {
-                settings_writes::set_uint(keys::ZOOM_LEVEL, (current - ZOOM_STEP).max(ZOOM_MIN));
-            }
+            step_zoom_from_settings(&s, -1);
         });
     }
 
     let zoom_reset = gio::SimpleAction::new("zoom-reset", None);
     zoom_reset.connect_activate(|_, _| {
-        settings_writes::set_uint(keys::ZOOM_LEVEL, ZOOM_DEFAULT);
+        reset_zoom_setting();
     });
 
     let enablement = zoom_actions_enabled(initial);
@@ -176,9 +186,7 @@ pub(crate) fn install_surface_zoom_gestures(scroller: &gtk4::ScrolledWindow) {
             let out = accumulate_scroll_delta(true, unit, dx_milli, dy_milli, effective_acc);
             acc.set((out.next_accumulator_milli, Some(unit)));
             if out.steps != 0 {
-                let current = clamp_zoom(settings_writes::shared().uint(keys::ZOOM_LEVEL));
-                let next = step_zoom_by(current, out.steps);
-                settings_writes::set_uint(keys::ZOOM_LEVEL, next);
+                step_zoom_from_settings(&settings_writes::shared(), out.steps);
             }
             glib::Propagation::Stop
         }

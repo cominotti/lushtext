@@ -67,6 +67,13 @@ pub(super) struct CodeBlockRefreshState {
     pub(super) completion_callbacks: Vec<CodeBlockRefreshCompletionCallback>,
 }
 
+/// Focus Mode column target and margin-update guard for `LushtextMarkdownPreview`.
+#[derive(Default)]
+pub(super) struct PreviewColumnState {
+    pub(super) target_columns: Option<u32>,
+    pub(super) applying_margins: bool,
+}
+
 /// Grouped layout, embed, link, and deferred width-repair state for `LushtextMarkdownPreview`.
 #[derive(Default)]
 pub(super) struct PreviewLayoutState {
@@ -76,7 +83,7 @@ pub(super) struct PreviewLayoutState {
     pub(super) text_link_targets: Vec<RenderedTextLink>,
     pub(super) link_activation_callback: Option<LinkActivationCallback>,
     pub(super) background_opacity: f64,
-    pub(super) focus_mode_target_columns: Option<u32>,
+    pub(super) focus_mode_column: PreviewColumnState,
     pub(super) code_block_refresh: CodeBlockRefreshState,
 }
 

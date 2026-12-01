@@ -55,9 +55,17 @@ impl LushtextMarkdownPreview {
 
     /// Reapply the stored Focus Mode readable-column margins (or `16 px` default)
     /// against the preview text view's current allocation and font metrics.
-    pub(super) fn apply_focus_mode_readable_column_now(&self) {
+    ///
+    /// Returns whether either text-view margin changed so callers can schedule a
+    /// pre-paint allocation without re-entering `queue_code_block_width_refresh`.
+    pub(super) fn apply_focus_mode_readable_column_now(&self) -> bool {
         let text_view = self.text_view();
-        let target_columns = self.imp().layout_ui.borrow().focus_mode_target_columns;
+        let target_columns = self
+            .imp()
+            .layout_ui
+            .borrow()
+            .focus_mode_column
+            .target_columns;
         let margin = if let Some(target_columns) = target_columns {
             readable_column_margin(
                 lushtext_model::values::Sp::new(text_view.width()),
@@ -68,19 +76,38 @@ impl LushtextMarkdownPreview {
         } else {
             16
         };
-        if text_view.left_margin() != margin {
+        let left_changed = text_view.left_margin() != margin;
+        let right_changed = text_view.right_margin() != margin;
+        if !left_changed && !right_changed {
+            return false;
+        }
+        self.imp()
+            .layout_ui
+            .borrow_mut()
+            .focus_mode_column
+            .applying_margins = true;
+        if left_changed {
             text_view.set_left_margin(margin);
         }
-        if text_view.right_margin() != margin {
+        if right_changed {
             text_view.set_right_margin(margin);
         }
+        self.imp()
+            .layout_ui
+            .borrow_mut()
+            .focus_mode_column
+            .applying_margins = false;
+        true
     }
 
     /// Apply or clear Focus Mode readable-column margins for rendered Markdown.
     pub(crate) fn set_focus_mode_readable_column(&self, active: bool, target_columns: u32) {
-        self.imp().layout_ui.borrow_mut().focus_mode_target_columns =
-            active.then_some(target_columns);
-        self.apply_focus_mode_readable_column_now();
+        self.imp()
+            .layout_ui
+            .borrow_mut()
+            .focus_mode_column
+            .target_columns = active.then_some(target_columns);
+        let _ = self.apply_focus_mode_readable_column_now();
         self.queue_code_block_width_refresh();
     }
 

@@ -18,7 +18,7 @@
 
 use lushtext_model::values::FontZoomGeneration;
 
-/// Lowest zoom the UI exposes, percent (as `ui/window/zoom.rs`).
+/// Lowest zoom the UI exposes, percent (as `ui/window/zoom/policy.rs`).
 pub const ZOOM_MIN: u32 = 50;
 /// Highest zoom the UI exposes, percent.
 pub const ZOOM_MAX: u32 = 400;

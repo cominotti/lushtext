@@ -145,7 +145,14 @@ impl ObjectImpl for LushtextMarkdownPreview {
             let obj_weak = self.obj().downgrade();
             self.text_view
                 .connect_notify_local(Some(property_name), move |_, _| {
-                    if let Some(obj) = obj_weak.upgrade() {
+                    if let Some(obj) = obj_weak.upgrade()
+                        && !obj
+                            .imp()
+                            .layout_ui
+                            .borrow()
+                            .focus_mode_column
+                            .applying_margins
+                    {
                         obj.queue_code_block_width_refresh();
                     }
                 });

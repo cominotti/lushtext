@@ -373,7 +373,7 @@ impl LushtextMarkdownPreview {
     /// column automatically, so code-block containers need an explicit width
     /// request based on the current visible text column.
     fn refresh_code_block_widths(&self) {
-        self.apply_focus_mode_readable_column_now();
+        let margins_changed = self.apply_focus_mode_readable_column_now();
         let imp = self.imp();
         let Some(column_width) = preview_text_column_width(&imp.text_view.get()) else {
             return;
@@ -382,6 +382,10 @@ impl LushtextMarkdownPreview {
             let mut layout = imp.layout_ui.borrow_mut();
             let embed_generation = layout.rendered_embed_generation;
             if layout.code_block_refresh.last_layout == Some((column_width, embed_generation)) {
+                drop(layout);
+                if margins_changed {
+                    imp.text_view.queue_allocate();
+                }
                 return;
             }
             #[cfg(feature = "test-utils")]
@@ -409,6 +413,8 @@ impl LushtextMarkdownPreview {
         if changed {
             imp.text_view.queue_resize();
             self.queue_resize();
+        } else if margins_changed {
+            imp.text_view.queue_allocate();
         }
     }
 
@@ -430,14 +436,15 @@ impl LushtextMarkdownPreview {
 
     /// Refresh code-block widths across the current GTK layout turn.
     pub(crate) fn queue_code_block_width_refresh(&self) {
-        let generation = {
+        let _ = {
             let mut layout = self.imp().layout_ui.borrow_mut();
             let generation = layout.code_block_refresh.generation.next();
             layout.code_block_refresh.generation = generation;
             generation
         };
         self.refresh_code_block_widths();
-        self.replace_deferred_code_block_width_refresh(generation);
+        let current_generation = self.imp().layout_ui.borrow().code_block_refresh.generation;
+        self.replace_deferred_code_block_width_refresh(current_generation);
     }
 
     /// Repair code-block widths after the text view's width changed.

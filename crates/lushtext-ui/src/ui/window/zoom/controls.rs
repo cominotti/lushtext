@@ -12,12 +12,9 @@ use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 
 use super::super::LushtextWindow;
-use super::policy::{
-    FocusModePillState, StatusZoomPhase, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
-};
-use crate::config::keys;
+use super::execution::{current_zoom, reset_zoom_setting, step_zoom_from_settings};
+use super::policy::{FocusModePillState, StatusZoomPhase, zoom_actions_enabled};
 use crate::ui::accessibility;
-use crate::ui::settings_writes;
 
 /// Widget handles for the primary hamburger menu's `[−] [100%] [+]` zoom row.
 #[derive(Clone, Debug)]
@@ -30,9 +27,10 @@ pub(super) struct ZoomMenuControls {
 impl ZoomMenuControls {
     /// Synchronize the menu's percentage label and `[−]` / `[+]` sensitivity.
     pub(super) fn sync(&self, zoom: u32) {
+        let enablement = zoom_actions_enabled(zoom);
         self.zoom_label_btn.set_label(&format!("{zoom}%"));
-        self.zoom_in_btn.set_sensitive(zoom < ZOOM_MAX);
-        self.zoom_out_btn.set_sensitive(zoom > ZOOM_MIN);
+        self.zoom_in_btn.set_sensitive(enablement.zoom_in);
+        self.zoom_out_btn.set_sensitive(enablement.zoom_out);
     }
 
     #[cfg(feature = "test-utils")]
@@ -87,29 +85,23 @@ pub(super) fn build_and_mount_controls(window: &LushtextWindow) -> ZoomMenuContr
         zoom_label_btn: zoom_label_btn.clone(),
         zoom_in_btn: zoom_in_btn.clone(),
     };
-    let initial = settings.uint(keys::ZOOM_LEVEL).clamp(ZOOM_MIN, ZOOM_MAX);
+    let initial = current_zoom(settings);
     controls.sync(initial);
 
     {
         let s = settings.clone();
         zoom_in_btn.connect_clicked(move |_| {
-            let current = s.uint(keys::ZOOM_LEVEL).clamp(ZOOM_MIN, ZOOM_MAX);
-            if current < ZOOM_MAX {
-                settings_writes::set_uint(keys::ZOOM_LEVEL, (current + ZOOM_STEP).min(ZOOM_MAX));
-            }
+            step_zoom_from_settings(&s, 1);
         });
     }
     {
         let s = settings.clone();
         zoom_out_btn.connect_clicked(move |_| {
-            let current = s.uint(keys::ZOOM_LEVEL).clamp(ZOOM_MIN, ZOOM_MAX);
-            if current > ZOOM_MIN {
-                settings_writes::set_uint(keys::ZOOM_LEVEL, (current - ZOOM_STEP).max(ZOOM_MIN));
-            }
+            step_zoom_from_settings(&s, -1);
         });
     }
     zoom_label_btn.connect_clicked(|_| {
-        settings_writes::set_uint(keys::ZOOM_LEVEL, ZOOM_DEFAULT);
+        reset_zoom_setting();
     });
 
     // Clicking the status-bar indicator resets zoom to 100% and returns focus
