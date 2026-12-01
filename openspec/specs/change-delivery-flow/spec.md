@@ -450,7 +450,7 @@ Authorized `/goal` and agent workflows MAY merge under `MERGE-LOCK` on local `ga
 - **THEN** the PR merges without the archive commit and the archive follows under a second `MERGE-LOCK` hold once Kani finishes
 
 ### Requirement: Pre-commit caches clean checks by tree hash while pre-push enforces smoke proofs
-`.githooks/pre-commit` SHALL reuse `scripts/precommit-scope.py stamp-valid` when the clean staged `git write-tree` matches the 1800 s working-tree stamp written by `stamp-write`, else run `invowk cmd verify pre-commit-docs` on `docs-only` diffs, `invowk cmd verify pre-commit-tooling` on `tooling-only` diffs, or `invowk cmd verify pre-commit`. `.githooks/pre-push` SHALL run `SMOKE_PROOF_BASE_REF="$base_ref" invowk cmd check smoke-proof` (preserving explicit empty `SMOKE_PROOF_BASE_REF`). Both hooks SHALL fail closed when `invowk` or `invowkfile.cue` is absent.
+`.githooks/pre-commit` SHALL reuse `stamp-valid` when the clean staged `git write-tree` matches the 1800 s stamp written by `stamp-write`, else run `verify pre-commit-docs` on `docs-only`, `verify pre-commit-tooling` on `tooling-only`, or `verify pre-commit`. Zero-`.rs` `pre-commit-docs` and `pre-commit-tooling` SHALL omit `check-fmt`, `docs-only` SHALL exclude executable scripts, and `.githooks/pre-push` SHALL run `invowk cmd check smoke-proof`.
 
 #### Scenario: Stamped clean tree skips redundant Clippy on commit
 - **WHEN** `invowk cmd check` succeeded on the exact `git write-tree` within 1800 seconds, no unstaged or untracked files exist, and `MERGE_HEAD` is absent
@@ -465,11 +465,15 @@ Authorized `/goal` and agent workflows MAY merge under `MERGE-LOCK` on local `ga
 - **THEN** `.githooks/pre-push` fails and points to `invowk cmd smoke ui`
 
 #### Scenario: Tooling-only commit runs zero-Cargo script policy checks
-- **WHEN** a non-merge commit modifies only allowlisted `tooling-only` files such as `scripts/proof-strength.py`
-- **THEN** `.githooks/pre-commit` runs `invowk cmd verify pre-commit-tooling` without invoking Clippy
+- **WHEN** a non-merge commit modifies only allowlisted `tooling-only` files such as `scripts/proof-strength.py`, `.claude/workflows/programme-change.js`, or `.agents/skills/skill-policy.toml`
+- **THEN** `.githooks/pre-commit` runs `invowk cmd verify pre-commit-tooling` without invoking `check-fmt` or Clippy
+
+#### Scenario: Docs-only commit skips check-fmt, excludes executable scripts, and trims non-doc checks
+- **WHEN** a commit stages only `docs/thresholds.md` (even alongside unstaged WIP edits to a `.rs` file)
+- **THEN** `.githooks/pre-commit` runs `invowk cmd verify pre-commit-docs` without `check-fmt`, `python-hygiene`, or zero-doc-input checks (`precommit-scope`, `invowkfile`, `workflow-timeouts`, `flatpak-ci-builds`, `end-user-smoke-workflow`, `gtk-axioms`), while retaining `workflow-scripts` (for `.agents/rules/*.md` headings), routing `.claude/workflows/**` and `.agents/skills/skill-policy.toml` to `tooling-only`, and routing `.agents/skills/*/scripts/**` (and any `*.py`/`*.sh`/`*.js`/`*.mjs` under `ALLOWED_DIRS`) to `full`
 
 ### Requirement: Local CI-parity verification runs in one ordered gate
-Unless `--force-full` (or `VERIFY_FORCE_FULL=1`), `invowk cmd verify local` SHALL classify diffs via `precommit-scope.py verify-scope-worktree`: clean `docs-only` runs/records `invowk cmd verify pre-commit-docs`; `tooling-only` runs/records `invowk cmd verify pre-commit-tooling` plus `invowk cmd check smoke-proof`; `full` runs `invowk cmd verify fast`, `cargo deny`, `invowk cmd test`, `invowk cmd test prop`, `invowk cmd fuzz corpus-replay`, conditional GTK Lush/axiom checks, needed smoke lane(s), and `invowk cmd check smoke-proof`. Both `--query-required` invocations in `scripts/verify-local.sh` SHALL fail closed on any exit code other than 0 or 1.
+Unless `--force-full` (`VERIFY_FORCE_FULL=1`), `invowk cmd verify local` SHALL classify via `precommit-scope.py verify-scope-worktree`: `docs-only` runs/records `verify pre-commit-docs` (even dirty without `--change`); `tooling-only` runs/records `verify pre-commit-tooling` + `check smoke-proof`; `full` runs `verify fast`, `cargo deny`, `test`, `test prop`, `fuzz corpus-replay`, GTK Lush/axiom checks, needed smokes, and `check smoke-proof` (`--query-required` fails outside 0/1).
 
 #### Scenario: Non-visual local verification runs zero Cargo smoke checks
 - **WHEN** `invowk cmd verify local` runs on a `full` branch with no visual-sensitive or accessibility-relevant diffs
@@ -491,11 +495,15 @@ Unless `--force-full` (or `VERIFY_FORCE_FULL=1`), `invowk cmd verify local` SHAL
 - **WHEN** `invowk cmd verify local --change <C>` runs on a branch touching only `scripts/check-visual-proof-policy.py`
 - **THEN** automatic smoke selection runs and records `invowk cmd smoke visual-geometry` without forcing `invowk cmd smoke accessibility` or `invowk cmd smoke visual`
 
+#### Scenario: Dirty docs-only worktree short-circuits without --change and records nothing
+- **WHEN** `invowk cmd verify local` runs on a dirty `docs-only` worktree without `--change` vs. with `--change`
+- **THEN** without `--change` it short-circuits to `invowk cmd verify pre-commit-docs`, while with `--change` it invokes `gate-trees.sh record ... -- ./scripts/verify-local.sh pre-commit-docs` and fails closed on dirty status like `tooling-only`
+
 ### Requirement: CI workflows short-circuit docs-only pull requests without dropping required checks
-Pull-request CI workflows SHALL classify `base...head` via `scripts/precommit-scope.py` (`verify-scope-range`, `gtk-lush-changed-range`, `axioms-changed-range`, `stock-fixtures-changed-range`), routing `docs-only` PRs to `Lint (Docs-only)` and `tooling-only` PRs to `Lint (Tooling-only)` using `./.github/actions/setup-tooling` (`invowk`) while keeping `sonarqube.yml` active on `tooling-only` and keeping all 5 Ruleset `23911547` required checks reporting `Success`.
+PR CI SHALL classify `base...head` via `precommit-scope.py` (`docs-only` -> `Lint (Docs-only)`, `tooling-only` -> `Lint (Tooling-only)` with Rust `1.98.0` for `cargo metadata`/`cargo tree` without `rustfmt`, `full` `Lint` installing `nodejs` and adding `invowk cmd check policy-repo --ci`, and `run-widget-tests.sh --self-test` running once in `Widget Shard Table`) while keeping `sonarqube.yml` on `tooling-only` and all 5 Ruleset `23911547` checks `Success`.
 
 #### Scenario: Docs-only PR keeps required ruleset checks green
-- **WHEN** a pull request touches only `docs/`, `openspec/`, `.claude/`, `.agents/`, or root `*.md`
+- **WHEN** a pull request touches only `docs/`, `openspec/`, `.claude/` non-workflow docs, `.agents/` non-script/non-policy-manifest docs, or root `*.md`
 - **THEN** `GTK Axioms`, `GTK Axioms (GNOME 50 floor)`, and the PR `Kani Proof Harnesses` jobs skip heavy containers via step conditions and exit 0, while non-required heavy jobs skip
 
 #### Scenario: Non-gtk-lush PR skips GTK Lush checks cleanly
@@ -504,7 +512,11 @@ Pull-request CI workflows SHALL classify `base...head` via `scripts/precommit-sc
 
 #### Scenario: Tooling-only PR runs fast ubuntu Lint (Tooling-only) and preserves required checks
 - **WHEN** a pull request modifies only allowlisted `tooling-only` files such as `scripts/proof-strength.py` or `.githooks/pre-commit`
-- **THEN** `Lint (Tooling-only)` runs `invowk cmd verify pre-commit-tooling` with `invowk`, Rust `1.98.0`, and pinned `ruff`/`ty` on `ubuntu-latest`, `sonarqube.yml` still scans the PR, heavy Rust/widget/Flatpak/Snap jobs skip, and all 5 Ruleset `23911547` required checks report `Success`
+- **THEN** `Lint (Tooling-only)` runs `invowk cmd verify pre-commit-tooling` with `invowk`, Rust `1.98.0` (without `components: rustfmt`), and pinned `ruff`/`ty` on `ubuntu-latest`, `sonarqube.yml` still scans the PR, heavy Rust/widget/Flatpak/Snap jobs skip, and all 5 Ruleset `23911547` required checks report `Success`
+
+#### Scenario: Full PR lint covers all repo audits and widget self-test runs once
+- **WHEN** a `full` pull request runs CI
+- **THEN** `Lint` installs `nodejs` and executes `invowk cmd check policy-repo --ci` alongside its existing explicit steps, and `Widget Shard Table` executes `./scripts/run-widget-tests.sh --self-test` once without repeating it inside each `Widget Tests` matrix shard
 
 ### Requirement: Zero-cost structural refactors may claim Timing: none after dual review
 A change touching a timed path solely for zero-cost structural refactoring (`#[repr(transparent)]` wrappers, typed errors, or module moves with unchanged runtime logic) SHALL be permitted to declare `Timing: none` only with explicit rationale confirmed by both independent spec review and final code review.
@@ -514,7 +526,7 @@ A change touching a timed path solely for zero-cost structural refactoring (`#[r
 - **THEN** `design.md` and `tasks.md` record `Timing: none` with that rationale instead of running `measure.sh`
 
 ### Requirement: Python policy and smoke scripts pass static hygiene checks
-`invowk cmd check python-hygiene` SHALL run in `invowk cmd check policy`, `invowk cmd check policy-scripts`, `invowk cmd check policy-docs`, and CI lint jobs, failing on Python syntax errors, bare `except:`, duplicate dict keys, `S1871`, `S5850`, `S5855`, `S5864`, `S8786`, and `S9154` unless annotated with `# python-hygiene-ok:`.
+`invowk cmd check python-hygiene` SHALL run in `invowk cmd check policy-repo`, `invowk cmd check policy-scripts`, and CI `Lint` / `Lint (Tooling-only)` jobs (omitted from `policy-docs` once `*.py` and script paths leave `docs-only`), failing on Python syntax errors, bare `except:`, duplicate dict keys, `S1871`, `S5850`, `S5855`, `S5864`, `S8786`, and `S9154` unless annotated with `# python-hygiene-ok:`.
 
 #### Scenario: Redundant regex alternation fails locally
 - **WHEN** a Python script under `scripts/` contains `re.compile(r"foo|foo")` without an exemption comment

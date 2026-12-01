@@ -35,7 +35,7 @@ Timing: none (no timed path touched)
 
 - [x] 5.1 Measure and record before/after wall-clock times on a clean tree (`scripts/check-policy.sh full` on pure Rust diff, `./scripts/verify-local.sh pre-commit-docs`, and `scripts/check-policy.sh scripts`) in `design.md` and confirm target speedups (`full` pure-Rust policy `<= 25 s`, `pre-commit-docs <= 5 s`).
 - [x] 5.2 Run independent multi-lens review (`code-review` + tooling/CI parity & security review), apply all confirmed fixes, and commit all code/doc/design updates cleanly with `git commit -S` before final verification.
-- [ ] 5.3 Run final end-to-end verification on the committed final `HEAD^{tree}` via `./scripts/heavy.sh --envelope 16G -- env -C <wt> invowk cmd verify local --change optimize-precommit-and-policy-gates`, push branch after `.githooks/pre-push` passes, and watch PR CI runs (`.github/workflows/ci.yml` changed) before merge.
+- [x] 5.3 Run final end-to-end verification on the committed final `HEAD^{tree}` via `./scripts/heavy.sh --envelope 16G -- env -C <wt> invowk cmd verify local --change optimize-precommit-and-policy-gates`, push branch after `.githooks/pre-push` passes, and watch PR CI runs (`.github/workflows/ci.yml` changed) before merge.
 
 ## Workflow follow-up
 
