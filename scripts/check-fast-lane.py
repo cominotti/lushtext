@@ -4,6 +4,7 @@
 
     check-fast-lane.py --base REF        classify the change's paths against REF
     check-fast-lane.py --paths FILE      classify a planned path list (one per line; - for stdin)
+    check-fast-lane.py --audit-repo      verify live repo harnesses and ORACLES stay outside fast lane
     check-fast-lane.py --self-test
 
 Every path gets one class from an allowlist that fails closed:
@@ -167,6 +168,48 @@ def report(repo: Path, paths: list[str]) -> int:
     return 0
 
 
+def audit_repo_findings(repo: Path) -> list[str]:
+    """Verify live repository gate-named docs, kani_proofs*.rs harnesses, and ORACLES are guarded."""
+    failures: list[str] = []
+
+    def expect(path: str, want: str) -> None:
+        got = classify(repo, path)
+        if got != want:
+            failures.append(f"{path}: {got}, expected {want}")
+
+    expect("docs/automation-reference.md", DECLARE)
+    expect("README.md", DECLARE)
+    harnesses = [line for line in git(repo, "ls-files").splitlines()
+                 if PurePosixPath(line).name.startswith("kani_proofs") and line.endswith(".rs")]
+    if not harnesses:
+        failures.append("no kani_proofs*.rs found in git ls-files")
+    for path in harnesses:
+        expect(path, NOT_ELIGIBLE)
+    spec = importlib.util.spec_from_file_location("kani_shards", repo / "scripts" / "kani-shards.py")
+    if spec is None or spec.loader is None:
+        failures.append("cannot load scripts/kani-shards.py")
+    else:
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        if not module.ORACLES:
+            failures.append("kani-shards.py ORACLES is empty")
+        for path in module.ORACLES:
+            expect(path, NOT_ELIGIBLE)
+    return failures
+
+
+def audit_repo(repo: Path = REPO_ROOT) -> int:
+    """Run live repository fast-lane invariant checks."""
+    failures = audit_repo_findings(repo)
+    if failures:
+        for failure in failures:
+            print(f"check-fast-lane audit-repo FAILED: {failure}", file=sys.stderr)
+        return 1
+    print("check-fast-lane audit-repo: ok")
+    return 0
+
+
 def self_test() -> int:
     failures: list[str] = []
 
@@ -184,10 +227,6 @@ def self_test() -> int:
         expect(path, DECLARE)
     # invowkfile.cue wires every gate (check, check policy, the shard lists), so
     # it is a gate implementation, not guidance (Fable review S7).
-    # Paths a gate names literally: check-automation-docs.py reads the first,
-    # check-filesystem-boundary.sh scans the root README.md.
-    expect("docs/automation-reference.md", DECLARE)
-    expect("README.md", DECLARE)
     for path in ("crates/lushtext-ui/src/app.rs", "crates/lushtext-ui/src/ui/AGENTS.md",
                  "crates/lushtext/tests/widget/x.rs", "crates/gtk-lush/settle/src/lib.rs",
                  "crates/gtk-lush/proof-harness/src/lib.rs", "resources/ui/x.blp", "Cargo.lock",
@@ -200,24 +239,24 @@ def self_test() -> int:
                  "crates/lushtext/README.md"):
         expect(path, NOT_ELIGIBLE)
 
-    # Every Kani harness file and every ORACLES module is outside the allowlist.
-    harnesses = [line for line in git(REPO_ROOT, "ls-files").splitlines()
-                 if PurePosixPath(line).name.startswith("kani_proofs") and line.endswith(".rs")]
-    if not harnesses:
-        failures.append("no kani_proofs*.rs found in git ls-files")
-    for path in harnesses:
-        expect(path, NOT_ELIGIBLE)
-    spec = importlib.util.spec_from_file_location("kani_shards", REPO_ROOT / "scripts" / "kani-shards.py")
-    if spec is None or spec.loader is None:
-        failures.append("cannot load scripts/kani-shards.py")
-    else:
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[spec.name] = module
-        spec.loader.exec_module(module)
-        if not module.ORACLES:
-            failures.append("kani-shards.py ORACLES is empty")
-        for path in module.ORACLES:
-            expect(path, NOT_ELIGIBLE)
+    failures.extend(audit_repo_findings(REPO_ROOT))
+    # Synthetic negative test: audit_repo_findings must reject kani_proofs*.rs under an eligible directory.
+    with tempfile.TemporaryDirectory() as kani_tmp:
+        bad_repo = Path(kani_tmp)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(bad_repo)], check=True)
+        for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")):
+            subprocess.run(["git", "-C", str(bad_repo), "config", k, v], check=True)
+        (bad_repo / "docs").mkdir()
+        (bad_repo / "docs/kani_proofs_fake.rs").write_text("// fake\n", encoding="utf-8")
+        (bad_repo / "scripts").mkdir()
+        (bad_repo / "scripts/kani-shards.py").write_text(
+            (REPO_ROOT / "scripts/kani-shards.py").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        subprocess.run(["git", "-C", str(bad_repo), "add", "docs/kani_proofs_fake.rs"], check=True)
+        bad_audit = audit_repo_findings(bad_repo)
+        if not any("docs/kani_proofs_fake.rs" in msg for msg in bad_audit):
+            failures.append(f"audit_repo_findings failed to catch exposed kani_proofs*: {bad_audit}")
 
     # Diff collection: both sides of a rename, uncommitted and untracked files.
     with tempfile.TemporaryDirectory() as tmp:
@@ -263,9 +302,9 @@ def self_test() -> int:
         for failure in failures:
             print(f"check-fast-lane self-test FAILED: {failure}", file=sys.stderr)
         return 1
-    print(f"check-fast-lane self-test: ok (allowlist classes, gate-named docs promoted, "
-          f"{len(harnesses)} harness files and every ORACLES module not eligible, renames, "
-          f"untracked and new-directory paths)")
+    print("check-fast-lane self-test: ok (allowlist classes, gate-named docs promoted, "
+          "harness files and every ORACLES module not eligible, renames, "
+          "untracked and new-directory paths)")
     return 0
 
 
@@ -274,12 +313,15 @@ def main(argv: list[str] | None = None) -> int:
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--base")
     group.add_argument("--paths")
+    group.add_argument("--audit-repo", action="store_true")
     group.add_argument("--self-test", action="store_true")
     parser.add_argument("--repo", type=Path, default=REPO_ROOT)
     args = parser.parse_args(argv)
     try:
         if args.self_test:
             return self_test()
+        if args.audit_repo:
+            return audit_repo(args.repo)
         if args.base:
             return report(args.repo, changed_paths(args.repo, args.base))
         text = sys.stdin.read() if args.paths == "-" else Path(args.paths).read_text(encoding="utf-8")

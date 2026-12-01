@@ -105,25 +105,41 @@ pre-commit hook, CI, and contributor docs:
 - rustfmt and the blocking Clippy command `cargo clippy --workspace
   --all-targets --all-features -- -D warnings`, identical everywhere unless a
   narrower command is documented as a non-blocking smoke shortcut;
-- the fast policy audits, `invowk cmd check policy` (filesystem boundary, Blueprint
-  drift and template contract, workflow boundaries, static accessibility policy
-  (`--static-only`), visual-proof policy self-tests (`--self-test` via the
-  `scripts/check-visual-proof-policy.py` shim delegating to `cargo-gtk-proof`;
-  `.githooks/pre-commit` alone passes `LUSHTEXT_PRECOMMIT=1` to skip the Cargo
-  half when neither `crates/cargo-gtk-proof/src/policy.rs` nor
+- the fast policy audits, `invowk cmd check policy` (`invowk cmd check policy-repo`
+  always + `invowk cmd check policy-self-tests` fail-closed via
+  `scripts/precommit-scope.py self-tests-needed-worktree` when `origin/main...HEAD`
+  or the working tree touches `scripts/**`, `.githooks/**`, `.github/**`,
+  `.agents/skills/*/scripts/**`, `.claude/workflows/**`, `build-aux/**`,
+  `invowkfile.cue`, `rust-toolchain.toml`, `ruff.toml`, `ty.toml`, or
+  `sonar-project.properties`, or when `VERIFY_FORCE_FULL=1` /
+  `LUSHTEXT_FORCE_SELF_TESTS=1` or git/base-ref resolution fails; bounded
+  `LUSHTEXT_POLICY_JOBS=4` parallelism for pure non-Cargo read-only audits,
+  filesystem boundary, Blueprint drift and template contract, workflow
+  boundaries, static accessibility policy (`--static-only`), visual-proof policy
+  self-tests (`--self-test` via `scripts/check-visual-proof-policy.py`
+  delegating to `cargo-gtk-proof`; `.githooks/pre-commit` alone passes
+  `LUSHTEXT_PRECOMMIT=1` to skip the Cargo half when neither
+  `crates/cargo-gtk-proof/src/policy.rs` nor
   `scripts/check-visual-proof-policy.py` changed in `origin/main...HEAD` or the
   working tree), `cargo-hakari` drift verification (`check-hakari`, guarded by
-  `command -v cargo-hakari`), Python
-  hygiene (`invowk cmd check python-hygiene`), terminology, automation docs, the CI
-  job timeouts (`check-workflow-timeouts`), the CI Flatpak build mechanism
-  (`check-flatpak-ci-builds`), and more);
+  `command -v cargo-hakari`), Python hygiene (`invowk cmd check python-hygiene`),
+  terminology, automation docs, the CI job timeouts (`check-workflow-timeouts`),
+  the CI Flatpak build mechanism (`check-flatpak-ci-builds`), and `agent-skills`);
+- `invowk cmd check policy-repo` — live repo/code/doc/toolchain-sync invariant
+  audits (`policy-repo --ci` runs in CI `Lint` alongside Fedora's dedicated
+  steps to close non-Cargo parity gaps);
+- `invowk cmd check policy-self-tests` — isolated script `--self-test` suites
+  (including `agent-helpers` live `systemd-run --user` cgroup probes, which CI
+  containers skip and which stay locally blocking on tooling diffs);
 - `invowk cmd check smoke-proof` — branch-level live smoke freshness over
   `origin/main...HEAD` (enforced by `.githooks/pre-push` and `invowk cmd verify local`,
   closing S7(b));
 - `invowk cmd verify fast` and `invowk cmd verify local` — full local CI parity
   (`VERIFY_RUN_SMOKES=auto` default classifies via `precommit-scope.py verify-scope-worktree`
-  to short-circuit clean `docs-only` branches to `invowk cmd verify pre-commit-docs` or
-  allowlisted `tooling-only` branches to `invowk cmd verify pre-commit-tooling` +
+  to short-circuit `docs-only` branches to `invowk cmd verify pre-commit-docs`
+  — even dirty when `--change` / `GATE_TREES_CHANGE` is unset, while `--change`
+  delegates to `gate-trees.sh record` which refuses dirty trees — or allowlisted
+  `tooling-only` branches to `invowk cmd verify pre-commit-tooling` +
   `check-smoke-proof` unless `VERIFY_FORCE_FULL=1`; on `full`, runs
   default-feature bin check, strict `rustdoc` gate, `cargo bench --no-run`,
   `cargo deny`, unit/integration/property tests, fuzz corpus replay, conditional
@@ -132,13 +148,17 @@ pre-commit hook, CI, and contributor docs:
   setting `GATE_TREES_CHANGE=<C>` records `'invowk cmd verify pre-commit-docs'`,
   `'invowk cmd verify pre-commit-tooling'`, or `'invowk cmd check'`, `'invowk cmd test'`, and each
   executed smoke lane under its canonical gate string);
-- `invowk cmd check policy-docs` — pure-script subset of `invowk cmd check policy` (zero Cargo
-  compilation) shared by `invowk cmd verify pre-commit-docs` and CI `Lint (Docs-only)`;
-- `invowk cmd check policy-scripts` / `invowk cmd verify pre-commit-tooling` — pure-script
-  super-audit of `check-policy` (minus `check-hakari`, `check-visual-proof-policy`,
-  and `check-blueprint`, substituting `check-ui-template-contract`,
-  `LUSHTEXT_PRECOMMIT=1 ./scripts/check-visual-proof-policy.py --self-test`, and
-  `./scripts/install-ci-tool.sh --self-test`) shared by `.githooks/pre-commit`,
+- `invowk cmd check policy-docs` — doc-reading subset of `invowk cmd check policy`
+  (zero Cargo compilation, plus `workflow-scripts` for `.agents/rules/*.md`
+  headings, omitting `python-hygiene` since all `*.py`/`*.sh`/`*.js`/`*.mjs`
+  stay outside `docs-only`), shared by `invowk cmd verify pre-commit-docs` and CI
+  `Lint (Docs-only)`;
+- `invowk cmd check policy-scripts` / `invowk cmd verify pre-commit-tooling` —
+  zero-Cargo script & doc policy suite (repo checks + self-tests minus `hakari`,
+  `visual-proof-policy` Cargo half, `rust-ast-policy`, and `blueprint`,
+  substituting `ui-template-contract`,
+  `./scripts/check-visual-proof-policy.py --self-test --shim-only`,
+  and `./scripts/install-ci-tool.sh --self-test`) shared by `.githooks/pre-commit`,
   `verify-local`, and CI `Lint (Tooling-only)`;
 - `invowk cmd smoke ui` — single pre-build + parallel execution (`SMOKE_PARALLEL=1`,
   `0` for serial) of `invowk cmd smoke accessibility`, `invowk cmd smoke visual`, and
@@ -160,15 +180,16 @@ The pre-commit hook reuses the tree stamp first via
 `scripts/precommit-scope.py stamp-valid` (requiring a clean working tree whose
 `git write-tree` matches the stamped working-tree hash within 1800 s, zero
 untracked files, no `MERGE_HEAD`, and `LUSHTEXT_SKIP_PRECOMMIT_STAMP != 1`),
-else on a **docs-only commit** (`scripts/precommit-scope.py docs-only`) runs
-`invowk cmd verify pre-commit-docs` (`invowk cmd check fmt` and zero-compile `invowk cmd check policy-docs`, ~3 s),
+else on a **docs-only commit** (`scripts/precommit-scope.py docs-only`: non-merge,
+nonzero diff under `docs/`, `openspec/`, non-workflow `.claude/`, non-script/non-manifest `.agents/`, or root `*.md`, excluding all `*.py`/`*.sh`/`*.js`/`*.mjs`/`*.rs`) runs
+`invowk cmd verify pre-commit-docs` (zero-compile `invowk cmd check policy-docs`, omitting `check-fmt`, ~3 s),
 else on an allowlisted **tooling-only commit** (`scripts/precommit-scope.py
-tooling-only`: docs plus exact allowlisted policy/audit scripts, `.githooks/`,
-`sonar-project.properties`, `ruff.toml`, `ty.toml`, `scripts/tooling-pins.toml`,
-and `scripts/lint-advisory-policy.toml`; never `invowkfile.cue`, `.github/**`,
-`scripts/kani-shards.py`, `scripts/precommit-scope.py`, crates, or smoke/build
-runners) runs `invowk cmd verify pre-commit-tooling` (`invowk cmd check fmt` + zero-compile
-`invowk cmd check policy-scripts`), and otherwise runs `invowk cmd verify pre-commit`. Anything else,
+tooling-only`: docs plus exact allowlisted policy/audit scripts, `.claude/workflows/**`, `.agents/skills/skill-policy.toml`, `.githooks/`,
+`sonar-project.properties`, `ruff.toml`, `ty.toml`,
+and `scripts/lint-advisory-policy.toml`; never `scripts/tooling-pins.toml` (`SHARED_BUILD_EXACT`), `invowkfile.cue`, `.github/**`,
+`.agents/skills/*/scripts/**`, `scripts/kani-shards.py`, `scripts/precommit-scope.py`, crates, or smoke/build
+runners) runs `invowk cmd verify pre-commit-tooling` (zero-compile
+`invowk cmd check policy-scripts`, omitting `check-fmt`), and otherwise runs `invowk cmd verify pre-commit`. Anything else,
 including an empty commit, a merge, `*.md` under `crates/`, and any git error,
 runs the full gate, so every skip fails closed. `.githooks/pre-push` runs
 `invowk cmd check smoke-proof` on non-delete, non-tag pushes so smoke-relevant branch
@@ -176,11 +197,11 @@ diffs cannot reach remote branches without fresh smokes. `invowk cmd check preco
 fails when a compile-time input of a Rust source resolves to an allowlisted
 path (an `include_str!`/`include_bytes!`/`include!` argument or a `#[path]`
 attribute, resolved against its file, or a path a `build.rs` names; an include
-it cannot resolve fails when it names one), and runs `scripts/test-git-hooks.sh`
-against isolated scratch repositories. Runtime reads of documentation stay
+it cannot resolve fails when it names one), proves zero `*.rs` paths match
+`docs-only` or `tooling-only`, enforces symmetric `full` (`repo` + `self-tests`) ↔ `scripts` parity with zero orphan `run_one()` targets (`scripts/test-git-hooks.sh` runs in `policy-self-tests` against isolated scratch repositories). Runtime reads of documentation stay
 allowed. `invowk cmd verify pre-commit` and `invowk cmd check` always include Clippy. A docs-only
-commit skips Clippy and runs `invowk cmd verify pre-commit-docs` (`invowk cmd check fmt` +
-zero-Cargo `invowk cmd check policy-docs`); run full `invowk cmd check` and Cargo commands
+commit skips `check-fmt` and Clippy and runs `invowk cmd verify pre-commit-docs` (zero-Cargo
+`invowk cmd check policy-docs`); run full `invowk cmd check` and Cargo commands
 through `scripts/heavy.sh`.
 
 `invowk cmd check agent-docs` verifies the `services::filesystem` guidance in rules
@@ -1189,15 +1210,17 @@ the widget suite on its platform first.
 - `.github/workflows/ci.yml` — `Scope` (`scripts/precommit-scope.py verify-scope-range`
   setting `docs_only` and `tooling_only`, plus `gtk-lush-changed-range`, `axioms-changed-range`, and
   `stock-fixtures-changed-range`, and comparing `GTK_LUSH_MSRV` against
-  `rust-toolchain.toml`), `Lint (Docs-only)` (`LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 invowk cmd check policy-docs`
-  with cached pinned `ruff`/`ty`), `Lint (Tooling-only)` on `ubuntu-latest`
-  with Rust `1.98.0` (`rustfmt`), cached pinned `ruff`/`ty`, and
+  `rust-toolchain.toml`), `Lint (Docs-only)` (`invowk cmd check policy-docs`),
+  `Lint (Tooling-only)` on `ubuntu-latest`
+  with Rust `1.98.0`, cached pinned `ruff`/`ty`, and
   `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 invowk cmd verify pre-commit-tooling`,
   `Lint` (`invowk cmd check fmt` including widget tests, all-targets/all-features
   Clippy, filesystem-boundary audit, workflow-timeout policy, Python hygiene with
   cached pinned `ruff` + `ty` and `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1`,
   Blueprint drift and contract, `invowk cmd check gtk-axioms`,
-  `invowk cmd check session-hygiene`, `invowk cmd check cargo-public-api-install`, the
+  `invowk cmd check session-hygiene`, `invowk cmd check cargo-public-api-install`,
+  `invowk cmd check policy-repo --ci` with `nodejs` closing the remaining
+  non-Cargo/non-systemd repo audits, the
   rustdoc gate, and the default-feature
   `cargo check -p lushtext --bins --locked`), `Non-widget Tests`
   (`invowk cmd check visual-proof-policy`, conditional `gtk-lush-doctests` and

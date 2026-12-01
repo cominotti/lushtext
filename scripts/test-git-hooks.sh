@@ -90,15 +90,18 @@ REPO=$(init_fixture "hooks")
 LOG="$REPO/.git/invowk-calls.log"
 export INVOWK_TEST_LOG="$LOG"
 
-# 1. Docs-only commit uses verify pre-commit-docs and skips full verify pre-commit.
+# 1. Docs-only commit uses verify pre-commit-docs and skips full verify pre-commit,
+# even when unrelated Rust files hold unstaged formatting drift (check-fmt skipped).
 : >"$LOG"
 echo "updated docs" >>"$REPO/docs/guide.md"
+echo "pub fn   poorly_formatted(   ) {}" >"$REPO/crates/lushtext-ui/src/ui/dirty_fmt.rs"
 git -C "$REPO" add docs/guide.md
 git -C "$REPO" commit -q -m "docs: update guide"
 grep -Fxq "verify pre-commit-docs" "$LOG" || fail "docs-only commit did not run verify pre-commit-docs"
 if grep -Fxq "verify pre-commit" "$LOG"; then
     fail "docs-only commit unexpectedly ran full verify pre-commit"
 fi
+rm -f "$REPO/crates/lushtext-ui/src/ui/dirty_fmt.rs"
 
 # 1b. Tooling-only commit uses verify pre-commit-tooling and skips full verify pre-commit (no Clippy).
 : >"$LOG"
@@ -108,6 +111,29 @@ git -C "$REPO" commit -q -m "chore: update tooling script"
 grep -Fxq "verify pre-commit-tooling" "$LOG" || fail "tooling-only commit did not run verify pre-commit-tooling"
 if grep -Fxq "verify pre-commit" "$LOG"; then
     fail "tooling-only commit unexpectedly ran full verify pre-commit"
+fi
+
+# 1b2. Workflow script / skill-policy commit routes to verify pre-commit-tooling (never docs-only).
+: >"$LOG"
+mkdir -p "$REPO/.claude/workflows" "$REPO/.agents/skills"
+echo "// wf" >"$REPO/.claude/workflows/programme-change.js"
+echo "# sp" >"$REPO/.agents/skills/skill-policy.toml"
+git -C "$REPO" add .claude/workflows/programme-change.js .agents/skills/skill-policy.toml
+git -C "$REPO" commit -q -m "chore: update workflow and skill policy"
+grep -Fxq "verify pre-commit-tooling" "$LOG" || fail "workflow/skill-policy commit did not run verify pre-commit-tooling"
+if grep -Fxq "verify pre-commit-docs" "$LOG"; then
+    fail "workflow/skill-policy commit unexpectedly routed to docs-only"
+fi
+
+# 1b3. Skill scripts and executable extensions under docs/ route to full verify pre-commit (never docs-only).
+: >"$LOG"
+mkdir -p "$REPO/.agents/skills/publish-release/scripts"
+echo "print('release')" >"$REPO/.agents/skills/publish-release/scripts/validate-release-notes.py"
+git -C "$REPO" add .agents/skills/publish-release/scripts/validate-release-notes.py
+git -C "$REPO" commit -q -m "chore: update release skill script"
+grep -Fxq "verify pre-commit" "$LOG" || fail "skill script did not fall back to full verify pre-commit"
+if grep -Fxq "verify pre-commit-docs" "$LOG" || grep -Fxq "verify pre-commit-tooling" "$LOG"; then
+    fail "release skill script bypassed full verify pre-commit"
 fi
 
 # 1c. Mixed tooling + Rust commit falls back to full verify pre-commit.
@@ -247,4 +273,31 @@ if grep -Eq "bare = true|name = t" "$DECOY/.git/config"; then
     fail "self-tests leaked git config into decoy GIT_DIR"
 fi
 
-echo "test-git-hooks: ok (docs-only, clean stamp hit, dirty stamp miss, pre-push block/pass, tag/delete skip, decoy GIT_DIR ignored)"
+# 9. verify-local dirty docs-only behavior (short-circuits without --change; records nothing with --change).
+VL_REPO=$(init_fixture "verify-local-docs")
+cp "$REPO_ROOT/scripts/verify-local.sh" "$VL_REPO/scripts/verify-local.sh"
+cp "$REPO_ROOT/scripts/gate-trees.sh" "$VL_REPO/scripts/gate-trees.sh"
+cat >"$VL_REPO/scripts/check-policy.sh" <<'EOF'
+#!/usr/bin/env bash
+printf 'check-policy %s\n' "$*" >> .git/vl-calls.log
+EOF
+chmod +x "$VL_REPO/scripts/verify-local.sh" "$VL_REPO/scripts/gate-trees.sh" "$VL_REPO/scripts/check-policy.sh"
+git -C "$VL_REPO" add scripts/
+git -C "$VL_REPO" -c core.hooksPath=/dev/null commit -q -m "chore: wire verify-local fixture"
+git -C "$VL_REPO" -c core.hooksPath=/dev/null push -q origin feature/test:main
+git -C "$VL_REPO" fetch -q origin
+echo "dirty docs line" >>"$VL_REPO/docs/guide.md"
+(cd "$VL_REPO" && ./scripts/verify-local.sh local --base-ref origin/main >/dev/null 2>&1) \
+    || fail "dirty docs-only verify-local without --change failed"
+grep -Fxq "check-policy docs" "$VL_REPO/.git/vl-calls.log" || fail "dirty docs-only verify-local did not run check-policy docs"
+(cd "$VL_REPO" && LUSHTEXT_HANDOFF_DIR="$VL_REPO/.git/handoffs" ./scripts/verify-local.sh local --base-ref origin/main --change dirty-test >/dev/null 2>&1) \
+    || fail "dirty docs-only verify-local with --change failed unexpectedly"
+if (cd "$VL_REPO" && LUSHTEXT_HANDOFF_DIR="$VL_REPO/.git/handoffs" ./scripts/gate-trees.sh lookup . --change dirty-test --gate 'invowk cmd verify pre-commit-docs' >/dev/null 2>&1); then
+    fail "dirty docs-only verify-local with --change recorded a gate-trees pass on a dirty tree"
+fi
+
+# 10. check-agent-docs.sh --no-nested-audits succeeds cleanly.
+"$REPO_ROOT/scripts/check-agent-docs.sh" --no-nested-audits >/dev/null 2>&1 \
+    || fail "check-agent-docs.sh --no-nested-audits failed"
+
+echo "test-git-hooks: ok (docs-only, clean stamp hit, dirty stamp miss, pre-push block/pass, tag/delete skip, decoy GIT_DIR ignored, verify-local dirty docs)"

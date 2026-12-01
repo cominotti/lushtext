@@ -38,6 +38,7 @@ _env_allow_base: [
 	"GIT_OBJECT_DIRECTORY", "GIT_PREFIX", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
 	// LushText workflow / verification / heavy / packaging / smoke / Sonar vars (excluding credentials & signing keys)
 	"LUSHTEXT_BUILD_CACHE", "LUSHTEXT_PRECOMMIT", "LUSHTEXT_REQUIRE_PYTHON_TOOLS",
+	"LUSHTEXT_POLICY_JOBS", "LUSHTEXT_FORCE_SELF_TESTS",
 	"LUSHTEXT_ALLOW_NON_HEAVY", "LUSHTEXT_HEAVY_ENVELOPE", "LUSHTEXT_HEAVY_HELD",
 	"LUSHTEXT_HEAVY_SLICE", "LUSHTEXT_HEAVY_MEMORY_MAX",
 	"LUSHTEXT_AGENT_LOCK_HELD", "LUSHTEXT_AGENT_LOCK_DIR",
@@ -332,6 +333,29 @@ cmds: [
 		}]
 	},
 	{
+		name:        "check policy-repo"
+		category:    "check"
+		description: "Run live repository invariant audits without pure tooling script self-tests"
+		flags: [
+			{name: "ci", type: "bool", default_value: "false", description: "Run non-Cargo, non-systemd audits missing from dedicated CI Lint steps"},
+		]
+		implementations: [{
+			script: {content: "if [[ \"${INVOWK_FLAG_CI:-false}\" == \"true\" ]]; then ./scripts/check-policy.sh repo --ci; else ./scripts/check-policy.sh repo; fi"}
+			runtimes:  _rt_native
+			platforms: _plat_linux
+		}]
+	},
+	{
+		name:        "check policy-self-tests"
+		category:    "check"
+		description: "Run isolated tooling script and host admission self-test suites"
+		implementations: [{
+			script: {content: "./scripts/check-policy.sh self-tests"}
+			runtimes:  _rt_native
+			platforms: _plat_linux
+		}]
+	},
+	{
 		name:        "check policy-scripts"
 		category:    "check"
 		description: "Zero-Cargo / zero-blueprint-compiler script & static policy suite"
@@ -405,7 +429,7 @@ cmds: [
 	{
 		name:        "verify pre-commit-docs"
 		category:    "verify"
-		description: "Docs-only pre-commit gate (rustfmt + zero-compile policy audits)"
+		description: "Docs-only pre-commit gate (zero-compile doc policy audits)"
 		implementations: [{
 			script: {content: "./scripts/verify-local.sh pre-commit-docs"}
 			runtimes:  _rt_native
@@ -415,7 +439,7 @@ cmds: [
 	{
 		name:        "verify pre-commit-tooling"
 		category:    "verify"
-		description: "Allowlisted tooling-only pre-commit gate (rustfmt + pure-script policy audits)"
+		description: "Allowlisted tooling-only pre-commit gate (zero-compile script policy audits)"
 		implementations: [{
 			script: {content: "./scripts/verify-local.sh pre-commit-tooling"}
 			runtimes:  _rt_native

@@ -6,6 +6,7 @@
 #   scripts/wait-for.sh --pid N             [--timeout S]  # until process N has exited
 #   scripts/wait-for.sh --name EXACT_NAME   [--timeout S]  # until no process has that exact name
 #   scripts/wait-for.sh --file PATH [--nonempty] [--timeout S]  # until PATH exists (and is non-empty)
+#   scripts/wait-for.sh --audit-repo [ROOT]
 #   scripts/wait-for.sh --self-test
 #
 # Exits 0 when the condition holds, 124 on timeout, 2 on a usage error (or
@@ -30,8 +31,29 @@ set -euo pipefail
 
 usage() {
     echo "usage: $0 (--pid N | --name EXACT_NAME | --file PATH [--nonempty]) [--timeout S]" >&2
+    echo "       $0 --audit-repo [ROOT]" >&2
     echo "       $0 --self-test" >&2
     exit 2
+}
+
+audit_repo() {
+    local me=$0
+    local root=${1:-$(cd "$(dirname "$me")/.." && pwd)}
+    local offenders
+    # No agent-facing script or Invowk command may use `pgrep -f`/`pkill -f`:
+    # scripts, invowkfile.cue, hooks, workflows and the skills' scripts. A
+    # one-shot snapshot that filters out its own shell (never a wait loop)
+    # may stay with an `agent-pgrep-f-ok: <reason>` comment on its line.
+    [ -f "$root/invowkfile.cue" ] || { echo "wait-for audit-repo: missing $root/invowkfile.cue" >&2; return 1; }
+    local targets=() path
+    for path in "$root/scripts" "$root/invowkfile.cue" "$root/.githooks" "$root/.github" "$root/.agents/skills"; do
+        [ -e "$path" ] && targets+=("$path")
+    done
+    [ "${#targets[@]}" -gt 0 ] || { echo "wait-for audit-repo: no target paths under $root" >&2; return 1; }
+    offenders=$(grep -rnE '(pgrep|pkill)([[:space:]]+[^|;&[:space:]]+)*[[:space:]]+(-[[:alnum:]]*f[[:alnum:]]*|--full)([[:space:]]|$)' \
+        "${targets[@]}" \
+        | grep -v '^[^:]*\.md:' | grep -vF "$root/scripts/wait-for.sh:" | grep -v 'agent-pgrep-f-ok: ' || true)
+    [ -z "$offenders" ] || { echo "wait-for audit-repo: 'pgrep -f' or 'pkill -f' found:" >&2; echo "$offenders" >&2; return 1; }
 }
 
 self_test() {
@@ -109,30 +131,36 @@ self_test() {
     PATH="$dir/bin:$PATH" "$me" --name "$name" --timeout 1 2>/dev/null || got=$?
     [ "$got" -eq 2 ] || { echo "wait-for self-test: a failing pgrep gave $got, expected 2" >&2; return 1; }
 
-    # No agent-facing script or Invowk command may use `pgrep -f`/`pkill -f`:
-    # scripts, invowkfile.cue, hooks, workflows and the skills' scripts. A
-    # one-shot snapshot that filters out its own shell (never a wait loop)
-    # may stay with an `agent-pgrep-f-ok: <reason>` comment on its line.
-    local root offenders
+    local root
     root=$(cd "$(dirname "$me")/.." && pwd)
-    [ -f "$root/invowkfile.cue" ] || { echo "wait-for self-test: missing $root/invowkfile.cue" >&2; return 1; }
-    offenders=$(grep -rnE '(pgrep|pkill)([[:space:]]+[^|;&[:space:]]+)*[[:space:]]+(-[[:alnum:]]*f[[:alnum:]]*|--full)([[:space:]]|$)' \
-        "$root/scripts" "$root/invowkfile.cue" "$root/.githooks" "$root/.github" "$root/.agents/skills" \
-        | grep -v '^[^:]*\.md:' | grep -vF "$root/scripts/wait-for.sh:" | grep -v 'agent-pgrep-f-ok: ' || true)
-    [ -z "$offenders" ] || { echo "wait-for self-test: 'pgrep -f' or 'pkill -f' found:" >&2; echo "$offenders" >&2; return 1; }
-    # The scan itself catches what it claims to.
-    local probe
+    audit_repo "$root"
+    # The scan itself catches what it claims to (including --audit-repo on synthetic offenders).
+    local probe bad_root
     for probe in 'pgrep -f x' 'pgrep -af x' 'pgrep -u me -f x' 'pkill -f x' 'pgrep --full x'; do
         printf '%s\n' "$probe" >"$dir/probe.sh"
         grep -qE '(pgrep|pkill)([[:space:]]+[^|;&[:space:]]+)*[[:space:]]+(-[[:alnum:]]*f[[:alnum:]]*|--full)([[:space:]]|$)' "$dir/probe.sh" \
             || { echo "wait-for self-test: the scan misses '$probe'" >&2; return 1; }
     done
+    bad_root="$dir/bad-repo"
+    mkdir -p "$bad_root/scripts"
+    : >"$bad_root/invowkfile.cue"
+    printf 'pgrep -f forbidden\n' >"$bad_root/scripts/bad.sh"
+    if audit_repo "$bad_root" 2>/dev/null; then
+        echo "wait-for self-test: --audit-repo accepted synthetic pgrep -f offender" >&2
+        return 1
+    fi
 
     echo "wait-for self-test: ok (--pid, --name, --file, --nonempty satisfied and timed out with 124; --timeout 0 checks once in every mode; deadline not overshot; --pid 0 and bad names refused; --name metacharacters literal; a pgrep failure is exit 2; no pgrep -f/pkill -f in scripts, invowkfile.cue, hooks, workflows or skill scripts)"
 }
 
 if [ "${1:-}" = "--self-test" ]; then
     self_test
+    exit
+fi
+if [ "${1:-}" = "--audit-repo" ]; then
+    shift
+    [ "$#" -le 1 ] || usage
+    audit_repo "${1:-}"
     exit
 fi
 

@@ -6789,8 +6789,15 @@ def post_open_self_test(expect: Callable[[bool, str], None]) -> None:
     expect(activation_to_laid_out(0, [10_000, 30_000, 5_000_000], 4_000_000) == 5_000_000 - ATTACH_DEADLINE_US, "the attach wait exempted is at most ATTACH_DEADLINE_US")
     expect(activation_to_laid_out(0, [10_000, 30_000, 400_000], 300_000) == 400_000 - 270_000, "only the wait from the last layout to the attach is exempt")
     expect(activation_to_laid_out(0, [10_000, 30_000], 300_000) == 30_000, "layout that ends before the attach is not shortened")
-    policy = (REPO_ROOT / "crates/lushtext-ui/src/ui/editor_page/load/policy.rs").read_text()
-    expect(f"pub const ATTACH_DEADLINE_US: i64 = {ATTACH_DEADLINE_US:_};" in policy, "ATTACH_DEADLINE_US agrees with the load policy")
+    expect(check_policy_sync() == 0, "ATTACH_DEADLINE_US agrees with the load policy")
+    with tempfile.TemporaryDirectory() as sync_tmp:
+        bad_root = Path(sync_tmp)
+        (bad_root / "crates/lushtext-ui/src/ui/editor_page/load").mkdir(parents=True)
+        (bad_root / "crates/lushtext-ui/src/ui/editor_page/load/policy.rs").write_text(
+            "pub const ATTACH_DEADLINE_US: i64 = 999;\n",
+            encoding="utf-8",
+        )
+        expect(check_policy_sync(bad_root) == 1, "check_policy_sync fails on mismatched ATTACH_DEADLINE_US")
     # A toolkit-floor exception: exempt from B_settle, and the keys that
     # overlap it are exempt from B_interact; every other key is still gated.
     attach = {"at_us": 100_000, "start_us": 1_060_000, "end_us": 1_100_000, "duration_us": 40_000, "attribution": "post_open_language_attach", "source": "span"}
@@ -7947,6 +7954,20 @@ def self_test() -> int:
     return 0
 
 
+def check_policy_sync(repo_root: Path = REPO_ROOT) -> int:
+    """Verify Python responsiveness constants agree with Rust load policy constants."""
+    policy_path = repo_root / "crates/lushtext-ui/src/ui/editor_page/load/policy.rs"
+    policy = policy_path.read_text(encoding="utf-8")
+    expected = f"pub const ATTACH_DEADLINE_US: i64 = {ATTACH_DEADLINE_US:_};"
+    if expected not in policy:
+        print(
+            f"responsiveness-smoke-driver check-policy-sync FAILED: missing '{expected}' in {policy_path}",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -7966,6 +7987,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     listing = sub.add_parser("list-cases")
     listing.add_argument("--tier", choices=("quick", "full"), default="quick")
     listing.add_argument("--case", action="append")
+    sub.add_parser("check-policy-sync")
     sub.add_parser("self-test")
     affinity = sub.add_parser("lane-affinity", help="the lane's CPU list: measure.sh's reference (LUSHTEXT_MEASURE_CPUS), checked against this process's affinity and the cap, else the first N CPUs of the affinity")
     affinity.add_argument("max_cpus", type=int)
@@ -7977,6 +7999,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.command == "check-policy-sync":
+        return check_policy_sync()
     if args.command == "self-test":
         return self_test()
     if args.command == "list-cases":

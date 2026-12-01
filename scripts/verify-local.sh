@@ -46,12 +46,10 @@ run_pre_commit() {
 }
 
 run_pre_commit_docs() {
-    ./scripts/dev-tasks.sh check-fmt
     ./scripts/check-policy.sh docs
 }
 
 run_pre_commit_tooling() {
-    ./scripts/dev-tasks.sh check-fmt
     ./scripts/check-policy.sh scripts
 }
 
@@ -85,15 +83,13 @@ run_local() {
         scope=$(./scripts/precommit-scope.py verify-scope-worktree "$base_ref")
         case "$scope" in
             docs-only)
-                if [[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]]; then
-                    echo "Docs-only branch relative to $base_ref; running zero-Cargo verify-local docs gate..."
-                    if [[ -n "$change_name" ]]; then
-                        ./scripts/gate-trees.sh record . --change "$change_name" --gate 'invowk cmd verify pre-commit-docs' -- ./scripts/verify-local.sh pre-commit-docs
-                    else
-                        run_pre_commit_docs
-                    fi
-                    exit 0
+                echo "Docs-only scope relative to ${base_ref:-worktree}; running zero-Cargo verify-local docs gate..."
+                if [[ -n "$change_name" ]]; then
+                    ./scripts/gate-trees.sh record . --change "$change_name" --gate 'invowk cmd verify pre-commit-docs' -- ./scripts/verify-local.sh pre-commit-docs
+                else
+                    run_pre_commit_docs
                 fi
+                exit 0
                 ;;
             tooling-only)
                 echo "Tooling-only scope relative to ${base_ref:-worktree}; running zero-compile verify-local tooling gate..."

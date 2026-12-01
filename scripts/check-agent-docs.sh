@@ -11,6 +11,20 @@ export PYTHONDONTWRITEBYTECODE=1
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
 
+no_nested_audits=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --no-nested-audits)
+      no_nested_audits=1
+      shift
+      ;;
+    *)
+      echo "usage: $0 [--no-nested-audits]" >&2
+      exit 2
+      ;;
+  esac
+done
+
 cd "$REPO_ROOT"
 
 tmp_expected=$(mktemp)
@@ -48,11 +62,13 @@ for path in "${required_files[@]}"; do
   fi
 done
 
-"$REPO_ROOT/scripts/check-filesystem-boundary.sh"
-python3 -B "$REPO_ROOT/scripts/test-agent-topology.py"
-python3 -B "$REPO_ROOT/scripts/test-gtk-debug-config.py"
-python3 -B "$REPO_ROOT/scripts/test-validate-agent-skills.py"
-python3 -B "$REPO_ROOT/scripts/validate-agent-skills.py"
+if [[ "$no_nested_audits" -eq 0 ]]; then
+  "$REPO_ROOT/scripts/check-filesystem-boundary.sh"
+  python3 -B "$REPO_ROOT/scripts/test-agent-topology.py"
+  python3 -B "$REPO_ROOT/scripts/test-gtk-debug-config.py"
+  python3 -B "$REPO_ROOT/scripts/test-validate-agent-skills.py"
+  python3 -B "$REPO_ROOT/scripts/validate-agent-skills.py"
+fi
 
 # openspec/config.yaml points at the files that hold the invariants instead of
 # restating them; a renamed or removed target must fail here, not drift.
