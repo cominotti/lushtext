@@ -17,11 +17,12 @@
 //! (design D1), and a zoom step swaps that class on the registered widgets
 //! (D2): only they re-match, and their re-layout at the new size is all the
 //! step costs. Widgets register through [`follow_editor_font`] (the editor
-//! surface) or [`follow_editor_font_monospace`] (every `.monospace` widget,
-//! the only way application code may add `.monospace`; `invowk cmd check policy`
-//! enforces it), which add the current class at once, so a widget created
-//! after a zoom step shows the current size. The registry holds them weakly
-//! and prunes the dead on every swap and when it doubles.
+//! surface), [`follow_preview_zoom`] (rendered Markdown preview prose carrying
+//! `.tab-content-preview-surface`), or [`follow_editor_font_monospace`] (every
+//! `.monospace` widget, the only way application code may add `.monospace`;
+//! `invowk cmd check policy` enforces it), which add the current class at once,
+//! so a widget created after a zoom step shows the current size. The registry
+//! holds them weakly and prunes the dead on every swap and when it doubles.
 //!
 //! **A base-font change is two dispatches** (D4). It needs new rules, so it
 //! loads generation `g + 1` into the provider that holds no class any widget
@@ -262,6 +263,14 @@ pub fn follow_editor_font(widget: &impl IsA<gtk4::Widget>) {
             prune(&mut state);
         }
     });
+}
+
+/// Make a Markdown preview surface (`textview.tab-content-preview-surface`)
+/// follow global zoom without switching to `.monospace`: `provider_text` scales
+/// it via `> text { font-size: <zoom>%; }` at non-`100%` levels while leaving
+/// embedded `.monospace` code blocks at their own `pt` sizes (ledger A136).
+pub fn follow_preview_zoom(widget: &impl IsA<gtk4::Widget>) {
+    follow_editor_font(widget);
 }
 
 /// Give `widget` GTK's monospace font and make it follow the editor font and

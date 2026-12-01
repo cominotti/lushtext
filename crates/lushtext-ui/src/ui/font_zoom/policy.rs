@@ -9,6 +9,9 @@
 //!
 //! - `textview.tab-content-editor-surface.<class>` and its `text` node: the
 //!   family, the zoomed size and the glyph-safe line height, always;
+//! - `textview.tab-content-preview-surface.<class>` and its direct `> text`
+//!   child node (ledger A136): proportional `font-size: <zoom>%` when
+//!   `zoom != 100`, omitted at `100 %`;
 //! - `.monospace.<class>`: the family and the zoomed size, except with the
 //!   system font at 100 %, where auxiliary monospace widgets keep GTK's
 //!   default font.
@@ -125,6 +128,18 @@ pub fn monospace_declarations(base: &BaseFont, zoom: u32) -> Option<String> {
     ))
 }
 
+/// The preview surface's declarations at `zoom`, `None` at `100 %` so default
+/// proportional typography stays untouched (`ledger A136`).
+#[must_use]
+pub fn preview_declarations(zoom: u32) -> Option<String> {
+    let zoom = clamp_zoom(zoom);
+    if zoom == ZOOM_DEFAULT {
+        None
+    } else {
+        Some(format!("font-size: {zoom}%;"))
+    }
+}
+
 /// The provider text of generation `generation` for `base` and the zoom set of
 /// `lattice`.
 #[must_use]
@@ -140,6 +155,11 @@ pub fn provider_text(
         css.push_str(&format!(
             "textview.tab-content-editor-surface.{class}, textview.tab-content-editor-surface.{class} text {{ {editor} }}\n"
         ));
+        if let Some(preview) = preview_declarations(zoom) {
+            css.push_str(&format!(
+                "textview.tab-content-preview-surface.{class}, textview.tab-content-preview-surface.{class} > text {{ {preview} }}\n"
+            ));
+        }
         if let Some(monospace) = monospace_declarations(base, zoom) {
             css.push_str(&format!(".monospace.{class} {{ {monospace} }}\n"));
         }
@@ -269,5 +289,38 @@ mod tests {
             "lushtext-font-3-zoom-400"
         );
         assert_eq!(lattice_of(5), None, "below the range clamps to 50");
+    }
+
+    #[test]
+    fn preview_rules_scale_percentage_outside_default_and_omit_at_100() {
+        let generation = FontZoomGeneration::new(2);
+        for base in bases() {
+            for lattice in [None, Some(5), Some(3)] {
+                let text = provider_text(generation, &base, lattice);
+                for zoom in zoom_set(lattice) {
+                    let class = zoom_class(generation, zoom);
+                    let selector = format!(
+                        "textview.tab-content-preview-surface.{class}, textview.tab-content-preview-surface.{class} > text"
+                    );
+                    if zoom == ZOOM_DEFAULT {
+                        assert!(
+                            !text.contains(&selector),
+                            "default zoom 100% must omit preview override for {class}"
+                        );
+                    } else {
+                        let expected = format!("{selector} {{ font-size: {zoom}%; }}");
+                        assert!(
+                            text.contains(&expected),
+                            "missing preview rule `{expected}` in provider_text for {base:?}"
+                        );
+                    }
+                    // `.monospace` rules remain in points (`pt`), never compounded `%`.
+                    if let Some(mono) = monospace_declarations(&base, zoom) {
+                        assert!(mono.contains("pt;"));
+                        assert!(text.contains(&format!(".monospace.{class} {{ {mono} }}")));
+                    }
+                }
+            }
+        }
     }
 }

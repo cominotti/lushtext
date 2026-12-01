@@ -81,7 +81,7 @@ src/
     │   ├── notifications/, encoding/, print/, editor_memory_eviction/  # result reporting; encoding and file health; print; memory eviction
     │   ├── recent_documents_journal.rs, recent_open.rs, palette_shell.rs, search.rs, search_progress_execution.rs, replace_in_editor.rs, preview.rs  # recents journal; Open popover side; palette shell; search panel shell; search progress; Open and Replace in Editor; preview shell
     │   ├── editor_focus/, attention_refresh.rs, set_aside_review.rs  # editor focus restoration and handoff; attention-moment refresh; set-aside review notice (cross-cutting)
-    │   └── actions.rs, dialogs.rs, documents.rs, startup_data.rs, workspace_scope.rs, zoom.rs
+    │   └── actions.rs, dialogs.rs, documents.rs, startup_data.rs, workspace_scope.rs, zoom/
     ├── editor_page/            # one tab; see ui/editor_page/AGENTS.md (load/, save/, buffer_replacement/, minimap/, protected_view/ role homes and the cross-cutting view, input and validation modules)
     ├── sidebar/                # workspace sidebar; see ui/sidebar/AGENTS.md
     ├── search_panel/           # workspace search and Replace All; see ui/search_panel/AGENTS.md

@@ -373,6 +373,7 @@ impl LushtextMarkdownPreview {
     /// column automatically, so code-block containers need an explicit width
     /// request based on the current visible text column.
     fn refresh_code_block_widths(&self) {
+        self.apply_focus_mode_readable_column_now();
         let imp = self.imp();
         let Some(column_width) = preview_text_column_width(&imp.text_view.get()) else {
             return;
@@ -428,7 +429,7 @@ impl LushtextMarkdownPreview {
     }
 
     /// Refresh code-block widths across the current GTK layout turn.
-    pub(super) fn queue_code_block_width_refresh(&self) {
+    pub(crate) fn queue_code_block_width_refresh(&self) {
         let generation = {
             let mut layout = self.imp().layout_ui.borrow_mut();
             let generation = layout.code_block_refresh.generation.next();

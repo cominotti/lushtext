@@ -68,6 +68,8 @@ impl Default for super::imp::LushtextWindow {
             focus_mode_revealer: TemplateChild::default(),
             focus_mode_affordance: TemplateChild::default(),
             leave_focus_mode_button: TemplateChild::default(),
+            focus_mode_zoom_revealer: TemplateChild::default(),
+            focus_mode_zoom_label: TemplateChild::default(),
             notes_menu_button: TemplateChild::default(),
             primary_menu_button: TemplateChild::default(),
             preview_layout_view: TemplateChild::default(),
@@ -108,6 +110,7 @@ impl Default for super::imp::LushtextWindow {
             notification_bus: NotificationBus::default(),
             notification_projection: super::notifications::NotificationProjectionState::default(),
             search_progress: SearchProgressState::default(),
+            zoom: super::zoom::ZoomState::default(),
             split_layout: SplitLayoutHandles::default(),
         }
     }
@@ -403,6 +406,7 @@ impl LushtextWindow {
             "Shows that focus mode is active",
         );
         accessibility::set_hidden(&*imp.focus_mode_affordance, true);
+        accessibility::set_hidden(&*imp.focus_mode_zoom_label, true);
         accessibility::set_label(&*imp.leave_focus_mode_button, "Leave focus mode");
         accessibility::set_key_shortcuts(&*imp.leave_focus_mode_button, "Escape");
     }
@@ -825,6 +829,7 @@ impl LushtextWindow {
             source_id.remove();
         }
         imp.search_progress.dispose();
+        imp.zoom.dispose();
     }
 
     /// Run pre-close guards and launch async close safety or confirm prompt.

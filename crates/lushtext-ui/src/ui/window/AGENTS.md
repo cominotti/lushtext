@@ -4,8 +4,9 @@ This folder owns the top-level application shell adapter.
 
 ## Responsibilities
 
+- Keep global zoom controls, status-bar zoom indicator + `100%` linger, Focus Mode bottom-right zoom pill, and surface `Ctrl+Scroll` / two-finger pinch gesture handling in the `zoom/` role home (`WFR-ZOOM`). Keep `zoom/policy.rs` free of floats and GTK-family imports (`forbid`, ceiling `0`), keep `WFR-FONT-ZOOM` (`ui/font_zoom.rs`) reload-free on zoom steps (A86), and use `follow_preview_zoom` for proportional `.tab-content-preview-surface` scaling (A136).
 - Keep `mod.rs` as the small public facade for `LushtextWindow`.
-- Keep workflow-specific logic in sibling modules and per-workflow role homes: `actions`, `attention_refresh`, `composition/`, `construction`, `dialogs`, `documents`, `drafts/`, `editor_focus/`, `editor_memory_eviction/`, `encoding/`, `focus_mode/`, `geometry/`, `local_history/`, `notes/`, `notifications/`, `palette_shell`, `preview`, `print/`, `recent_documents_journal`, `recent_open`, `replace_in_editor`, `search`, `search_progress_execution`, `session_restore/`, `set_aside_review`, `startup_data`, `tab_overflow/`, `tab_strip/`, `transient_dismissal/`, `workspace_scope`, and `zoom`.
+- Keep workflow-specific logic in sibling modules and per-workflow role homes: `actions`, `attention_refresh`, `composition/`, `construction`, `dialogs`, `documents`, `drafts/`, `editor_focus/`, `editor_memory_eviction/`, `encoding/`, `focus_mode/`, `geometry/`, `local_history/`, `notes/`, `notifications/`, `palette_shell`, `preview`, `print/`, `recent_documents_journal`, `recent_open`, `replace_in_editor`, `search`, `search_progress_execution`, `session_restore/`, `set_aside_review`, `startup_data`, `tab_overflow/`, `tab_strip/`, `transient_dismissal/`, `workspace_scope`, and `zoom/`.
 - Keep `imp.rs` focused on template children, state, and setup glue rather than long workflow implementations.
 
 ## Local Contracts

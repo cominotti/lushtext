@@ -12,7 +12,10 @@ local history, and careful recovery behavior.
 ### Everyday Editing
 
 - **GtkSourceView editor** with syntax highlighting, dark-mode-aware schemes,
-  line numbers, current-line highlighting, word wrap, zoom, print, and custom
+  line numbers, current-line highlighting, word wrap, global zoom (`Ctrl++`,
+  `Ctrl+-`, `Ctrl+0`, `Ctrl+Scroll`, two-finger pinch, status-bar non-default
+  zoom indicator with click-reset and `100%` linger, Focus Mode bottom-right
+  pill, and proportional Markdown preview scaling), print, and custom
   monospace font support.
 - **Tabs and sessions** with restored open tabs, pinned state, cursor
   positions, scroll offsets, workspace state, search state, and recoverable

@@ -77,10 +77,20 @@ impl ObjectImpl for LushtextMarkdownPreview {
         let is_dark = libadwaita::StyleManager::default().is_dark();
         create_or_update_tags(&self.text_view.buffer(), is_dark);
         self.apply_accessibility_metadata();
+        crate::ui::font_zoom::follow_preview_zoom(&*self.text_view);
+        crate::ui::window::install_surface_zoom_gestures(&self.scrolled_window);
         self.obj().setup_link_interaction();
         self.layout_ui.borrow_mut().background_opacity = crate::ui::settings_writes::shared()
             .double(crate::config::keys::TAB_CONTENT_OPACITY)
             .clamp(0.0, 1.0);
+
+        crate::ui::settings_writes::connect_changed_for(
+            &*self.obj(),
+            crate::config::keys::ZOOM_LEVEL,
+            |preview, _| {
+                preview.queue_code_block_width_refresh();
+            },
+        );
 
         crate::ui::settings_writes::connect_changed_for(
             &*self.obj(),

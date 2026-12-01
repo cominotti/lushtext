@@ -327,6 +327,7 @@ impl LushtextWindow {
         conceal_revealed_child_while_hidden(&imp.search_panel_revealer);
         conceal_revealed_child_while_hidden(&imp.palette_revealer);
         conceal_revealed_child_while_hidden(&imp.focus_mode_revealer);
+        conceal_revealed_child_while_hidden(&imp.focus_mode_zoom_revealer);
 
         // R and P are observed rather than assumed, so a window presented by
         // its caller (a widget test) composes exactly as one the request
@@ -926,7 +927,7 @@ impl LushtextWindow {
 /// gave it in stage C, and a concealed child is absent from the accessibility
 /// tree, as it was when it was only zero-height (design D6). Dismissal and
 /// focus restoration stay the surfaces' own (`transient_dismissal`).
-fn conceal_revealed_child_while_hidden(revealer: &gtk4::Revealer) {
+pub(crate) fn conceal_revealed_child_while_hidden(revealer: &gtk4::Revealer) {
     if let Some(child) = revealer.child()
         && !revealer.reveals_child()
     {

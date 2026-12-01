@@ -45,6 +45,18 @@ pub struct LushtextStatusBar {
     /// controls remain grouped when formatting overrides are active.
     #[template_child]
     pub editorconfig_separator: TemplateChild<gtk4::Separator>,
+    /// Revealer enclosing the persistent/lingering zoom indicator and divider.
+    #[template_child]
+    pub zoom_revealer: TemplateChild<gtk4::Revealer>,
+    /// Horizontal container revealed inside `zoom_revealer`.
+    #[template_child]
+    pub zoom_container: TemplateChild<gtk4::Box>,
+    /// Compact zoom percentage button that resets zoom to `100%` when clicked.
+    #[template_child]
+    pub zoom_button: TemplateChild<gtk4::Button>,
+    /// Divider separating the zoom indicator from line-ending/encoding controls.
+    #[template_child]
+    pub zoom_separator: TemplateChild<gtk4::Separator>,
     /// Line-ending entry point for the active document.
     #[template_child]
     pub line_ending_button: TemplateChild<gtk4::Button>,
@@ -104,6 +116,15 @@ impl ObjectImpl for LushtextStatusBar {
             "Current text encoding for the active document",
         );
         accessibility::set_value_text(&*self.encoding_button, "UTF-8");
+
+        crate::ui::window::conceal_revealed_child_while_hidden(&self.zoom_revealer);
+        accessibility::set_labelled_description(
+            &*self.zoom_button,
+            "Reset zoom",
+            "Zoom level 100%. Activate to reset zoom to 100%",
+        );
+        accessibility::set_value_text(&*self.zoom_button, "100%");
+        accessibility::set_hidden(&*self.zoom_button, true);
     }
 }
 impl WidgetImpl for LushtextStatusBar {}

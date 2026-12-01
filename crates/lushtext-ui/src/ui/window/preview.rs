@@ -394,6 +394,7 @@ impl LushtextWindow {
             move |window, handle| {
                 let imp = window.imp();
                 if imp.preview().is_active() {
+                    window.apply_focus_mode_preview_column_now();
                     let window_weak = window.downgrade();
                     imp.markdown_preview
                         .queue_code_block_width_refresh_after(move || {

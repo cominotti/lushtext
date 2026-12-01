@@ -53,22 +53,34 @@ impl LushtextMarkdownPreview {
         scroller.set_propagate_natural_height(false);
     }
 
-    /// Apply or clear Focus Mode readable-column margins for rendered Markdown.
-    pub(crate) fn set_focus_mode_readable_column(&self, active: bool, target_columns: u32) {
+    /// Reapply the stored Focus Mode readable-column margins (or `16 px` default)
+    /// against the preview text view's current allocation and font metrics.
+    pub(super) fn apply_focus_mode_readable_column_now(&self) {
         let text_view = self.text_view();
-        if active {
-            let margin = readable_column_margin(
+        let target_columns = self.imp().layout_ui.borrow().focus_mode_target_columns;
+        let margin = if let Some(target_columns) = target_columns {
+            readable_column_margin(
                 lushtext_model::values::Sp::new(text_view.width()),
                 approximate_char_width_pango_units(text_view.upcast_ref::<gtk4::Widget>()),
                 target_columns,
             )
-            .as_sp();
-            text_view.set_left_margin(margin);
-            text_view.set_right_margin(margin);
+            .as_sp()
         } else {
-            text_view.set_left_margin(16);
-            text_view.set_right_margin(16);
+            16
+        };
+        if text_view.left_margin() != margin {
+            text_view.set_left_margin(margin);
         }
+        if text_view.right_margin() != margin {
+            text_view.set_right_margin(margin);
+        }
+    }
+
+    /// Apply or clear Focus Mode readable-column margins for rendered Markdown.
+    pub(crate) fn set_focus_mode_readable_column(&self, active: bool, target_columns: u32) {
+        self.imp().layout_ui.borrow_mut().focus_mode_target_columns =
+            active.then_some(target_columns);
+        self.apply_focus_mode_readable_column_now();
         self.queue_code_block_width_refresh();
     }
 

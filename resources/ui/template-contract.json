@@ -5916,6 +5916,21 @@
         },
         {
           "internal-child": "",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/16:child",
+          "type": ""
+        },
+        {
+          "internal-child": "",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/17:child",
+          "type": ""
+        },
+        {
+          "internal-child": "",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/18:child",
+          "type": ""
+        },
+        {
+          "internal-child": "",
           "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/2:child",
           "type": ""
         },
@@ -6068,6 +6083,21 @@
           "class": "AdwShortcutsItem",
           "id": "",
           "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/15:child/0:object:AdwShortcutsItem"
+        },
+        {
+          "class": "AdwShortcutsItem",
+          "id": "",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/16:child/0:object:AdwShortcutsItem"
+        },
+        {
+          "class": "AdwShortcutsItem",
+          "id": "",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/17:child/0:object:AdwShortcutsItem"
+        },
+        {
+          "class": "AdwShortcutsItem",
+          "id": "",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/18:child/0:object:AdwShortcutsItem"
         },
         {
           "class": "AdwShortcutsSection",
@@ -6254,6 +6284,34 @@
           "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/15:child/0:object:AdwShortcutsItem/0:property",
           "translatable": "yes",
           "value": "Focus Mode"
+        },
+        {
+          "context": "",
+          "name": "title",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/16:child/0:object:AdwShortcutsItem/0:property",
+          "translatable": "yes",
+          "value": "Zoom In"
+        },
+        {
+          "context": "",
+          "name": "title",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/17:child/0:object:AdwShortcutsItem/0:property",
+          "translatable": "yes",
+          "value": "Zoom Out"
+        },
+        {
+          "context": "",
+          "name": "title",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/18:child/0:object:AdwShortcutsItem/0:property",
+          "translatable": "yes",
+          "value": "Reset Zoom"
+        },
+        {
+          "context": "",
+          "name": "subtitle",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/18:child/0:object:AdwShortcutsItem/1:property",
+          "translatable": "yes",
+          "value": "Also Ctrl+Scroll or two-finger pinch in editor or preview"
         },
         {
           "context": "",
@@ -6451,6 +6509,30 @@
           "name": "title",
           "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/15:child/0:object:AdwShortcutsItem/0:property",
           "value": "Focus Mode"
+        },
+        {
+          "context": "",
+          "name": "title",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/16:child/0:object:AdwShortcutsItem/0:property",
+          "value": "Zoom In"
+        },
+        {
+          "context": "",
+          "name": "title",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/17:child/0:object:AdwShortcutsItem/0:property",
+          "value": "Zoom Out"
+        },
+        {
+          "context": "",
+          "name": "title",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/18:child/0:object:AdwShortcutsItem/0:property",
+          "value": "Reset Zoom"
+        },
+        {
+          "context": "",
+          "name": "subtitle",
+          "path": "0:object:AdwShortcutsDialog#shortcuts_dialog/1:child/0:object:AdwShortcutsSection/18:child/0:object:AdwShortcutsItem/1:property",
+          "value": "Also Ctrl+Scroll or two-finger pinch in editor or preview"
         },
         {
           "context": "",
@@ -6764,7 +6846,15 @@
       ]
     },
     "status-bar.ui": {
-      "accessibility": [],
+      "accessibility": [
+        {
+          "context": "",
+          "name": "label",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/10:accessibility",
+          "translatable": "yes",
+          "value": "Reset zoom"
+        }
+      ],
       "child_roles": [
         {
           "internal-child": "",
@@ -6803,12 +6893,27 @@
         },
         {
           "internal-child": "",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child",
+          "type": ""
+        },
+        {
+          "internal-child": "",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/4:child",
+          "type": ""
+        },
+        {
+          "internal-child": "",
           "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child",
           "type": ""
         },
         {
           "internal-child": "",
           "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child",
+          "type": ""
+        },
+        {
+          "internal-child": "",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child",
           "type": ""
         }
       ],
@@ -6847,19 +6952,39 @@
           "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/3:child/0:object:GtkSeparator#editorconfig_separator"
         },
         {
+          "class": "GtkRevealer",
+          "id": "zoom_revealer",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer"
+        },
+        {
+          "class": "GtkBox",
+          "id": "zoom_container",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container"
+        },
+        {
+          "class": "GtkButton",
+          "id": "zoom_button",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button"
+        },
+        {
+          "class": "GtkSeparator",
+          "id": "zoom_separator",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/4:child/0:object:GtkSeparator#zoom_separator"
+        },
+        {
           "class": "GtkButton",
           "id": "line_ending_button",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button"
         },
         {
           "class": "GtkSeparator",
           "id": "",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkSeparator"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkSeparator"
         },
         {
           "class": "GtkButton",
           "id": "encoding_button",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button"
         }
       ],
       "properties": [
@@ -7075,134 +7200,260 @@
         },
         {
           "context": "",
-          "name": "label",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/0:property",
+          "name": "transition-type",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/0:property",
           "translatable": "",
-          "value": "LF"
+          "value": "3"
         },
         {
           "context": "",
-          "name": "action-name",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/1:property",
+          "name": "transition-duration",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/1:property",
           "translatable": "",
-          "value": "win.show-line-ending-controls"
+          "value": "180"
+        },
+        {
+          "context": "",
+          "name": "reveal-child",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/2:property",
+          "translatable": "",
+          "value": "false"
+        },
+        {
+          "context": "",
+          "name": "orientation",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/0:property",
+          "translatable": "",
+          "value": "0"
+        },
+        {
+          "context": "",
+          "name": "visible",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/2:property",
+          "translatable": "",
+          "value": "false"
+        },
+        {
+          "context": "",
+          "name": "label",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/0:property",
+          "translatable": "",
+          "value": "100%"
         },
         {
           "context": "",
           "name": "tooltip-text",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/2:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/1:property",
           "translatable": "yes",
-          "value": "Line Endings"
+          "value": "Reset Zoom"
+        },
+        {
+          "context": "",
+          "name": "sensitive",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/2:property",
+          "translatable": "",
+          "value": "false"
+        },
+        {
+          "context": "",
+          "name": "can-focus",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/3:property",
+          "translatable": "",
+          "value": "false"
         },
         {
           "context": "",
           "name": "margin-start",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/3:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/5:property",
           "translatable": "",
-          "value": "10"
+          "value": "6"
         },
         {
           "context": "",
           "name": "margin-end",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/4:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/6:property",
           "translatable": "",
-          "value": "4"
+          "value": "6"
         },
         {
           "context": "",
           "name": "margin-top",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/5:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/7:property",
           "translatable": "",
           "value": "3"
         },
         {
           "context": "",
           "name": "margin-bottom",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/6:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/8:property",
           "translatable": "",
           "value": "3"
         },
         {
           "context": "",
           "name": "valign",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/7:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/9:property",
           "translatable": "",
           "value": "3"
         },
         {
           "context": "",
+          "name": "label",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/10:accessibility/0:property",
+          "translatable": "yes",
+          "value": "Reset zoom"
+        },
+        {
+          "context": "",
           "name": "orientation",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkSeparator/0:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/4:child/0:object:GtkSeparator#zoom_separator/0:property",
           "translatable": "",
           "value": "1"
         },
         {
           "context": "",
           "name": "margin-top",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkSeparator/1:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/4:child/0:object:GtkSeparator#zoom_separator/1:property",
           "translatable": "",
           "value": "8"
         },
         {
           "context": "",
           "name": "margin-bottom",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkSeparator/2:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/4:child/0:object:GtkSeparator#zoom_separator/2:property",
           "translatable": "",
           "value": "8"
         },
         {
           "context": "",
           "name": "label",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/0:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/0:property",
           "translatable": "",
-          "value": "UTF-8"
+          "value": "LF"
         },
         {
           "context": "",
           "name": "action-name",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/1:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/1:property",
           "translatable": "",
-          "value": "win.show-encoding-controls"
+          "value": "win.show-line-ending-controls"
         },
         {
           "context": "",
           "name": "tooltip-text",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/2:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/2:property",
           "translatable": "yes",
-          "value": "Text Encoding"
+          "value": "Line Endings"
         },
         {
           "context": "",
           "name": "margin-start",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/3:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/3:property",
           "translatable": "",
           "value": "10"
         },
         {
           "context": "",
           "name": "margin-end",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/4:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/4:property",
           "translatable": "",
-          "value": "12"
+          "value": "4"
         },
         {
           "context": "",
           "name": "margin-top",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/5:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/5:property",
           "translatable": "",
           "value": "3"
         },
         {
           "context": "",
           "name": "margin-bottom",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/6:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/6:property",
           "translatable": "",
           "value": "3"
         },
         {
           "context": "",
           "name": "valign",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/7:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/7:property",
+          "translatable": "",
+          "value": "3"
+        },
+        {
+          "context": "",
+          "name": "orientation",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkSeparator/0:property",
+          "translatable": "",
+          "value": "1"
+        },
+        {
+          "context": "",
+          "name": "margin-top",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkSeparator/1:property",
+          "translatable": "",
+          "value": "8"
+        },
+        {
+          "context": "",
+          "name": "margin-bottom",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkSeparator/2:property",
+          "translatable": "",
+          "value": "8"
+        },
+        {
+          "context": "",
+          "name": "label",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/0:property",
+          "translatable": "",
+          "value": "UTF-8"
+        },
+        {
+          "context": "",
+          "name": "action-name",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/1:property",
+          "translatable": "",
+          "value": "win.show-encoding-controls"
+        },
+        {
+          "context": "",
+          "name": "tooltip-text",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/2:property",
+          "translatable": "yes",
+          "value": "Text Encoding"
+        },
+        {
+          "context": "",
+          "name": "margin-start",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/3:property",
+          "translatable": "",
+          "value": "10"
+        },
+        {
+          "context": "",
+          "name": "margin-end",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/4:property",
+          "translatable": "",
+          "value": "12"
+        },
+        {
+          "context": "",
+          "name": "margin-top",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/5:property",
+          "translatable": "",
+          "value": "3"
+        },
+        {
+          "context": "",
+          "name": "margin-bottom",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/6:property",
+          "translatable": "",
+          "value": "3"
+        },
+        {
+          "context": "",
+          "name": "valign",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/7:property",
           "translatable": "",
           "value": "3"
         }
@@ -7250,35 +7501,51 @@
         },
         {
           "name": "flat",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/8:style/0:class"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/11:style/0:class"
         },
         {
           "name": "caption",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/8:style/1:class"
-        },
-        {
-          "name": "dim-label",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/8:style/2:class"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/11:style/1:class"
         },
         {
           "name": "status-metadata-control",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/8:style/3:class"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/11:style/2:class"
+        },
+        {
+          "name": "status-zoom-control",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/11:style/3:class"
         },
         {
           "name": "flat",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/8:style/0:class"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/8:style/0:class"
         },
         {
           "name": "caption",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/8:style/1:class"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/8:style/1:class"
         },
         {
           "name": "dim-label",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/8:style/2:class"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/8:style/2:class"
         },
         {
           "name": "status-metadata-control",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/8:style/3:class"
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/8:style/3:class"
+        },
+        {
+          "name": "flat",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/8:style/0:class"
+        },
+        {
+          "name": "caption",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/8:style/1:class"
+        },
+        {
+          "name": "dim-label",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/8:style/2:class"
+        },
+        {
+          "name": "status-metadata-control",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/8:style/3:class"
         }
       ],
       "translations": [
@@ -7291,13 +7558,25 @@
         {
           "context": "",
           "name": "tooltip-text",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkButton#line_ending_button/2:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/1:property",
+          "value": "Reset Zoom"
+        },
+        {
+          "context": "",
+          "name": "label",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/4:child/0:object:GtkRevealer#zoom_revealer/3:property/0:object:GtkBox#zoom_container/3:child/0:object:GtkButton#zoom_button/10:accessibility/0:property",
+          "value": "Reset zoom"
+        },
+        {
+          "context": "",
+          "name": "tooltip-text",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/5:child/0:object:GtkButton#line_ending_button/2:property",
           "value": "Line Endings"
         },
         {
           "context": "",
           "name": "tooltip-text",
-          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/6:child/0:object:GtkButton#encoding_button/2:property",
+          "path": "0:template:LushtextStatusBar/5:child/0:object:GtkBox#metadata_box/7:child/0:object:GtkButton#encoding_button/2:property",
           "value": "Text Encoding"
         }
       ]
@@ -7459,6 +7738,11 @@
           "internal-child": "",
           "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/5:child/0:object:GtkRevealer#focus_mode_revealer/4:property/0:object:GtkBox#focus_mode_affordance/8:child",
           "type": ""
+        },
+        {
+          "internal-child": "",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child",
+          "type": "overlay"
         },
         {
           "internal-child": "",
@@ -8217,6 +8501,16 @@
           "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/5:child/0:object:GtkRevealer#focus_mode_revealer/4:property/0:object:GtkBox#focus_mode_affordance/8:child/0:object:GtkButton#leave_focus_mode_button"
         },
         {
+          "class": "GtkRevealer",
+          "id": "focus_mode_zoom_revealer",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer"
+        },
+        {
+          "class": "GtkLabel",
+          "id": "focus_mode_zoom_label",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/9:property/0:object:GtkLabel#focus_mode_zoom_label"
+        },
+        {
           "class": "LushtextStatusBar",
           "id": "status_bar",
           "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/4:child/0:object:LushtextStatusBar#status_bar"
@@ -8698,6 +8992,83 @@
           "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/5:child/0:object:GtkRevealer#focus_mode_revealer/4:property/0:object:GtkBox#focus_mode_affordance/8:child/0:object:GtkButton#leave_focus_mode_button/2:property",
           "translatable": "",
           "value": "win.toggle-focus-mode"
+        },
+        {
+          "context": "",
+          "name": "halign",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/0:property",
+          "translatable": "",
+          "value": "2"
+        },
+        {
+          "context": "",
+          "name": "valign",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/1:property",
+          "translatable": "",
+          "value": "2"
+        },
+        {
+          "context": "",
+          "name": "margin-end",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/2:property",
+          "translatable": "",
+          "value": "16"
+        },
+        {
+          "context": "",
+          "name": "margin-bottom",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/3:property",
+          "translatable": "",
+          "value": "16"
+        },
+        {
+          "context": "",
+          "name": "can-focus",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/4:property",
+          "translatable": "",
+          "value": "false"
+        },
+        {
+          "context": "",
+          "name": "reveal-child",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/6:property",
+          "translatable": "",
+          "value": "false"
+        },
+        {
+          "context": "",
+          "name": "transition-type",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/7:property",
+          "translatable": "",
+          "value": "1"
+        },
+        {
+          "context": "",
+          "name": "transition-duration",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/8:property",
+          "translatable": "",
+          "value": "160"
+        },
+        {
+          "context": "",
+          "name": "visible",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/9:property/0:object:GtkLabel#focus_mode_zoom_label/0:property",
+          "translatable": "",
+          "value": "false"
+        },
+        {
+          "context": "",
+          "name": "label",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/9:property/0:object:GtkLabel#focus_mode_zoom_label/1:property",
+          "translatable": "",
+          "value": "100%"
+        },
+        {
+          "context": "",
+          "name": "can-focus",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/9:property/0:object:GtkLabel#focus_mode_zoom_label/2:property",
+          "translatable": "",
+          "value": "false"
         }
       ],
       "roots": [
@@ -8752,6 +9123,14 @@
         {
           "name": "linked",
           "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/5:child/0:object:GtkRevealer#focus_mode_revealer/4:property/0:object:GtkBox#focus_mode_affordance/6:style/0:class"
+        },
+        {
+          "name": "caption",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/9:property/0:object:GtkLabel#focus_mode_zoom_label/4:style/0:class"
+        },
+        {
+          "name": "focus-mode-zoom-pill",
+          "path": "0:template:LushtextWindow/4:property/0:object:GtkBox/3:child/0:object:GtkOverlay#window_overlay/6:child/0:object:GtkRevealer#focus_mode_zoom_revealer/9:property/0:object:GtkLabel#focus_mode_zoom_label/4:style/1:class"
         }
       ],
       "translations": [

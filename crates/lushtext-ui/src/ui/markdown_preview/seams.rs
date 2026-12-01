@@ -76,6 +76,7 @@ pub(super) struct PreviewLayoutState {
     pub(super) text_link_targets: Vec<RenderedTextLink>,
     pub(super) link_activation_callback: Option<LinkActivationCallback>,
     pub(super) background_opacity: f64,
+    pub(super) focus_mode_target_columns: Option<u32>,
     pub(super) code_block_refresh: CodeBlockRefreshState,
 }
 

@@ -101,6 +101,25 @@ corresponding .blp file and regenerate this file with blueprint-compiler.
             <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;F11</property>
           </object>
         </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes">Zoom In</property>
+            <property name="accelerator">&lt;Control&gt;plus</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes">Zoom Out</property>
+            <property name="accelerator">&lt;Control&gt;minus</property>
+          </object>
+        </child>
+        <child>
+          <object class="AdwShortcutsItem">
+            <property name="title" translatable="yes">Reset Zoom</property>
+            <property name="subtitle" translatable="yes">Also Ctrl+Scroll or two-finger pinch in editor or preview</property>
+            <property name="accelerator">&lt;Control&gt;0</property>
+          </object>
+        </child>
       </object>
     </child>
     <child>

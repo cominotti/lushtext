@@ -352,6 +352,31 @@ corresponding .blp file and regenerate this file with blueprint-compiler.
                 </property>
               </object>
             </child>
+            <child type="overlay">
+              <object class="GtkRevealer" id="focus_mode_zoom_revealer">
+                <property name="halign">2</property>
+                <property name="valign">2</property>
+                <property name="margin-end">16</property>
+                <property name="margin-bottom">16</property>
+                <property name="can-focus">false</property>
+                <property name="can-target">false</property>
+                <property name="reveal-child">false</property>
+                <property name="transition-type">1</property>
+                <property name="transition-duration">160</property>
+                <property name="child">
+                  <object class="GtkLabel" id="focus_mode_zoom_label">
+                    <property name="visible">false</property>
+                    <property name="label">100%</property>
+                    <property name="can-focus">false</property>
+                    <property name="can-target">false</property>
+                    <style>
+                      <class name="caption"/>
+                      <class name="focus-mode-zoom-pill"/>
+                    </style>
+                  </object>
+                </property>
+              </object>
+            </child>
           </object>
         </child>
         <child>
