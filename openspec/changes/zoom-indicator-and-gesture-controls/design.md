@@ -128,18 +128,17 @@ Move `crates/lushtext-ui/src/ui/window/zoom.rs` (currently in `## Surfaces With 
 - *Alternatives rejected:*
   1. *Adding new D-Bus zoom snapshot fields or `Ctrl+Scroll` string in `accelerator`:* unnecessary D-Bus schema churn and `GtkBuilder` accelerator parse errors on `Adw.ShortcutsDialog`.
 
-### D8. GTK axioms relied on and new axiom A136
+### D8. GTK axioms relied on and new axioms A136 & A137
 
 - **A49:** Collapsed `GtkRevealer` keeps its child concealed (`visible: false` once collapsed via `conceal_revealed_child_while_hidden`, `accessible-hidden: true`).
 - **A86:** `font_zoom.rs` swaps preloaded classes without `load_from_string` during zoom steps; extending `provider_text` with `.tab-content-preview-surface.<class>` keeps zoom steps reload-free.
 - **A117:** Screen-reader announcements route through `ui::accessibility::announce`.
-- **New Axiom A136 (`crates/gtk-axioms`):** Proved on both GNOME 50 floor (GTK 4.22 / Adw 1.9) and GNOME 51 shipped (GTK 4.24 / Adw 1.10):
-  1. `textview.preview.<class>, textview.preview.<class> > text { font-size: 150%; }` scales `GtkTextView` body text, relative `TextTag:scale` (`2.0x`), and anchored `GtkGrid`/`GtkLabel` child widgets proportionally, while an anchored child **`GtkTextView` / `GtkSourceView`** carrying `.monospace.<class> { font-size: 16.5pt; }` computes `16.5pt` on its own `text` subnode without compound `150%` scaling.
-  2. A `Capture`-phase `EventControllerScroll` (`BOTH_AXES`) on an outer `GtkScrolledWindow` intercepts `CONTROL_MASK` scrolls (`Propagation::Stop`) over a nested child `GtkScrolledWindow` leaving both adjustments unchanged, while returning `Propagation::Proceed` without `Ctrl` scrolls normally.
+- **New Axiom A136 (`crates/gtk-axioms`, CSS/Pango layout, runs in all SDK runtimes):** Proved on GNOME 50 floor (GTK 4.22.2 / Adw 1.9.0), GNOME 51 shipped (GTK 4.24.1 / Adw 1.10.0), GNOME `master` (GTK 4.25.2 / Adw 1.11.0), and host: `textview.preview.<class>, textview.preview.<class> > text { font-size: 150%; }` scales `GtkTextView` body text, relative `TextTag:scale` (`2.0x`), and anchored `GtkGrid`/`GtkLabel` child widgets proportionally, while an anchored child **`GtkTextView` / `GtkSourceView`** carrying `.monospace.<class> { font-size: 16.5pt; }` computes the control `pt` size on its own `text` subnode without compound `150%` scaling. (GTK 4.22–4.25 also kept the anchored `.monospace` `GtkTextView` unscaled even under descendant `text`, while `> text` is retained defensively.)
+- **New Axiom A137 (`crates/gtk-axioms`, `REMOTE_INPUT_AXIOMS` probe via `RemoteInput::scroll_vertical_discrete`, runs on host/CI and skips cleanly in SDK sandboxes):** A `Capture`-phase `EventControllerScroll` (`BOTH_AXES`) on an outer `GtkScrolledWindow` intercepts `CONTROL_MASK` scrolls (`Propagation::Stop`) over a nested child `GtkScrolledWindow` leaving both adjustments unchanged, while returning `Propagation::Proceed` without `Ctrl` scrolls the nested scroller normally.
 
-- *Rationale:* GTK4 CSS subnode inheritance (`> text` vs descendant `text`) and `Capture`-phase nested scroller interception are toolkit behaviors prone to silent regression across GTK releases; pinning them in `crates/gtk-axioms` catches breakage on GNOME 50/51 before shipping.
+- *Rationale:* Splitting CSS/Pango inheritance (A136) from `RemoteInput` scroll injection (A137) matches `crates/gtk-axioms`'s `REMOTE_INPUT_AXIOMS` boundary so A136 executes across every sandboxed GNOME SDK runtime while A137 verifies live compositor scroll capture on host/CI.
 - *Alternatives rejected:*
-  1. *Relying only on high-level widget tests without an isolated A136 probe:* would not separate GTK subnode CSS inheritance from LushText theme rules across both SDK runtimes.
+  1. *Combining `RemoteInput` scroll injection into A136:* would skip CSS subnode verification inside headless SDK sandboxes that lack `org.freedesktop.portal.RemoteDesktop`.
 
 ### D9. Responsiveness budgets and timing verdict protocol
 
@@ -161,7 +160,7 @@ Move `crates/lushtext-ui/src/ui/window/zoom.rs` (currently in `## Surfaces With 
 
 - **Touchpad `Ctrl+Scroll` cadence across devices** -> Mitigate with `ScrollUnit`-specific integer thresholds (`Wheel` `1_000`, `Surface` `32_000`) in `policy.rs`, explicit `scroll-end`/direction-reversal reset, and `docs/thresholds.md` registration.
 - **Pinch gesture fighting two-finger scroll on touchpads** -> Mitigate using GTK4's `GtkGestureZoom` recognizer plus a `±5%` deadzone and `±2%` step hysteresis in `quantize_pinch_zoom`.
-- **Nested scrollers or CSS specificity leaks in Markdown preview** -> Mitigate with `PropagationPhase::Capture` + `BOTH_AXES`, `> text` child combinator, and dual-SDK axiom probe A136.
+- **Nested scrollers or CSS specificity leaks in Markdown preview** -> Mitigate with `PropagationPhase::Capture` + `BOTH_AXES`, `> text` child combinator, and axiom probes A136 & A137.
 - **Focus stranded when clicking the status-bar indicator** -> Mitigate by explicitly restoring focus to the active editor or preview-only `text_view` on click before collapse.
 - **Extra status-bar chip crowding `640 px` narrow windows** -> Mitigate by hiding at `100%`, compact `tabular-nums` sizing, and testing `640 px` + `large-text` + `EditorConfig` + `400%` + `LF` + `UTF-8`.
 

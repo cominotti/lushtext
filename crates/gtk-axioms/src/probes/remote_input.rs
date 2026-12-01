@@ -41,6 +41,7 @@ pub const REMOTE_INPUT_AXIOMS: &[crate::AxiomId] = &[
     crate::AxiomId::new(61),
     crate::AxiomId::new(64),
     crate::AxiomId::new(97),
+    crate::AxiomId::new(137),
 ];
 
 /// Whether [`SANDBOX_ENV`] says this run is inside an SDK sandbox.
@@ -214,6 +215,16 @@ impl RemoteInput {
         self.call(
             "NotifyKeyboardKeysym",
             Some(&(keysym, pressed).to_variant()),
+        )?;
+        settle(EVENT_SETTLE);
+        Ok(())
+    }
+
+    /// Emit discrete vertical pointer wheel steps (axis `0`: positive scrolls down).
+    pub fn scroll_vertical_discrete(&self, steps: i32) -> Result<(), String> {
+        self.call(
+            "NotifyPointerAxisDiscrete",
+            Some(&(0u32, steps).to_variant()),
         )?;
         settle(EVENT_SETTLE);
         Ok(())

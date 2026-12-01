@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A136 and A137 probes and samples (`zoom-indicator-and-gesture-controls`):
+  - A136 (`PreviewZoomFixture`): `textview.preview.<class>, textview.preview.<class> > text { font-size: <N>%; }` scales `GtkTextView` body text, relative `TextTag:scale`, and anchored `GtkLabel` children proportionally while an anchored child `GtkTextView` carrying `.monospace.<class> { font-size: <pt>; }` keeps its explicit `pt` size across GNOME 50 (`4.22.2`), GNOME 51 (`4.24.1`), and `master` (`4.25.2`).
+  - A137 (`NestedScrollCaptureFixture`, `REMOTE_INPUT_AXIOMS` + `RemoteInput::scroll_vertical_discrete`): a `PropagationPhase::Capture` `EventControllerScroll` (`BOTH_AXES`) on an outer `GtkScrolledWindow` intercepts `CONTROL_MASK` scrolls over a nested `GtkScrolledWindow` (`Propagation::Stop`) leaving both adjustments unchanged, while passing non-`Ctrl` scrolls through (`Propagation::Proceed`).
 - Relocated from `crates/gtk-lush/axioms/` to `crates/gtk-axioms/`
   (`publish = false`) as a workspace verification crate outside the GTK Lush
   family, bringing its probe runner (`tests/axiom_probes.rs`,

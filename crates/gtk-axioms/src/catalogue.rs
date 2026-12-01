@@ -2082,6 +2082,40 @@ const CATALOGUE: &[Axiom] = &[
         version_bound: None,
         probe: Some(probes::probe_a135),
     },
+    Axiom {
+        id: AxiomId::new(136),
+        name: "a136_preview_percentage_zoom_child_combinator_spares_anchored_code_views",
+        statement: "textview.preview.<class>, textview.preview.<class> > text { font-size: <N>%; } \
+                    scales GtkTextView body text, relative TextTag:scale multipliers, and anchored \
+                    GtkLabel children proportionally while an anchored child GtkTextView carrying \
+                    .monospace.<class> { font-size: <pt>; } keeps its explicit pt size without \
+                    compound scaling",
+        dependent_designs: &[
+            "zoom-indicator-and-gestures D5: ui/font_zoom/policy.rs emits > text for \
+             .tab-content-preview-surface.<class> so Markdown prose and tables scale once while \
+             embedded .monospace code blocks keep their explicit pt size",
+        ],
+        slow: false,
+        version_bound: None,
+        probe: Some(probes::probe_a136),
+    },
+    Axiom {
+        id: AxiomId::new(137),
+        name: "a137_capture_scroll_intercepts_ctrl_over_nested_scroller",
+        statement: "a PropagationPhase::Capture EventControllerScroll (BOTH_AXES) on an outer \
+                    GtkScrolledWindow intercepts CONTROL_MASK scroll events (Propagation::Stop) \
+                    even when the pointer is over a nested child GtkScrolledWindow, leaving both \
+                    adjustments unchanged, while Propagation::Proceed without Ctrl lets the \
+                    nested scroller scroll normally",
+        dependent_designs: &[
+            "zoom-indicator-and-gestures D3: ui/window/zoom/controls.rs attaches a \
+             Capture-phase EventControllerScroll on editor and Markdown preview scrollers so \
+             Ctrl+Scroll zooms even over embedded code blocks",
+        ],
+        slow: false,
+        version_bound: None,
+        probe: Some(probes::probe_a137),
+    },
 ];
 
 #[cfg(test)]
