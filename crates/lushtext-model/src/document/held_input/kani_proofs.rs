@@ -398,9 +398,13 @@ fn held_episode_and_dispositions_satisfy_contracts() {
 #[kani::should_panic]
 #[kani::unwind(16)]
 fn unguarded_hold_without_cap_check_exceeds_cap() {
-    let mut text = "x".repeat(HELD_TEXT_CAP_BYTES - 1);
+    let mut held = HeldText::default();
+    let prefix = "x".repeat(HELD_TEXT_CAP_BYTES - 1);
+    assert_eq!(held.hold(&prefix), HoldOutcome::Held);
     let next = any_non_empty_utf8();
-    // Unguarded append (without checking HELD_TEXT_CAP_BYTES):
-    text.push_str(next);
-    assert!(text.len() <= HELD_TEXT_CAP_BYTES);
+    kani::assume(next.len() > 1);
+    assert_eq!(held.hold(next), HoldOutcome::Overflow);
+    // Unguarded append bypassing HeldText::hold's HELD_TEXT_CAP_BYTES check:
+    held.text.push_str(next);
+    assert!(held.len_bytes() <= HELD_TEXT_CAP_BYTES);
 }

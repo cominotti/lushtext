@@ -883,7 +883,7 @@ cmds: [
 	{
 		name:        "kani formal-eval"
 		category:    "formal"
-		description: "Run disposable Quint/TLA+/Verus evaluation models under formal/evaluation"
+		description: "Run disposable formal evaluation models (Quint/TLA+, Verus, ESBMC, Stateright, ASan) under formal/evaluation"
 		flags: [
 			{name: "target", type: "string", description: "Evaluation target name (default: t1)"},
 		]
@@ -896,7 +896,7 @@ cmds: [
 	{
 		name:        "formal eval"
 		category:    "formal"
-		description: "Run disposable Quint/TLA+/Verus evaluation models under formal/evaluation"
+		description: "Run disposable formal evaluation models (Quint/TLA+, Verus, ESBMC, Stateright, ASan) under formal/evaluation"
 		flags: [
 			{name: "target", type: "string", description: "Evaluation target name (default: t1)"},
 		]

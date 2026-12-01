@@ -157,9 +157,10 @@ run_one() {
             ./scripts/proof-strength.py --self-test
             ;;
         miri-lane)
-            echo "Checking the Miri UB driver..."
-            run_shellcheck scripts/run-miri.sh
+            echo "Checking the Miri UB driver and formal evaluation wrapper..."
+            run_shellcheck scripts/run-miri.sh scripts/formal-evaluation.sh
             ./scripts/run-miri.sh --self-test
+            ./scripts/formal-evaluation.sh --self-test
             ;;
         widget-shards)
             echo "Checking the widget shard table..."

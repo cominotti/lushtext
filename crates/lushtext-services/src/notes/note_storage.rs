@@ -12,7 +12,6 @@ use serde::de::DeserializeOwned;
 use std::path::{Path, PathBuf};
 
 use crate::filesystem::metadata as fs_metadata;
-#[cfg(test)]
 use crate::filesystem::read as fs_read;
 use crate::persistence::json_format::{
     KIND_BOOKMARK_SIDECAR, KIND_DOCUMENT_NOTE_SIDECAR, KIND_FOLDER_NOTE_SIDECAR,
@@ -298,6 +297,26 @@ pub(crate) fn load_json_file_recovering_with_max_bytes<T: DeserializeOwned>(
         sidecar_document_kind(class),
         legacy_sidecar_document_kinds(class),
     )
+}
+
+/// Read and decode one sidecar payload without modifying or quarantining disk state.
+#[must_use]
+pub(crate) fn peek_json_file<T: DeserializeOwned>(
+    path: &Path,
+    class: RecoveryMetadataClass,
+) -> Option<T> {
+    let facts = fs_metadata::file_facts(path).ok()?;
+    let max_bytes = crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES;
+    if facts.kind != crate::filesystem::FileKind::File || facts.byte_size > max_bytes {
+        return None;
+    }
+    let bytes = fs_read::bounded_bytes(path, max_bytes, facts.byte_size, || false).ok()?;
+    crate::persistence::json_format::parse_v1_payload_accepting(
+        &bytes,
+        sidecar_document_kind(class),
+        legacy_sidecar_document_kinds(class),
+    )
+    .ok()
 }
 
 /// Save one sidecar payload as a v1 envelope after preservation checks.

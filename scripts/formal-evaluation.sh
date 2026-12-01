@@ -1,47 +1,50 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Reproduce the Quint vs TLA+ evaluation (docs/next/formal-verification-quint-vs-tlaplus.md)
-# and the Verus evaluation (docs/next/formal-verification-verus.md).
+# Reproduce the Quint vs TLA+ evaluation (docs/next/formal-verification-quint-vs-tlaplus.md),
+# the Verus evaluation (docs/next/formal-verification-verus.md), and the Phase B
+# complementary-lane evaluation (docs/next/formal-verification-complementary-lanes.md).
 #
 # LOCAL ONLY. This script is not a prerequisite of check, check-policy, test,
 # kani, or end-user-smoke, and no CI workflow calls it. The models it runs
 # (formal/evaluation/) are disposable evaluation models, not maintained
 # properties; Kani stays the single maintained formal tool.
 #
-# Usage: scripts/formal-evaluation.sh [--target] {install|t1|t2|t3|all|report-data|versions}
+# Usage: scripts/formal-evaluation.sh --self-test
+#        scripts/formal-evaluation.sh [--target] {install|t1|t2|t3|all|report-data|versions}
 #        scripts/formal-evaluation.sh [--target] {verus-install|verus-versions|verus-v1|verus-v2|verus-v3|verus-drift|verus-classify|verus-all}
 #        scripts/formal-evaluation.sh [--target] {esbmc-install|esbmc-versions|esbmc-check|b2-shared|b2-tasks|b2-all|asan-probe|phase-b-all}
 #        scripts/formal-evaluation.sh measure NAME pass|violation -- CMD...
+#        scripts/formal-evaluation.sh tla-measure NAME pass|violation -- CMD...
 #        scripts/formal-evaluation.sh verus-measure NAME pass|violation -- CMD...
 #        scripts/formal-evaluation.sh b-measure NAME pass|violation -- CMD...
 #
-# The verus-* targets run several checks each. Run them directly, in the
-# inherited cpuset (no taskset pin), and never inside one scripts/heavy.sh
-# call: the script wraps every check,
-# and every cargo build a target needs, in its own `scripts/heavy.sh --mem 16G`
-# call (.agents/rules/verification-runs.md, "Shared-machine agent work").
+# Every checker target wraps each build and each solver/checker run in its own
+# `scripts/heavy.sh --mem <cap>` call so ESBMC, Java/TLC/Apalache, Quint, Verus,
+# Stateright, Loom and ASan probes enter host memory admission under
+# user-lushtext-heavy.slice rather than competing uncapped in the toolbox
+# cgroup. Never wrap the multi-check aggregate targets in one outer heavy.sh.
 #
 # Environment:
-#   FORMAL_EVAL_TIMEOUT   seconds per check (default 1800, the 30-minute cap
-#                         the report uses)
-#   FORMAL_EVAL_MEM_MB    process-tree RSS ceiling in MiB (default 24576; 14336,
-#                         2 GiB under heavy.sh's 16G scope, for verus-*)
-#   FORMAL_EVAL_T2_DEPTHS space-separated K8 depths for t2 (default "6 8")
-#   FORMAL_EVAL_DIR       tools and runs root (default build/formal-evaluation)
-#   FORMAL_EVAL_WORKERS   TLC workers (default 1, comparable with Kani's
-#                         single-threaded solver; "auto" for every core).
-#                         A value other than 1 suffixes run names with -wN.
-#   VERUS_RELEASE         Verus release for verus-* (default the one the report
-#                         records; the newest rolling one for re-verification)
-#   VERUS_DRIFT_REV       commit verus-drift compares the copies against
-#                         (default the commit they were copied from)
-#   FORMAL_EVAL_HEAVY_MEM heavy.sh --mem cap for each verus-* check and build
-#                         (default 16G; with a smaller cap, set FORMAL_EVAL_MEM_MB
-#                         2 GiB under it)
-#   FORMAL_EVAL_OBLIGATION  for a verus-measure run expecting `violation`: a
-#                         regular expression the failing obligation must match,
-#                         so a different failure is not counted as the named one
+#   FORMAL_EVAL_TIMEOUT        seconds per check (default 1800, 30 minutes)
+#   FORMAL_EVAL_MEM_MB         process-tree RSS ceiling in MiB (default 14336,
+#                              2 GiB under heavy.sh's 16G scope)
+#   FORMAL_EVAL_ESBMC_TIMEOUT  seconds per ESBMC check (default 180)
+#   FORMAL_EVAL_ESBMC_MEMLIMIT ESBMC self-abort limit (default ${MEM_MB}m)
+#   FORMAL_EVAL_T2_DEPTHS      space-separated K8 depths for t2 (default "6 8")
+#   FORMAL_EVAL_DIR            tools and runs root (default build/formal-evaluation)
+#   FORMAL_EVAL_WORKERS        bounded TLC worker threads, 1..4 (default 1; "auto"
+#                              and values > 4 are refused to bound JVM memory/CPU).
+#                              A value other than 1 suffixes run names with -wN.
+#   VERUS_RELEASE              Verus release for verus-* (default the one the report
+#                              records; the newest rolling one for re-verification)
+#   VERUS_DRIFT_REV            commit verus-drift compares the copies against
+#                              (default the commit they were copied from)
+#   FORMAL_EVAL_HEAVY_MEM      heavy.sh --mem cap for each check and build
+#                              (default 16G; keep FORMAL_EVAL_MEM_MB >= 2 GiB below)
+#   FORMAL_EVAL_OBLIGATION     for a verus-measure run expecting `violation`: a
+#                              regular expression the failing obligation must match,
+#                              so a different failure is not counted as the named one
 #
 # Requires bash 5 (EPOCHREALTIME), curl, sha256sum, setsid, ps, npm/node, java;
 # for verus-*: unzip, rustup, git, patch, rustfmt.
@@ -68,9 +71,9 @@ declare -A SHA256=(
 )
 
 TIMEOUT=${FORMAL_EVAL_TIMEOUT:-1800}
-MEM_MB=${FORMAL_EVAL_MEM_MB:-24576}
+MEM_MB=${FORMAL_EVAL_MEM_MB:-14336}
 WORKERS=${FORMAL_EVAL_WORKERS:-1}
-# TLC's heap, direct or through Quint: three quarters of the tree ceiling.
+# TLC and Apalache JVM heap: three quarters of the tree ceiling, always bounded.
 TLC_HEAP_MB=$((MEM_MB * 3 / 4))
 
 QUINT="$TOOLS/quint/node_modules/.bin/quint"
@@ -79,15 +82,25 @@ APALACHE="$TOOLS/apalache/apalache-$APALACHE_VERSION/bin/apalache-mc"
 export QUINT_HOME="$TOOLS/quint-home"
 TLC_CONFIG="$RUNS/tlc-config.json"
 
-# The two checker command prefixes every tier shares, so their flags cannot
-# drift between tiers.
+# The checker command prefixes every tier shares, so their flags and JVM heap
+# caps cannot drift between tiers.
 TLC=(java -XX:+UseParallelGC "-Xmx${TLC_HEAP_MB}m" -cp "$TLA_JAR" tlc2.TLC -workers "$WORKERS")
 QUINT_TLC=("$QUINT" verify --backend tlc --tlc-config "$TLC_CONFIG"
   --apalache-version "$APALACHE_FOR_QUINT_VERSION" --verbosity 3)
+JVM_HEAP_ENV=(env "JVM_ARGS=-Xmx${TLC_HEAP_MB}m" "JAVA_OPTS=-Xmx${TLC_HEAP_MB}m" "JAVA_TOOL_OPTIONS=-Xmx${TLC_HEAP_MB}m")
 
 die() {
   echo "formal-evaluation: $*" >&2
   exit 1
+}
+
+validate_eval_budgets() {
+  [[ $WORKERS =~ ^[1-4]$ ]] ||
+    die "FORMAL_EVAL_WORKERS must be an integer 1..4 (got '$WORKERS'; 'auto' and unconstrained worker counts are disallowed)"
+  [[ $MEM_MB =~ ^[0-9]+$ && $MEM_MB -gt 0 ]] ||
+    die "FORMAL_EVAL_MEM_MB must be a positive integer (got '$MEM_MB')"
+  [[ $TIMEOUT =~ ^[0-9]+$ && $TIMEOUT -gt 0 ]] ||
+    die "FORMAL_EVAL_TIMEOUT must be a positive integer (got '$TIMEOUT')"
 }
 
 require_tools() {
@@ -100,7 +113,7 @@ require_tools() {
   command -v node >/dev/null || missing+=("node (20 or newer)")
   if ((${#missing[@]})); then
     echo "formal-evaluation: missing tools: ${missing[*]}" >&2
-    echo "Run: scripts/formal-evaluation.sh install   (or: invowk cmd kani formal-eval --target install)" >&2
+    echo "Run: invowk cmd formal eval --target install  (or: scripts/formal-evaluation.sh install)" >&2
     exit 2
   fi
 }
@@ -146,7 +159,7 @@ cmd_install() {
   ln -sfn "../../apalache/apalache-$APALACHE_FOR_QUINT_VERSION" \
     "$QUINT_HOME/apalache-dist-$APALACHE_FOR_QUINT_VERSION/apalache"
   # The first simulator run downloads Quint's Rust evaluator into QUINT_HOME.
-  "$QUINT" run --max-samples 1 --max-steps 1 "$MODELS/quint/move_rename.qnt" >/dev/null
+  "${HEAVY[@]}" "$QUINT" run --max-samples 1 --max-steps 1 "$MODELS/quint/move_rename.qnt" >/dev/null
   echo "installed in $((SECONDS - start)) s; $(du -sh "$TOOLS" | cut -f1) under $TOOLS"
   cmd_versions
 }
@@ -160,7 +173,7 @@ cmd_versions() {
   done
   echo "apalache $("$APALACHE" version 2>/dev/null | tail -n 1)"
   echo "apalache for quint $APALACHE_FOR_QUINT_VERSION"
-  echo "tlc $(java -cp "$TLA_JAR" tlc2.TLC 2>&1 | sed -n 's/^TLC2 Version \(.*\)/\1/p' | head -n 1)"
+  echo "tlc $(java -Xmx256m -cp "$TLA_JAR" tlc2.TLC 2>&1 | sed -n 's/^TLC2 Version \(.*\)/\1/p' | head -n 1)"
   echo "java $(java -version 2>&1 | head -n 1)"
   echo "node $(node --version)"
 }
@@ -174,6 +187,9 @@ measure() {
     die "usage: measure NAME pass|violation -- CMD..."
   local name=$1 expect=$2
   shift 3
+  if [[ -z ${LUSHTEXT_MEMORY_CAP_KIB:-} && ${CI:-false} != true && ${FORMAL_EVAL_ALLOW_UNCAPPED:-0} != 1 ]]; then
+    die "measure ($name) must run inside scripts/heavy.sh (LUSHTEXT_MEMORY_CAP_KIB is unset)"
+  fi
   [[ $WORKERS == 1 ]] || name+="-w$WORKERS"
   local dir="$RUNS/$name"
   mkdir -p "$dir"
@@ -281,56 +297,65 @@ prepare() { # tools present, runs directory, and Quint's TLC runtime config
   printf '{"workers": "%s", "maxHeap": "-Xmx%dm"}\n' "$WORKERS" "$TLC_HEAP_MB" >"$TLC_CONFIG"
 }
 
+run_tla_measure() { # name expect -- cmd...
+  validate_eval_budgets
+  "${HEAVY[@]}" env FORMAL_EVAL_TIMEOUT="$TIMEOUT" FORMAL_EVAL_MEM_MB="$MEM_MB" \
+    FORMAL_EVAL_WORKERS="$WORKERS" "$0" tla-measure "$@"
+}
+
 cmd_t1() {
+  validate_eval_budgets
   prepare
   local q="$MODELS/quint/write_protocol.qnt" mr="$MODELS/quint/move_rename.qnt"
   local t="$MODELS/tlaplus" ok=0
   # Quint: simulator, Apalache (through Quint), TLC (through Quint).
-  measure t1-quint-sim-production pass -- "$QUINT" run "$q" --invariant safety --max-steps 20 --max-samples 200000 || ok=1
-  measure t1-quint-sim-mutant violation -- "$QUINT" run "$q" --init initSkipsTempSync --invariant runWriteAssertions --max-steps 20 --max-samples 200000 || ok=1
-  measure t1-quint-apalache-production pass -- "$QUINT" verify "$q" --apalache-version "$APALACHE_FOR_QUINT_VERSION" --max-steps 17 --invariant safety || ok=1
-  measure t1-quint-apalache-mutant violation -- "$QUINT" verify "$q" --apalache-version "$APALACHE_FOR_QUINT_VERSION" --init initSkipsTempSync --max-steps 17 --invariant runWriteAssertions || ok=1
-  measure t1-quint-tlc-production pass -- "${QUINT_TLC[@]}" "$q" --invariant safety || ok=1
-  measure t1-quint-tlc-mutant violation -- "${QUINT_TLC[@]}" "$q" --init initSkipsTempSync --invariant runWriteAssertions || ok=1
-  measure t1-quint-tlc-liveness-fair pass -- "${QUINT_TLC[@]}" "$q" --temporal eventuallyTerminalFair || ok=1
-  measure t1-quint-tlc-liveness-unfair violation -- "${QUINT_TLC[@]}" "$q" --temporal eventuallyTerminal || ok=1
-  measure t1-quint-tlc-move-rename pass -- "${QUINT_TLC[@]}" "$mr" --invariant safety || ok=1
+  run_tla_measure t1-quint-sim-production pass -- "$QUINT" run "$q" --invariant safety --max-steps 20 --max-samples 200000 || ok=1
+  run_tla_measure t1-quint-sim-mutant violation -- "$QUINT" run "$q" --init initSkipsTempSync --invariant runWriteAssertions --max-steps 20 --max-samples 200000 || ok=1
+  run_tla_measure t1-quint-apalache-production pass -- "${JVM_HEAP_ENV[@]}" "$QUINT" verify "$q" --apalache-version "$APALACHE_FOR_QUINT_VERSION" --max-steps 17 --invariant safety || ok=1
+  run_tla_measure t1-quint-apalache-mutant violation -- "${JVM_HEAP_ENV[@]}" "$QUINT" verify "$q" --apalache-version "$APALACHE_FOR_QUINT_VERSION" --init initSkipsTempSync --max-steps 17 --invariant runWriteAssertions || ok=1
+  run_tla_measure t1-quint-tlc-production pass -- "${QUINT_TLC[@]}" "$q" --invariant safety || ok=1
+  run_tla_measure t1-quint-tlc-mutant violation -- "${QUINT_TLC[@]}" "$q" --init initSkipsTempSync --invariant runWriteAssertions || ok=1
+  run_tla_measure t1-quint-tlc-liveness-fair pass -- "${QUINT_TLC[@]}" "$q" --temporal eventuallyTerminalFair || ok=1
+  run_tla_measure t1-quint-tlc-liveness-unfair violation -- "${QUINT_TLC[@]}" "$q" --temporal eventuallyTerminal || ok=1
+  run_tla_measure t1-quint-tlc-move-rename pass -- "${QUINT_TLC[@]}" "$mr" --invariant safety || ok=1
   # TLA+ (PlusCal): TLC, and Apalache on the annotated wrapper.
-  measure t1-tlc-production pass -- "${TLC[@]}" -config "$t/WriteProtocol.cfg" "$t/WriteProtocol.tla" || ok=1
-  measure t1-tlc-mutant violation -- "${TLC[@]}" -config "$t/WriteProtocolSkipsTempSync.cfg" "$t/WriteProtocol.tla" || ok=1
-  measure t1-tlc-liveness-unfair violation -- "${TLC[@]}" -config "$t/WriteProtocolNoFairness.cfg" "$t/WriteProtocol.tla" || ok=1
-  measure t1-tlc-move-rename pass -- "${TLC[@]}" -config "$t/MoveRename.cfg" "$t/MoveRename.tla" || ok=1
-  measure t1-apalache-tla-production pass -- "$APALACHE" check --cinit=CInitProduction --init=Init --next=Next --inv=Safety --length=17 "$t/MC_WriteProtocolApalache.tla" || ok=1
-  measure t1-apalache-tla-mutant violation -- "$APALACHE" check --cinit=CInitMutant --init=Init --next=Next --inv=RunWriteAssertions --length=17 "$t/MC_WriteProtocolApalache.tla" || ok=1
+  run_tla_measure t1-tlc-production pass -- "${TLC[@]}" -config "$t/WriteProtocol.cfg" "$t/WriteProtocol.tla" || ok=1
+  run_tla_measure t1-tlc-mutant violation -- "${TLC[@]}" -config "$t/WriteProtocolSkipsTempSync.cfg" "$t/WriteProtocol.tla" || ok=1
+  run_tla_measure t1-tlc-liveness-unfair violation -- "${TLC[@]}" -config "$t/WriteProtocolNoFairness.cfg" "$t/WriteProtocol.tla" || ok=1
+  run_tla_measure t1-tlc-move-rename pass -- "${TLC[@]}" -config "$t/MoveRename.cfg" "$t/MoveRename.tla" || ok=1
+  run_tla_measure t1-apalache-tla-production pass -- "${JVM_HEAP_ENV[@]}" "$APALACHE" check --cinit=CInitProduction --init=Init --next=Next --inv=Safety --length=17 "$t/MC_WriteProtocolApalache.tla" || ok=1
+  run_tla_measure t1-apalache-tla-mutant violation -- "${JVM_HEAP_ENV[@]}" "$APALACHE" check --cinit=CInitMutant --init=Init --next=Next --inv=RunWriteAssertions --length=17 "$t/MC_WriteProtocolApalache.tla" || ok=1
   return $ok
 }
 
 cmd_t2() {
+  validate_eval_budgets
   prepare
   local q="$MODELS/quint/journal.qnt" t="$MODELS/tlaplus" ok=0 depth
-  measure t2-quint-test-k8-traces pass -- "$QUINT" test "$q" --main k8_traces || ok=1
-  measure t2-quint-tlc-k3-8 pass -- "${QUINT_TLC[@]}" "$q" --main k3_8 --invariant invariants || ok=1
-  measure t2-tlc-k3-8 pass -- "${TLC[@]}" -config "$t/Journal_k3_8.cfg" "$t/Journal.tla" || ok=1
+  run_tla_measure t2-quint-test-k8-traces pass -- "$QUINT" test "$q" --main k8_traces || ok=1
+  run_tla_measure t2-quint-tlc-k3-8 pass -- "${QUINT_TLC[@]}" "$q" --main k3_8 --invariant invariants || ok=1
+  run_tla_measure t2-tlc-k3-8 pass -- "${TLC[@]}" -config "$t/Journal_k3_8.cfg" "$t/Journal.tla" || ok=1
   for depth in ${FORMAL_EVAL_T2_DEPTHS:-6 8}; do
-    measure "t2-quint-tlc-k8-$depth" violation -- "${QUINT_TLC[@]}" "$q" --main "k8_$depth" --invariant invariants || ok=1
-    measure "t2-tlc-k8-$depth" violation -- "${TLC[@]}" -config "$t/Journal_k8_$depth.cfg" "$t/Journal.tla" || ok=1
+    run_tla_measure "t2-quint-tlc-k8-$depth" violation -- "${QUINT_TLC[@]}" "$q" --main "k8_$depth" --invariant invariants || ok=1
+    run_tla_measure "t2-tlc-k8-$depth" violation -- "${TLC[@]}" -config "$t/Journal_k8_$depth.cfg" "$t/Journal.tla" || ok=1
   done
   return $ok
 }
 
 cmd_t3() {
+  validate_eval_budgets
   prepare
   local q="$MODELS/quint/data_dir_lock.qnt" t="$MODELS/tlaplus" ok=0 cfg base name expect args
   for cfg in "$t"/DataDirLock_*.cfg; do
     base=$(basename "$cfg" .cfg)
     expect=$(sed -n 's/^\\\* expect: \(pass\|violation\)$/\1/p' "$cfg")
     [[ -n $expect ]] || die "$cfg has no '\\* expect: pass|violation' header"
-    measure "t3-tlc-${base#DataDirLock_}" "$expect" -- "${TLC[@]}" -config "$cfg" "$t/DataDirLock.tla" || ok=1
+    run_tla_measure "t3-tlc-${base#DataDirLock_}" "$expect" -- "${TLC[@]}" -config "$cfg" "$t/DataDirLock.tla" || ok=1
   done
   while IFS='|' read -r name expect args; do
     [[ -z $name || $name == \#* ]] && continue
     # shellcheck disable=SC2086 # the argument list is word-split on purpose
-    measure "t3-quint-$name" "$expect" -- "${QUINT_TLC[@]}" "$q" $args || ok=1
+    run_tla_measure "t3-quint-$name" "$expect" -- "${QUINT_TLC[@]}" "$q" $args || ok=1
   done <"$MODELS/quint/data_dir_lock.checks"
   return $ok
 }
@@ -655,6 +680,8 @@ ESBMC_HOME="$TOOLS/esbmc"
 ESBMC_BIN="$ESBMC_HOME/bin/esbmc"
 ESBMC_GOTO_DIR="$EVAL_DIR/esbmc-goto"
 ESBMC_TIMEOUT=${FORMAL_EVAL_ESBMC_TIMEOUT:-180}
+ESBMC_MEM_MB=${FORMAL_EVAL_ESBMC_MEM_MB:-$((MEM_MB > 14336 ? 14336 : MEM_MB))}
+ESBMC_MEMLIMIT=${FORMAL_EVAL_ESBMC_MEMLIMIT:-${ESBMC_MEM_MB}m}
 
 require_esbmc() {
   local missing=()
@@ -662,7 +689,7 @@ require_esbmc() {
   command -v cargo-kani >/dev/null || missing+=("cargo-kani")
   if ((${#missing[@]})); then
     echo "formal-evaluation: missing tools: ${missing[*]}" >&2
-    echo "Run: scripts/formal-evaluation.sh esbmc-install" >&2
+    echo "Run: invowk cmd formal eval --target esbmc-install  (or: scripts/formal-evaluation.sh esbmc-install)" >&2
     exit 2
   fi
 }
@@ -694,6 +721,7 @@ cmd_esbmc_versions() {
 }
 
 esbmc_run_harness() { # name expect substring [extra-esbmc-args...]
+  validate_eval_budgets
   local name=$1 expect=$2 substr=$3
   shift 3
   local out func
@@ -702,8 +730,10 @@ esbmc_run_harness() { # name expect substring [extra-esbmc-args...]
   local sym
   sym=$(basename "$out" .out)
   func="_${sym#*__}"
-  "${HEAVY[@]}" env FORMAL_EVAL_TIMEOUT="$ESBMC_TIMEOUT" "$0" b-measure "$name" "$expect" -- \
+  "${HEAVY[@]}" env FORMAL_EVAL_TIMEOUT="$ESBMC_TIMEOUT" FORMAL_EVAL_MEM_MB="$ESBMC_MEM_MB" \
+    "$0" b-measure "$name" "$expect" -- \
     "$ESBMC_BIN" --binary --ignore-property-class reachability_check --ignore-property-class cover \
+    --memlimit "$ESBMC_MEMLIMIT" --timeout "${ESBMC_TIMEOUT}s" \
     --function "$func" "$@" "$out"
 }
 
@@ -1015,7 +1045,30 @@ if [[ -n $eval_target ]]; then
   set -- "$eval_target"
 fi
 
+cmd_self_test() {
+  validate_eval_budgets
+  [[ ${MEM_MB} == 14336 && ${TLC_HEAP_MB} == 10752 && ${ESBMC_MEMLIMIT} == 14336m && ${ESBMC_TIMEOUT} == 180 ]] ||
+    die "self-test: unexpected default ceilings (MEM_MB=$MEM_MB TLC_HEAP_MB=$TLC_HEAP_MB ESBMC_MEMLIMIT=$ESBMC_MEMLIMIT ESBMC_TIMEOUT=$ESBMC_TIMEOUT)"
+  [[ " ${TLC[*]} " == *" -Xmx10752m "* ]] || die "self-test: TLC prefix missing -Xmx"
+  [[ " ${JVM_HEAP_ENV[*]} " == *"JVM_ARGS=-Xmx10752m"* && " ${JVM_HEAP_ENV[*]} " == *"JAVA_TOOL_OPTIONS=-Xmx10752m"* ]] ||
+    die "self-test: JVM_HEAP_ENV missing -Xmx"
+  if (WORKERS=auto; validate_eval_budgets 2>/dev/null); then
+    die "self-test: FORMAL_EVAL_WORKERS=auto must be rejected"
+  fi
+  if (WORKERS=5; validate_eval_budgets 2>/dev/null); then
+    die "self-test: FORMAL_EVAL_WORKERS=5 must be rejected"
+  fi
+  local self_tmp status=0
+  self_tmp=$(mktemp -d "${TMPDIR:-/tmp}/lushtext-formal-eval-selftest-XXXXXX")
+  trap 'rm -rf -- "${self_tmp:-}"' RETURN
+  env -u LUSHTEXT_MEMORY_CAP_KIB CI=false FORMAL_EVAL_ALLOW_UNCAPPED=0 FORMAL_EVAL_DIR="$self_tmp" \
+    "$0" b-measure self-test pass -- true >/dev/null 2>&1 || status=$?
+  ((status != 0)) || die "self-test: uncapped measure succeeded without LUSHTEXT_MEMORY_CAP_KIB"
+  echo "formal-evaluation self-test: ok (MEM_MB=$MEM_MB TLC_HEAP_MB=$TLC_HEAP_MB ESBMC_MEMLIMIT=$ESBMC_MEMLIMIT WORKERS=1..4 HEAVY_ENFORCED)"
+}
+
 case ${1:-} in
+  --self-test) cmd_self_test ;;
   install) cmd_install ;;
   versions) cmd_versions ;;
   t1) cmd_t1 ;;
@@ -1064,11 +1117,17 @@ case ${1:-} in
     cmd_asan_probe || status=1
     exit $status
     ;;
+  tla-measure)
+    shift
+    validate_eval_budgets
+    prepare
+    measure "$@"
+    ;;
   # The measured run verus_check / Phase B checks wrap in heavy.sh: 14336 MiB
   # RSS ceiling, no Quint/TLA+ tools required.
   verus-measure|b-measure)
     shift
-    MEM_MB=${FORMAL_EVAL_MEM_MB:-14336}
+    validate_eval_budgets
     mkdir -p "$RUNS"
     measure "$@"
     ;;
@@ -1076,14 +1135,16 @@ case ${1:-} in
   # prepare writes $TLC_CONFIG, so "${QUINT_TLC[@]}"-shaped commands work here.
   measure)
     shift
+    validate_eval_budgets
     prepare
     measure "$@"
     ;;
   *)
-    echo "usage: $0 {install|versions|t1|t2|t3|all|report-data}" >&2
+    echo "usage: $0 {--self-test|install|versions|t1|t2|t3|all|report-data}" >&2
     echo "       $0 {verus-install|verus-versions|verus-v1|verus-v2|verus-v3|verus-drift|verus-classify|verus-all}" >&2
     echo "       $0 {esbmc-install|esbmc-versions|esbmc-check|b2-shared|b2-tasks|b2-all|asan-probe|phase-b-all}" >&2
     echo "       $0 measure NAME pass|violation -- CMD..." >&2
+    echo "       $0 tla-measure NAME pass|violation -- CMD..." >&2
     echo "       $0 verus-measure NAME pass|violation -- CMD..." >&2
     echo "       $0 b-measure NAME pass|violation -- CMD..." >&2
     exit 64

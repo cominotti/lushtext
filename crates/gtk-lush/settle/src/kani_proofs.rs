@@ -60,7 +60,13 @@ fn generation_gate_advances_and_invalidates_with_wrap_around() {
 #[kani::proof]
 #[kani::should_panic]
 fn generation_gate_saturating_advance_collides_at_u32_max() {
-    let current = u32::MAX;
-    let saturating_next = current.saturating_add(1);
-    assert_ne!(saturating_next, current);
+    let gate = GenerationGate {
+        generation: Cell::new(u32::MAX),
+    };
+    let token = TimerToken(u32::MAX);
+    assert!(gate.is_current(token));
+
+    // Broken advance using saturating_add instead of wrapping_add:
+    gate.generation.set(gate.generation.get().saturating_add(1));
+    assert!(!gate.is_current(token));
 }

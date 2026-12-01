@@ -282,6 +282,14 @@ REPLACE_MEASURED_IN = "runs 44330495557, 44338924357 (max of the two)"
 # core-multi-window 11.89 / 12.74 min (3.90 GiB).
 SHELL_CONFORMANCE_MEASURED_IN = "runs 45870574779, 45876967219 (max of the two)"
 STREAM_REPLACE_RAISED_IN = "; raised by runs 44330495557, 44338924357 (max of the two)"
+# expand-kani-coverage-and-multi-window-admission added core-held-input,
+# core-single-flight, and gtk-lush-primitives and updated core-journal-and-write,
+# core-multi-window, and core-replace-protocol (env_model extraction): measured by
+# two parallel dispatched kani.yml runs on `9deedc85` (46542730544 and 46542736615,
+# max of the two rounded up to 0.1). Any older shard exceeded by these two runs
+# is raised (`EXPAND_KANI_COVERAGE_RAISED_IN`) and none is lowered.
+EXPAND_KANI_COVERAGE_MEASURED_IN = "runs 46542730544, 46542736615 (max of the two)"
+EXPAND_KANI_COVERAGE_RAISED_IN = "; raised by runs 46542730544, 46542736615 (max of the two)"
 REPLACE_PROTOCOL_CI_MINUTES = 2.8
 REPLACE_PROTOCOL_CI_PEAK_GIB = 1.7
 REPLACE_STREAM_CI_MINUTES = 4.8
@@ -335,12 +343,13 @@ SHARDS: dict[str, Shard] = {
         "gtk-lush-widgets",
         ("kani_proofs::slice_loop_rests_with_three_bins",),
         gate="scheduled",
-        ci_minutes=17.4,
+        ci_minutes=17.6,
         ci_peak_gib=1.8,
         measured_in=(
             CLOSED_LOOP_MEASURED_IN
             + CLOSE_PROTECTED_FINAL_RAISED_IN
             + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
+            + EXPAND_KANI_COVERAGE_RAISED_IN
         ),
     ),
     "widgets-slice-loop-requests": Shard(
@@ -367,13 +376,14 @@ SHARDS: dict[str, Shard] = {
         "gtk-lush-widgets",
         ("kani_proofs::slice_loop_honours_a_request_with_two_bins",),
         gate="scheduled",
-        ci_minutes=18.7,
+        ci_minutes=23.0,
         ci_peak_gib=2.5,
         measured_in=(
             CLOSED_LOOP_MEASURED_IN
             + PROOF_STRENGTH_RAISED_IN
             + CLOSE_PROTECTED_FINAL_RAISED_IN
             + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
+            + EXPAND_KANI_COVERAGE_RAISED_IN
         ),
     ),
     "widgets-slice-loop-pairs": Shard(
@@ -383,17 +393,17 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_bin_allocation_",
         ),
         gate="scheduled",
-        ci_minutes=24.9,
+        ci_minutes=25.0,
         ci_peak_gib=2.1,
-        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN,
+        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     "widgets-slice-loop-pairs-two": Shard(
         "gtk-lush-widgets",
         ("kani_proofs::slice_bin_decision_",),
         gate="scheduled",
-        ci_minutes=9.0,
+        ci_minutes=9.3,
         ci_peak_gib=1.7,
-        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN,
+        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     "widgets-slice-loop-unbounded": Shard(
         "gtk-lush-widgets",
@@ -422,9 +432,9 @@ SHARDS: dict[str, Shard] = {
             "filesystem::write_protocol::kani_proofs::",
         ),
         gate="scheduled",
-        ci_minutes=21.9,
+        ci_minutes=23.8,
         ci_peak_gib=4.6,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     # verify-multi-window-draft-journal added the journal lane to the model,
     # which made the two L1 harnesses too slow to share the journal shard.
@@ -436,9 +446,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-services",
         ("persistence::draft_service::kani_proofs::a_dirty_editor_becomes_clean_without_faults",),
         gate="scheduled",
-        ci_minutes=15.8,
-        ci_peak_gib=7.4,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        ci_minutes=17.7,
+        ci_peak_gib=7.5,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     "core-journal-liveness-bound": Shard(
         "lushtext-services",
@@ -454,9 +464,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-services",
         ("persistence::draft_service::kani_proofs::a_second_writer_",),
         gate="scheduled",
-        ci_minutes=7.6,
+        ci_minutes=8.7,
         ci_peak_gib=4.2,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
         extra_packages=(
             (
                 "lushtext-model",
@@ -473,9 +483,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-services",
         ("persistence::draft_service::kani_proofs::journal_invariants_hold_across_two_windows",),
         gate="scheduled",
-        ci_minutes=12.8,
-        ci_peak_gib=3.9,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        ci_minutes=13.3,
+        ci_peak_gib=4.4,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     "core-memory-policy": Shard(
         "lushtext-model",
@@ -539,9 +549,14 @@ SHARDS: dict[str, Shard] = {
         "lushtext-ui",
         ("ui::editor_page::load::policy::kani_proofs::",),
         gate="scheduled",
-        ci_minutes=17.2,
+        ci_minutes=17.6,
         ci_peak_gib=2.0,
-        measured_in=CLOSE_PROTECTED_MEASURED_IN + CLOSE_PROTECTED_FINAL_RAISED_IN + STREAM_REPLACE_RAISED_IN,
+        measured_in=(
+            CLOSE_PROTECTED_MEASURED_IN
+            + CLOSE_PROTECTED_FINAL_RAISED_IN
+            + STREAM_REPLACE_RAISED_IN
+            + EXPAND_KANI_COVERAGE_RAISED_IN
+        ),
         extra_packages=(
             (
                 "lushtext-model",
@@ -599,8 +614,8 @@ SHARDS: dict[str, Shard] = {
         ),
         gate="scheduled",
         ci_minutes=15.1,
-        ci_peak_gib=8.3,
-        measured_in=DOCUMENT_SCALE_MEASURED_IN + STREAM_REPLACE_RAISED_IN,
+        ci_peak_gib=8.9,
+        measured_in=DOCUMENT_SCALE_MEASURED_IN + STREAM_REPLACE_RAISED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),
     # Split by the fit order: each inductive watch step takes 11-13 local
     # minutes and about 10 GiB (CaDiCaL), so together they measured 38 local
@@ -633,9 +648,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-ui",
         ("ui::window::geometry::kani_proofs::shell_loop_",),
         gate="scheduled",
-        ci_minutes=11.2,
-        ci_peak_gib=2.6,
-        measured_in=CLOSED_LOOP_MEASURED_IN + STREAM_REPLACE_RAISED_IN,
+        ci_minutes=15.3,
+        ci_peak_gib=3.8,
+        measured_in=CLOSED_LOOP_MEASURED_IN + STREAM_REPLACE_RAISED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
     ),    # Split by design D12's rule (the whole group is over the 15-minute
     # pull-request margin): the density bound (H1, H1w, H1c, H1x) gates pull
     # requests, the fold shape, UTF-8, column and slicing harnesses are scheduled.
@@ -759,34 +774,25 @@ SHARDS: dict[str, Shard] = {
         "lushtext-model",
         ("document::held_input::kani_proofs::",),
         gate="scheduled",
-        ci_minutes=0.6,
-        ci_peak_gib=0.7,
-        measured_in=(
-            "PENDING DISPATCH (owed by expand-kani-coverage-and-multi-window-admission): "
-            "local invowk cmd kani --measure (36.1 s / 0.60 min, 0.70 GiB peak, 5 harnesses)"
-        ),
+        ci_minutes=1.7,
+        ci_peak_gib=1.0,
+        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
     ),
     "core-single-flight": Shard(
         "lushtext-services",
         ("coordination::single_flight::core::kani_proofs::",),
         gate="scheduled",
-        ci_minutes=0.4,
-        ci_peak_gib=0.7,
-        measured_in=(
-            "PENDING DISPATCH (owed by expand-kani-coverage-and-multi-window-admission): "
-            "local invowk cmd kani --measure (21.4 s / 0.36 min, 0.62 GiB peak, 2 harnesses)"
-        ),
+        ci_minutes=2.1,
+        ci_peak_gib=1.0,
+        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
     ),
     "gtk-lush-primitives": Shard(
         "gtk-lush-settle",
         ("kani_proofs::",),
         gate="scheduled",
-        ci_minutes=0.3,
-        ci_peak_gib=0.3,
-        measured_in=(
-            "PENDING DISPATCH (owed by expand-kani-coverage-and-multi-window-admission): "
-            "local invowk cmd kani --measure (15.9 s / 0.27 min, 0.25 GiB peak, 6 harnesses)"
-        ),
+        ci_minutes=1.8,
+        ci_peak_gib=1.7,
+        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
         extra_packages=(("gtk-lush-viewport", ("kani_proofs::",)),),
     ),
 }

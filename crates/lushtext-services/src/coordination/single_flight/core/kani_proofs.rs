@@ -241,12 +241,13 @@ fn finish_without_active_generation_match_drops_active() {
     let second = core.finish(first.generation).expect("second starts");
     assert_eq!(core.active_generation(), Some(second.generation));
 
-    // Broken finish that ignores generation matching:
-    let _ = &mut core;
-    let stale_gen = first.generation;
-    let wrongly_accepted = stale_gen != second.generation;
-    assert!(
-        !wrongly_accepted,
+    // Broken finish bypassing SingleFlightCore::finish's
+    // `active.generation == generation` guard:
+    let _stale = first.generation;
+    let _ = std::mem::replace(&mut core.state, super::FlightStateCore::Idle);
+    assert_eq!(
+        core.active_generation(),
+        Some(second.generation),
         "stale finish must not retire active flight"
     );
 }

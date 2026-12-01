@@ -1286,7 +1286,7 @@ impl ReplaceEnv {
             // `MissingRetainedEntry` can legitimately happen if a previous faulted run left
             // an entry unretried; otherwise unexpected errors are surfaced.
             if !matches!(err, SearchBackupError::MissingRetainedEntry)
-                && self.counts.faults_injected == 0
+                && fault == ReplaceFault::None
             {
                 return Err(Self::err(
                     step_idx,

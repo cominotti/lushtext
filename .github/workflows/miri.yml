@@ -79,16 +79,20 @@ jobs:
           PY
 
       - name: Install pinned Miri toolchain and components
-        uses: dtolnay/rust-toolchain@master
+        uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9 # master as of 2026-03-27
         with:
           toolchain: ${{ steps.miri-pin.outputs.toolchain }}
           components: miri, rust-src
 
       - uses: Swatinem/rust-cache@v2
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.miri-pin.outputs.toolchain }}
         with:
           shared-key: fedora-45-miri
           cache-targets: false
           cache-bin: false
 
       - name: Run surgical Miri UB lane
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.miri-pin.outputs.toolchain }}
         run: invowk cmd formal miri

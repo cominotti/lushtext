@@ -422,7 +422,10 @@ an optional/nightly diagnostic lane rather than blocking PRs.
 
 Run inside the repository or worktree directly (**never** wrap
 `scripts/formal-evaluation.sh` inside another `scripts/heavy.sh` call — each
-build and check invokes `./scripts/heavy.sh --mem 16G --` internally):
+build and check invokes `./scripts/heavy.sh --mem 16G --` internally, `measure`
+fails closed if `LUSHTEXT_MEMORY_CAP_KIB` is unset locally, `FORMAL_EVAL_WORKERS`
+is bounded to `1..4`, Java/TLC/Apalache enforce `-Xmx <= 3/4 * MEM_MB`, and
+`esbmc` passes `--memlimit "${ESBMC_MEMLIMIT}" --timeout "${ESBMC_TIMEOUT}s"`):
 
 ```bash
 # Track B1 — ESBMC install & bounded GOTO probe (abort/fail-closed evidence)

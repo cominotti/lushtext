@@ -127,7 +127,9 @@ as one audited primitive.
   and its converted minimap reflow settle, status-bar message dismiss, draft
   autosave, workspace persistence, file-monitor, preview, search, and indexing
   scheduling call sites.
-- **Acceptance:** unit tests, property tests, doctests, and migrated LushText
+- **Acceptance:** unit tests, property tests, doctests, Kani proofs
+  (`gtk-lush-primitives` shard covering `GenerationGate` and `TimerToken`,
+  with 0 Kani survivors in `proof-strength`), and migrated LushText
   tests prove generation advancement, stale-token rejection, invalidation,
   wrapping, weak-target cancellation, pending-state repair, and re-arm
   semantics.
@@ -186,7 +188,11 @@ routes through a layout manager).
 - **Replaces in LushText:** `editor_page/overscroll.rs::setup_allocation_reflow_observers`
   and friends.
 - **Acceptance:** the documented dead-vfunc trap has a failing-then-passing
-  doctest narrative; LushText's reflow behavior is unchanged under the full
+  doctest narrative; Kani proofs (`gtk-lush-primitives` shard proving
+  `RestEdgeState` axis independence, `RestState`/`RestPause` nested `pause_depth`,
+  `rests_at_lower`, and `initial_observed_page_size`/`accept_page_size_change`
+  non-finite `NaN`/`±inf` non-poisoning with 0 Kani survivors in `proof-strength`);
+  LushText's reflow behavior is unchanged under the full
   widget suite and the visual-geometry lane.
 
 ### 4.5 `gtk-lush-widgets`

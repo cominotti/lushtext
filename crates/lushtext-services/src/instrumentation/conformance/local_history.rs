@@ -1236,6 +1236,19 @@ impl HistoryEnv {
             fixture::rename(&old_path, &new_path);
         }
 
+        let preexisting_unindexed_ok: HashSet<String> = self
+            .lineages
+            .iter()
+            .filter(|(_, lineage)| {
+                (lineage.health == IndexHealth::Clean && !lineage.unindexed_bodies.is_empty())
+                    || matches!(
+                        lineage.health,
+                        IndexHealth::MissingIndexWithBodies | IndexHealth::CorruptAmbiguous
+                    )
+            })
+            .map(|(sidecar_id, _)| sidecar_id.clone())
+            .collect();
+
         // Only the merge branch in `migrate_loaded_document` triggers `remove_obsolete_lineage`
         // (and `CrossDevice` per-snapshot copy fallback). Determine if merge branch applies.
         let mut armed_cleanup_dir = None;
@@ -1307,6 +1320,7 @@ impl HistoryEnv {
             self.counts.move_cross_device += 1;
         }
 
+        let move_succeeded = result.is_ok();
         match result {
             Ok(_migrated) => {}
             Err(LocalHistoryError::ObsoleteLineageCleanup { path, .. }) => {
@@ -1360,7 +1374,29 @@ impl HistoryEnv {
             }
         }
 
-        self.resync_model_from_disk(step_idx, op)
+        self.resync_model_from_disk(step_idx, op)?;
+        if move_succeeded && fault == HistoryFault::None && armed_cleanup_dir.is_none() {
+            for (sidecar_id, lineage) in &self.lineages {
+                if lineage.health == IndexHealth::Clean
+                    && !lineage.has_ambiguous_file
+                    && !self
+                        .pending_cleanup_dirs
+                        .contains(&self.doc_dir_for_id(sidecar_id))
+                    && !preexisting_unindexed_ok.contains(sidecar_id)
+                    && !lineage.unindexed_bodies.is_empty()
+                {
+                    return Err(Self::err(
+                        step_idx,
+                        op,
+                        format!(
+                            "fault-free move_path_tree left {} unindexed snapshot body(ies) in clean lineage {sidecar_id}",
+                            lineage.unindexed_bodies.len()
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn step_inject_corruption(
