@@ -317,8 +317,20 @@ def _git_env() -> dict[str, str]:
     return env
 
 
+def _git_safe_args(repo: Path) -> list[str]:
+    args = ["-c", f"safe.directory={repo}"]
+    resolved = repo.resolve()
+    if resolved != repo:
+        args.extend(["-c", f"safe.directory={resolved}"])
+    return args
+
+
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=_git_env())
+    return subprocess.run(
+        ["git", *_git_safe_args(repo), "-C", str(repo), *args],
+        capture_output=True,
+        env=_git_env(),
+    )
 
 
 def docs_only(repo: Path) -> tuple[bool, str]:
@@ -582,14 +594,14 @@ def _working_tree_hash(repo: Path) -> tuple[bool, str, str | None]:
         env = _git_env()
         env["GIT_INDEX_FILE"] = str(Path(tmp) / "index")
         add = subprocess.run(
-            ["git", "-C", str(repo), "add", "-A"],
+            ["git", *_git_safe_args(repo), "-C", str(repo), "add", "-A"],
             capture_output=True,
             env=env,
         )
         if add.returncode != 0:
             return False, "failed to hash working tree", None
         wt = subprocess.run(
-            ["git", "-C", str(repo), "write-tree"],
+            ["git", *_git_safe_args(repo), "-C", str(repo), "write-tree"],
             capture_output=True,
             env=env,
         )

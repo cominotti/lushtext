@@ -68,9 +68,22 @@ def scrubbed_env() -> dict[str, str]:
     return env
 
 
+def _git_safe_args(repo: Path) -> list[str]:
+    args = ["-c", f"safe.directory={repo}"]
+    resolved = repo.resolve()
+    if resolved != repo:
+        args.extend(["-c", f"safe.directory={resolved}"])
+    return args
+
+
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", "-C", str(repo), *args], check=True, text=True,
-                          capture_output=True, env=scrubbed_env()).stdout
+    return subprocess.run(
+        ["git", *_git_safe_args(repo), "-C", str(repo), *args],
+        check=True,
+        text=True,
+        capture_output=True,
+        env=scrubbed_env(),
+    ).stdout
 
 
 def base_class(path: str) -> str:
@@ -240,12 +253,13 @@ def self_test() -> int:
         expect(path, NOT_ELIGIBLE)
 
     failures.extend(audit_repo_findings(REPO_ROOT))
+    env = dict(scrubbed_env(), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
     # Synthetic negative test: audit_repo_findings must reject kani_proofs*.rs under an eligible directory.
     with tempfile.TemporaryDirectory() as kani_tmp:
         bad_repo = Path(kani_tmp)
-        subprocess.run(["git", "init", "-q", "-b", "main", str(bad_repo)], check=True)
+        subprocess.run(["git", "init", "-q", "-b", "main", str(bad_repo)], check=True, env=env)
         for k, v in (("user.name", "t"), ("user.email", "t@example.invalid"), ("commit.gpgsign", "false")):
-            subprocess.run(["git", "-C", str(bad_repo), "config", k, v], check=True)
+            subprocess.run(["git", "-C", str(bad_repo), "config", k, v], check=True, env=env)
         (bad_repo / "docs").mkdir()
         (bad_repo / "docs/kani_proofs_fake.rs").write_text("// fake\n", encoding="utf-8")
         (bad_repo / "scripts").mkdir()
@@ -253,7 +267,7 @@ def self_test() -> int:
             (REPO_ROOT / "scripts/kani-shards.py").read_text(encoding="utf-8"),
             encoding="utf-8",
         )
-        subprocess.run(["git", "-C", str(bad_repo), "add", "docs/kani_proofs_fake.rs"], check=True)
+        subprocess.run(["git", "-C", str(bad_repo), "add", "docs/kani_proofs_fake.rs"], check=True, env=env)
         bad_audit = audit_repo_findings(bad_repo)
         if not any("docs/kani_proofs_fake.rs" in msg for msg in bad_audit):
             failures.append(f"audit_repo_findings failed to catch exposed kani_proofs*: {bad_audit}")
@@ -261,7 +275,6 @@ def self_test() -> int:
     # Diff collection: both sides of a rename, uncommitted and untracked files.
     with tempfile.TemporaryDirectory() as tmp:
         repo = Path(tmp) / "repo"
-        env = dict(scrubbed_env(), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
 
         def run(*args: str) -> None:
             subprocess.run(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null",

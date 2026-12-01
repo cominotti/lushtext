@@ -150,13 +150,22 @@ def _git_env() -> dict[str, str]:
     return env
 
 
+def _git_cmd(repo_root: Path, args: list[str]) -> list[str]:
+    cmd = ["git", "-c", f"safe.directory={repo_root}"]
+    resolved = repo_root.resolve()
+    if resolved != repo_root:
+        cmd.extend(["-c", f"safe.directory={resolved}"])
+    cmd.extend(args)
+    return cmd
+
+
 def relevant_status(repo_root: Path) -> tuple[list[str], bool]:
     """Return relevant porcelain rows, and whether git actually answered.
 
     The second element is what keeps a git failure from reading as a clean tree.
     """
     result = subprocess.run(
-        ["git", "status", "--porcelain=v1", "--untracked-files=all", "-z"],
+        _git_cmd(repo_root, ["status", "--porcelain=v1", "--untracked-files=all", "-z"]),
         cwd=repo_root,
         env=_git_env(),
         check=False,
@@ -195,7 +204,7 @@ def is_relevant(path: str) -> bool:
 def git_lines_checked(repo_root: Path, args: list[str]) -> tuple[list[str], bool]:
     """Return git output lines and whether the command succeeded."""
     result = subprocess.run(
-        ["git", *args],
+        _git_cmd(repo_root, args),
         cwd=repo_root,
         env=_git_env(),
         check=False,
@@ -210,7 +219,7 @@ def git_lines_checked(repo_root: Path, args: list[str]) -> tuple[list[str], bool
 
 def git_output(repo_root: Path, args: list[str]) -> str:
     result = subprocess.run(
-        ["git", *args],
+        _git_cmd(repo_root, args),
         cwd=repo_root,
         env=_git_env(),
         check=False,
