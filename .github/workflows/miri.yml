@@ -42,9 +42,13 @@ env:
 
 jobs:
   miri:
-    name: Miri UB Verification
+    name: Miri UB Verification (${{ matrix.scope }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [simd, model, services]
     container:
       image: registry.fedoraproject.org/fedora:45
 
@@ -88,11 +92,11 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.miri-pin.outputs.toolchain }}
         with:
-          shared-key: fedora-45-miri
+          shared-key: fedora-45-miri-${{ matrix.scope }}
           cache-targets: false
           cache-bin: false
 
       - name: Run surgical Miri UB lane
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.miri-pin.outputs.toolchain }}
-        run: invowk cmd formal miri
+        run: invowk cmd formal miri --scope ${{ matrix.scope }}
