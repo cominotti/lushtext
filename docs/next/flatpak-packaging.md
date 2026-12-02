@@ -388,3 +388,15 @@ make cargo-sources
 
 This regenerates `build-aux/cargo-sources.json` so the Flatpak build can run
 with vendored Cargo sources.
+
+## Planned Direction: Build-Only Rust Toolchain Module
+
+Recorded direction (2026-12-01, deferred — not yet implemented or queued as an
+OpenSpec change): [`rust-toolchain-flatpak-build-only.md`](./rust-toolchain-flatpak-build-only.md)
+documents why `org.freedesktop.Sdk.Extension.rust-stable//26.08` remains stuck
+at Rust `1.98.0` on Flathub while upstream Rust is at `1.100.1`, why a custom
+SDK extension fails against `org.gnome.Sdk//51` namespace rules, Cloudflare
+Pages' 25 MiB file limit, and `--install-deps-from=flathub`, and why a
+hardened build-only `rust` module inside `build-aux/dev.cominotti.lushtext.Flatpak.json`
+is the preferred future mechanism whenever we choose to decouple the workspace
+Rust pin from Flathub.
