@@ -6,6 +6,8 @@
 //! background workers. This service records that follow-up work before it runs
 //! and retries incomplete kinds on later startup without a tight retry loop.
 
+#[path = "migration_ledger/tracked_move.rs"]
+mod tracked_move;
 #[path = "migration_ledger/tracked_rename.rs"]
 mod tracked_rename;
 
@@ -79,6 +81,9 @@ enum ReconcileKindError {
     RecentDocuments(#[from] recent_documents::RecentDocumentsError),
 }
 
+pub use tracked_move::{
+    MoveTargetKind, TrackedMoveError, TrackedMoveRequest, execute_tracked_move,
+};
 pub use tracked_rename::{
     TrackedRenameDurability, TrackedRenameError, TrackedRenameOutcome, TrackedRenameRequest,
     execute_tracked_rename,
@@ -122,7 +127,7 @@ fn ledger_lock() -> &'static Mutex<()> {
 ///
 /// Lock ordering is always **operation → ledger**, never the reverse: nothing
 /// holding `ledger_lock` acquires this one.
-fn migration_operation_lock() -> &'static Mutex<()> {
+pub(crate) fn migration_operation_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }

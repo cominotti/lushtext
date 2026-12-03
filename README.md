@@ -317,6 +317,12 @@ panels never waits for the settings file to be synced.
   preserved draft on its own: past the suggested limit it shows one status
   message pointing to **Review Preserved Drafts** (command palette), which
   opens this group. The group is hidden when nothing is set aside.
+- **Orphaned History & Notes** lists saved local history, bookmarks, document
+  notes, and folder notes whose original path no longer exists on disk (hidden
+  when none exist). **Relink…** offers bounded advisory candidate matches when
+  available or lets you choose the relocated file or folder manually, while
+  preserving any existing destination note on conflict; **Delete** removes an
+  orphaned entry after confirmation.
 
 Advanced users can inspect or reset settings with:
 

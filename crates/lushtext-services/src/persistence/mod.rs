@@ -13,6 +13,7 @@ pub mod json_store;
 mod local_history_error;
 pub mod local_history_service;
 pub mod migration_ledger;
+pub mod orphan_relink;
 pub mod recent_documents;
 pub mod recovery_metadata;
 mod recovery_metadata_error;

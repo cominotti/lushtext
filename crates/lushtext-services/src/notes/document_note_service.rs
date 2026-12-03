@@ -255,6 +255,90 @@ fn delete_sidecar_file(
     Ok(())
 }
 
+/// Delete one orphaned document-note sidecar file directly by `sidecar_id`.
+pub(crate) fn delete_sidecar_by_id(
+    data_dir: &Path,
+    sidecar_id: &lushtext_model::values::SidecarId,
+) -> Result<(), DocumentNoteError> {
+    let path = document_notes_dir(data_dir).join(note_storage::sidecar_filename(sidecar_id));
+    fs_mutate::remove_file_if_exists(&path)
+        .map_err(|source| DocumentNoteError::DeleteSidecar { path, source })?;
+    Ok(())
+}
+
+/// Explicitly relink one orphaned document-note sidecar to `new_path`, preserving
+/// both sides if `new_path` already holds another distinct non-empty note.
+pub(crate) fn relink_sidecar_by_id(
+    data_dir: &Path,
+    source_sidecar_id: &lushtext_model::values::SidecarId,
+    new_path: &Path,
+) -> Result<note_storage::NoteRelinkOutcome, DocumentNoteError> {
+    let dir = document_notes_dir(data_dir);
+    let source_path = dir.join(note_storage::sidecar_filename(source_sidecar_id));
+    let load = note_storage::load_json_file_recovering::<DocumentNoteDocument>(
+        data_dir,
+        &source_path,
+        RecoveryMetadataClass::DocumentNoteSidecar,
+    );
+    note_storage::trace_recovery_diagnostics(&load.diagnostics);
+    let Some(doc) = load.value else {
+        return Err(DocumentNoteError::DeleteSidecar {
+            path: source_path,
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "orphaned document-note sidecar missing",
+            ),
+        });
+    };
+
+    let new_identity = note_storage::resolve_document_identity(new_path)?;
+    let new_sidecar_path = dir.join(note_storage::sidecar_filename(&new_identity.sidecar_id));
+    let _guard =
+        crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&new_sidecar_path)
+            .map_err(DocumentNoteError::from)?;
+
+    let target_load = note_storage::load_json_file_recovering::<DocumentNoteDocument>(
+        data_dir,
+        &new_sidecar_path,
+        RecoveryMetadataClass::DocumentNoteSidecar,
+    );
+    note_storage::trace_recovery_diagnostics(&target_load.diagnostics);
+    if let Some(existing) = target_load.value
+        && !existing.note.is_empty()
+        && source_path != new_sidecar_path
+    {
+        if existing.note.text == doc.note.text {
+            fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+                DocumentNoteError::DeleteSidecar {
+                    path: source_path,
+                    source,
+                }
+            })?;
+            return Ok(note_storage::NoteRelinkOutcome::Relinked(
+                new_identity.sidecar_id,
+            ));
+        }
+        return Ok(note_storage::NoteRelinkOutcome::ConflictPreserved);
+    }
+
+    let updated = DocumentNoteDocument {
+        identity: new_identity.clone(),
+        note: doc.note,
+    };
+    save_document_guarded(data_dir, &new_sidecar_path, &updated)?;
+    if source_path != new_sidecar_path {
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            DocumentNoteError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+    }
+    Ok(note_storage::NoteRelinkOutcome::Relinked(
+        new_identity.sidecar_id,
+    ))
+}
+
 /// Move document-note sidecars after an in-app rename of a file or directory tree.
 ///
 /// Returns the number of sidecars that were rewritten.

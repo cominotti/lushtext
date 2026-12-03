@@ -17,7 +17,7 @@ use crate::filesystem::{
     types::FileKind,
 };
 
-fn bounded_file_sha256(
+pub(crate) fn bounded_file_sha256(
     path: &Path,
 ) -> Result<ContentSha256, BoundedStreamError<std::convert::Infallible>> {
     let mut hasher = Sha256Hasher::new();

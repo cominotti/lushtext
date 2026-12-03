@@ -239,6 +239,8 @@ write_labels! {
     LOCAL_HISTORY_COPY = "local-history-copy";
     /// Format-upgrade backup copy label.
     FORMAT_UPGRADE_BACKUP = "format-upgrade-backup";
+    /// Sidebar single-file cross-filesystem move copy label.
+    SIDEBAR_MOVE = "sidebar-move";
     /// Format-upgrade backup manifest label.
     FORMAT_UPGRADE_MANIFEST = "format-upgrade-manifest";
     /// Format-upgrade converted-file label.

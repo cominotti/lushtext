@@ -202,6 +202,15 @@ pub fn rebase_display_and_canonical_paths(
 /// stopped at the same poisoned sidecar until `MAX_MIGRATION_ATTEMPTS` gave up —
 /// permanently abandoning every *unrelated* sidecar sorted after it. Recording
 /// each failure and continuing lets retries make monotonic progress, while
+/// Outcome of explicitly relinking an orphaned document or folder note sidecar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoteRelinkOutcome {
+    /// Orphaned note moved to the destination sidecar ID cleanly.
+    Relinked(SidecarId),
+    /// Destination already held another non-empty note; both sides kept untouched.
+    ConflictPreserved,
+}
+
 /// [`SidecarMigrationTally::finish`] still reports the kind as incomplete so the
 /// migration ledger keeps it pending.
 ///

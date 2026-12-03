@@ -224,8 +224,11 @@ impl LushtextPreferences {
         imp.update_data_flags(|f| f.operation_inflight = false);
         imp.data_scan_button.set_sensitive(true);
         self.render_data_plan(plan, None);
-        if let Some(diagnostics) = imp.migration_diagnostics.get() {
+        if let Some(diagnostics) = imp.data_groups.migration_diagnostics.get() {
             diagnostics.refresh();
+        }
+        if let Some(orphan_relink) = imp.data_groups.orphan_relink.get() {
+            orphan_relink.refresh();
         }
     }
 

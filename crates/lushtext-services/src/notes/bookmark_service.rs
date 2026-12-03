@@ -376,6 +376,61 @@ fn delete_sidecar_file(
     Ok(())
 }
 
+/// Delete one orphaned bookmark sidecar file directly by `sidecar_id`.
+pub(crate) fn delete_sidecar_by_id(
+    data_dir: &Path,
+    sidecar_id: &lushtext_model::values::SidecarId,
+) -> Result<(), BookmarkServiceError> {
+    let path = bookmarks_dir(data_dir).join(note_storage::sidecar_filename(sidecar_id));
+    fs_mutate::remove_file_if_exists(&path)
+        .map_err(|source| BookmarkServiceError::DeleteSidecar { path, source })?;
+    Ok(())
+}
+
+/// Explicitly relink one orphaned bookmark sidecar to `new_path` under `TargetWriteGuard`.
+pub(crate) fn relink_sidecar_by_id(
+    data_dir: &Path,
+    source_sidecar_id: &lushtext_model::values::SidecarId,
+    new_path: &Path,
+) -> Result<lushtext_model::values::SidecarId, BookmarkServiceError> {
+    let dir = bookmarks_dir(data_dir);
+    let source_path = dir.join(note_storage::sidecar_filename(source_sidecar_id));
+    let load = note_storage::load_json_file_recovering::<BookmarkDocument>(
+        data_dir,
+        &source_path,
+        RecoveryMetadataClass::BookmarkSidecar,
+    );
+    note_storage::trace_recovery_diagnostics(&load.diagnostics);
+    let Some(doc) = load.value else {
+        return Err(BookmarkServiceError::DeleteSidecar {
+            path: source_path,
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "orphaned bookmark sidecar missing",
+            ),
+        });
+    };
+
+    let new_identity = resolve_document_identity(new_path)?;
+    let new_sidecar_path = dir.join(note_storage::sidecar_filename(&new_identity.sidecar_id));
+    let target_id = new_identity.sidecar_id.clone();
+
+    let _guard =
+        crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&new_sidecar_path)
+            .map_err(BookmarkServiceError::from)?;
+    let merged = merge_bookmark_target(data_dir, &new_sidecar_path, doc, new_identity);
+    save_document_guarded(data_dir, &new_sidecar_path, merged)?;
+    if source_path != new_sidecar_path {
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            BookmarkServiceError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+    }
+    Ok(target_id)
+}
+
 /// Move bookmark sidecars after an in-app rename of a file or directory tree.
 ///
 /// Returns the number of bookmark documents that were rewritten.

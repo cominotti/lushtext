@@ -102,7 +102,7 @@ mod cleanup_types;
 mod draft_error;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod fixture;
-mod freshness;
+pub(crate) mod freshness;
 pub mod journal_core;
 #[cfg(any(kani, test, feature = "test-utils", feature = "formal-models"))]
 pub mod journal_model;

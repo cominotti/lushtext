@@ -858,6 +858,17 @@ SHARDS: dict[str, Shard] = {
             ),
         ),
     ),
+    "core-move-and-relink": Shard(
+        "lushtext-model",
+        (
+            "persistence::orphan_relink::policy::kani_proofs::",
+            "persistence::move_target::kani_proofs::",
+        ),
+        gate="scheduled",
+        ci_minutes=2.0,
+        ci_peak_gib=2.0,
+        measured_in="PENDING DISPATCH (owed by move-files-and-relink-orphaned-sidecars)",
+    ),
 }
 
 
@@ -969,6 +980,8 @@ _GTK_SETTLE = "kani_proofs::"
 _GTK_VIEWPORT = "kani_proofs::"
 _DRAFT_FRESHNESS = "persistence::draft::kani_proofs::"
 _LOCAL_HISTORY_RETENTION = "persistence::local_history::kani_proofs::"
+_MOVE_TARGET_POLICY = "persistence::move_target::kani_proofs::"
+_ORPHAN_RELINK_POLICY = "persistence::orphan_relink::policy::kani_proofs::"
 _LEGACY_CONVERTER = "persistence::format_upgrade::legacy::kani_proofs::"
 _INSTANCE_LOCK = "persistence::instance_lock::policy::kani_proofs::"
 _RECOVERY_POLICY = "persistence::recovery_metadata::policy::kani_proofs::"
@@ -1464,6 +1477,34 @@ ORACLES: dict[str, Oracle] = {
             "NoteEditorPresentation::from_loaded_text",
             "NoteEditorPresentation::discard_decision",
             "normalize_note_text",
+        ),
+    ),
+    "crates/lushtext-model/src/persistence/move_target.rs": Oracle(
+        _MODEL,
+        (
+            _h(
+                _MOVE_TARGET_POLICY
+                + "move_target_refuses_roots_cycles_collisions_and_cross_device_dirs",
+                0.20,
+                "ci",
+            ),
+        ),
+        functions=(
+            "move_target_disposition",
+            "classify_destination_relation",
+        ),
+    ),
+    "crates/lushtext-model/src/persistence/orphan_relink/policy.rs": Oracle(
+        _MODEL,
+        (
+            _h(_ORPHAN_RELINK_POLICY + "orphan_relink_only_when_both_paths_missing", 0.20, "ci"),
+            _h(_ORPHAN_RELINK_POLICY + "orphan_suggestion_scan_stops_at_candidate_or_time_budget", 0.25, "ci"),
+            _h(_ORPHAN_RELINK_POLICY + "orphan_relink_never_overwrites_ambiguous_note_conflict", 0.20, "ci"),
+        ),
+        functions=(
+            "classify_orphan_paths",
+            "suggestion_budget_disposition",
+            "relink_conflict_decision",
         ),
     ),
     "crates/lushtext-ui/src/ui/sidebar/policy.rs": Oracle(
