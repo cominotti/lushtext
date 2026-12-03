@@ -416,6 +416,10 @@ impl LushtextEditorPage {
     /// preview follows a language flip (Save As to `notes.md`, a rename to
     /// `.txt`); during `open_document` no listener is registered yet.
     fn republish_document_identity(&self) {
+        self.stop_file_monitor();
+        if self.load_state() != EditorLoadState::Loading && self.file_path().is_some() {
+            self.start_file_monitor();
+        }
         self.request_language_attach();
         self.schedule_minimap_refresh();
         self.notify_memory_policy_changed();

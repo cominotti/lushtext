@@ -108,6 +108,7 @@ pub mod journal_core;
 pub mod journal_model;
 #[cfg(kani)]
 mod kani_proofs;
+mod path_migration;
 pub mod set_aside;
 pub mod set_aside_retention;
 #[cfg(test)]
@@ -117,6 +118,7 @@ pub use draft_error::{
     DraftBodyWriteError, DraftDeleteError, DraftSetAsideError, PreserveStaleDraftError,
 };
 pub use freshness::capture_backing_freshness;
+pub use path_migration::{DraftPathMigrationError, move_path_tree};
 
 /// Deterministic cleanup failure selected by test builds.
 ///

@@ -8,7 +8,9 @@
 use std::path::{Path, PathBuf};
 
 use super::sys;
-use super::types::{FileFacts, FileKind, FilePlatformStat, FileTimestamp, PathStatus};
+use super::types::{
+    FileFacts, FileIdentity, FileKind, FilePlatformStat, FileTimestamp, PathStatus,
+};
 
 /// Read coarse metadata facts for `path`.
 ///
@@ -150,6 +152,16 @@ pub fn inode(path: &Path) -> std::io::Result<u64> {
 /// does not exist — or `Unsupported` on non-Unix targets.
 pub fn link_inode(path: &Path) -> std::io::Result<u64> {
     sys::link_inode(path)
+}
+
+/// Device and inode identity of `path` itself, without following a final symlink (`lstat`).
+///
+/// # Errors
+///
+/// Returns the platform error when the entry cannot be inspected (including
+/// `NotFound` when absent).
+pub fn link_identity(path: &Path) -> std::io::Result<Option<FileIdentity>> {
+    sys::link_identity(path)
 }
 
 pub(crate) fn modified_at(metadata: &sys::Metadata) -> Option<FileTimestamp> {
