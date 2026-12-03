@@ -24,6 +24,8 @@
 //! reveals already-measured content.
 
 use super::install_execution::NoteBody;
+mod discard;
+use discard::NoteDialogTarget;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -86,6 +88,8 @@ enum NoteWriteOutcome {
 const RESPONSE_CANCEL: &str = "cancel";
 const RESPONSE_SAVE: &str = "save";
 const RESPONSE_CLEAR: &str = "clear";
+const RESPONSE_KEEP_EDITING: &str = "keep-editing";
+const RESPONSE_DISCARD: &str = "discard";
 /// Stable width for the shared edit/render note surface inside note dialogs.
 const NOTE_EDITOR_SURFACE_WIDTH_SP: i32 = 520;
 /// Stable height for the shared edit/render note surface.
@@ -399,9 +403,8 @@ impl LushtextWindow {
 
     /// Present the document-note editor, optionally pre-filled with recovered prose.
     ///
-    /// `recovered_text` is `Some` only when a previous write failed: the editor
-    /// re-opens holding exactly what the user typed, in Edit mode, so a failed
-    /// save is a retry rather than a loss.
+    /// `recovered_text` is `Some` only when a previous write failed or the user
+    /// chose Keep Editing on a dirty-discard confirmation.
     fn present_document_note_dialog(
         &self,
         path: SharedPath,
@@ -409,165 +412,17 @@ impl LushtextWindow {
         existing_note: Option<&RichNoteBody>,
         recovered_text: Option<&str>,
     ) {
-        let dialog = libadwaita::AlertDialog::new(
-            Some("Document Note"),
-            Some("Keep a richer note for this file without changing its source bytes."),
+        self.present_note_editor_dialog(
+            NoteDialogTarget::Document {
+                path,
+                workspace_folders,
+                existing_note: existing_note.cloned(),
+            },
+            recovered_text,
         );
-        dialog.add_response(RESPONSE_CANCEL, "Cancel");
-        if existing_note.is_some() {
-            dialog.add_response(RESPONSE_CLEAR, "Clear");
-            dialog.set_response_appearance(
-                RESPONSE_CLEAR,
-                libadwaita::ResponseAppearance::Destructive,
-            );
-        }
-        dialog.add_response(RESPONSE_SAVE, "Save");
-        dialog.set_response_appearance(RESPONSE_SAVE, libadwaita::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some(RESPONSE_SAVE));
-        dialog.set_close_response(RESPONSE_CANCEL);
-
-        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        content.set_margin_start(6);
-        content.set_margin_end(6);
-        content.set_margin_top(6);
-        content.set_margin_bottom(6);
-
-        let path_label = gtk4::Label::new(Some(&path.display().to_string()));
-        path_label.set_halign(gtk4::Align::Start);
-        path_label.set_xalign(0.0);
-        path_label.set_wrap(true);
-        path_label.add_css_class("dim-label");
-        content.append(&path_label);
-
-        let start = NoteEditorStart::derive(existing_note, recovered_text);
-        let (surface, note_body) = build_note_editor_surface(
-            start.initial_text,
-            &MarkdownPreviewRenderContext::new(
-                Some(path.to_path_buf()),
-                workspace_folders
-                    .iter()
-                    .map(SharedPath::to_path_buf)
-                    .collect(),
-            ),
-            start.initial_mode,
-            NOTE_EDITOR_RENDER_PLACEHOLDER,
-        );
-        install_note_save_response_state(
-            &dialog,
-            &note_body,
-            start.presentation,
-            start.initial_text,
-        );
-        content.append(&surface);
-        dialog.set_extra_child(Some(&content));
-
-        let existing_note = existing_note.cloned();
-        let folders_for_save = workspace_folders;
-        let window = self.clone();
-        dialog.choose(Some(self), gio::Cancellable::NONE, move |response| {
-            if response == RESPONSE_CLEAR {
-                let path_for_delete = path.clone();
-                spawn_blocking_then(
-                    window,
-                    move || {
-                        let data_dir = json_store::data_dir();
-                        document_note_service::delete_for_path(&data_dir, &path_for_delete)
-                    },
-                    |window, result| match result {
-                        Ok(()) => {
-                            window.refresh_command_palette_note_source_debounced();
-                            window
-                                .publish_status_message("Document note cleared", MessageKind::Info);
-                        }
-                        Err(error) => {
-                            tracing::error!("Failed to clear document note: {error}");
-                            window.publish_status_message(
-                                "Document note could not be cleared",
-                                MessageKind::Error,
-                            );
-                        }
-                    },
-                );
-            } else if response == RESPONSE_SAVE {
-                let path_for_save = path.clone();
-                let existing_note_for_save = existing_note.clone();
-                let window_weak = window.downgrade();
-                let snapshot = note_body.snapshot_text(move |outcome| {
-                    let Some(window_for_save) = window_weak.upgrade() else {
-                        return;
-                    };
-                    window_for_save.prune_note_save_snapshots();
-                    let buffer_snapshot::BufferSnapshotOutcome::Captured(note_text) = outcome
-                    else {
-                        window_for_save.publish_status_message(
-                            "Document note changed while preparing the save",
-                            MessageKind::Warning,
-                        );
-                        return;
-                    };
-                    let path_for_recovery = path_for_save.clone();
-                    let folders_for_recovery = folders_for_save.clone();
-                    let existing_for_recovery = existing_note_for_save.clone();
-                    spawn_blocking_then(
-                        window_for_save,
-                        move || {
-                            let note_text = note_text.into_string_on_worker();
-                            if note_text.trim().is_empty() {
-                                return NoteWriteOutcome::EmptyText;
-                            }
-                            let note = note_body_for_save(existing_note_for_save, &note_text);
-                            let data_dir = json_store::data_dir();
-                            match document_note_service::save_for_path(
-                                &data_dir,
-                                &path_for_save,
-                                &note,
-                            ) {
-                                Ok(_) => NoteWriteOutcome::Saved,
-                                // The prose travels back rather than being
-                                // dropped with the error.
-                                Err(error) => NoteWriteOutcome::Failed {
-                                    text: note_text,
-                                    error: error.into(),
-                                },
-                            }
-                        },
-                        move |window, outcome| match outcome {
-                            NoteWriteOutcome::Saved => {
-                                window.refresh_command_palette_note_source_debounced();
-                                window.publish_status_message(
-                                    "Document note saved",
-                                    MessageKind::Info,
-                                );
-                            }
-                            NoteWriteOutcome::EmptyText => window.publish_status_message(
-                                "Document notes need note text",
-                                MessageKind::Warning,
-                            ),
-                            NoteWriteOutcome::Failed { text, error } => {
-                                tracing::error!("Failed to save document note: {error}");
-                                window.publish_status_message(
-                                    "Document note could not be saved — reopened with your text",
-                                    MessageKind::Error,
-                                );
-                                window.present_document_note_dialog(
-                                    path_for_recovery,
-                                    folders_for_recovery,
-                                    existing_for_recovery.as_ref(),
-                                    Some(text.as_str()),
-                                );
-                            }
-                        },
-                    );
-                });
-                window.track_note_save_snapshot(snapshot);
-            }
-        });
     }
 
-    /// Present the folder note editor, optionally pre-filled with recovered prose.
-    ///
-    /// `recovered_text` is `Some` only when a previous write failed; see
-    /// [`Self::present_document_note_dialog`] for why the text travels back.
+    /// Present the folder-note editor, optionally pre-filled with recovered prose.
     fn present_folder_note_dialog(
         &self,
         workspace_name: SharedStr,
@@ -575,12 +430,21 @@ impl LushtextWindow {
         existing_note: Option<&RichNoteBody>,
         recovered_text: Option<&str>,
     ) {
-        let dialog = libadwaita::AlertDialog::new(
-            Some("Folder Note"),
-            Some("Keep one project-scoped note for this workspace folder."),
+        self.present_note_editor_dialog(
+            NoteDialogTarget::Folder {
+                workspace_name,
+                folder,
+                existing_note: existing_note.cloned(),
+            },
+            recovered_text,
         );
+    }
+
+    /// Shared presentation, Clear, Save, and dirty-Cancel choreography for both note editors.
+    fn present_note_editor_dialog(&self, target: NoteDialogTarget, recovered_text: Option<&str>) {
+        let dialog = libadwaita::AlertDialog::new(Some(target.heading()), Some(target.subtitle()));
         dialog.add_response(RESPONSE_CANCEL, "Cancel");
-        if existing_note.is_some() {
+        if target.existing_note().is_some() {
             dialog.add_response(RESPONSE_CLEAR, "Clear");
             dialog.set_response_appearance(
                 RESPONSE_CLEAR,
@@ -597,82 +461,77 @@ impl LushtextWindow {
         content.set_margin_end(6);
         content.set_margin_top(6);
         content.set_margin_bottom(6);
+        target.append_context_labels(&content);
 
-        let title_label = gtk4::Label::new(Some(&workspace_name));
-        title_label.set_halign(gtk4::Align::Start);
-        title_label.set_xalign(0.0);
-        title_label.add_css_class("heading");
-        content.append(&title_label);
-
-        let folder_label = gtk4::Label::new(Some(&folder.display().to_string()));
-        folder_label.set_halign(gtk4::Align::Start);
-        folder_label.set_xalign(0.0);
-        folder_label.set_wrap(true);
-        folder_label.add_css_class("dim-label");
-        content.append(&folder_label);
-
-        let start = NoteEditorStart::derive(existing_note, recovered_text);
+        let start = NoteEditorStart::derive(target.existing_note(), recovered_text);
         let (surface, note_body) = build_note_editor_surface(
             start.initial_text,
-            &MarkdownPreviewRenderContext::new(None, vec![folder.to_path_buf()]),
+            &target.render_context(),
             start.initial_mode,
             NOTE_EDITOR_RENDER_PLACEHOLDER,
         );
         install_note_save_response_state(
             &dialog,
             &note_body,
-            start.presentation,
+            start.presentation.clone(),
             start.initial_text,
         );
         content.append(&surface);
         dialog.set_extra_child(Some(&content));
 
-        let existing_note = existing_note.cloned();
-        let workspace_name_for_recovery = workspace_name;
+        let presentation_for_cancel = start.presentation;
+        let recovered_for_cancel = recovered_text.map(str::to_owned);
+        let note_body_for_cancel = Rc::clone(&note_body);
         let window = self.clone();
         dialog.choose(Some(self), gio::Cancellable::NONE, move |response| {
-            if response == RESPONSE_CLEAR {
-                let folder_for_delete = folder.clone();
+            if response == RESPONSE_CANCEL {
+                window.handle_note_editor_cancel(
+                    &note_body_for_cancel,
+                    presentation_for_cancel,
+                    recovered_for_cancel,
+                    target,
+                );
+            } else if response == RESPONSE_CLEAR {
+                let target_for_delete = target.clone();
+                let kind = target.kind_label();
                 spawn_blocking_then(
                     window,
-                    move || {
-                        let data_dir = json_store::data_dir();
-                        folder_note_service::delete_for_folder(&data_dir, &folder_for_delete)
-                    },
-                    |window, result| match result {
+                    move || target_for_delete.delete_on_worker(),
+                    move |window, result| match result {
                         Ok(()) => {
                             window.refresh_command_palette_note_source_debounced();
-                            window.publish_status_message("Folder note cleared", MessageKind::Info);
+                            window.publish_status_message(
+                                &format!("{kind} cleared"),
+                                MessageKind::Info,
+                            );
                         }
                         Err(error) => {
-                            tracing::error!("Failed to clear folder note: {error}");
+                            tracing::error!("Failed to clear {}: {error}", kind.to_lowercase());
                             window.publish_status_message(
-                                "Folder note could not be cleared",
+                                &format!("{kind} could not be cleared"),
                                 MessageKind::Error,
                             );
                         }
                     },
                 );
             } else if response == RESPONSE_SAVE {
-                let folder_for_save = folder.clone();
-                let existing_note_for_save = existing_note.clone();
                 let window_weak = window.downgrade();
                 let snapshot = note_body.snapshot_text(move |outcome| {
                     let Some(window_for_save) = window_weak.upgrade() else {
                         return;
                     };
                     window_for_save.prune_note_save_snapshots();
+                    let kind = target.kind_label();
                     let buffer_snapshot::BufferSnapshotOutcome::Captured(note_text) = outcome
                     else {
                         window_for_save.publish_status_message(
-                            "Folder note changed while preparing the save",
+                            &format!("{kind} changed while preparing the save"),
                             MessageKind::Warning,
                         );
                         return;
                     };
-                    let folder_for_recovery = folder_for_save.clone();
-                    let name_for_recovery = workspace_name_for_recovery.clone();
-                    let existing_for_recovery = existing_note_for_save.clone();
+                    let target_for_save = target.clone();
+                    let target_for_recovery = target;
                     spawn_blocking_then(
                         window_for_save,
                         move || {
@@ -680,40 +539,39 @@ impl LushtextWindow {
                             if note_text.trim().is_empty() {
                                 return NoteWriteOutcome::EmptyText;
                             }
-                            let note = note_body_for_save(existing_note_for_save, &note_text);
-                            let data_dir = json_store::data_dir();
-                            match folder_note_service::save_for_folder(
-                                &data_dir,
-                                &folder_for_save,
-                                &note,
-                            ) {
-                                Ok(_) => NoteWriteOutcome::Saved,
+                            let note = note_body_for_save(
+                                target_for_save.existing_note().cloned(),
+                                &note_text,
+                            );
+                            match target_for_save.save_on_worker(&note) {
+                                Ok(()) => NoteWriteOutcome::Saved,
+                                // The prose travels back rather than being dropped with the error.
                                 Err(error) => NoteWriteOutcome::Failed {
                                     text: note_text,
-                                    error: error.into(),
+                                    error,
                                 },
                             }
                         },
                         move |window, outcome| match outcome {
                             NoteWriteOutcome::Saved => {
                                 window.refresh_command_palette_note_source_debounced();
-                                window
-                                    .publish_status_message("Folder note saved", MessageKind::Info);
+                                window.publish_status_message(
+                                    &format!("{kind} saved"),
+                                    MessageKind::Info,
+                                );
                             }
                             NoteWriteOutcome::EmptyText => window.publish_status_message(
-                                "Folder notes need note text",
+                                &format!("{kind}s need note text"),
                                 MessageKind::Warning,
                             ),
                             NoteWriteOutcome::Failed { text, error } => {
-                                tracing::error!("Failed to save folder note: {error}");
+                                tracing::error!("Failed to save {}: {error}", kind.to_lowercase());
                                 window.publish_status_message(
-                                    "Folder note could not be saved — reopened with your text",
+                                    &format!("{kind} could not be saved — reopened with your text"),
                                     MessageKind::Error,
                                 );
-                                window.present_folder_note_dialog(
-                                    name_for_recovery,
-                                    folder_for_recovery,
-                                    existing_for_recovery.as_ref(),
+                                window.present_note_editor_dialog(
+                                    target_for_recovery,
                                     Some(text.as_str()),
                                 );
                             }

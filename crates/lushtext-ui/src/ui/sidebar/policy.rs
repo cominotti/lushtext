@@ -22,6 +22,9 @@ use lushtext_model::workspace::workspace_visibility::WorkspaceEntryVisibility;
 use lushtext_model::workspace::{WorkspaceId, WorkspaceScope, WorkspacesFile};
 use lushtext_services::workspace::file_tree::{SidebarScanBudget, compare_directory_entries};
 
+#[cfg(kani)]
+mod kani_proofs;
+
 /// Attempts `create_unique` makes before giving up on a free name.
 ///
 /// 1,000: far past any plausible number of `New File N` siblings a user would
@@ -589,8 +592,8 @@ pub enum WorkspacePersistenceTerminalEffect {
 pub enum WorkspacePersistenceCloseDecision {
     /// The newest requested generation is already durable.
     Durable,
-    /// One matching worker must terminate before close can decide again.
-    WaitForInFlight(WorkspacePersistenceGeneration),
+    /// A save worker or off-GTK membership op must finish before deciding again.
+    WaitForInFlight(Option<WorkspacePersistenceGeneration>),
     /// Start the newest requested generation immediately, bypassing debounce.
     StartNow(WorkspacePersistenceGeneration),
 }
@@ -602,9 +605,23 @@ pub struct WorkspacePersistenceState {
     durable: WorkspacePersistenceGeneration,
     in_flight: Option<WorkspacePersistenceGeneration>,
     failed: Option<WorkspacePersistenceFailure>,
+    in_flight_membership_ops: usize,
 }
 
 impl WorkspacePersistenceState {
+    /// Record an in-flight off-GTK membership mutation.
+    pub fn begin_membership_op(&mut self) {
+        self.in_flight_membership_ops = self.in_flight_membership_ops.saturating_add(1);
+    }
+    /// Record completion or abort of an off-GTK membership mutation.
+    pub fn finish_membership_op(&mut self) {
+        self.in_flight_membership_ops = self.in_flight_membership_ops.saturating_sub(1);
+    }
+    /// Count of off-GTK membership operations currently in flight.
+    #[must_use]
+    pub fn in_flight_membership_ops(&self) -> usize {
+        self.in_flight_membership_ops
+    }
     /// Advance the newest requested snapshot and wake it independently of old failure state.
     pub fn request_mutation(&mut self) -> WorkspacePersistenceGeneration {
         self.requested = self.requested.next();
@@ -727,7 +744,9 @@ impl WorkspacePersistenceState {
     #[must_use]
     pub fn close_decision(&self) -> WorkspacePersistenceCloseDecision {
         if let Some(generation) = self.in_flight {
-            WorkspacePersistenceCloseDecision::WaitForInFlight(generation)
+            WorkspacePersistenceCloseDecision::WaitForInFlight(Some(generation))
+        } else if self.in_flight_membership_ops > 0 {
+            WorkspacePersistenceCloseDecision::WaitForInFlight(None)
         } else if self.requested == self.durable {
             WorkspacePersistenceCloseDecision::Durable
         } else {
@@ -737,22 +756,11 @@ impl WorkspacePersistenceState {
 }
 
 // ---------------------------------------------------------------------------
-// Directory-scan flight: plain ownership policy for one materialized workspace
-// directory scan.
+// Directory-scan flight: plain ownership policy for one workspace dir scan.
 //
-// Relocated from `model/workspace_scan.rs` by the workspace-tree migration.
-// Single owning workflow, so it belongs beside the workflow it serves, and it
-// lands in `policy.rs` for the same mutation-scope reason as the persistence
-// policy above.
-//
-// GTK payloads remain in the sidebar adapter. This policy only decides which
-// scalar ticket may be active, which latest ticket may wait, and which
-// completion is current enough to advance or terminate the flight.
-//
-// `WorkspaceScanFlight` and `WorkspaceScanFlightMetrics` stay `pub` because
-// `crates/lushtext-ui/benches/benchmarks.rs` measures scan pressure through
-// them. That is a deliberate public path, re-pointed by this move rather than
-// preserved behind a compatibility alias.
+// Relocated from `model/workspace_scan.rs` into `policy.rs` for the `ui/**/policy.rs`
+// mutation scope. GTK payloads remain in the sidebar adapter; `WorkspaceScanFlight`
+// and `WorkspaceScanFlightMetrics` stay `pub` for `lushtext-ui` benchmarks.
 // ---------------------------------------------------------------------------
 
 /// Identity carried by one admitted or pending directory scan.
@@ -1483,13 +1491,52 @@ mod tests {
         state.start(WorkspacePersistenceStartReason::CloseFlush);
         assert_eq!(
             state.close_decision(),
-            WorkspacePersistenceCloseDecision::WaitForInFlight(generation)
+            WorkspacePersistenceCloseDecision::WaitForInFlight(Some(generation))
         );
         state.apply_success(generation);
         assert_eq!(
             state.close_decision(),
             WorkspacePersistenceCloseDecision::Durable
         );
+    }
+
+    #[test]
+    fn close_waits_while_membership_op_is_in_flight_even_before_mutation() {
+        let mut state = WorkspacePersistenceState::default();
+        assert_eq!(state.in_flight_membership_ops(), 0);
+        state.begin_membership_op();
+        assert_eq!(state.in_flight_membership_ops(), 1);
+        assert_eq!(
+            state.close_decision(),
+            WorkspacePersistenceCloseDecision::WaitForInFlight(None)
+        );
+
+        // Concurrent membership op increments independently and keeps blocking until the last finishes.
+        state.begin_membership_op();
+        assert_eq!(state.in_flight_membership_ops(), 2);
+        state.finish_membership_op();
+        assert_eq!(state.in_flight_membership_ops(), 1);
+        assert_eq!(
+            state.close_decision(),
+            WorkspacePersistenceCloseDecision::WaitForInFlight(None)
+        );
+
+        let generation = state.request_mutation();
+        assert_eq!(
+            state.close_decision(),
+            WorkspacePersistenceCloseDecision::WaitForInFlight(None),
+            "pending membership op must finish before close flushes"
+        );
+        state.finish_membership_op();
+        assert_eq!(state.in_flight_membership_ops(), 0);
+        assert_eq!(
+            state.close_decision(),
+            WorkspacePersistenceCloseDecision::StartNow(generation)
+        );
+
+        // Extra finish saturates safely at zero.
+        state.finish_membership_op();
+        assert_eq!(state.in_flight_membership_ops(), 0);
     }
 
     #[test]

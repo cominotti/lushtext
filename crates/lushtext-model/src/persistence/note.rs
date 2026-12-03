@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::values::UnixSecs;
 
+#[cfg(kani)]
+mod kani_proofs;
+
 /// Lightweight edit/render mode contract shared by note surfaces.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NoteViewMode {
@@ -19,6 +22,15 @@ pub enum NoteViewMode {
     Edit,
     /// Read-only rendered markdown mode backed by the preview widget.
     Render,
+}
+
+/// Decision for dismissing or cancelling the note editor dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteDiscardDecision {
+    /// Current buffer matches the stored note after normalization; close without prompting.
+    CloseCleanly,
+    /// Current buffer differs from the stored note after normalization; prompt before discarding.
+    PromptConfirm,
 }
 
 /// Pure note-editor presentation policy shared by GTK dialog adapters.
@@ -54,6 +66,21 @@ impl NoteEditorPresentation {
         // Empty buffers are not a dirty Save state; existing notes use Clear,
         // and new notes need meaningful text before Save becomes actionable.
         !current_text.is_empty() && current_text != self.loaded_text.as_str()
+    }
+
+    /// Decide whether dismissing or cancelling the note editor must prompt first.
+    ///
+    /// Returns [`NoteDiscardDecision::PromptConfirm`] whenever normalized
+    /// `current_text` differs from the loaded note body (including clearing an
+    /// existing non-empty note down to whitespace), and
+    /// [`NoteDiscardDecision::CloseCleanly`] otherwise.
+    #[must_use]
+    pub fn discard_decision(&self, current_text: &str) -> NoteDiscardDecision {
+        if current_text.trim() == self.loaded_text.as_str() {
+            NoteDiscardDecision::CloseCleanly
+        } else {
+            NoteDiscardDecision::PromptConfirm
+        }
     }
 }
 
@@ -291,5 +318,44 @@ mod tests {
         assert!(!presentation.save_enabled_for("Original"));
         assert!(!presentation.save_enabled_for("\nOriginal\t"));
         assert!(!presentation.save_enabled_for("  \n\t  "));
+    }
+
+    #[test]
+    fn note_editor_presentation_discard_decision_closes_cleanly_only_when_normalized_unchanged() {
+        let empty = NoteEditorPresentation::from_loaded_text(None);
+        assert_eq!(
+            empty.discard_decision(""),
+            NoteDiscardDecision::CloseCleanly
+        );
+        assert_eq!(
+            empty.discard_decision(" \n\t "),
+            NoteDiscardDecision::CloseCleanly
+        );
+        assert_eq!(
+            empty.discard_decision("New note"),
+            NoteDiscardDecision::PromptConfirm
+        );
+
+        let existing = NoteEditorPresentation::from_loaded_text(Some("  Original  "));
+        assert_eq!(
+            existing.discard_decision("Original"),
+            NoteDiscardDecision::CloseCleanly
+        );
+        assert_eq!(
+            existing.discard_decision("\nOriginal\t"),
+            NoteDiscardDecision::CloseCleanly
+        );
+        assert_eq!(
+            existing.discard_decision("Edited"),
+            NoteDiscardDecision::PromptConfirm
+        );
+        assert_eq!(
+            existing.discard_decision(""),
+            NoteDiscardDecision::PromptConfirm
+        );
+        assert_eq!(
+            existing.discard_decision("  \n "),
+            NoteDiscardDecision::PromptConfirm
+        );
     }
 }

@@ -865,6 +865,7 @@ fn test_workspace_tree_evidence_is_honest_with_zero_workspaces() {
     assert_eq!(evidence.scope.kind_name(), "all");
     assert_eq!(evidence.scope.workspace_id(), None);
     assert_eq!(evidence.scope.workspace_name(), None);
+    assert_eq!(evidence.in_flight_membership_ops, 0);
     // The scan-admission ceiling is process-global and therefore non-zero even with
     // no workspaces. That is exactly why the field is named `process_*`.
     assert!(evidence.process_scan_task_limit > 0);
@@ -1141,6 +1142,28 @@ fn test_workspace_tree_evidence_reads_stay_side_effect_free_across_mutation() {
         evidence_without_live_mailbox(&settled)
     );
     assert!(settled.persistence_durable_generation.get() >= 1);
+
+    // (5) during and after an off-GTK Add Folder membership operation (`S5B-4`)
+    let extra_folder = _folders.path().join("evidence-added-folder");
+    fixture::create_dir_all(&extra_folder);
+    let _membership_delay = lushtext_ui::ui::sidebar::set_workspace_membership_worker_delay(400);
+    sidebar.select_folder_for_workspace_for_test(&WorkspaceId::new("ws-0"), &extra_folder);
+    let during_membership = sidebar.workspace_tree_evidence();
+    assert_eq!(during_membership.in_flight_membership_ops, 1);
+    assert_eq!(
+        evidence_without_live_mailbox(&sidebar.workspace_tree_evidence()),
+        evidence_without_live_mailbox(&during_membership)
+    );
+    wait_until(Duration::from_secs(10), || {
+        let evidence = sidebar.workspace_tree_evidence();
+        evidence.in_flight_membership_ops == 0 && !evidence.persistence_pending
+    });
+    let after_membership = sidebar.workspace_tree_evidence();
+    assert_eq!(after_membership.in_flight_membership_ops, 0);
+    assert_eq!(
+        evidence_without_live_mailbox(&sidebar.workspace_tree_evidence()),
+        evidence_without_live_mailbox(&after_membership)
+    );
 }
 
 #[test]
@@ -1365,6 +1388,86 @@ fn test_a_workspace_created_before_the_first_load_completes_merges_instead_of_ov
             "`{expected}` must survive the merge: {names:?}"
         );
     }
+}
+
+#[test]
+fn test_close_waits_for_inflight_add_folder_worker_and_persists_durably() {
+    ensure_gtk_init();
+    let folders_dir = seed_restored_workspaces();
+    let added = folders_dir.path().join("added-during-close");
+    fixture::create_dir_all(&added);
+    fixture::write_text(&added.join("note.txt"), "hello\n");
+
+    let window = test_window();
+    let sidebar = window.imp().sidebar.clone();
+    present_window(&window);
+    wait_until(Duration::from_secs(10), || {
+        sidebar.workspace_tree_evidence().workspace_count == 3
+    });
+
+    let _delay_guard = lushtext_ui::ui::sidebar::set_workspace_membership_worker_delay(600);
+    sidebar.select_folder_for_workspace_for_test(&WorkspaceId::new("ws-0"), &added);
+    assert_eq!(
+        sidebar.workspace_tree_evidence().in_flight_membership_ops,
+        1
+    );
+    window.close();
+
+    flush_after_delay(Duration::from_millis(300));
+    assert!(
+        window.is_visible(),
+        "window must remain open while Add Folder's off-GTK identity worker is in flight"
+    );
+    assert_eq!(
+        sidebar.workspace_tree_evidence().in_flight_membership_ops,
+        1
+    );
+
+    wait_until(Duration::from_secs(10), || !window.is_visible());
+
+    let on_disk = workspace_manager::load(&json_store::data_dir()).expect("load workspaces.json");
+    let ws0 = on_disk
+        .workspace(&WorkspaceId::new("ws-0"))
+        .expect("ws-0 must remain present");
+    assert!(
+        ws0.folders.iter().any(|folder| folder.path() == added),
+        "folder added before close must be durably persisted in workspaces.json: {:?}",
+        ws0.folder_paths()
+    );
+}
+
+#[test]
+fn test_close_completes_when_inflight_add_folder_resolves_duplicate() {
+    ensure_gtk_init();
+    let folders_dir = seed_restored_workspaces();
+    let existing = folders_dir.path().join("one");
+
+    let window = test_window();
+    let sidebar = window.imp().sidebar.clone();
+    present_window(&window);
+    wait_until(Duration::from_secs(10), || {
+        sidebar.workspace_tree_evidence().workspace_count == 3
+    });
+
+    let _delay_guard = lushtext_ui::ui::sidebar::set_workspace_membership_worker_delay(400);
+    sidebar.select_folder_for_workspace_for_test(&WorkspaceId::new("ws-0"), &existing);
+    assert_eq!(
+        sidebar.workspace_tree_evidence().in_flight_membership_ops,
+        1
+    );
+    window.close();
+
+    flush_after_delay(Duration::from_millis(150));
+    assert!(
+        window.is_visible(),
+        "window must wait for in-flight membership check before closing"
+    );
+
+    wait_until(Duration::from_secs(10), || !window.is_visible());
+    assert_eq!(
+        sidebar.workspace_tree_evidence().in_flight_membership_ops,
+        0
+    );
 }
 
 // The remaining pre-first-load reasoning — that merging cannot express a deletion, and

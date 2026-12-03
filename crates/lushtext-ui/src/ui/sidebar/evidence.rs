@@ -193,6 +193,8 @@ pub struct WorkspaceTreeEvidence {
     pub persistence_durable_generation: lushtext_model::values::PersistenceGeneration,
     /// Close-time flush callbacks still awaiting a terminal.
     pub persistence_flush_waiters: usize,
+    /// Off-GTK workspace membership mutations currently in flight (`S5B-4`).
+    pub in_flight_membership_ops: usize,
 
     // --- expansion, derived from the authoritative live set only ---
     /// Directories the user currently has expanded, summed across sections.
@@ -349,6 +351,7 @@ impl LushtextSidebar {
             persistence_requested_generation,
             persistence_durable_generation,
             persistence_flush_waiters,
+            in_flight_membership_ops,
         ) = {
             let persistence = imp.persistence.borrow();
             (
@@ -360,6 +363,7 @@ impl LushtextSidebar {
                     persistence.state.durable_generation().value(),
                 ),
                 persistence.flush_waiters.len(),
+                persistence.state.in_flight_membership_ops(),
             )
         };
 
@@ -423,6 +427,7 @@ impl LushtextSidebar {
             persistence_requested_generation,
             persistence_durable_generation,
             persistence_flush_waiters,
+            in_flight_membership_ops,
             expanded_path_count,
             expansion_capture_scans,
             expansion_capture_rows,

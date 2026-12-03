@@ -201,6 +201,27 @@ impl LushtextSidebar {
         }
     }
 
+    /// Re-evaluate pending close-time flush waiters after an off-GTK membership op finishes.
+    pub(super) fn drive_close_flush_after_membership_op(&self) {
+        let close_decision = {
+            let persistence = self.imp().persistence.borrow();
+            if persistence.flush_waiters.is_empty() {
+                return;
+            }
+            persistence.state.close_decision()
+        };
+        match close_decision {
+            WorkspacePersistenceCloseDecision::Durable => {
+                self.resolve_workspace_flush_waiters(&Ok(()));
+            }
+            WorkspacePersistenceCloseDecision::WaitForInFlight(_) => {}
+            WorkspacePersistenceCloseDecision::StartNow(_) => {
+                let _ = self.imp().persist_debounce.invalidate();
+                self.start_persist_worker(WorkspacePersistenceStartReason::CloseFlush);
+            }
+        }
+    }
+
     fn resolve_workspace_flush_waiters(&self, result: &Result<(), WorkspacePersistenceFlushError>) {
         let waiters = std::mem::take(&mut self.imp().persistence.borrow_mut().flush_waiters);
         for waiter in waiters {
