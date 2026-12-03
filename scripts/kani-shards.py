@@ -1524,7 +1524,6 @@ ORACLES: dict[str, Oracle] = {
             "WorkspacePersistenceState::in_flight_membership_ops",
             "WorkspacePersistenceState::close_decision",
             "move_target_disposition",
-            "classify_destination_relation",
         ),
     ),
 }
