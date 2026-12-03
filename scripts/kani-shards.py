@@ -840,6 +840,24 @@ SHARDS: dict[str, Shard] = {
         ci_peak_gib=2.0,
         measured_in="PENDING DISPATCH (owed by harden-rename-migration-and-sidecar-atomicity)",
     ),
+    "core-sidebar-close-policy": Shard(
+        "lushtext-ui",
+        ("ui::sidebar::policy::kani_proofs::",),
+        gate="scheduled",
+        ci_minutes=2.0,
+        ci_peak_gib=2.0,
+        measured_in=(
+            "PENDING DISPATCH (owed by close-residual-ui-data-safety-gaps): "
+            "local invowk cmd kani --shard core-sidebar-close-policy "
+            "(3 harnesses, 78.2 s CBMC, 4.5 GiB peak)"
+        ),
+        extra_packages=(
+            (
+                "lushtext-model",
+                ("persistence::note::kani_proofs::",),
+            ),
+        ),
+    ),
 }
 
 
@@ -956,6 +974,8 @@ _INSTANCE_LOCK = "persistence::instance_lock::policy::kani_proofs::"
 _RECOVERY_POLICY = "persistence::recovery_metadata::policy::kani_proofs::"
 _FORMAT_PLAN_POLICY = "persistence::format_upgrade::plan::policy::kani_proofs::"
 _MIGRATION_PROTOCOL = "persistence::migration_ledger::protocol::kani_proofs::"
+_NOTE_DISCARD = "persistence::note::kani_proofs::"
+_SIDEBAR_CLOSE = "ui::sidebar::policy::kani_proofs::"
 _SHELL_POLICY_HARNESSES = (
     _h(_SHELL + "focus_mode_renders_no_secondary_surface", 0.11, "ci"),
     _h(_SHELL + "layout_never_renders_an_unrequested_surface", 0.2, "ci"),
@@ -1429,6 +1449,42 @@ ORACLES: dict[str, Oracle] = {
             "MigrationProtocolModel::reconcile_entry",
             "MigrationProtocolModel::retry_entry",
             "MigrationProtocolModel::dismiss_entry",
+        ),
+    ),
+    "crates/lushtext-model/src/persistence/note.rs": Oracle(
+        _MODEL,
+        (
+            _h(
+                _NOTE_DISCARD + "discard_decision_matches_normalized_equality_over_bounded_domain",
+                77.90,
+                "ci",
+            ),
+        ),
+        functions=(
+            "NoteEditorPresentation::from_loaded_text",
+            "NoteEditorPresentation::discard_decision",
+            "normalize_note_text",
+        ),
+    ),
+    "crates/lushtext-ui/src/ui/sidebar/policy.rs": Oracle(
+        _CORE,
+        (
+            _h(
+                _SIDEBAR_CLOSE + "close_decision_blocks_immediate_close_while_membership_or_save_pending",
+                0.14,
+                "ci",
+            ),
+            _h(
+                _SIDEBAR_CLOSE + "membership_op_and_save_lifecycle_never_permits_premature_close",
+                0.16,
+                "ci",
+            ),
+        ),
+        functions=(
+            "WorkspacePersistenceState::begin_membership_op",
+            "WorkspacePersistenceState::finish_membership_op",
+            "WorkspacePersistenceState::in_flight_membership_ops",
+            "WorkspacePersistenceState::close_decision",
         ),
     ),
 }

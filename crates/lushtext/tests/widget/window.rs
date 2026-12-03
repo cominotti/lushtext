@@ -18315,6 +18315,244 @@ fn test_empty_folder_note_first_render_keeps_modal_geometry_after_typing() {
 }
 
 #[test]
+fn test_document_note_escape_and_cancel_prompt_when_dirty_and_close_immediately_when_clean() {
+    ensure_gtk_init();
+    let (_folders_dir, left_folder, _right_folder) = seed_scoped_workspaces(WorkspaceScope::All);
+    let path = left_folder.join("discard-document-note.md");
+    fixture::write_text(&path, "# Source\n\nBody\n");
+
+    let window = test_window();
+    present_window(&window);
+    wait_for_workspace_folders(&window, 2);
+    wait_for_workspace_consumers(&window, 2, 3);
+
+    window.open_document(&path);
+    wait_until(Duration::from_secs(2), || {
+        active_editor(&window).file_path() == Some(path.clone())
+            && action_enabled(&window, "open-document-note")
+    });
+
+    // Clean empty note closes immediately on Escape / close without prompting.
+    activate_action(&window, "open-document-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    visible_alert_dialog(&window)
+        .expect("clean document note dialog")
+        .close();
+    flush_events();
+    flush_after_delay(Duration::from_millis(120));
+    assert!(
+        visible_alert_dialog(&window).is_none(),
+        "clean document note should close immediately without a discard confirmation"
+    );
+
+    // Dirty new note prompts before discarding on Escape / close, preserves text on Keep Editing,
+    // and discards without saving when confirmed.
+    activate_action(&window, "open-document-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    let dialog = visible_alert_dialog(&window).expect("dirty document note dialog");
+    let extra = dialog.extra_child().expect("document note extra child");
+    let (edit, _) = note_editor_text_views(&extra);
+    let typed_note = "  Unsaved document prose\n\nKeep me intact  ";
+    edit.buffer().set_text(typed_note);
+    flush_events();
+    dialog.close();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+
+    let confirm = visible_alert_dialog(&window).expect("document note discard confirmation");
+    alert_response_button(&confirm, "keep-editing").emit_clicked();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    let reopened = visible_alert_dialog(&window).expect("reopened document note dialog");
+    let reopened_extra = reopened.extra_child().expect("reopened extra child");
+    let reopened_stack = find_note_editor_stack(&reopened_extra).expect("reopened stack");
+    assert_eq!(reopened_stack.visible_child_name().as_deref(), Some("edit"));
+    let (reopened_edit, _) = note_editor_text_views(&reopened_extra);
+    let reopened_buf = reopened_edit.buffer();
+    assert_eq!(
+        reopened_buf.text(&reopened_buf.start_iter(), &reopened_buf.end_iter(), true),
+        typed_note
+    );
+    wait_for_note_save_response_sensitive(&reopened, true);
+
+    alert_response_button(&reopened, "cancel").emit_clicked();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+    let confirm = visible_alert_dialog(&window).expect("second document note discard confirmation");
+    alert_response_button(&confirm, "discard").emit_clicked();
+    flush_events();
+    assert!(visible_alert_dialog(&window).is_none());
+    let data_dir = json_store::data_dir();
+    assert!(
+        document_note_service::load_for_path(&data_dir, &path)
+            .expect("load document note after discard")
+            .is_none(),
+        "discarded document note must not be persisted"
+    );
+
+    // Existing saved note: clean Escape closes immediately, clearing buffer to whitespace prompts.
+    document_note_service::save_for_path(&data_dir, &path, &RichNoteBody::new("Existing note"))
+        .expect("save existing document note");
+    activate_action(&window, "open-document-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    visible_alert_dialog(&window)
+        .expect("clean existing document note dialog")
+        .close();
+    flush_events();
+    flush_after_delay(Duration::from_millis(120));
+    assert!(visible_alert_dialog(&window).is_none());
+
+    activate_action(&window, "open-document-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    let dialog = visible_alert_dialog(&window).expect("existing document note dialog");
+    let extra = dialog.extra_child().expect("existing note extra child");
+    let (edit, _) = note_editor_text_views(&extra);
+    edit.buffer().set_text("   ");
+    flush_events();
+    dialog.close();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+    alert_response_button(
+        &visible_alert_dialog(&window).expect("cleared note discard confirm"),
+        "discard",
+    )
+    .emit_clicked();
+    flush_events();
+    assert!(visible_alert_dialog(&window).is_none());
+}
+
+#[test]
+fn test_folder_note_escape_and_cancel_prompt_when_dirty_and_close_immediately_when_clean() {
+    ensure_gtk_init();
+    let (_folders_dir, _left_folder, right_folder) =
+        seed_scoped_workspaces(WorkspaceScope::workspace(WorkspaceId::new("ws-right")));
+
+    let window = test_window();
+    present_window(&window);
+    wait_for_workspace_folders(&window, 2);
+    wait_for_workspace_consumers(&window, 1, 1);
+
+    // Clean empty folder note closes immediately on Escape / close.
+    activate_action(&window, "open-folder-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Folder Note")
+    });
+    visible_alert_dialog(&window)
+        .expect("clean folder note dialog")
+        .close();
+    flush_events();
+    flush_after_delay(Duration::from_millis(120));
+    assert!(
+        visible_alert_dialog(&window).is_none(),
+        "clean folder note should close immediately without a discard confirmation"
+    );
+
+    // Dirty folder note prompts before discarding, preserves typed text on Keep Editing,
+    // and discards without saving when confirmed.
+    activate_action(&window, "open-folder-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Folder Note")
+    });
+    let dialog = visible_alert_dialog(&window).expect("dirty folder note dialog");
+    let extra = dialog.extra_child().expect("folder note extra child");
+    let (edit, _) = note_editor_text_views(&extra);
+    let typed_note = "Unsaved folder note prose";
+    edit.buffer().set_text(typed_note);
+    flush_events();
+    dialog.close();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+
+    let confirm = visible_alert_dialog(&window).expect("folder note discard confirmation");
+    alert_response_button(&confirm, "keep-editing").emit_clicked();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Folder Note")
+    });
+    let reopened = visible_alert_dialog(&window).expect("reopened folder note dialog");
+    let reopened_extra = reopened.extra_child().expect("reopened folder extra child");
+    let reopened_stack = find_note_editor_stack(&reopened_extra).expect("reopened folder stack");
+    assert_eq!(reopened_stack.visible_child_name().as_deref(), Some("edit"));
+    let (reopened_edit, _) = note_editor_text_views(&reopened_extra);
+    let reopened_buf = reopened_edit.buffer();
+    assert_eq!(
+        reopened_buf.text(&reopened_buf.start_iter(), &reopened_buf.end_iter(), true),
+        typed_note
+    );
+    wait_for_note_save_response_sensitive(&reopened, true);
+
+    alert_response_button(&reopened, "cancel").emit_clicked();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+    alert_response_button(
+        &visible_alert_dialog(&window).expect("second folder note discard confirmation"),
+        "discard",
+    )
+    .emit_clicked();
+    flush_events();
+    assert!(visible_alert_dialog(&window).is_none());
+    let data_dir = json_store::data_dir();
+    assert!(
+        folder_note_service::load_for_folder(&data_dir, &right_folder)
+            .expect("load folder note after discard")
+            .is_none(),
+        "discarded folder note must not be persisted"
+    );
+}
+
+#[test]
 fn test_browse_notes_opens_document_note_for_selected_row() {
     ensure_gtk_init();
     let (_folders_dir, left_folder, _right_folder) = seed_scoped_workspaces(WorkspaceScope::All);

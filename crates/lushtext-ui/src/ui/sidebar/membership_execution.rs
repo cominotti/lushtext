@@ -21,6 +21,7 @@
 
 use std::path::{Path, PathBuf};
 
+use glib::object::ObjectExt;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk_lush_tasks::spawn_blocking_then;
 use gtk4::glib;
@@ -35,6 +36,59 @@ use workspace_manager::{
 };
 
 use super::LushtextSidebar;
+
+/// Move-only, drop-safe guard tracking an in-flight off-GTK membership op (`S5B-4`).
+///
+/// Bound into the `spawn_blocking_then` completion state on the GTK thread so
+/// early exits, retry chains, duplicate refusals, and worker cancellation/panics
+/// always decrement `in_flight_membership_ops` and wake any waiting close flush.
+struct MembershipOpGuard {
+    sidebar: glib::WeakRef<LushtextSidebar>,
+    active: bool,
+}
+
+impl MembershipOpGuard {
+    fn acquire(sidebar: &LushtextSidebar) -> Self {
+        sidebar
+            .imp()
+            .persistence
+            .borrow_mut()
+            .state
+            .begin_membership_op();
+        Self {
+            sidebar: sidebar.downgrade(),
+            active: true,
+        }
+    }
+
+    fn finish(mut self, sidebar: &LushtextSidebar) {
+        self.release(sidebar);
+    }
+
+    fn release(&mut self, sidebar: &LushtextSidebar) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        sidebar
+            .imp()
+            .persistence
+            .borrow_mut()
+            .state
+            .finish_membership_op();
+        sidebar.drive_close_flush_after_membership_op();
+    }
+}
+
+impl Drop for MembershipOpGuard {
+    fn drop(&mut self) {
+        if self.active
+            && let Some(sidebar) = self.sidebar.upgrade()
+        {
+            self.release(&sidebar);
+        }
+    }
+}
 
 impl LushtextSidebar {
     /// Append one folder to an existing workspace and refresh dependent views.
@@ -53,10 +107,13 @@ impl LushtextSidebar {
             return;
         };
 
+        let guard = MembershipOpGuard::acquire(self);
         spawn_blocking_then(
-            self.clone(),
+            (self.clone(), guard),
             {
                 move || {
+                    #[cfg(feature = "test-utils")]
+                    crate::ui::sidebar::test_policy::delay_membership_worker();
                     let folder_identity = workspace_manager::folder_identity(&folder_path);
                     let existing_identities = workspace_manager::folder_identities(&existing_paths);
                     (
@@ -68,7 +125,7 @@ impl LushtextSidebar {
                     )
                 }
             },
-            |sidebar,
+            |(sidebar, guard),
              (
                 workspace_id,
                 folder_path,
@@ -83,6 +140,7 @@ impl LushtextSidebar {
                     &folder_identity,
                     &existing_identities,
                 );
+                guard.finish(&sidebar);
             },
         );
     }
