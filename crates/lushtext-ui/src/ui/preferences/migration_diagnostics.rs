@@ -282,8 +282,15 @@ fn entry_subtitle(entry: &ActionableMigrationEntry) -> String {
 
 impl LushtextPreferences {
     /// Mount and refresh the standalone migration-diagnostics group on the Data page.
+    ///
+    /// Idempotent across repeated calls: the group is created once per
+    /// `LushtextPreferences` dialog and refreshed on every call.
     #[must_use]
     pub fn mount_migration_diagnostics(&self) -> Option<MigrationDiagnosticsGroup> {
+        if let Some(existing) = self.imp().migration_diagnostics.get() {
+            existing.refresh();
+            return Some(existing.clone());
+        }
         let page = self
             .imp()
             .data_details_group
@@ -291,6 +298,7 @@ impl LushtextPreferences {
             .and_downcast::<libadwaita::PreferencesPage>()?;
         let group = MigrationDiagnosticsGroup::new();
         page.add(group.widget());
+        let _ = self.imp().migration_diagnostics.set(group.clone());
         group.refresh();
         Some(group)
     }

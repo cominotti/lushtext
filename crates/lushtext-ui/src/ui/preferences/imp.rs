@@ -13,7 +13,7 @@ use crate::ui::accessibility;
 use gtk4::{self, CompositeTemplate, gio, glib};
 use libadwaita::prelude::*;
 use libadwaita::subclass::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 /// Dynamic excluded-name rows managed inside `workspace_excluded_names_row`.
 #[derive(Default)]
@@ -168,6 +168,8 @@ pub struct LushtextPreferences {
     pub data_details_list: gtk4::ListBox,
     /// Consolidated Data-page scan, conversion, and focus-pending flags.
     pub data_flags: Cell<PreferencesDataFlags>,
+    /// Standalone migration-diagnostics group mounted into Preferences > Data once.
+    pub migration_diagnostics: OnceCell<super::migration_diagnostics::MigrationDiagnosticsGroup>,
     /// Throttles repeated Data-page format scan/apply outcome announcements.
     pub data_announcement_throttler: accessibility::AnnouncementThrottler,
 }
@@ -254,6 +256,7 @@ impl Default for LushtextPreferences {
             settings: crate::ui::settings_writes::shared(),
             data_details_list: gtk4::ListBox::new(),
             data_flags: Cell::default(),
+            migration_diagnostics: OnceCell::new(),
             data_announcement_throttler: accessibility::AnnouncementThrottler::default(),
         }
     }
@@ -455,6 +458,7 @@ impl LushtextPreferences {
         });
 
         self.obj().setup_set_aside_group();
+        let _ = self.obj().mount_migration_diagnostics();
         self.obj().run_data_scan_immediate();
         self.obj().refresh_set_aside_drafts();
     }

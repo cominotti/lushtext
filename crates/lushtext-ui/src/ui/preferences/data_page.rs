@@ -224,6 +224,9 @@ impl LushtextPreferences {
         imp.update_data_flags(|f| f.operation_inflight = false);
         imp.data_scan_button.set_sensitive(true);
         self.render_data_plan(plan, None);
+        if let Some(diagnostics) = imp.migration_diagnostics.get() {
+            diagnostics.refresh();
+        }
     }
 
     /// Announce the compact Data-page result row after a scan or apply attempt.
