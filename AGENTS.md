@@ -60,11 +60,11 @@ src/
 │   ├── automation/             # mod.rs, action_catalog.rs  # action metadata; bounded snapshot and readiness values
 │   ├── budgets/                # construction_spans.rs, responsiveness_budget.rs (Kani), list_budget.rs, attention_refresh.rs, size_units.rs
 │   ├── document/               # document_scale.rs, paragraph_boundary.rs, paragraph_profile_watch.rs (Kani), paragraph_wrap.rs, cursor_step.rs, surrounding_text.rs, highlight_chunking.rs, reanalysis_pacing.rs, language_guess.rs, protected_fold.rs, protected_install.rs (Kani), buffer_replacement.rs, editor_memory.rs, file_load.rs, plain_disposal.rs, encoding.rs, formatting_overrides.rs, held_input.rs
-│   ├── persistence/            # session.rs, draft.rs (Kani), recent_document.rs, note.rs, bookmark.rs, document_note.rs, folder_note.rs, sidecar_identity.rs, local_history.rs (Kani), migration_ledger.rs, settings_write_batch.rs (Kani)
+│   ├── persistence/            # session.rs, draft.rs (Kani), recent_document.rs, note.rs, bookmark.rs, document_note.rs, folder_note.rs, sidecar_identity.rs, local_history.rs (Kani), migration_ledger.rs, move_target.rs (Kani), orphan_relink.rs (Kani), settings_write_batch.rs (Kani)
 │   └── workspace/              # mod.rs, workspace_search.rs, workspace_visibility.rs, content_search.rs, palette.rs
 ├── services/                   # Application logic and driven adapters in `crates/lushtext-services/src/` (no GTK)
 │   ├── filesystem/             # Driven adapter: THE filesystem boundary (reads, metadata, traversal, mutation, lock.rs, durable writes, leftovers, fixtures); backend_tap.rs is test-only
-│   ├── persistence/            # Driven adapter: app_data_layout.rs, app_data_leftovers.rs, draft_service/, durable_write.rs (pub(crate)), format_upgrade/ (Kani), instance_lock.rs (Kani), json_format.rs, json_store.rs, local_history_service.rs + local_history_service/, migration_ledger.rs, recent_documents.rs, recovery_metadata/ (Kani), session_service.rs
+│   ├── persistence/            # Driven adapter: app_data_layout.rs, app_data_leftovers.rs, draft_service/, durable_write.rs (pub(crate)), format_upgrade/ (Kani), instance_lock.rs (Kani), json_format.rs, json_store.rs, local_history_service.rs + local_history_service/, migration_ledger.rs (tracked_rename, tracked_move), orphan_relink.rs, recent_documents.rs, recovery_metadata/ (Kani), session_service.rs
 │   ├── watch/                  # Driven adapter: workspace_watch.rs (materialized-scope watches)
 │   ├── coordination/           # Application service: single_flight.rs + single_flight/core.rs, protocol_drive.rs (pub(crate)), sync.rs, notifications.rs
 │   ├── editor_io/              # Application service: mod.rs + text_scans/ (load planning, decoding, save helpers, explicit-SIMD health scan)
@@ -86,7 +86,7 @@ src/
     ├── sidebar/                # workspace sidebar; see ui/sidebar/AGENTS.md
     ├── search_panel/           # workspace search and Replace All; see ui/search_panel/AGENTS.md
     ├── command_palette/, open_popover/  # Ctrl+Shift+P palette; Ctrl+K recent-document popover
-    ├── markdown_preview/, search_bar/, info_bar/, status_bar/, properties_panel/, preferences/  # preview; in-tab find; inline alerts; status bar; document properties; preferences (Data page, Preserved Drafts, excluded names, appearance.rs)
+    ├── markdown_preview/, search_bar/, info_bar/, status_bar/, properties_panel/, preferences/  # preview; in-tab find; inline alerts; status bar; document properties; preferences (Data page, Preserved Drafts, Orphaned History & Notes, excluded names, appearance.rs)
     ├── automation.rs           # the read-only D-Bus automation adapter
     ├── accessibility.rs, buffer_snapshot.rs, theme.rs, plain_disposal.rs  # accessibility helpers; chunked buffer snapshots; display theme setup; non-blocking payload disposal
     ├── settings_writes.rs      # the one coalescing GSettings writer (cross-cutting)

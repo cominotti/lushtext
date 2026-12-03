@@ -348,6 +348,95 @@ fn delete_sidecar_file(
     Ok(())
 }
 
+/// Delete one orphaned folder-note sidecar file directly by `sidecar_id`.
+pub(crate) fn delete_sidecar_by_id(
+    data_dir: &Path,
+    sidecar_id: &lushtext_model::values::SidecarId,
+) -> Result<(), FolderNoteError> {
+    let filename = note_storage::sidecar_filename(sidecar_id);
+    for path in [
+        folder_notes_dir(data_dir).join(&filename),
+        legacy_folder_notes_dir(data_dir).join(&filename),
+    ] {
+        fs_mutate::remove_file_if_exists(&path)
+            .map_err(|source| FolderNoteError::DeleteSidecar { path, source })?;
+    }
+    Ok(())
+}
+
+/// Explicitly relink one orphaned folder-note sidecar to `new_folder`, preserving
+/// both sides if `new_folder` already holds another distinct non-empty note.
+pub(crate) fn relink_sidecar_by_id(
+    data_dir: &Path,
+    source_sidecar_id: &lushtext_model::values::SidecarId,
+    new_folder: &Path,
+) -> Result<note_storage::NoteRelinkOutcome, FolderNoteError> {
+    let dir = folder_notes_dir(data_dir);
+    let source_path = dir.join(note_storage::sidecar_filename(source_sidecar_id));
+    let load = note_storage::load_json_file_recovering::<FolderNoteDocument>(
+        data_dir,
+        &source_path,
+        RecoveryMetadataClass::FolderNoteSidecar,
+    );
+    note_storage::trace_recovery_diagnostics(&load.diagnostics);
+    let Some(doc) = load.value else {
+        return Err(FolderNoteError::DeleteSidecar {
+            path: source_path,
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "orphaned folder-note sidecar missing",
+            ),
+        });
+    };
+
+    let new_identity = resolve_folder_note_identity(new_folder)?;
+    let new_sidecar_path = folder_note_sidecar_path(data_dir, &new_identity);
+    let _guard =
+        crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&new_sidecar_path)
+            .map_err(FolderNoteError::from)?;
+
+    let target_load = note_storage::load_json_file_recovering::<FolderNoteDocument>(
+        data_dir,
+        &new_sidecar_path,
+        RecoveryMetadataClass::FolderNoteSidecar,
+    );
+    note_storage::trace_recovery_diagnostics(&target_load.diagnostics);
+    if let Some(existing) = target_load.value
+        && !existing.note.is_empty()
+        && source_path != new_sidecar_path
+    {
+        if existing.note.text == doc.note.text {
+            fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+                FolderNoteError::DeleteSidecar {
+                    path: source_path,
+                    source,
+                }
+            })?;
+            return Ok(note_storage::NoteRelinkOutcome::Relinked(
+                new_identity.sidecar_id,
+            ));
+        }
+        return Ok(note_storage::NoteRelinkOutcome::ConflictPreserved);
+    }
+
+    let updated = FolderNoteDocument {
+        identity: new_identity.clone(),
+        note: doc.note,
+    };
+    save_document_guarded(data_dir, &new_sidecar_path, &updated)?;
+    if source_path != new_sidecar_path {
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            FolderNoteError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+    }
+    Ok(note_storage::NoteRelinkOutcome::Relinked(
+        new_identity.sidecar_id,
+    ))
+}
+
 /// Move folder-note sidecars after an in-app folder-directory rename.
 ///
 /// Returns the number of sidecars that were rewritten.

@@ -31,6 +31,9 @@ mod notes;
 #[path = "integration/local_history.rs"]
 mod local_history;
 
+#[path = "integration/move_and_relink.rs"]
+mod move_and_relink;
+
 #[path = "integration/search_replace.rs"]
 mod search_replace;
 

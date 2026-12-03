@@ -8,7 +8,7 @@ use std::path::Path;
 use lushtext_model::persistence::migration_ledger::{MigrationEntry, MigrationKind};
 use lushtext_model::values::{MigrationGeneration, UnixSecs};
 
-use crate::filesystem::{metadata as fs_metadata, write as fs_write};
+use crate::filesystem::{metadata as fs_metadata, types::WriteLabel, write as fs_write};
 
 use super::{
     MigrationDiagnostic, MigrationLedgerError, abort_pre_rename, begin_pre_rename, commit_rename,
@@ -84,8 +84,33 @@ pub enum TrackedRenameError {
 ///
 /// Returns [`TrackedRenameError`] if recording `PreRename` fails before touching
 /// disk, the destination already exists, or the rename fails before moving.
+#[cfg(test)]
+pub(super) static CROSS_DEVICE_FILE_FALLBACKS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CrossDevicePolicy {
+    Refuse,
+    DurableFileFallback,
+}
+
+/// Perform an exclusive, crash-safe file/folder rename and migrate all
+/// requested sidecar/history/draft/recent kinds under the single global
+/// migration-operation critical section.
+///
+/// # Errors
+///
+/// Returns [`TrackedRenameError`] if recording `PreRename` fails before touching
+/// disk, the destination already exists, or the rename fails before moving.
 pub fn execute_tracked_rename(
     request: TrackedRenameRequest<'_>,
+) -> Result<TrackedRenameOutcome, TrackedRenameError> {
+    execute_tracked_rename_with_policy(request, CrossDevicePolicy::Refuse)
+}
+
+pub(super) fn execute_tracked_rename_with_policy(
+    request: TrackedRenameRequest<'_>,
+    cross_device: CrossDevicePolicy,
 ) -> Result<TrackedRenameOutcome, TrackedRenameError> {
     let _operation_guard = migration_operation_lock()
         .lock()
@@ -101,7 +126,7 @@ pub fn execute_tracked_rename(
     )
     .map_err(TrackedRenameError::PreRenameLedger)?;
 
-    let durability = match rename_target_guarded(request.old_path, request.new_path) {
+    let durability = match rename_target_guarded(request.old_path, request.new_path, cross_device) {
         Ok(durability) => durability,
         Err(err) => {
             if let Err(abort_err) = abort_pre_rename(request.data_dir, generation) {
@@ -170,9 +195,10 @@ pub fn execute_tracked_rename(
     })
 }
 
-fn rename_target_guarded(
+pub(super) fn rename_target_guarded(
     old_path: &Path,
     new_path: &Path,
+    cross_device: CrossDevicePolicy,
 ) -> Result<TrackedRenameDurability, TrackedRenameError> {
     let source =
         fs_write::resolve_target_identity(old_path).map_err(TrackedRenameError::RenameIo)?;
@@ -210,6 +236,32 @@ fn rename_target_guarded(
             Err(TrackedRenameError::DestinationExists {
                 name: destination_name(),
             })
+        }
+        Err(fs_write::DurableWriteError::BeforeRename(error))
+            if matches!(cross_device, CrossDevicePolicy::DurableFileFallback)
+                && fs_write::is_cross_device(&error) =>
+        {
+            if matches!(
+                fs_metadata::path_status(new_path),
+                Ok(crate::filesystem::types::PathStatus::File
+                    | crate::filesystem::types::PathStatus::Directory
+                    | crate::filesystem::types::PathStatus::Other)
+            ) {
+                return Err(TrackedRenameError::DestinationExists {
+                    name: destination_name(),
+                });
+            }
+            #[cfg(test)]
+            CROSS_DEVICE_FILE_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            match fs_write::move_durable(old_path, new_path, WriteLabel::SIDEBAR_MOVE) {
+                Ok(()) => Ok(TrackedRenameDurability::Confirmed),
+                Err(move_err) if move_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Err(TrackedRenameError::DestinationExists {
+                        name: destination_name(),
+                    })
+                }
+                Err(move_err) => Err(TrackedRenameError::RenameIo(move_err)),
+            }
         }
         Err(fs_write::DurableWriteError::BeforeRename(error)) => {
             Err(TrackedRenameError::RenameIo(error))

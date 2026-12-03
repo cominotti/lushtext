@@ -396,6 +396,13 @@ marking new ones `UNCLASSIFIED`; review the diff).
 |---|---|---|---|---|
 | `crates/lushtext-model/src/persistence/migration_ledger/protocol.rs` | `PROTOCOL_KIND_COUNT` | 6 | out: tool | verification model scope (Kani harnesses and conformance driver; matches `MigrationKind::ALL.len()`) |
 
+### `crates/lushtext-model/src/persistence/orphan_relink.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-model/src/persistence/orphan_relink.rs` | `ORPHAN_SUGGESTION_MAX_CANDIDATES` | 512 | cap | maximum workspace candidate paths checked during bounded advisory matching per orphan (`move-files-and-relink-orphaned-sidecars`) |
+| `crates/lushtext-model/src/persistence/orphan_relink.rs` | `ORPHAN_SUGGESTION_MAX_MILLIS` | 50 | out: time | wall-clock millisecond cap per orphan advisory candidate scan (`move-files-and-relink-orphaned-sidecars`) |
+
 ### `crates/lushtext-model/src/persistence/recent_document.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

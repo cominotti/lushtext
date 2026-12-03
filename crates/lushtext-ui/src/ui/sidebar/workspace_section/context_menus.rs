@@ -88,6 +88,8 @@ pub(super) struct FileContextMenuWiring {
     move_folder_down_action: gio::SimpleAction,
     /// Removes a configured top-level folder from its workspace.
     remove_folder_action: gio::SimpleAction,
+    /// Moves a non-root file or folder to another folder via chooser.
+    move_to_folder_action: gio::SimpleAction,
 }
 
 /// Static description of one item in the file-navigation context menu.
@@ -138,6 +140,12 @@ const FILE_CREATE_CONTEXT_MENU_SPECS: &[PopoverMenuActionSpec] = &[
     },
 ];
 const FILE_EDIT_CONTEXT_MENU_SPECS: &[PopoverMenuActionSpec] = &[
+    PopoverMenuActionSpec {
+        id: "file-move-to-folder",
+        label: "Move to Folder…",
+        action: "section.move-to-folder",
+        description: "Move the selected file or folder into another folder",
+    },
     PopoverMenuActionSpec {
         id: "file-rename",
         label: "Rename",
@@ -451,6 +459,9 @@ fn show_file_context_menu_for_row(
         });
     wiring.move_folder_up_action.set_enabled(can_move_up);
     wiring.move_folder_down_action.set_enabled(can_move_down);
+    wiring
+        .move_to_folder_action
+        .set_enabled(!is_workspace_folder && !file_item.is_placeholder());
 
     if let (Some(popover), Some(menu_box)) = (popover, menu_box) {
         let item_kind = if is_workspace_folder {
@@ -665,6 +676,16 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
     });
     action_group.add_action(&new_dir_action);
 
+    let move_to_folder_action = gio::SimpleAction::new("move-to-folder", None);
+    let section_weak = obj.downgrade();
+    move_to_folder_action.connect_activate(move |_, _| {
+        if let Some(section) = section_weak.upgrade() {
+            popdown_context_popovers(&section);
+            section.prompt_move_to_folder();
+        }
+    });
+    action_group.add_action(&move_to_folder_action);
+
     let rename_action = gio::SimpleAction::new("rename", None);
     let section_weak = obj.downgrade();
     rename_action.connect_activate(move |_, _| {
@@ -695,6 +716,7 @@ pub(super) fn setup_file_context_menu(imp: &imp::LushtextWorkspaceSection) {
         move_folder_up_action,
         move_folder_down_action,
         remove_folder_action,
+        move_to_folder_action,
     };
     imp.tree_state.borrow_mut().context_menus.file_menu = Some(imp::FileContextMenuWidgets {
         popover,
@@ -810,6 +832,16 @@ pub(super) fn setup_header_context_menu(imp: &imp::LushtextWorkspaceSection) {
         }
     });
     action_group.add_action(&add_folder_action);
+
+    let move_to_folder_action = gio::SimpleAction::new("move-to-folder", None);
+    let section_weak = obj.downgrade();
+    move_to_folder_action.connect_activate(move |_, _| {
+        if let Some(section) = section_weak.upgrade() {
+            popdown_context_popovers(&section);
+            section.prompt_move_to_folder();
+        }
+    });
+    action_group.add_action(&move_to_folder_action);
 
     let rename_action = gio::SimpleAction::new("rename", None);
     let section_weak = obj.downgrade();

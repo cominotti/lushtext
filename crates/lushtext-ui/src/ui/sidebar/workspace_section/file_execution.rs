@@ -473,43 +473,16 @@ impl super::LushtextWorkspaceSection {
                             section.notify_file_renamed(&old_path, &new_path);
                         }
 
-                        if let RenameDurability::Unconfirmed(error) = &durability {
-                            tracing::warn!(
-                                "Renamed {} to {}, but its durability is unconfirmed: {}",
-                                old_path.display(),
-                                new_path.display(),
-                                error
-                            );
-                        }
-                        if let Some(warning) =
-                            rename_durability_warning(&durability, &new_name_owned)
-                        {
-                            section.emit_message(&warning, RENAME_DURABILITY_WARNING_SEVERITY);
-                        }
-                        if !kind_failures.is_empty() || commit_warning.is_some() {
-                            if let Some(ref msg) = commit_warning {
-                                tracing::warn!(
-                                    "Post-rename ledger commit warning for {} -> {}: {}",
-                                    old_path.display(),
-                                    new_path.display(),
-                                    msg
-                                );
-                            }
-                            for diag in &kind_failures {
-                                tracing::warn!(
-                                    "Post-rename {} migration deferred (generation {}): {}",
-                                    diag.kind.label(),
-                                    diag.generation,
-                                    diag.message
-                                );
-                            }
-                            section.emit_message(
-                                &format!(
-                                    "Renamed to {new_name_owned}, but some app metadata could not move yet; check Preferences → Data."
-                                ),
-                                NotificationSeverity::Warning,
-                            );
-                        }
+                        report_post_transition_warnings(
+                            &section,
+                            "Renamed",
+                            &old_path,
+                            &new_path,
+                            &new_name_owned,
+                            &durability,
+                            &kind_failures,
+                            commit_warning.as_deref(),
+                        );
                     }
                     Err(RenameFailure::Refused(refusal)) => {
                         // Refusing is the whole point: the platform rename
@@ -926,6 +899,57 @@ pub(super) fn cancel_rename(entry: &gtk4::Entry, label: &gtk4::Label, content_bo
     }
     content_box.remove(entry);
     label.set_visible(true);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared warning emitter for inline rename and tracked move completions"
+)]
+pub(super) fn report_post_transition_warnings(
+    section: &super::LushtextWorkspaceSection,
+    verb: &str,
+    old_path: &Path,
+    new_path: &Path,
+    display_name: &str,
+    durability: &RenameDurability,
+    kind_failures: &[lushtext_services::persistence::migration_ledger::MigrationDiagnostic],
+    commit_warning: Option<&str>,
+) {
+    if let RenameDurability::Unconfirmed(error) = durability {
+        tracing::warn!(
+            "{verb} {} to {}, but its durability is unconfirmed: {}",
+            old_path.display(),
+            new_path.display(),
+            error
+        );
+    }
+    if let Some(warning) = rename_durability_warning(durability, display_name) {
+        section.emit_message(&warning, RENAME_DURABILITY_WARNING_SEVERITY);
+    }
+    if !kind_failures.is_empty() || commit_warning.is_some() {
+        if let Some(msg) = commit_warning {
+            tracing::warn!(
+                "Post-{verb} ledger commit warning for {} -> {}: {}",
+                old_path.display(),
+                new_path.display(),
+                msg
+            );
+        }
+        for diag in kind_failures {
+            tracing::warn!(
+                "Post-{verb} {} migration deferred (generation {}): {}",
+                diag.kind.label(),
+                diag.generation,
+                diag.message
+            );
+        }
+        section.emit_message(
+            &format!(
+                "{verb} to {display_name}, but some app metadata could not move yet; check Preferences → Data."
+            ),
+            NotificationSeverity::Warning,
+        );
+    }
 }
 
 #[cfg(test)]

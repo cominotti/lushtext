@@ -1321,3 +1321,213 @@ fn test_migration_diagnostics_group_surfaces_exhausted_and_needs_attention_with_
             .expect("load moved bookmark");
     assert_eq!(moved.bookmarks.len(), 1);
 }
+
+fn find_button_by_label_in(root: &impl IsA<gtk4::Widget>, target: &str) -> Option<gtk4::Button> {
+    let mut stack = vec![root.as_ref().clone()];
+    while let Some(widget) = stack.pop() {
+        if let Ok(button) = widget.clone().downcast::<gtk4::Button>()
+            && button.label().as_deref() == Some(target)
+        {
+            return Some(button);
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            stack.push(current.clone());
+            child = current.next_sibling();
+        }
+    }
+    None
+}
+
+#[test]
+fn test_orphan_relink_group_stays_hidden_when_empty() {
+    let _data_dir = isolated_data_dir();
+    let prefs = LushtextPreferences::new();
+    let group = prefs
+        .mount_orphan_relink()
+        .expect("mount orphan relink onto Data page");
+    wait_until(Duration::from_secs(5), || group.scan_completed());
+    assert!(
+        !group.widget().is_visible(),
+        "empty orphan relink group should remain hidden"
+    );
+    assert!(group.items().is_empty());
+}
+
+#[test]
+fn test_orphan_relink_advisory_match_never_auto_applies_and_relinks_on_confirm() {
+    let data_dir = isolated_data_dir();
+    let ws_root = tempfile::tempdir().expect("ws root");
+    let missing_file = ws_root.path().join("old-location.txt");
+    let relocated_file = ws_root.path().join("new-location.txt");
+    fixture::write_text(&missing_file, "preserved history payload\n");
+
+    let mut workspaces = lushtext_model::workspace::WorkspacesFile::default();
+    workspaces
+        .workspaces
+        .push(lushtext_model::workspace::WorkspaceConfig::with_one_folder(
+            lushtext_model::workspace::WorkspaceId::new("ws-orphan-prefs"),
+            "OrphanPrefs",
+            ws_root.path().to_path_buf(),
+        ));
+    lushtext_services::workspace::workspace_manager::save(data_dir.path(), &workspaces)
+        .expect("save workspaces.json");
+
+    lushtext_services::persistence::local_history_service::capture_snapshot_for_path(
+        data_dir.path(),
+        &missing_file,
+        "preserved history payload\n",
+        lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin::Save,
+        lushtext_services::persistence::local_history_service::LocalHistoryCapturePolicy::PreserveDuplicate,
+    )
+    .expect("capture snapshot");
+    let orphan_id =
+        lushtext_services::persistence::local_history_service::resolve_document_identity(
+            &missing_file,
+        )
+        .expect("orphan identity")
+        .sidecar_id;
+    fixture::remove_file(&missing_file);
+    fixture::write_text(&relocated_file, "preserved history payload\n");
+
+    let host_window = crate::common::test_window();
+    crate::common::present_window(&host_window);
+    let prefs = LushtextPreferences::new();
+    prefs.present(Some(&host_window));
+    wait_until(Duration::from_secs(5), || {
+        host_window.visible_dialog().is_some()
+    });
+    let group = prefs
+        .mount_orphan_relink()
+        .expect("mount orphan relink onto Data page");
+    let relink_name = format!("orphan-relink-{}", orphan_id.as_str());
+    wait_until(Duration::from_secs(5), || {
+        group.scan_completed()
+            && group.widget().is_visible()
+            && find_button_by_widget_name(group.widget(), &relink_name).is_some()
+    });
+
+    AccessibleAudit::new()
+        .properties(&[
+            gtk4::AccessibleProperty::Label,
+            gtk4::AccessibleProperty::Description,
+        ])
+        .assert_on(group.widget());
+    let relink_btn =
+        find_button_by_widget_name(group.widget(), &relink_name).expect("relink button");
+    AccessibleAudit::new()
+        .properties(&[
+            gtk4::AccessibleProperty::Label,
+            gtk4::AccessibleProperty::Description,
+        ])
+        .assert_on(&relink_btn);
+
+    relink_btn.emit_clicked();
+    wait_until(Duration::from_secs(5), || {
+        host_window
+            .visible_dialog()
+            .and_then(|d| d.downcast::<libadwaita::AlertDialog>().ok())
+            .is_some()
+    });
+
+    // Advisory suggestion dialog must NOT have modified disk yet.
+    assert!(
+        lushtext_services::persistence::local_history_service::list_snapshots_for_path(
+            data_dir.path(),
+            &relocated_file
+        )
+        .expect("list target snapshots")
+        .is_empty(),
+        "advisory suggestion must never auto-relink before explicit confirmation"
+    );
+
+    let alert = host_window
+        .visible_dialog()
+        .and_downcast::<libadwaita::AlertDialog>()
+        .expect("advisory confirmation alert dialog");
+    find_button_by_label_in(&alert, "Relink to Suggested")
+        .expect("Relink to Suggested button")
+        .emit_clicked();
+
+    wait_until(Duration::from_secs(5), || {
+        !group.widget().is_visible() && group.items().is_empty()
+    });
+    assert_eq!(
+        lushtext_services::persistence::local_history_service::list_snapshots_for_path(
+            data_dir.path(),
+            &relocated_file
+        )
+        .expect("list snapshots after confirm")
+        .len(),
+        1
+    );
+}
+
+#[test]
+fn test_orphan_relink_delete_requires_confirmation_and_removes_sidecar() {
+    let data_dir = isolated_data_dir();
+    let ws_root = tempfile::tempdir().expect("ws root");
+    let gone_file = ws_root.path().join("gone-bookmark.txt");
+    fixture::write_text(&gone_file, "line 1\n");
+    lushtext_services::notes::bookmark_service::save_for_path(
+        data_dir.path(),
+        &gone_file,
+        &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
+            lushtext_model::values::LineIndex::new(0),
+            Some("Anchor".to_string()),
+        )],
+    )
+    .expect("save bookmark");
+    let sidecar_id =
+        lushtext_services::notes::bookmark_service::resolve_document_identity(&gone_file)
+            .expect("bookmark identity")
+            .sidecar_id;
+    fixture::remove_file(&gone_file);
+
+    let host_window = crate::common::test_window();
+    crate::common::present_window(&host_window);
+    let prefs = LushtextPreferences::new();
+    prefs.present(Some(&host_window));
+    wait_until(Duration::from_secs(5), || {
+        host_window.visible_dialog().is_some()
+    });
+    let group = prefs
+        .mount_orphan_relink()
+        .expect("mount orphan relink onto Data page");
+    let delete_name = format!("orphan-delete-{}", sidecar_id.as_str());
+    wait_until(Duration::from_secs(5), || {
+        group.scan_completed()
+            && group.widget().is_visible()
+            && find_button_by_widget_name(group.widget(), &delete_name).is_some()
+    });
+
+    let delete_btn =
+        find_button_by_widget_name(group.widget(), &delete_name).expect("delete button");
+    delete_btn.emit_clicked();
+    wait_until(Duration::from_secs(5), || {
+        host_window
+            .visible_dialog()
+            .and_then(|d| d.downcast::<libadwaita::AlertDialog>().ok())
+            .is_some()
+    });
+
+    // Presenting delete confirmation must leave the orphan sidecar intact until confirmed.
+    assert_eq!(group.items().len(), 1);
+    let confirm_dialog = host_window
+        .visible_dialog()
+        .and_downcast::<libadwaita::AlertDialog>()
+        .expect("delete confirmation dialog");
+    find_button_by_label_in(&confirm_dialog, "Delete")
+        .expect("Delete button")
+        .emit_clicked();
+
+    wait_until(Duration::from_secs(5), || {
+        !group.widget().is_visible() && group.items().is_empty()
+    });
+    assert!(
+        lushtext_services::persistence::orphan_relink::scan_orphaned_sidecars(data_dir.path())
+            .expect("rescan orphans")
+            .items
+            .is_empty()
+    );
+}

@@ -23,6 +23,7 @@
 //! | `refresh_execution` | `execution` | targeted in-place and full refresh coalescing |
 //! | `folder_execution` | `execution` | top-level folder rows, the empty probe, focused-folder drilldown |
 //! | `file_execution` | `execution` | file create, inline rename, delete |
+//! | `move_execution` | `execution` | Move to Folder… chooser, validation, tracked move |
 //! | `peek_execution` | `execution` | `Space` file peek |
 //! | `reorder_execution` | `execution` | workspace-folder reorder drag and drop |
 //! | `watch` | `watch` | watcher install, mailbox reconcile, and target mirroring |
@@ -58,6 +59,7 @@ mod icon_presentation;
 // reference-counted object API and per-instance implementation data.
 mod imp;
 mod materialization_execution;
+mod move_execution;
 mod peek_execution;
 mod refresh_execution;
 mod reorder_execution;

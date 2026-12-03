@@ -296,7 +296,7 @@ impl LushtextPreferences {
     /// `LushtextPreferences` dialog and refreshed on every call.
     #[must_use]
     pub fn mount_migration_diagnostics(&self) -> Option<MigrationDiagnosticsGroup> {
-        if let Some(existing) = self.imp().migration_diagnostics.get() {
+        if let Some(existing) = self.imp().data_groups.migration_diagnostics.get() {
             existing.refresh();
             return Some(existing.clone());
         }
@@ -307,7 +307,11 @@ impl LushtextPreferences {
             .and_downcast::<libadwaita::PreferencesPage>()?;
         let group = MigrationDiagnosticsGroup::new();
         page.add(group.widget());
-        let _ = self.imp().migration_diagnostics.set(group.clone());
+        let _ = self
+            .imp()
+            .data_groups
+            .migration_diagnostics
+            .set(group.clone());
         group.refresh();
         Some(group)
     }

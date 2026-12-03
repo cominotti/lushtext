@@ -147,6 +147,15 @@ Expected screen-reader behavior includes:
   summary row; the warning is not repeated within a launch unless the area
   grows materially, and never after the review. The preserved body itself is
   never read out.
+- `Preferences > Data` shows an **Orphaned History & Notes** group only when saved
+  local history, bookmarks, document notes, or folder notes point to targets
+  missing from both display and canonical paths. Each row labels its `Relink…`
+  and icon-only `Delete` buttons with the orphaned item name; advisory matches
+  require explicit confirmation in an `AdwAlertDialog`, and deletion asks for
+  destructive confirmation (Cancel is default and Escape).
+- In the workspace sidebar context menu, non-root file and directory rows expose
+  **Move to Folder…** alongside Rename and Delete so keyboard users can
+  relocate files or subfolders across folders via the folder chooser.
 - Returning to the window refreshes the workspace sidebar and the command-palette
   file index so externally created files become reachable. This refresh is
   **silent**: it emits no announcement, and it preserves focus, selection, scroll

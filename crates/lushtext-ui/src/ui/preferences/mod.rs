@@ -11,6 +11,7 @@ mod appearance;
 mod data_page;
 mod excluded_names;
 pub mod migration_diagnostics;
+pub mod orphan_relink;
 mod preserved_drafts;
 
 pub(crate) use preserved_drafts::{drafts_phrase, lower_bound_prefix};
