@@ -37,5 +37,8 @@ mod search_replace;
 #[path = "integration/format_upgrade.rs"]
 mod format_upgrade;
 
+#[path = "integration/instance_lock.rs"]
+mod instance_lock;
+
 #[path = "integration/document_scale.rs"]
 mod document_scale;

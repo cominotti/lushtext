@@ -19,6 +19,7 @@ property-tests = ["test-utils"]
 encoding_rs          = { workspace = true }
 memchr               = { workspace = true }
 serde                = { workspace = true }
+sha2                 = { workspace = true }
 workspace-hack       = { version = "0.1", path = "../../workspace-hack" }
 
 [dev-dependencies]

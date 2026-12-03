@@ -87,6 +87,16 @@ pub struct RecentDocumentsState {
     pub(crate) save_debounce: Debounce,
 }
 
+/// Outcome of applying the startup disk load to in-memory recent entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RecentDocumentsLoadApply {
+    #[cfg(feature = "test-utils")]
+    IgnoredTestSeeded,
+    Applied {
+        merged_changed: bool,
+    },
+}
+
 impl RecentDocumentsState {
     pub(crate) fn flags(&self) -> RecentDocumentsFlags {
         self.flags.get()
@@ -143,6 +153,77 @@ impl RecentDocumentsState {
     pub(super) fn is_test_seeded(&self) -> bool {
         matches!(*self.load.borrow(), RecentDocumentsLoadPhase::TestSeeded)
     }
+
+    /// Enter `RecentDocumentsLoadPhase::Loading` unless a load is already in flight.
+    ///
+    /// Returns `true` when this call transitioned from non-loading into
+    /// `Loading` and must spawn the worker; returns `false` on re-entry so
+    /// in-flight `removed_while_loading` entries are never discarded.
+    pub(crate) fn begin_load(&self) -> bool {
+        if self.is_loading() {
+            return false;
+        }
+        self.load.replace(RecentDocumentsLoadPhase::Loading {
+            removed_while_loading: Vec::new(),
+        });
+        true
+    }
+
+    /// Record `path` as removed while the startup load is in flight so a stale
+    /// disk read cannot resurrect it on completion.
+    pub(crate) fn record_removal_if_loading(&self, path: &Path) {
+        if let RecentDocumentsLoadPhase::Loading {
+            removed_while_loading,
+        } = &mut *self.load.borrow_mut()
+        {
+            removed_while_loading.push(path.to_path_buf());
+        }
+    }
+
+    /// Finish an in-flight startup load, filtering any paths removed while
+    /// loading and merging if user mutations occurred after `load_generation`.
+    ///
+    /// Returns `None` when test-seeded state owns the entries, or `Some(save)`
+    /// telling the caller whether disk persistence should be rewritten because
+    /// a merge modified the loaded list.
+    pub(crate) fn apply_loaded_entries(
+        &self,
+        mut loaded_entries: Vec<RecentDocumentEntry>,
+        load_generation: RecentDocumentsGeneration,
+    ) -> RecentDocumentsLoadApply {
+        let removed_while_loading = {
+            let mut load = self.load.borrow_mut();
+            match std::mem::take(&mut *load) {
+                RecentDocumentsLoadPhase::Loading {
+                    removed_while_loading,
+                } => removed_while_loading,
+                #[cfg(feature = "test-utils")]
+                RecentDocumentsLoadPhase::TestSeeded => {
+                    *load = RecentDocumentsLoadPhase::TestSeeded;
+                    return RecentDocumentsLoadApply::IgnoredTestSeeded;
+                }
+                RecentDocumentsLoadPhase::Idle => Vec::new(),
+            }
+        };
+        if !removed_while_loading.is_empty() {
+            loaded_entries.retain(|entry| {
+                !removed_while_loading
+                    .iter()
+                    .any(|path| entry.matches_path(path))
+            });
+        }
+        let changed_after_load_started = self.flags().generation != load_generation;
+        let merged_loaded_rows = if changed_after_load_started {
+            let mut entries = self.entries.borrow_mut();
+            recent_documents::merge_loaded_entries(&mut entries, loaded_entries)
+        } else {
+            self.entries.replace(loaded_entries);
+            true
+        };
+        RecentDocumentsLoadApply::Applied {
+            merged_changed: changed_after_load_started && merged_loaded_rows,
+        }
+    }
 }
 
 /// Quiet window before a burst of recent-document mutations is written to disk.
@@ -156,9 +237,9 @@ impl LushtextWindow {
     /// Stage 1: recover the durable record without blocking startup.
     pub(super) fn load_recent_documents_async(&self) {
         let state = &self.imp().recent_documents;
-        state.load.replace(RecentDocumentsLoadPhase::Loading {
-            removed_while_loading: Vec::new(),
-        });
+        if !state.begin_load() {
+            return;
+        }
         let load_generation = state.flags().generation;
         spawn_blocking_then(
             self.clone(),
@@ -169,42 +250,18 @@ impl LushtextWindow {
                 (loaded, should_save)
             },
             move |window, (loaded, should_save)| {
-                let state = &window.imp().recent_documents;
-                let removed_while_loading = {
-                    let mut load = state.load.borrow_mut();
-                    match std::mem::take(&mut *load) {
-                        RecentDocumentsLoadPhase::Loading {
-                            removed_while_loading,
-                        } => removed_while_loading,
-                        #[cfg(feature = "test-utils")]
-                        RecentDocumentsLoadPhase::TestSeeded => {
-                            *load = RecentDocumentsLoadPhase::TestSeeded;
-                            return;
-                        }
-                        RecentDocumentsLoadPhase::Idle => Vec::new(),
-                    }
-                };
                 for diagnostic in &loaded.diagnostics {
                     tracing::warn!("{diagnostic}");
                 }
-                let mut loaded_entries = loaded.entries;
-                if !removed_while_loading.is_empty() {
-                    loaded_entries.retain(|entry| {
-                        !removed_while_loading
-                            .iter()
-                            .any(|path| entry.matches_path(path))
-                    });
-                }
-                let changed_after_load_started = state.flags().generation != load_generation;
-                let merged_loaded_rows = if changed_after_load_started {
-                    let mut entries = state.entries.borrow_mut();
-                    recent_documents::merge_loaded_entries(&mut entries, loaded_entries)
-                } else {
-                    state.entries.replace(loaded_entries);
-                    true
-                };
+                let state = &window.imp().recent_documents;
+                let merged_changed =
+                    match state.apply_loaded_entries(loaded.entries, load_generation) {
+                        RecentDocumentsLoadApply::Applied { merged_changed } => merged_changed,
+                        #[cfg(feature = "test-utils")]
+                        RecentDocumentsLoadApply::IgnoredTestSeeded => return,
+                    };
                 window.refresh_open_popover_rows();
-                if should_save || (changed_after_load_started && merged_loaded_rows) {
+                if should_save || merged_changed {
                     window.schedule_recent_documents_save();
                 }
             },
@@ -236,12 +293,7 @@ impl LushtextWindow {
     /// in flight so the completion cannot bring it back.
     pub(super) fn remove_recent_document(&self, path: &Path) {
         let state = &self.imp().recent_documents;
-        if let RecentDocumentsLoadPhase::Loading {
-            removed_while_loading,
-        } = &mut *state.load.borrow_mut()
-        {
-            removed_while_loading.push(path.to_path_buf());
-        }
+        state.record_removal_if_loading(path);
         {
             let mut entries = state.entries.borrow_mut();
             recent_documents::remove(&mut entries, path);
@@ -336,5 +388,45 @@ impl LushtextWindow {
             .replace(RecentDocumentsLoadPhase::TestSeeded);
         self.imp().recent_documents.entries.replace(entries);
         self.refresh_open_popover_rows();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lushtext_model::values::UnixSecs;
+
+    #[test]
+    fn concurrent_begin_load_preserves_removed_while_loading_and_filters_completion() {
+        let state = RecentDocumentsState::default();
+        assert!(state.begin_load());
+        let load_generation = state.flags().generation;
+
+        let removed = PathBuf::from("/tmp/removed-during-load.txt");
+        let kept = PathBuf::from("/tmp/kept-during-load.txt");
+        state.record_removal_if_loading(&removed);
+        state.update_flags(|flags| flags.generation = flags.generation.next());
+
+        assert!(
+            !state.begin_load(),
+            "re-entrant load must be ignored while Loading is active"
+        );
+        assert_eq!(state.removed_while_loading(), vec![removed.clone()]);
+
+        let loaded = vec![
+            RecentDocumentEntry::new(removed.clone(), None, UnixSecs::new(20)),
+            RecentDocumentEntry::new(kept.clone(), None, UnixSecs::new(10)),
+        ];
+        assert_eq!(
+            state.apply_loaded_entries(loaded, load_generation),
+            RecentDocumentsLoadApply::Applied {
+                merged_changed: true
+            }
+        );
+        assert!(!state.is_loading());
+
+        let entries = state.entries.borrow();
+        assert!(!entries.iter().any(|entry| entry.matches_path(&removed)));
+        assert!(entries.iter().any(|entry| entry.matches_path(&kept)));
     }
 }

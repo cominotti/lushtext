@@ -7,6 +7,7 @@ pub mod app_data_leftovers;
 pub mod draft_service;
 pub(crate) mod durable_write;
 pub mod format_upgrade;
+pub mod instance_lock;
 pub mod json_format;
 pub mod json_store;
 mod local_history_error;

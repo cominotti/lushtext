@@ -7,8 +7,9 @@
 //! This module keeps that identity shaping explicit and deterministic without
 //! pulling GTK or blocking I/O into the model layer.
 
-use crate::values::{SidecarId, UnixMillis, UnixSecs};
+use crate::values::{ContentSha256, FileIdentity, SidecarId, UnixMillis, UnixSecs};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,6 +27,12 @@ pub struct DocumentSidecarIdentity {
     pub canonical_path: PathBuf,
     /// Deterministic hash of `canonical_path`, used as the sidecar filename stem.
     pub sidecar_id: SidecarId,
+    /// Advisory platform `(device, inode)` captured from the canonical target when available.
+    ///
+    /// Strictly informational for future manual orphan-relink UI; never used for
+    /// automatic migration or pathless matching.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_file_identity: Option<FileIdentity>,
 }
 
 impl DocumentSidecarIdentity {
@@ -33,11 +40,29 @@ impl DocumentSidecarIdentity {
     /// canonical filesystem path.
     #[must_use]
     pub fn from_paths(display_path: PathBuf, canonical_path: PathBuf) -> Self {
+        Self::from_paths_with_identity(display_path, canonical_path, None)
+    }
+
+    /// Build a stable identity carrying an optional advisory [`FileIdentity`].
+    #[must_use]
+    pub fn from_paths_with_identity(
+        display_path: PathBuf,
+        canonical_path: PathBuf,
+        last_file_identity: Option<FileIdentity>,
+    ) -> Self {
         Self {
             sidecar_id: SidecarId::new(stable_path_hash(&canonical_path)),
             display_path,
             canonical_path,
+            last_file_identity,
         }
+    }
+
+    /// Attach an optional advisory [`FileIdentity`] to this sidecar identity.
+    #[must_use]
+    pub const fn with_last_file_identity(mut self, identity: Option<FileIdentity>) -> Self {
+        self.last_file_identity = identity;
+        self
     }
 
     /// Return heap bytes retained by owned paths and the stable identifier.
@@ -53,31 +78,52 @@ impl DocumentSidecarIdentity {
     }
 }
 
-/// Generate a deterministic sidecar hash from a canonical path.
+/// Generate a deterministic sidecar hash from lossless path bytes.
 ///
-/// A small explicit FNV-1a hash is used instead of `DefaultHasher` so sidecar
-/// filenames remain stable across Rust versions and process launches.
+/// Uses the first 16 bytes (128-bit lowercase hex prefix) of SHA-256 over
+/// `path.as_os_str().as_encoded_bytes()`, eliminating lossy UTF-8 collisions
+/// while keeping filenames compact inside deep data directories.
 #[must_use]
 pub fn stable_path_hash(path: &Path) -> String {
-    stable_bytes_hash(path.to_string_lossy().as_bytes())
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    let mut out = String::with_capacity(32);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for &byte in &digest[..16] {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    out
 }
 
-/// Generate a deterministic hash from arbitrary bytes.
-///
-/// Local history reuses the same explicit hash for snapshot deduplication so
-/// persistence never relies on process-randomized hash seeds.
-#[must_use]
-pub fn stable_bytes_hash(bytes: &[u8]) -> String {
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+/// Streaming SHA-256 accumulator returning a validated [`ContentSha256`].
+#[derive(Clone, Debug, Default)]
+pub struct Sha256Hasher(Sha256);
 
-    let mut hash = FNV_OFFSET;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(FNV_PRIME);
+impl Sha256Hasher {
+    /// Create a fresh SHA-256 hasher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(Sha256::new())
     }
 
-    format!("{hash:016x}")
+    /// Feed a chunk of bytes into the digest.
+    pub fn update(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    /// Finalize the stream into a validated [`ContentSha256`].
+    #[must_use]
+    pub fn finalize(self) -> ContentSha256 {
+        let digest: [u8; 32] = self.0.finalize().into();
+        ContentSha256::from_bytes(digest)
+    }
+}
+
+/// Compute the full validated SHA-256 [`ContentSha256`] digest of `bytes`.
+#[must_use]
+pub fn sha256_digest(bytes: &[u8]) -> ContentSha256 {
+    let digest: [u8; 32] = Sha256::digest(bytes).into();
+    ContentSha256::from_bytes(digest)
 }
 
 /// Generate a collision-resistant ID for newly persisted records.
@@ -129,9 +175,22 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
-    fn stable_bytes_hash_changes_with_content() {
-        assert_ne!(stable_bytes_hash(b"alpha"), stable_bytes_hash(b"beta"));
+    fn distinct_non_utf8_paths_produce_distinct_sidecar_ids() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let path_a = Path::new(OsStr::from_bytes(b"/tmp/\xff/note.txt"));
+        let path_b = Path::new(OsStr::from_bytes(b"/tmp/\xfe/note.txt"));
+        let id_a = DocumentSidecarIdentity::from_paths(path_a.to_path_buf(), path_a.to_path_buf());
+        let id_b = DocumentSidecarIdentity::from_paths(path_b.to_path_buf(), path_b.to_path_buf());
+        assert_ne!(id_a.sidecar_id, id_b.sidecar_id);
+    }
+
+    #[test]
+    fn sha256_digest_changes_with_content() {
+        assert_ne!(sha256_digest(b"alpha"), sha256_digest(b"beta"));
     }
 
     #[test]
@@ -150,6 +209,25 @@ mod tests {
         assert_eq!(
             identity.sidecar_id.as_str(),
             stable_path_hash(Path::new("/tmp/real.rs"))
+        );
+        assert_eq!(identity.sidecar_id.as_str().len(), 32);
+        assert_eq!(identity.last_file_identity, None);
+
+        let with_id = identity.with_last_file_identity(Some(FileIdentity {
+            device: 7,
+            inode: 42,
+        }));
+        let json = serde_json::to_string(&with_id).expect("serialize identity");
+        let parsed: DocumentSidecarIdentity =
+            serde_json::from_str(&json).expect("deserialize identity");
+        assert_eq!(parsed, with_id);
+    }
+
+    #[test]
+    fn sha256_digest_matches_known_empty_vector() {
+        assert_eq!(
+            sha256_digest(b"").to_hex(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
         );
     }
 

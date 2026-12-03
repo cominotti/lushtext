@@ -11,10 +11,10 @@ use std::path::{Path, PathBuf};
 use crate::persistence::json_format::{
     KIND_BOOKMARK_SIDECAR, KIND_DOCUMENT_NOTE_SIDECAR, KIND_DRAFT_MANIFEST,
     KIND_FOLDER_NOTE_SIDECAR, KIND_LEGACY_WORKSPACE_NOTE_SIDECAR, KIND_LOCAL_HISTORY_INDEX,
-    KIND_MIGRATION_LEDGER, KIND_REPLACE_UNDO_CLEANUP_MARKER, KIND_REPLACE_UNDO_ENTRY,
-    KIND_REPLACE_UNDO_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY, KIND_RETIRED_REPLACE_UNDO_BACKUP,
-    KIND_SAVED_SEARCHES, KIND_SEARCH_HISTORY, KIND_SESSION, KIND_WORKSPACE_STATE,
-    SUPPORTED_JSON_VERSION,
+    KIND_MIGRATION_LEDGER, KIND_RECENT_DOCUMENTS, KIND_REPLACE_UNDO_CLEANUP_MARKER,
+    KIND_REPLACE_UNDO_ENTRY, KIND_REPLACE_UNDO_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY,
+    KIND_RETIRED_REPLACE_UNDO_BACKUP, KIND_SAVED_SEARCHES, KIND_SEARCH_HISTORY, KIND_SESSION,
+    KIND_WORKSPACE_STATE, supported_version,
 };
 
 /// Default maximum number of sidecar files scanned per app-owned sidecar directory.
@@ -90,6 +90,8 @@ impl Default for FormatScanBounds {
 pub enum FormatMetadataKind {
     /// Persisted workspace folders and current workspace scope.
     WorkspaceState,
+    /// Recently opened document list.
+    RecentDocuments,
     /// Global tab/session restore state.
     Session,
     /// Draft manifest that maps draft IDs to plain draft body files.
@@ -133,6 +135,7 @@ impl FormatMetadataKind {
     pub const fn json_kind(self) -> Option<&'static str> {
         match self {
             Self::WorkspaceState => Some(KIND_WORKSPACE_STATE),
+            Self::RecentDocuments => Some(KIND_RECENT_DOCUMENTS),
             Self::Session => Some(KIND_SESSION),
             Self::DraftManifest => Some(KIND_DRAFT_MANIFEST),
             Self::DraftBody | Self::ReplaceUndoBody => None,
@@ -157,6 +160,7 @@ impl FormatMetadataKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::WorkspaceState => "workspace state",
+            Self::RecentDocuments => "recent documents",
             Self::Session => "session",
             Self::DraftManifest => "draft manifest",
             Self::DraftBody => "draft body",
@@ -181,7 +185,7 @@ impl FormatMetadataKind {
     #[must_use]
     pub const fn startup_critical(self) -> bool {
         match self {
-            Self::SavedSearches | Self::SearchHistory => false,
+            Self::RecentDocuments | Self::SavedSearches | Self::SearchHistory => false,
             Self::WorkspaceState
             | Self::Session
             | Self::DraftManifest
@@ -334,10 +338,10 @@ pub enum FormatInventoryDiagnostic {
     },
 }
 
-/// Return the latest format version used by the public JSON envelope.
+/// Return the latest format version supported for `kind`, if registered.
 #[must_use]
-pub const fn latest_format_version() -> u32 {
-    SUPPORTED_JSON_VERSION
+pub const fn latest_format_version_for(kind: &str) -> Option<u32> {
+    supported_version(kind)
 }
 
 #[cfg(test)]
@@ -348,6 +352,11 @@ mod tests {
     fn metadata_kind_labels_and_startup_policy_are_stable() {
         let cases = [
             (FormatMetadataKind::WorkspaceState, "workspace state", true),
+            (
+                FormatMetadataKind::RecentDocuments,
+                "recent documents",
+                false,
+            ),
             (FormatMetadataKind::Session, "session", true),
             (FormatMetadataKind::DraftManifest, "draft manifest", true),
             (FormatMetadataKind::DraftBody, "draft body", true),

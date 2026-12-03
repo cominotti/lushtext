@@ -778,7 +778,9 @@ minimap fit functions, the adaptive-shell layout and breakpoint, the
 workspace-sidebar width presets, the side-by-side preview-width clamp, and the
 document scale policy (its monotonicity, the GTK-matching paragraph-boundary
 function and slice choice, the paragraph profile's independence of slicing,
-and the edit-time paragraph watch against recomputation).
+and the edit-time paragraph watch against recomputation), and persistence
+v1 policies (draft backing freshness, local-history retention, legacy
+converter chains, and `.instance.lock` admission in `core-persistence-policies`).
 `invowk cmd kani` runs them with the pinned Kani version; ordinary builds and tests
 need no Kani install. CI runs every shard of the lane weekly and on dispatch,
 and the fast shards gated `pull-request` (among them `widgets-geometry` and

@@ -105,6 +105,8 @@ app_data_locations! {
     ReplaceCleanupMarker,
     /// The retired whole-file Replace All backup.
     RetiredReplaceBackup,
+    /// Advisory flock lockfile guarding single-process ownership of the data home.
+    InstanceLock,
 }
 
 /// What kind of entry a location is.
@@ -137,6 +139,9 @@ pub enum SweepCoverage {
     SweptLast,
     /// A file: its temps land in its parent, which is swept.
     ParentSwept,
+    /// Never swept and never uses durable-write temps (for example the live
+    /// advisory process lockfile).
+    NotSwept,
 }
 
 /// The order the sweep expands the two families in, after the main pass:
@@ -177,6 +182,7 @@ impl AppDataLocation {
             Self::ReplaceJournalManifest => "replace-backup-journal/manifest.json",
             Self::ReplaceCleanupMarker => "replace-backup-journal/cleanup-in-progress.json",
             Self::RetiredReplaceBackup => "replace-backup.json",
+            Self::InstanceLock => ".instance.lock",
         }
     }
 
@@ -219,7 +225,8 @@ impl AppDataLocation {
             | Self::SearchHistory
             | Self::RecentDocuments
             | Self::MigrationLedger
-            | Self::RetiredReplaceBackup => Self::Root,
+            | Self::RetiredReplaceBackup
+            | Self::InstanceLock => Self::Root,
         }
     }
 
@@ -253,7 +260,8 @@ impl AppDataLocation {
             | Self::MigrationLedger
             | Self::ReplaceJournalManifest
             | Self::ReplaceCleanupMarker
-            | Self::RetiredReplaceBackup => AppDataKind::File,
+            | Self::RetiredReplaceBackup
+            | Self::InstanceLock => AppDataKind::File,
         }
     }
 
@@ -284,6 +292,7 @@ impl AppDataLocation {
             | Self::ReplaceJournalManifest
             | Self::ReplaceCleanupMarker
             | Self::RetiredReplaceBackup => SweepCoverage::ParentSwept,
+            Self::InstanceLock => SweepCoverage::NotSwept,
         }
     }
 }
@@ -341,7 +350,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_location_is_swept_directly_last_or_through_a_swept_parent() {
+    fn every_location_is_swept_directly_last_through_a_swept_parent_or_exempt() {
         for location in AppDataLocation::ALL {
             match location.sweep() {
                 SweepCoverage::Swept | SweepCoverage::SweptLast => {
@@ -354,6 +363,10 @@ mod tests {
                         SweepCoverage::Swept,
                         "{location:?}'s parent is swept"
                     );
+                }
+                SweepCoverage::NotSwept => {
+                    assert_eq!(location, AppDataLocation::InstanceLock, "{location:?}");
+                    assert_eq!(location.kind(), AppDataKind::File, "{location:?}");
                 }
             }
         }
@@ -523,7 +536,7 @@ mod characterization {
     #[test]
     fn the_layout_resolves_every_location_as_the_services_did() {
         use crate::persistence::app_data_layout::{AppDataLayout, AppDataLocation as L};
-        let expected: [(L, &str); 23] = [
+        let expected: [(L, &str); 24] = [
             (L::Root, ""),
             (L::DraftsDir, "drafts"),
             (L::LocalHistoryDir, "local-history"),
@@ -553,6 +566,7 @@ mod characterization {
                 "replace-backup-journal/cleanup-in-progress.json",
             ),
             (L::RetiredReplaceBackup, "replace-backup.json"),
+            (L::InstanceLock, ".instance.lock"),
         ];
         assert_eq!(expected.map(|(location, _)| location), L::ALL);
         let layout = AppDataLayout::new(Path::new(ROOT));
@@ -644,6 +658,7 @@ mod characterization {
             ("folder-notes/a.json", "FolderNoteSidecar"),
             ("local-history/abc/index.json", "LocalHistoryIndex"),
             ("migration-ledger.json", "MigrationLedger"),
+            ("recent-documents.json", "RecentDocuments"),
             ("replace-backup-journal/bodies/e.body", "ReplaceUndoBody"),
             (
                 "replace-backup-journal/cleanup-in-progress.json",

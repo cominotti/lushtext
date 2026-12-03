@@ -10,7 +10,7 @@ use lushtext_services::persistence::format_upgrade::{
     FORMAT_UPGRADE_BACKUP_DIR, test_support::ConverterRegistry,
 };
 use lushtext_services::persistence::json_format::{
-    KIND_BOOKMARK_SIDECAR, KIND_SESSION, SUPPORTED_JSON_VERSION,
+    KIND_BOOKMARK_SIDECAR, KIND_SESSION, supported_version,
 };
 use lushtext_ui::config::keys;
 use lushtext_ui::ui::accessibility::{AnnouncementLane, test_audit::AccessibleAudit};
@@ -535,7 +535,7 @@ fn test_data_page_keeps_many_awkward_items_in_bounded_details_scroller() {
             &path,
             &serde_json::to_string_pretty(&json!({
                 "kind": KIND_BOOKMARK_SIDECAR,
-                "version": SUPPORTED_JSON_VERSION + 1,
+                "version": supported_version(KIND_BOOKMARK_SIDECAR).unwrap_or(1) + 1,
                 "data": { "bookmarks": [] }
             }))
             .expect("future bookmark sidecar JSON"),
@@ -574,19 +574,17 @@ fn test_data_page_shows_convert_only_for_registered_supported_legacy_plan() {
         }))
         .expect("legacy session JSON"),
     );
-    let registry = ConverterRegistry::production().with_converter(
-        KIND_SESSION,
-        0,
-        SUPPORTED_JSON_VERSION,
-        |_| {
+    let session_version = supported_version(KIND_SESSION).unwrap_or(1);
+    let registry =
+        ConverterRegistry::production().with_converter(KIND_SESSION, 0, session_version, |_| {
+            let session_version = supported_version(KIND_SESSION).unwrap_or(1);
             Ok(serde_json::to_vec(&json!({
                 "kind": KIND_SESSION,
-                "version": SUPPORTED_JSON_VERSION,
+                "version": session_version,
                 "data": { "tabs": [], "active_tab_index": null }
             }))
             .expect("converted session JSON"))
-        },
-    );
+        });
     let _registry_override = ConverterRegistry::override_production_for_test(registry);
 
     let prefs = LushtextPreferences::new();
@@ -614,7 +612,7 @@ fn test_data_page_shows_convert_only_for_registered_supported_legacy_plan() {
         serde_json::from_str(&fixture::read_text(&session_path)).expect("converted session");
     assert_eq!(
         value.get("version").and_then(serde_json::Value::as_u64),
-        Some(u64::from(SUPPORTED_JSON_VERSION))
+        Some(u64::from(session_version))
     );
 }
 
@@ -634,7 +632,7 @@ fn test_data_page_keeps_failed_convert_retryable() {
     let registry = ConverterRegistry::production().with_converter(
         KIND_SESSION,
         0,
-        SUPPORTED_JSON_VERSION,
+        supported_version(KIND_SESSION).unwrap_or(1),
         |_| Err(std::io::Error::other("synthetic conversion failure").into()),
     );
     let _registry_override = ConverterRegistry::override_production_for_test(registry);

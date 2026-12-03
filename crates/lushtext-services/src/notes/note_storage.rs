@@ -91,10 +91,25 @@ pub fn resolve_document_identity(path: &Path) -> Result<DocumentSidecarIdentity,
             path: path.to_path_buf(),
             source,
         })?;
-    Ok(DocumentSidecarIdentity::from_paths(
+    Ok(document_identity_from_paths(display_path, canonical_path))
+}
+
+/// Build a [`DocumentSidecarIdentity`] from already-resolved paths, capturing
+/// advisory [`lushtext_model::values::FileIdentity`] when the canonical target
+/// can be statted.
+#[must_use]
+pub fn document_identity_from_paths(
+    display_path: PathBuf,
+    canonical_path: PathBuf,
+) -> DocumentSidecarIdentity {
+    let last_file_identity = fs_metadata::file_stat(&canonical_path)
+        .ok()
+        .and_then(|facts| facts.identity());
+    DocumentSidecarIdentity::from_paths_with_identity(
         display_path,
         canonical_path,
-    ))
+        last_file_identity,
+    )
 }
 
 /// Convert one sidecar identifier into the on-disk JSON filename.

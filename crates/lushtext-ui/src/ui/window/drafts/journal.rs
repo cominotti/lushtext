@@ -31,11 +31,11 @@ use gtk4::prelude::*;
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::LushtextEditorPage;
 use lushtext_model::persistence::draft::{
-    BackingMtime, DraftEntry, DraftManifestAuthority, PreloadedDraftRestore, StaleDraftPreservation,
+    DraftEntry, DraftManifestAuthority, PreloadedDraftRestore, StaleDraftPreservation,
 };
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::persistence::draft_service::journal_core;
-use lushtext_services::{editor_io, persistence::draft_service, persistence::json_store};
+use lushtext_services::{persistence::draft_service, persistence::json_store};
 
 use super::policy;
 use super::seams::{DraftManifestFailure, PendingPreservation};
@@ -393,7 +393,9 @@ impl LushtextWindow {
                 }
             };
             let original_path = editor.file_path();
-            let mtime = original_path.as_deref().and_then(editor_io::mtime_secs);
+            let backing_freshness = original_path
+                .as_deref()
+                .map(draft_service::capture_backing_freshness);
             // Write-ahead registration, as in the asynchronous pipelines: a
             // body is never written for an id the persisted manifest lacks.
             let authority = self.imp().drafts.flags().manifest_authority;
@@ -411,14 +413,11 @@ impl LushtextWindow {
                 == journal_core::BodyWriteDecision::RegisterFirst
             {
                 let session = self.collect_session_for_draft_reconciliation();
-                let entry = match &original_path {
-                    Some(path) => DraftEntry::file_backed(
-                        draft_id.clone(),
-                        path.clone(),
-                        mtime.map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
-                        now,
-                    ),
-                    None => DraftEntry::untitled(draft_id.clone(), now),
+                let entry = match (&original_path, backing_freshness) {
+                    (Some(path), Some(freshness)) => {
+                        DraftEntry::file_backed(draft_id.clone(), path.clone(), freshness, now)
+                    }
+                    _ => DraftEntry::untitled(draft_id.clone(), now),
                 };
                 let result = draft_service::register_draft_entries(
                     &data_dir,
@@ -445,14 +444,11 @@ impl LushtextWindow {
                 write_errors.push(format!("{draft_id}: {e}"));
                 continue;
             }
-            manifest_updates.push(match original_path {
-                Some(path) => DraftEntry::file_backed(
-                    draft_id,
-                    path,
-                    mtime.map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
-                    now,
-                ),
-                None => DraftEntry::untitled(draft_id, now),
+            manifest_updates.push(match (original_path, backing_freshness) {
+                (Some(path), Some(freshness)) => {
+                    DraftEntry::file_backed(draft_id, path, freshness, now)
+                }
+                _ => DraftEntry::untitled(draft_id, now),
             });
         }
         let had_manifest_updates = !manifest_updates.is_empty();

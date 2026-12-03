@@ -17,7 +17,11 @@ use crate::filesystem::read as fs_read;
 use crate::filesystem::types::PathStatus;
 use crate::palette::fuzzy_query::FuzzyQuery;
 use crate::persistence::app_data_layout::AppDataLocation;
-use crate::persistence::json_store::{self, JsonStoreError};
+use crate::persistence::json_format::{self, KIND_RECENT_DOCUMENTS};
+use crate::persistence::json_store::JsonStoreError;
+use crate::persistence::recovery_metadata::{
+    RecoveryLoadConfig, RecoveryMetadataClass, RecoveryMetadataError, save_enveloped_json_path_as,
+};
 use lushtext_model::persistence::recent_document::{
     RecentDocumentEntry, RecentDocumentFile, RecentDocumentRow,
 };
@@ -29,6 +33,9 @@ pub enum RecentDocumentsError {
     /// Underlying JSON store operation failed.
     #[error(transparent)]
     Store(#[from] JsonStoreError),
+    /// Enveloped metadata write or preservation failed.
+    #[error(transparent)]
+    Recovery(#[from] RecoveryMetadataError),
 }
 
 /// Recent-document storage filename under the app data directory.
@@ -135,21 +142,27 @@ pub fn load(data_dir: &Path) -> RecentDocumentsLoad {
     }
 }
 
-/// Save recent documents to disk.
+/// Save recent documents to disk inside the `KIND_RECENT_DOCUMENTS` v1 envelope.
 ///
 /// # Errors
 ///
-/// Returns an error if the JSON file cannot be serialized or written.
+/// Returns an error if pre-existing damaged data cannot be quarantined or the
+/// envelope file cannot be serialized or written.
 pub fn save(data_dir: &Path, entries: &[RecentDocumentEntry]) -> Result<(), RecentDocumentsError> {
     #[derive(serde::Serialize)]
     struct RecentDocumentFileRef<'a> {
         entries: &'a [RecentDocumentEntry],
     }
-    json_store::save(
-        data_dir,
-        RECENT_DOCUMENTS_FILE,
+    let path = data_dir.join(RECENT_DOCUMENTS_FILE);
+    let config = RecoveryLoadConfig::new(data_dir, &path, RecoveryMetadataClass::RecentDocuments);
+    let diagnostics = save_enveloped_json_path_as::<RecentDocumentFile, _>(
+        &config,
+        KIND_RECENT_DOCUMENTS,
         &RecentDocumentFileRef { entries },
     )?;
+    for diagnostic in diagnostics {
+        tracing::warn!("{}", diagnostic.summary());
+    }
     Ok(())
 }
 
@@ -344,13 +357,13 @@ fn load_recent_file(path: &Path, diagnostics: &mut Vec<String>) -> (RecentDocume
             }
         };
 
-    match serde_json::from_slice::<RecentDocumentFile>(&bytes) {
+    match json_format::parse_v1_payload::<RecentDocumentFile>(&bytes, KIND_RECENT_DOCUMENTS) {
         Ok(file) => (file, false),
         Err(error) => {
             push_diagnostic(
                 diagnostics,
                 format!(
-                    "recent documents reset: failed to parse {}: {error}",
+                    "recent documents reset: failed to parse {}: {error:?}",
                     path.display()
                 ),
             );
@@ -687,10 +700,13 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        json_store::save(
+        crate::persistence::json_store::save(
             dir.path(),
             RECENT_DOCUMENTS_FILE,
-            &RecentDocumentFile { entries },
+            &json_format::JsonEnvelopeRef::new(
+                KIND_RECENT_DOCUMENTS,
+                &RecentDocumentFile { entries },
+            ),
         )
         .expect("seed oversized recent list");
 
@@ -726,7 +742,12 @@ mod tests {
                 RecentDocumentEntry::new(folder, None, UnixSecs::new(10)),
             ],
         };
-        json_store::save(dir.path(), RECENT_DOCUMENTS_FILE, &entries).expect("seed recents");
+        crate::persistence::json_store::save(
+            dir.path(),
+            RECENT_DOCUMENTS_FILE,
+            &json_format::JsonEnvelopeRef::new(KIND_RECENT_DOCUMENTS, &entries),
+        )
+        .expect("seed recents");
 
         let loaded = load(dir.path());
 
@@ -747,8 +768,12 @@ mod tests {
                 RecentDocumentEntry::new(path.clone(), None, UnixSecs::new(30)),
             ],
         };
-        json_store::save(dir.path(), RECENT_DOCUMENTS_FILE, &entries)
-            .expect("seed duplicate recents");
+        crate::persistence::json_store::save(
+            dir.path(),
+            RECENT_DOCUMENTS_FILE,
+            &json_format::JsonEnvelopeRef::new(KIND_RECENT_DOCUMENTS, &entries),
+        )
+        .expect("seed duplicate recents");
 
         let loaded = load(dir.path());
 
@@ -1291,5 +1316,32 @@ mod tests {
         fixture::write_text(&opened, "recent");
         add_or_update(&mut entries, opened, None, UnixSecs::new(1_000));
         assert_eq!(entries.len(), 201);
+    }
+
+    #[test]
+    fn bare_recent_documents_json_without_envelope_is_rejected_and_reset() {
+        let dir = TempDir::new().expect("recent tempdir");
+        let path = dir.path().join("kept.txt");
+        fixture::write_text(&path, "content");
+        let bare = serde_json::json!({
+            "entries": [{
+                "path": path,
+                "canonical_path": null,
+                "last_opened_secs": 123
+            }]
+        });
+        fixture::write_text(
+            &dir.path().join(RECENT_DOCUMENTS_FILE),
+            &serde_json::to_string_pretty(&bare).expect("json"),
+        );
+
+        let loaded = load(dir.path());
+
+        assert!(
+            loaded.entries.is_empty(),
+            "bare JSON without v1 envelope must not load"
+        );
+        assert!(loaded.pruned);
+        assert!(!loaded.diagnostics.is_empty());
     }
 }

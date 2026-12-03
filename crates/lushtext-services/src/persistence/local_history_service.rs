@@ -38,9 +38,9 @@ use lushtext_model::budgets::size_units::iec_size;
 use lushtext_model::document::document_scale::{DocumentScale, HISTORY_UNAVAILABLE_BYTES};
 use lushtext_model::persistence::local_history::{
     LocalHistoryDocument, LocalHistorySnapshot, LocalHistorySnapshotMeta,
-    LocalHistorySnapshotOrigin,
+    LocalHistorySnapshotOrigin, retention_policy,
 };
-use lushtext_model::persistence::sidecar_identity::{DocumentSidecarIdentity, stable_bytes_hash};
+use lushtext_model::persistence::sidecar_identity::{DocumentSidecarIdentity, sha256_digest};
 use lushtext_model::values::{Bytes, HistoryPreviewGeneration, SnapshotId, UnixMillis};
 
 /// Snapshot files stay plain UTF-8 text so restore and debugging remain simple.
@@ -611,7 +611,7 @@ fn move_path_tree_with_retention(
             continue;
         };
 
-        let new_identity = DocumentSidecarIdentity::from_paths(display_path, canonical_path);
+        let new_identity = note_storage::document_identity_from_paths(display_path, canonical_path);
         migrate_loaded_document(data_dir, loaded, new_identity, retention.per_document_cap)?;
         migrated += 1;
     }
@@ -704,7 +704,8 @@ fn capture_snapshot_for_identity_at_locked(
     captured_at_millis: Option<UnixMillis>,
 ) -> Result<LocalHistoryCaptureOutcome, LocalHistoryError> {
     let normalized = normalize_snapshot_text(text);
-    let content_hash = stable_bytes_hash(normalized.as_bytes());
+    let byte_len = Bytes::from_usize_saturating(normalized.len());
+    let content_sha256 = sha256_digest(normalized.as_bytes());
     let load = load_document_for_identity_recovering(data_dir, identity.clone())?;
     if load.outcome == crate::persistence::recovery_metadata::RecoveryLoadOutcome::PreservedDefault
     {
@@ -717,15 +718,12 @@ fn capture_snapshot_for_identity_at_locked(
     let mut document = load.value;
 
     if capture_policy == LocalHistoryCapturePolicy::DeduplicateLatest
-        && document
-            .snapshots
-            .first()
-            .is_some_and(|latest| latest.content_hash == content_hash)
+        && retention_policy::should_deduplicate_latest(&document, byte_len, &content_sha256)
     {
         return Ok(LocalHistoryCaptureOutcome::SkippedDuplicate);
     }
 
-    let mut meta = LocalHistorySnapshotMeta::new(origin, normalized.len() as u64, content_hash);
+    let mut meta = LocalHistorySnapshotMeta::new(origin, byte_len, content_sha256);
     if let Some(captured_at_millis) = captured_at_millis {
         meta.captured_at_millis = captured_at_millis;
     }
@@ -1023,8 +1021,8 @@ fn repair_history_index_from_snapshots(
             snapshot_id,
             captured_at_millis,
             origin: LocalHistorySnapshotOrigin::Recovered,
-            byte_len: text.len() as u64,
-            content_hash: stable_bytes_hash(text.as_bytes()),
+            byte_len: Bytes::from_usize_saturating(text.len()),
+            content_sha256: sha256_digest(text.as_bytes()),
         });
     }
 
@@ -1164,11 +1162,7 @@ fn trim_document_to_retention(
     document: &mut LocalHistoryDocument,
     per_document_cap: usize,
 ) -> Vec<LocalHistorySnapshotMeta> {
-    if document.snapshots.len() <= per_document_cap {
-        return Vec::new();
-    }
-
-    document.snapshots.drain(per_document_cap..).collect()
+    retention_policy::trim_document_to_cap(document, per_document_cap)
 }
 
 fn enforce_global_retention_locked(
@@ -1189,24 +1183,22 @@ fn enforce_global_retention_locked(
         return Ok(());
     }
 
-    let mut ordered = Vec::new();
+    let mut entries = Vec::with_capacity(total_snapshots);
+    let mut keys = Vec::with_capacity(total_snapshots);
     for (document_index, loaded) in documents.iter().enumerate() {
         for meta in &loaded.document.snapshots {
-            ordered.push((
-                document_index,
-                meta.captured_at_millis,
-                meta.snapshot_id.clone(),
-            ));
+            entries.push((document_index, &meta.snapshot_id));
+            keys.push((meta.captured_at_millis, &meta.snapshot_id));
         }
     }
-    ordered.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| right.2.cmp(&left.2)));
 
     let mut keep_by_document: HashMap<usize, HashSet<SnapshotId>> = HashMap::new();
-    for (index, _, snapshot_id) in ordered.into_iter().take(retention.global_cap) {
+    for kept_idx in retention_policy::select_global_retained_indices(&keys, retention.global_cap) {
+        let (doc_index, snapshot_id) = entries[kept_idx];
         keep_by_document
-            .entry(index)
+            .entry(doc_index)
             .or_default()
-            .insert(snapshot_id);
+            .insert(snapshot_id.clone());
     }
 
     for (index, loaded) in documents.iter_mut().enumerate() {
@@ -1357,10 +1349,11 @@ fn migrate_loaded_document(
     }
 
     target_document.identity = new_identity;
-    target_document.snapshots.extend(migrated_snapshots);
-    deduplicate_snapshot_ids(&mut target_document.snapshots);
-    target_document.sort_newest_first();
-    let pruned = trim_document_to_retention(&mut target_document, per_document_cap);
+    let pruned = retention_policy::merge_lineage_snapshots(
+        &mut target_document,
+        migrated_snapshots,
+        per_document_cap,
+    );
     save_document_index(&target_dir, &target_document)?;
     remove_snapshot_files(&target_dir, &pruned);
     remove_obsolete_lineage(&loaded.dir)?;
@@ -1481,11 +1474,6 @@ fn load_history_index(
     )
 }
 
-fn deduplicate_snapshot_ids(snapshots: &mut Vec<LocalHistorySnapshotMeta>) {
-    let mut seen = HashSet::new();
-    snapshots.retain(|meta| seen.insert(meta.snapshot_id.clone()));
-}
-
 fn remove_snapshot_files(document_dir: &Path, snapshots: &[LocalHistorySnapshotMeta]) {
     for meta in snapshots {
         let path = snapshot_path(document_dir, &meta.snapshot_id);
@@ -1514,6 +1502,7 @@ mod tests {
 
     use super::*;
     use crate::filesystem::fixture;
+    use lushtext_model::values::ContentSha256;
 
     fn seed_file(dir: &TempDir, rel: &str, content: &str) -> PathBuf {
         let path = dir.path().join(rel);
@@ -1586,8 +1575,8 @@ mod tests {
             ),
             captured_at_millis: UnixMillis::now(),
             origin: LocalHistorySnapshotOrigin::Save,
-            byte_len: text.len() as u64,
-            content_hash: stable_bytes_hash(text.as_bytes()),
+            byte_len: Bytes::from_usize_saturating(text.len()),
+            content_sha256: sha256_digest(text.as_bytes()),
         };
         fixture::write_text(&snapshot_path(document_dir, &meta.snapshot_id), text);
         save_document_index(
@@ -1837,10 +1826,13 @@ mod tests {
             .expect("snapshot should exist");
 
         assert_eq!(loaded.text, "one\ntwo\nthree\n");
-        assert_eq!(loaded.meta.byte_len, "one\ntwo\nthree\n".len() as u64);
         assert_eq!(
-            loaded.meta.content_hash,
-            stable_bytes_hash(b"one\ntwo\nthree\n")
+            loaded.meta.byte_len,
+            Bytes::from_usize_saturating("one\ntwo\nthree\n".len())
+        );
+        assert_eq!(
+            loaded.meta.content_sha256,
+            sha256_digest(b"one\ntwo\nthree\n")
         );
     }
 
@@ -1904,11 +1896,11 @@ mod tests {
         );
         assert_eq!(
             listing.snapshots[0].byte_len,
-            "recoverable body\n".len() as u64
+            Bytes::from_usize_saturating("recoverable body\n".len())
         );
         assert_eq!(
-            listing.snapshots[0].content_hash,
-            stable_bytes_hash(b"recoverable body\n")
+            listing.snapshots[0].content_sha256,
+            sha256_digest(b"recoverable body\n")
         );
         assert!(
             listing
@@ -1954,7 +1946,7 @@ mod tests {
                     document
                         .snapshots
                         .iter()
-                        .map(|snapshot| snapshot.byte_len)
+                        .map(|snapshot| snapshot.byte_len.as_bytes())
                         .sum::<u64>(),
                     MAX_INDEX_REPAIR_SNAPSHOT_BYTES
                 );
@@ -2197,8 +2189,8 @@ mod tests {
             !fs_metadata::exists(&first_doc_dir),
             "empty pruned lineage should be removed"
         );
-        assert_eq!(stable_bytes_hash(b"b1\n"), second_snapshots[0].content_hash);
-        assert_eq!(stable_bytes_hash(b"c1\n"), third_snapshots[0].content_hash);
+        assert_eq!(sha256_digest(b"b1\n"), second_snapshots[0].content_sha256);
+        assert_eq!(sha256_digest(b"c1\n"), third_snapshots[0].content_sha256);
         assert!(!fs_metadata::exists(&snapshot_path(
             &first_doc_dir,
             &first_meta.snapshot_id
@@ -2279,14 +2271,14 @@ mod tests {
             "global cap should keep newest b1"
         );
         assert_eq!(
-            first_snapshots[0].content_hash,
-            stable_bytes_hash(b"a3\n"),
+            first_snapshots[0].content_sha256,
+            sha256_digest(b"a3\n"),
             "newest entry should stay first"
         );
         assert!(
             !first_snapshots
                 .iter()
-                .any(|meta| meta.content_hash == stable_bytes_hash(b"a1\n")),
+                .any(|meta| meta.content_sha256 == sha256_digest(b"a1\n")),
             "oldest snapshot should be pruned"
         );
     }
@@ -2399,15 +2391,15 @@ mod tests {
             snapshot_id: snapshot_id.clone(),
             captured_at_millis: UnixMillis::new(20),
             origin: LocalHistorySnapshotOrigin::Save,
-            byte_len: "target body\n".len() as u64,
-            content_hash: stable_bytes_hash(b"target body\n"),
+            byte_len: Bytes::from_usize_saturating("target body\n".len()),
+            content_sha256: sha256_digest(b"target body\n"),
         };
         let source_meta = LocalHistorySnapshotMeta {
             snapshot_id: snapshot_id.clone(),
             captured_at_millis: UnixMillis::new(10),
             origin: LocalHistorySnapshotOrigin::Baseline,
-            byte_len: "source body\n".len() as u64,
-            content_hash: stable_bytes_hash(b"source body\n"),
+            byte_len: Bytes::from_usize_saturating("source body\n".len()),
+            content_sha256: sha256_digest(b"source body\n"),
         };
         fixture::create_dir_all(&old_doc_dir);
         fixture::create_dir_all(&new_doc_dir);
@@ -2438,10 +2430,7 @@ mod tests {
             .expect("load merged snapshot")
             .expect("merged snapshot should exist");
         assert_eq!(loaded.text, "target body\n");
-        assert_eq!(
-            loaded.meta.content_hash,
-            stable_bytes_hash(b"target body\n")
-        );
+        assert_eq!(loaded.meta.content_sha256, sha256_digest(b"target body\n"));
     }
 
     #[test]
@@ -2902,35 +2891,36 @@ mod tests {
 
     #[test]
     fn deduplicate_snapshot_ids_keeps_first_seen_metadata() {
+        let first_digest = ContentSha256::from_bytes([1; 32]);
         let mut snapshots = vec![
             LocalHistorySnapshotMeta {
                 snapshot_id: SnapshotId::new("history-a"),
                 captured_at_millis: UnixMillis::new(30),
                 origin: LocalHistorySnapshotOrigin::Save,
-                byte_len: 3,
-                content_hash: "first".to_string(),
+                byte_len: Bytes::from_bytes(3),
+                content_sha256: first_digest,
             },
             LocalHistorySnapshotMeta {
                 snapshot_id: SnapshotId::new("history-b"),
                 captured_at_millis: UnixMillis::new(20),
                 origin: LocalHistorySnapshotOrigin::Baseline,
-                byte_len: 3,
-                content_hash: "second".to_string(),
+                byte_len: Bytes::from_bytes(3),
+                content_sha256: ContentSha256::from_bytes([2; 32]),
             },
             LocalHistorySnapshotMeta {
                 snapshot_id: SnapshotId::new("history-a"),
                 captured_at_millis: UnixMillis::new(10),
                 origin: LocalHistorySnapshotOrigin::Periodic,
-                byte_len: 3,
-                content_hash: "duplicate".to_string(),
+                byte_len: Bytes::from_bytes(3),
+                content_sha256: ContentSha256::from_bytes([3; 32]),
             },
         ];
 
-        deduplicate_snapshot_ids(&mut snapshots);
+        retention_policy::deduplicate_snapshot_ids(&mut snapshots);
 
         assert_eq!(snapshots.len(), 2);
         assert_eq!(snapshots[0].snapshot_id, SnapshotId::new("history-a"));
-        assert_eq!(snapshots[0].content_hash, "first");
+        assert_eq!(snapshots[0].content_sha256, first_digest);
         assert_eq!(snapshots[1].snapshot_id, SnapshotId::new("history-b"));
     }
 
@@ -2941,15 +2931,15 @@ mod tests {
             snapshot_id: SnapshotId::new("history-present"),
             captured_at_millis: UnixMillis::new(1),
             origin: LocalHistorySnapshotOrigin::Save,
-            byte_len: 4,
-            content_hash: "present".to_string(),
+            byte_len: Bytes::from_bytes(4),
+            content_sha256: ContentSha256::from_bytes([4; 32]),
         };
         let missing = LocalHistorySnapshotMeta {
             snapshot_id: SnapshotId::new("history-missing"),
             captured_at_millis: UnixMillis::new(2),
             origin: LocalHistorySnapshotOrigin::Save,
-            byte_len: 4,
-            content_hash: "missing".to_string(),
+            byte_len: Bytes::from_bytes(4),
+            content_sha256: ContentSha256::from_bytes([5; 32]),
         };
         let present_path = snapshot_path(dir.path(), &present.snapshot_id);
         fixture::write_text(&present_path, "body");

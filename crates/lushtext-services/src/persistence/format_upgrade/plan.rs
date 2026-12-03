@@ -354,6 +354,7 @@ mod tests {
 
         for kind in [
             FormatMetadataKind::WorkspaceState,
+            FormatMetadataKind::RecentDocuments,
             FormatMetadataKind::SavedSearches,
             FormatMetadataKind::SearchHistory,
             FormatMetadataKind::BookmarkSidecar,

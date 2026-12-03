@@ -38,7 +38,8 @@ use crate::persistence::recovery_metadata::RecoveryProblem;
 use lushtext_model::persistence::local_history::{
     LocalHistoryDocument, LocalHistorySnapshotMeta, LocalHistorySnapshotOrigin,
 };
-use lushtext_model::persistence::sidecar_identity::{DocumentSidecarIdentity, stable_bytes_hash};
+use lushtext_model::persistence::sidecar_identity::{DocumentSidecarIdentity, sha256_digest};
+use lushtext_model::values::Bytes;
 use lushtext_model::values::{SnapshotId, UnixMillis};
 
 /// Number of logical document slots managed by the local-history conformance sandbox.
@@ -670,18 +671,18 @@ impl HistoryEnv {
             let mut model_snaps = Vec::with_capacity(doc.snapshots.len());
             for meta in &doc.snapshots {
                 if let Some(body_text) = disk_bodies.get(&meta.snapshot_id) {
-                    if u64::try_from(body_text.len()).unwrap_or(u64::MAX) != meta.byte_len {
+                    if Bytes::from_usize_saturating(body_text.len()) != meta.byte_len {
                         return Err(Self::err(
                             step_idx,
                             op,
                             format!("byte_len mismatch for snapshot {}", meta.snapshot_id),
                         ));
                     }
-                    if stable_bytes_hash(body_text.as_bytes()) != meta.content_hash {
+                    if sha256_digest(body_text.as_bytes()) != meta.content_sha256 {
                         return Err(Self::err(
                             step_idx,
                             op,
-                            format!("content_hash mismatch for snapshot {}", meta.snapshot_id),
+                            format!("content_sha256 mismatch for snapshot {}", meta.snapshot_id),
                         ));
                     }
                     model_snaps.push(ModelSnapshot {
@@ -828,19 +829,22 @@ impl HistoryEnv {
         let was_repairable = existing.is_some_and(|l| {
             l.health == IndexHealth::CorruptRepairable && !l.unindexed_bodies.is_empty()
         });
-        let content_hash = stable_bytes_hash(normalized.as_bytes());
+        let candidate_byte_len = Bytes::from_usize_saturating(normalized.len());
+        let content_sha256 = sha256_digest(normalized.as_bytes());
         let expected_dup = fault == HistoryFault::None
             && dedup
             && existing.is_some_and(|l| match l.health {
-                IndexHealth::Clean => l
-                    .snapshots
-                    .first()
-                    .is_some_and(|s| s.meta.content_hash == content_hash),
+                IndexHealth::Clean => l.snapshots.first().is_some_and(|s| {
+                    s.meta.byte_len == candidate_byte_len && s.meta.content_sha256 == content_sha256
+                }),
                 IndexHealth::CorruptRepairable => l
                     .unindexed_bodies
                     .iter()
                     .max_by(|a, b| a.0.cmp(&b.0))
-                    .is_some_and(|(_, text)| stable_bytes_hash(text.as_bytes()) == content_hash),
+                    .is_some_and(|(_, text)| {
+                        Bytes::from_usize_saturating(text.len()) == candidate_byte_len
+                            && sha256_digest(text.as_bytes()) == content_sha256
+                    }),
                 _ => false,
             });
         let prev_len = existing
@@ -1188,7 +1192,7 @@ impl HistoryEnv {
                 if snap.text.contains('\r') {
                     return Err(Self::err(step_idx, op, "loaded snapshot contains CR"));
                 }
-                if stable_bytes_hash(snap.text.as_bytes()) != chosen.content_hash {
+                if sha256_digest(snap.text.as_bytes()) != chosen.content_sha256 {
                     return Err(Self::err(step_idx, op, "loaded snapshot hash mismatch"));
                 }
             }

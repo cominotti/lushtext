@@ -77,7 +77,7 @@ fn visit_in_sweep_order(
     for location in AppDataLocation::ALL {
         match location.sweep() {
             SweepCoverage::Swept => visit(&layout.path(location), budget, report),
-            SweepCoverage::SweptLast | SweepCoverage::ParentSwept => {}
+            SweepCoverage::SweptLast | SweepCoverage::ParentSwept | SweepCoverage::NotSwept => {}
         }
     }
 
@@ -105,7 +105,7 @@ fn visit_in_sweep_order(
     for location in AppDataLocation::ALL {
         match location.sweep() {
             SweepCoverage::SweptLast => visit(&layout.path(location), budget, report),
-            SweepCoverage::Swept | SweepCoverage::ParentSwept => {}
+            SweepCoverage::Swept | SweepCoverage::ParentSwept | SweepCoverage::NotSwept => {}
         }
     }
 }
@@ -340,5 +340,16 @@ mod tests {
 
         assert_eq!(report.removed, 0);
         assert_eq!(report.failures, 0);
+    }
+
+    #[test]
+    fn startup_sweep_leaves_instance_lock_untouched() {
+        let data = TempDir::new().expect("temp dir");
+        let lock = stale_leftover(data.path(), AppDataLocation::InstanceLock.file_name());
+
+        let report = sweep_startup_leftovers(data.path());
+
+        assert_eq!(report.removed, 0);
+        assert!(metadata::exists(&lock));
     }
 }
