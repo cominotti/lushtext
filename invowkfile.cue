@@ -158,6 +158,7 @@ _policy_only_checks: [
 	{name: "font-zoom-registration", description: "Check monospace widgets register with ui/font_zoom.rs"},
 	{name: "signal-connections", description: "Check string-named signals go through ui/signal_connect.rs"},
 	{name: "thresholds", description: "Check integer threshold inventory and power-of-two discipline"},
+	{name: "json-schemas", description: "Validate persistent v1 JSON schemas and fixtures with pinned cue"},
 	{name: "responsiveness-lane", description: "Self-test responsiveness lane fixtures and derivation"},
 	{name: "kani-shards", description: "Check Kani shard and oracle tables plus proof-strength self-test"},
 	{name: "miri-lane", description: "Lint and self-test the surgical Miri UB driver offline"},

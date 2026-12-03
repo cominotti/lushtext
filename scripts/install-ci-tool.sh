@@ -92,6 +92,7 @@ install_one() {
     if [[ "${LUSHTEXT_TOOL_FORCE:-0}" != "1" && -x "$dest" ]]; then
         local current=""
         current=$("$dest" "$version_flag" 2>/dev/null || true)
+        current=${current%%$'\n'*}
         if [[ "$current" == "$version_prefix"* ]]; then
             echo "install-ci-tool: $tool ($current) already installed at $dest"
             return 0
@@ -126,6 +127,7 @@ install_one() {
 
     local installed_ver=""
     installed_ver=$("$dest" "$version_flag" 2>/dev/null || true)
+    installed_ver=${installed_ver%%$'\n'*}
     [[ "$installed_ver" == "$version_prefix"* ]] \
         || die "installed $dest reported '$installed_ver', expected prefix '$version_prefix'"
     echo "install-ci-tool: installed $tool ($installed_ver) to $dest"
@@ -242,10 +244,66 @@ EOF
     else
         echo "ok: invowk mock install"
     fi
-    # Ensure pins TOML in repo parses cleanly for invowk, ruff, and ty on this arch.
+    # Exercise multiline `cue version` output matching offline.
+    rm -rf "$dir/pkg"
+    mkdir -p "$dir/pkg"
+    cat >"$dir/pkg/cue" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1-}" != "version" ]]; then
+    echo "unexpected flag: ${1-}" >&2
+    exit 2
+fi
+printf 'cue version v0.18.0\n\nCUE language version v0.18.0\n\nGo version go1.27.4\n'
+EOF
+    chmod 755 "$dir/pkg/cue"
+    tar -czf "$dir/cue.tar.gz" -C "$dir/pkg" cue
+    local cue_sha
+    cue_sha=$(sha256sum "$dir/cue.tar.gz" | cut -d' ' -f1)
+    cat >>"$dir/pins.toml" <<EOF
+
+[tools.cue]
+version = "0.18.0"
+binary = "cue"
+version_flag = "version"
+version_prefix = "cue version v0.18.0"
+url_${arch} = "https://example.invalid/cue.tar.gz"
+sha256_${arch} = "$cue_sha"
+EOF
+    local cue_rc=0
+    if env TMPDIR="$dir" LUSHTEXT_TOOLING_PINS="$dir/pins.toml" \
+        LUSHTEXT_TOOL_ARCHIVE_FILE="$dir/cue.tar.gz" \
+        INSTALL_DIR="$dir/bin" "$0" cue >"$dir/cue_out" 2>&1; then
+        cue_rc=0
+    else
+        cue_rc=1
+    fi
+    if [[ "$cue_rc" -ne 0 ]] || ! grep -q -- "installed cue (cue version v0.18.0)" "$dir/cue_out"; then
+        echo "install-ci-tool self-test FAILED: cue multiline mock install" >&2
+        cat "$dir/cue_out" >&2
+        failures=$((failures + 1))
+    else
+        echo "ok: cue multiline mock install"
+    fi
+    local cue_idem_rc=0
+    if env TMPDIR="$dir" LUSHTEXT_TOOLING_PINS="$dir/pins.toml" \
+        LUSHTEXT_TOOL_ARCHIVE_FILE="$dir/cue.tar.gz" \
+        INSTALL_DIR="$dir/bin" "$0" cue >"$dir/cue_idem_out" 2>&1; then
+        cue_idem_rc=0
+    else
+        cue_idem_rc=1
+    fi
+    if [[ "$cue_idem_rc" -ne 0 ]] || ! grep -q -- "already installed" "$dir/cue_idem_out"; then
+        echo "install-ci-tool self-test FAILED: cue idempotent check" >&2
+        cat "$dir/cue_idem_out" >&2
+        failures=$((failures + 1))
+    else
+        echo "ok: cue idempotent check"
+    fi
+    # Ensure pins TOML in repo parses cleanly for invowk, ruff, ty, and cue on this arch.
     read_pin_spec "$DEFAULT_PINS" invowk "$arch" >/dev/null || failures=$((failures + 1))
     read_pin_spec "$DEFAULT_PINS" ruff "$arch" >/dev/null || failures=$((failures + 1))
     read_pin_spec "$DEFAULT_PINS" ty "$arch" >/dev/null || failures=$((failures + 1))
+    read_pin_spec "$DEFAULT_PINS" cue "$arch" >/dev/null || failures=$((failures + 1))
 
     if [[ "$failures" -ne 0 ]]; then
         echo "install-ci-tool self-test: $failures failure(s)" >&2

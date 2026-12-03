@@ -32,6 +32,16 @@ sha256_x86_64 = "660b429933023f19f3c02516e58efbcc81745702a235a209030318e0629eaa2
 url_aarch64 = "https://github.com/astral-sh/ty/releases/download/0.0.112/ty-aarch64-unknown-linux-gnu.tar.gz"
 sha256_aarch64 = "ebf30609c29fdf1198fe86b99206ca1c469c3fbe17e1e42f06ddc2d77f7824eb"
 
+[tools.cue]
+version = "0.18.0"
+binary = "cue"
+version_flag = "version"
+version_prefix = "cue version v0.18.0"
+url_x86_64 = "https://github.com/cue-lang/cue/releases/download/v0.18.0/cue_v0.18.0_linux_amd64.tar.gz"
+sha256_x86_64 = "6f763cc20c42174344fbead70737714d63a50c3fa7ec71179e67974c4f9c5f81"
+url_aarch64 = "https://github.com/cue-lang/cue/releases/download/v0.18.0/cue_v0.18.0_linux_arm64.tar.gz"
+sha256_aarch64 = "20b99a70821f358413318d80c956d36214aa98f61307af19130d31c3490b8451"
+
 [rust]
 kani_version = "0.68.0"
 cargo_nextest_version = "0.9.151"
