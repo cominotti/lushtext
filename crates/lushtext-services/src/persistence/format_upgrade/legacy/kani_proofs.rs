@@ -33,16 +33,17 @@ fn converter_chain_always_terminates_acyclic_and_strictly_increasing() {
             assert!(step_count >= 1 && step_count <= STEPS);
             assert!(start_version < target_version);
         }
-        Err(
-            ChainResolutionReject::NoConverter
-            | ChainResolutionReject::NonIncreasingStep
-            | ChainResolutionReject::CycleDetected
-            | ChainResolutionReject::UnexpectedTargetVersion,
-        ) => {}
+        Err(ChainResolutionReject::NoConverter) => {}
+        Err(ChainResolutionReject::NonIncreasingStep) => {
+            assert!(valid.iter().any(|&v| v));
+        }
+        Err(ChainResolutionReject::UnexpectedTargetVersion) => {
+            assert!(target_version < u32::MAX);
+        }
     }
 
     kani::cover!(matches!(result, Ok(1)));
-    kani::cover!(matches!(result, Ok(s) if s >= 2));
+    kani::cover!(matches!(result, Ok(STEPS)));
     kani::cover!(result == Err(ChainResolutionReject::NoConverter));
     kani::cover!(result == Err(ChainResolutionReject::NonIncreasingStep));
     kani::cover!(result == Err(ChainResolutionReject::UnexpectedTargetVersion));

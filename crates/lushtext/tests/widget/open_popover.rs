@@ -1120,7 +1120,10 @@ fn test_open_popover_recovers_from_recent_growth_without_losing_controls() {
     let recent_path = data_dir
         .path()
         .join(recent_documents::RECENT_DOCUMENTS_FILE);
-    fixture::write_text(&recent_path, r#"{"entries":[]}"#);
+    fixture::write_text(
+        &recent_path,
+        r#"{"kind":"dev.cominotti.lushtext.recent-documents","version":1,"data":{"entries":[]}}"#,
+    );
     recent_documents::set_recent_after_metadata_hook_for_test(|path| {
         fixture::write_repeated_bytes(path, b"x", recent_documents::MAX_RECENT_DOCUMENTS_BYTES + 1);
     });

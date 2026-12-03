@@ -45,14 +45,6 @@ pub enum FormatConverterError {
         /// Non-increasing target version returned by the converter entry.
         to_version: u32,
     },
-    /// Converter chain traversal detected a cycle or exceeded the registry bound.
-    #[error("converter chain for {kind} detected a cycle at v{version}")]
-    CycleDetected {
-        /// Stable JSON envelope kind string.
-        kind: &'static str,
-        /// Format version where the cycle or step-bound exhaustion occurred.
-        version: u32,
-    },
     /// A registered converter targeted a version past the target supported version.
     #[error(
         "converter for {kind} v{from_version} targets v{to_version}, expected v{expected_version}"
@@ -274,11 +266,9 @@ impl ConverterRegistry {
     ) -> Result<Vec<(u32, ConverterFn)>, FormatConverterError> {
         let max_steps = self.converters.len();
         let mut current = from_version;
-        let mut visited = Vec::with_capacity(max_steps.saturating_add(1));
-        visited.push(from_version);
         let mut steps = Vec::new();
 
-        for _ in 0..max_steps {
+        for _ in 0..=max_steps {
             let Some(entry) = self.converters.get(&(kind, current)) else {
                 return Err(FormatConverterError::NoConverter {
                     kind,
@@ -290,12 +280,6 @@ impl ConverterRegistry {
                     kind,
                     from_version: current,
                     to_version: entry.to_version,
-                });
-            }
-            if visited.contains(&entry.to_version) {
-                return Err(FormatConverterError::CycleDetected {
-                    kind,
-                    version: entry.to_version,
                 });
             }
             if entry.to_version > target_version {
@@ -310,20 +294,12 @@ impl ConverterRegistry {
             if entry.to_version == target_version {
                 return Ok(steps);
             }
-            visited.push(entry.to_version);
             current = entry.to_version;
         }
 
-        Err(if steps.is_empty() {
-            FormatConverterError::NoConverter {
-                kind,
-                from_version: current,
-            }
-        } else {
-            FormatConverterError::CycleDetected {
-                kind,
-                version: current,
-            }
+        Err(FormatConverterError::NoConverter {
+            kind,
+            from_version: current,
         })
     }
 }
@@ -336,8 +312,6 @@ pub enum ChainResolutionReject {
     NoConverter,
     /// Transition targets `to_version <= from_version`.
     NonIncreasingStep,
-    /// Transition revisits a version or exhausts table capacity.
-    CycleDetected,
     /// Transition overshoots `target_version`.
     UnexpectedTargetVersion,
 }
@@ -357,11 +331,9 @@ pub fn plan_version_chain_fixed<const N: usize>(
     target_version: u32,
 ) -> Result<usize, ChainResolutionReject> {
     let mut current = start_version;
-    let mut visited = [0u32; N];
-    let mut visited_len = 0usize;
     let mut steps = 0usize;
 
-    while steps < N {
+    while steps <= N {
         let mut found_to: Option<u32> = None;
         let mut idx = 0usize;
         while idx < N {
@@ -377,16 +349,6 @@ pub fn plan_version_chain_fixed<const N: usize>(
         if next_version <= current {
             return Err(ChainResolutionReject::NonIncreasingStep);
         }
-        if next_version == start_version {
-            return Err(ChainResolutionReject::CycleDetected);
-        }
-        let mut v = 0usize;
-        while v < visited_len {
-            if visited[v] == next_version {
-                return Err(ChainResolutionReject::CycleDetected);
-            }
-            v += 1;
-        }
         if next_version > target_version {
             return Err(ChainResolutionReject::UnexpectedTargetVersion);
         }
@@ -394,12 +356,10 @@ pub fn plan_version_chain_fixed<const N: usize>(
         if next_version == target_version {
             return Ok(steps);
         }
-        visited[visited_len] = next_version;
-        visited_len += 1;
         current = next_version;
     }
 
-    Err(ChainResolutionReject::CycleDetected)
+    Err(ChainResolutionReject::NoConverter)
 }
 
 /// Wrap the manual v0 session fixture payload in the current v1 envelope.
@@ -554,10 +514,16 @@ mod tests {
                 kind: KIND_SESSION,
                 from_version: 2,
                 to_version: 1,
-            } | FormatConverterError::CycleDetected {
-                kind: KIND_SESSION,
-                ..
             }
+        ));
+        let dead_end =
+            ConverterRegistry::default().with_converter(KIND_SESSION, 1, 2, bump_v1_to_v2);
+        assert!(matches!(
+            dead_end.convert_to_target(KIND_SESSION, 1, 3, b"v1"),
+            Err(FormatConverterError::NoConverter {
+                kind: KIND_SESSION,
+                from_version: 2,
+            })
         ));
         assert_eq!(
             plan_version_chain_fixed(
@@ -578,6 +544,20 @@ mod tests {
                 3
             ),
             Err(ChainResolutionReject::NonIncreasingStep)
+        );
+        assert_eq!(
+            plan_version_chain_fixed(&[1], &[2], &[true], 1, 3),
+            Err(ChainResolutionReject::NoConverter)
+        );
+        assert_eq!(
+            plan_version_chain_fixed(
+                &[1, 2, 3, 4],
+                &[2, 3, 4, 5],
+                &[true, true, true, true],
+                1,
+                5
+            ),
+            Ok(4)
         );
     }
 }

@@ -5,21 +5,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
-FNV_OFFSET = 0xCBF29CE484222325
-FNV_PRIME = 0x100000001B3
 STAMP = 1_720_000_000
 
 
 def stable_path_hash(path: Path) -> str:
-    value = FNV_OFFSET
-    for byte in str(path.resolve()).encode("utf-8"):
-        value ^= byte
-        value = (value * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
-    return f"{value:016x}"
+    return hashlib.sha256(os.fsencode(path.resolve())).hexdigest()[:32]
 
 
 def write_file(path: Path, text: str) -> Path:

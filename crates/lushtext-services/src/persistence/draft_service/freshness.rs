@@ -11,11 +11,17 @@ use lushtext_model::persistence::sidecar_identity::Sha256Hasher;
 use lushtext_model::values::{Bytes, ContentSha256};
 
 use super::MAX_AUTOMATIC_DRAFT_BYTES;
-use crate::filesystem::{metadata as fs_metadata, read as fs_read, types::FileKind};
+use crate::filesystem::{
+    metadata as fs_metadata,
+    read::{self as fs_read, BoundedStreamError},
+    types::FileKind,
+};
 
-fn bounded_file_sha256(path: &Path) -> Option<ContentSha256> {
+fn bounded_file_sha256(
+    path: &Path,
+) -> Result<ContentSha256, BoundedStreamError<std::convert::Infallible>> {
     let mut hasher = Sha256Hasher::new();
-    let result = fs_read::stream_bounded(
+    fs_read::stream_bounded(
         path,
         MAX_AUTOMATIC_DRAFT_BYTES,
         Bytes::kib(64),
@@ -24,8 +30,8 @@ fn bounded_file_sha256(path: &Path) -> Option<ContentSha256> {
             hasher.update(chunk);
             Ok::<(), std::convert::Infallible>(())
         },
-    );
-    result.ok().map(|_| hasher.finalize())
+    )?;
+    Ok(hasher.finalize())
 }
 
 /// Capture backing-file freshness metadata for a file-backed draft save.
@@ -45,7 +51,7 @@ pub fn capture_backing_freshness(path: &Path) -> BackingFreshness {
         return BackingFreshness::UnknownAtSave;
     };
     let backing_sha256 = if facts.byte_size <= MAX_AUTOMATIC_DRAFT_BYTES {
-        bounded_file_sha256(path)
+        bounded_file_sha256(path).ok()
     } else {
         None
     };
@@ -81,27 +87,33 @@ pub(super) fn verify_backing_freshness(
         .unwrap_or(ObservedBackingState::Missing);
     match freshness_policy(freshness, initial_observed) {
         BackingFreshnessVerdict::NeedsContentDigest => {
-            let digest = observed_stat
-                .as_ref()
-                .filter(|facts| facts.byte_size <= MAX_AUTOMATIC_DRAFT_BYTES)
-                .and_then(|_| bounded_file_sha256(path));
-            match (observed_stat, digest) {
-                (Some(facts), Some(content_sha256)) => {
-                    if let Some(mtime) = facts.stat.modified_at {
-                        freshness_policy(
-                            freshness,
-                            ObservedBackingState::Present {
-                                mtime,
-                                byte_size: Bytes::from_bytes(facts.byte_size),
-                                file_identity: facts.stat.identity,
-                                content_sha256: Some(content_sha256),
-                            },
-                        )
-                    } else {
-                        BackingFreshnessVerdict::Unavailable
-                    }
+            let Some(facts) = observed_stat else {
+                return BackingFreshnessVerdict::Unavailable;
+            };
+            if facts.byte_size > MAX_AUTOMATIC_DRAFT_BYTES {
+                return BackingFreshnessVerdict::Stale;
+            }
+            match bounded_file_sha256(path) {
+                Ok(content_sha256) => {
+                    let Some(mtime) = facts.stat.modified_at else {
+                        return BackingFreshnessVerdict::Unavailable;
+                    };
+                    freshness_policy(
+                        freshness,
+                        ObservedBackingState::Present {
+                            mtime,
+                            byte_size: Bytes::from_bytes(facts.byte_size),
+                            file_identity: facts.stat.identity,
+                            content_sha256: Some(content_sha256),
+                        },
+                    )
                 }
-                _ => BackingFreshnessVerdict::Stale,
+                Err(BoundedStreamError::LimitExceeded { .. }) => BackingFreshnessVerdict::Stale,
+                Err(
+                    BoundedStreamError::Io(_)
+                    | BoundedStreamError::Cancelled
+                    | BoundedStreamError::Consumer(_),
+                ) => BackingFreshnessVerdict::Unavailable,
             }
         }
         other => other,

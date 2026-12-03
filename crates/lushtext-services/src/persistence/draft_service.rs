@@ -329,8 +329,8 @@ pub fn list_set_aside_drafts(data_dir: &Path) -> Result<SetAsideDraftListing, Dr
 /// Generate a stable draft ID from an absolute file path.
 ///
 /// Draft IDs are persisted and may be derived again during session restore, so
-/// v1 uses the same explicit FNV-1a helper as sidecar identities instead of
-/// Rust's implementation-defined `DefaultHasher`.
+/// v1 uses the same lossless SHA-256 helper (`stable_path_hash`) as sidecar
+/// identities instead of Rust's implementation-defined `DefaultHasher`.
 #[must_use]
 pub fn draft_id_for_path(path: &Path) -> DraftId {
     DraftId::new(stable_path_hash(path))

@@ -927,6 +927,8 @@ fn test_second_process_against_locked_data_dir_fails_closed_without_mutating_dra
         .env("LUSHTEXT_DATA_DIR", &data_dir)
         .env("XDG_DATA_HOME", &data_dir)
         .env("GSETTINGS_BACKEND", "memory")
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .env_remove("DBUS_STARTER_ADDRESS")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()

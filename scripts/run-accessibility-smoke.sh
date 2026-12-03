@@ -1140,28 +1140,32 @@ seed_recent_documents_for_capture() {
 
     cat >"$data_dir/recent-documents.json" <<JSON
 {
-  "entries": [
-    {
-      "path": "$alpha",
-      "last_opened_secs": 2000000000
-    },
-    {
-      "path": "$mixed",
-      "last_opened_secs": 1999999900
-    },
-    {
-      "path": "$brackets",
-      "last_opened_secs": 1999999800
-    },
-    {
-      "path": "$deep",
-      "last_opened_secs": 1999999700
-    },
-    {
-      "path": "$zeta",
-      "last_opened_secs": 1999999600
-    }
-  ]
+  "kind": "dev.cominotti.lushtext.recent-documents",
+  "version": 1,
+  "data": {
+    "entries": [
+      {
+        "path": "$alpha",
+        "last_opened_secs": 2000000000
+      },
+      {
+        "path": "$mixed",
+        "last_opened_secs": 1999999900
+      },
+      {
+        "path": "$brackets",
+        "last_opened_secs": 1999999800
+      },
+      {
+        "path": "$deep",
+        "last_opened_secs": 1999999700
+      },
+      {
+        "path": "$zeta",
+        "last_opened_secs": 1999999600
+      }
+    ]
+  }
 }
 JSON
 }
@@ -1174,26 +1178,21 @@ seed_bookmarks_for_capture() {
     local data_dir="$ARTIFACT_DIR/captures/$capture/data/lushtext"
     mkdir -p "$data_dir"
     /usr/bin/python3 - "$data_dir" "$fixture_path" <<'PY'
+import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
-FNV_OFFSET = 0xCBF29CE484222325
-FNV_PRIME = 0x00000100000001B3
 
-
-def stable_hash(data: bytes) -> str:
-    value = FNV_OFFSET
-    for byte in data:
-        value ^= byte
-        value = (value * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
-    return f"{value:016x}"
+def stable_path_hash(path: Path) -> str:
+    return hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
 
 
 data_dir = Path(sys.argv[1])
 display_path = Path(sys.argv[2])
 canonical_path = display_path.resolve()
-sidecar_id = stable_hash(str(canonical_path).encode())
+sidecar_id = stable_path_hash(canonical_path)
 identity = {
     "display_path": str(display_path),
     "canonical_path": str(canonical_path),
@@ -1239,27 +1238,26 @@ seed_local_history_for_capture() {
 
     mkdir -p "$data_dir"
     /usr/bin/python3 - "$data_dir" "$fixture_path" "$mode" <<'PY'
+import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
-FNV_OFFSET = 0xCBF29CE484222325
-FNV_PRIME = 0x00000100000001B3
+
+def stable_path_hash(path: Path) -> str:
+    return hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
 
 
-def stable_hash(data: bytes) -> str:
-    value = FNV_OFFSET
-    for byte in data:
-        value ^= byte
-        value = (value * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
-    return f"{value:016x}"
+def content_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 data_dir = Path(sys.argv[1])
 display_path = Path(sys.argv[2])
 canonical_path = display_path.resolve()
 mode = sys.argv[3]
-sidecar_id = stable_hash(str(canonical_path).encode())
+sidecar_id = stable_path_hash(canonical_path)
 document_dir = data_dir / "local-history" / sidecar_id
 document_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1292,7 +1290,7 @@ for snapshot_id, captured_at_millis, origin, text in rows:
             "captured_at_millis": captured_at_millis,
             "origin": origin,
             "byte_len": len(body),
-            "content_hash": stable_hash(body),
+            "content_sha256": content_sha256(body),
         }
     )
 
