@@ -6,6 +6,7 @@ change-delivery = true
 learn = true
 gtk-perf-review = true
 lushtext-workflow = true
+rust-hex-arch = true
 gtk-perf-rust-optimize = false
 gtk-perf-scale = false
 gtk-responsiveness = false
@@ -36,6 +37,15 @@ content_patterns = [
   { keyword = "persistence", pattern = "json_store|durable_write|draft_service|session_service|\\bpersist" },
   { keyword = "spawn_blocking_then", pattern = "spawn_blocking_then" },
   { keyword = "search/replace", pattern = "replace_all|content_search|\\bReplace\\b" },
+]
+
+[architecture]
+skill = "rust-hex-arch"
+path_suffixes = [
+  "lushtext-model/src",
+  "lushtext-services/src",
+  "lushtext-ui/src",
+  "lushtext/src",
 ]
 
 [filesystem_contract]

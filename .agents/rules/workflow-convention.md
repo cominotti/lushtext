@@ -7,6 +7,8 @@ paths:
   - "docs/next/workflow-readability.md"
   - "scripts/check-workflow-boundaries.py"
   - ".cargo/mutants.toml"
+  - "openspec/changes/**/*.md"
+  - "openspec/specs/**/*.md"
 ---
 
 # Workflow Readability Convention

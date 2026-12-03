@@ -278,19 +278,19 @@ The workflow script SHALL start a change at its prepare stage on an existing pul
 - **THEN** the script stops before any agent runs, or, for a stage's PR, before the next stage
 
 ### Requirement: Implementation is followed by simplify, parallel findings-only lenses and one independent apply agent
-After implementation, `/simplify` SHALL run on a clean absolute worktree path, followed by parallel findings-only lenses (`code-review high` over PR commits and `/simplify` edits, plus domain lenses per `review-lenses`). One independent apply agent runs one smoke trio and gates once; the final review edits nothing.
+After implementation, `/simplify` SHALL run on a clean absolute worktree path, followed by parallel findings-only lenses (`code-review high` over PR commits and `/simplify` edits, plus domain lenses per `review-lenses` including `rust-hex-arch` on LushText application Rust paths or module moves). One independent apply agent runs one smoke trio and gates once; the final review edits nothing.
 
 #### Scenario: A docs-and-tooling change gets one lens
-- **WHEN** `review-lenses` reports neither data nor performance for the PR's paths
+- **WHEN** `review-lenses` reports neither `data`, `performance`, nor `architecture` (nor `modules_moved`) for the PR's paths
 - **THEN** only the `code-review` lens runs, and the apply agent handles its findings
 
 #### Scenario: A data-path change fans out
 - **WHEN** the diff edits `crates/lushtext-services/src/draft_service.rs` (or `crates/lushtext-services/src/persistence/draft_service.rs`)
-- **THEN** the `code-review`, `data-safety` and the three perf-leaf lenses run in parallel, each writing `review-findings-<lens>.md`
+- **THEN** the `code-review`, `data-safety`, `rust-hex-arch`, and three perf-leaf lenses run in parallel, each writing `review-findings-<lens>.md`
 
 #### Scenario: A performance-only change gets the perf lenses only
-- **WHEN** the diff edits only `crates/gtk-lush/settle/src/` and `review-lenses` reports performance but not data
-- **THEN** the `code-review` and the three perf-leaf lenses run, and the `data-safety` lens does not
+- **WHEN** the diff edits only `crates/gtk-lush/settle/src/` and `review-lenses` reports `performance` true with `data`, `architecture`, and `modules_moved` false
+- **THEN** the `code-review` and the three perf-leaf lenses run, and neither `data-safety` nor `rust-hex-arch` runs
 
 #### Scenario: The code-review lens reviews the committed work through the PR
 - **WHEN** the branch is pushed and tracks `origin/<branch>`, so a worktree-path target would diff against that upstream and see no commits
@@ -305,7 +305,7 @@ After implementation, `/simplify` SHALL run on a clean absolute worktree path, f
 - **THEN** the script treats the lens as failed, reruns it once, and then stops
 
 #### Scenario: A failing selector stops the run
-- **WHEN** `scripts/agent-topology.py review-lenses` exits non-zero (an old helper, or a skill policy without its `[data_safety]` table) or prints output that is not its JSON
+- **WHEN** `scripts/agent-topology.py review-lenses` exits non-zero (an old helper, or a skill policy without its `[data_safety]` or `[architecture]` table) or prints output that is not its JSON
 - **THEN** the script stops before any lens runs, instead of running `code-review` alone
 
 #### Scenario: The code-review lens reads the fork's findings
@@ -337,7 +337,7 @@ After implementation, `/simplify` SHALL run on a clean absolute worktree path, f
 - **THEN** the script treats the lens as failed, reruns it once, and then stops
 
 #### Scenario: The selector and the skill triggers drift apart
-- **WHEN** the `data-safety` description names a path or keyword the `[data_safety]` table does not select, or the table selects one the description does not name, or the `gtk-perf-review` areas and the performance scope differ
+- **WHEN** the `data-safety` description names a path or keyword the `[data_safety]` table does not select, or the table selects one the description does not name, or the `gtk-perf-review` areas and the performance scope differ, or the `rust-hex-arch` description's `<name>/` paths and `[architecture].path_suffixes` differ
 - **THEN** `scripts/agent-topology.py validate` fails naming the item and the direction
 
 #### Scenario: The merge test is not zero findings
@@ -367,6 +367,14 @@ After implementation, `/simplify` SHALL run on a clean absolute worktree path, f
 #### Scenario: One trio for both passes
 - **WHEN** `/simplify` and the apply agent both edit files under `crates/lushtext-ui/src/ui/`
 - **THEN** the three smokes run once, before the single commit that holds both sets of edits
+
+#### Scenario: Editing application Rust code triggers rust-hex-arch without moving modules
+- **WHEN** a change modifies an existing `.rs` file under `crates/lushtext-model/src/`, `crates/lushtext-services/src/`, `crates/lushtext-ui/src/`, or `crates/lushtext/src/` with `modules_moved` false
+- **THEN** `review-lenses` sets `architecture` true and runs the `rust-hex-arch` lens checking layering, value types, algebraic states, CQS, Two-Zone Rust, and AST policy alignment
+
+#### Scenario: Manual change-delivery Phase 3 binds rust-hex-arch alongside data-safety and perf
+- **WHEN** an interactive or `/goal` delivery follows Phase 3 (`Review-Before-Smoke`) in `.agents/skills/change-delivery/SKILL.md`
+- **THEN** the parallel 3-lens review explicitly includes `rust-hex-arch` alongside `data-safety` and `gtk-perf-review`
 
 ### Requirement: Workflow agents keep the main checkout untouched and make only listed outward writes
 Guard agents SHALL read the main checkout (status hash, `HEAD`, branch) and this change's slot and `MERGE-LOCK` ownership before and after every stage, and the script SHALL stop on any difference that `args.guard_ack` does not acknowledge. Outward writes SHALL be limited to the change branch and its twin Kani ref, the PR, the merge under `MERGE-LOCK`, the archive push and `kani.yml` dispatches; anything else goes to `host-asks.md`.

@@ -2,6 +2,8 @@
 description: Rust coding conventions for lushtext
 paths:
   - "**/*.rs"
+  - "openspec/changes/**/*.md"
+  - "openspec/specs/**/*.md"
 ---
 
 # Rust Conventions

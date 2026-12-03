@@ -30,7 +30,7 @@ const READING = { status_sha256: SHA, porcelain: '', head: 'abc123', branch: 'ma
 // Both worktrees are named after the change; they differ in the checkout above them.
 const SPEC_WT = '/repo-spec/.claude/worktrees/demo'
 const ARG_WT = '/repo/.claude/worktrees/demo'
-const FLAGS = { data: false, performance: false, modules_moved: false }
+const FLAGS = { architecture: false, data: false, performance: false, modules_moved: false }
 // Full hashes: the lens HEAD, and the apply stage's HEAD and gated tree.
 const LH = '1'.repeat(40)
 const H2 = '2'.repeat(40)
@@ -237,6 +237,7 @@ const CASES = {
       at = next
     }
     check(r.calls.filter(l => l.startsWith('guard:')).length >= 2 * (order.length - 1), 'every stage is guarded')
+    check(has(r.prompts['spec-review:demo'], 'domain value types') && has(r.prompts['spec-review:demo'], 'algebraic states'), r.prompts['spec-review:demo'])
   },
   async 'review-only starts at prepare and stops before merge'() {
     const r = await run(RO)
@@ -334,7 +335,7 @@ const CASES = {
   async 'M4: the apply stage re-runs the selector against the flags used'() {
     const r = await run(RO, { scope: scopeWith({ ...FLAGS, data: true }) })
     const p = r.prompts['apply:demo']
-    check(has(p, 'review-lenses --base origin/main yourself') && has(p, 'data=true, performance=false, modules_moved=false'), p)
+    check(has(p, 'review-lenses --base origin/main yourself') && has(p, 'architecture=false, data=true, performance=false, modules_moved=false') && has(p, 'any of those four flags differs'), p)
   },
   // Fable review M5: a dead or confused merge agent never looks finished.
   async 'M5: a dead merge agent, or an unknown verdict, stops the run'() {
@@ -445,10 +446,32 @@ const CASES = {
     check(has(r.result.stopped, 'review lens failed') && has(r.result.stopped, 'no transcript'), JSON.stringify(r.result))
   },
   async 'lens selection follows the flags'() {
-    const r = await run(RO, { scope: scopeWith({ data: true, performance: true, modules_moved: true }) })
+    const r = await run(RO, { scope: scopeWith({ architecture: true, data: true, performance: true, modules_moved: true }) })
     const want = ['code-review', 'data-safety', 'gtk-responsiveness', 'gtk-perf-scale', 'gtk-perf-rust-optimize', 'rust-hex-arch']
     check(JSON.stringify(r.result.lenses) === JSON.stringify(want), JSON.stringify(r.result.lenses))
+    check(JSON.stringify(r.result.lens_flags) === JSON.stringify({ architecture: true, data: true, performance: true, modules_moved: true }), JSON.stringify(r.result.lens_flags))
     for (const lens of want) check(r.work.some(l => l.startsWith(`lens:${lens}:`)), `no agent for ${lens}`)
+  },
+  async 'architecture flag triggers rust-hex-arch without modules_moved'() {
+    const arch = await run(RO, { scope: scopeWith({ ...FLAGS, architecture: true }) })
+    check(JSON.stringify(arch.result.lenses) === JSON.stringify(['code-review', 'rust-hex-arch']), JSON.stringify(arch.result.lenses))
+    check(arch.result.lens_flags?.architecture === true && arch.result.lens_flags?.modules_moved === false, JSON.stringify(arch.result.lens_flags))
+    check(arch.work.some(l => l.startsWith('lens:rust-hex-arch:')), JSON.stringify(arch.work))
+    const archPrompt = arch.prompts['lens:rust-hex-arch:demo']
+    for (const term of ['layering', 'domain value types', 'algebraic states', 'CQS', 'Two-Zone constraints', 'AST policy', 'module splits']) {
+      check(has(archPrompt, term), `rust-hex-arch prompt missing ${term}: ${archPrompt}`)
+    }
+    const movedOnly = await run(RO, { scope: scopeWith({ ...FLAGS, modules_moved: true }) })
+    check(JSON.stringify(movedOnly.result.lenses) === JSON.stringify(['code-review', 'rust-hex-arch']), JSON.stringify(movedOnly.result.lenses))
+    check(movedOnly.work.some(l => l.startsWith('lens:rust-hex-arch:')), JSON.stringify(movedOnly.work))
+    const perfOnly = await run(RO, { scope: scopeWith({ ...FLAGS, performance: true }) })
+    check(JSON.stringify(perfOnly.result.lenses) === JSON.stringify(['code-review', 'gtk-responsiveness', 'gtk-perf-scale', 'gtk-perf-rust-optimize']), JSON.stringify(perfOnly.result.lenses))
+    const missingArch = await run(RO, { scope: scopeWith({ data: false, performance: false, modules_moved: false }) })
+    check(has(missingArch.result.stopped, 'review-lenses flags malformed or missing'), JSON.stringify(missingArch.result))
+    const archMerge = await run({ ...RO, merge: true }, { scope: scopeWith({ ...FLAGS, architecture: true }) })
+    check(has(archMerge.prompts['merge:demo'], 'rust-hex-arch audit ran when owed (owed)'), archMerge.prompts['merge:demo'])
+    const plainMerge = await run({ ...RO, merge: true })
+    check(has(plainMerge.prompts['merge:demo'], 'rust-hex-arch audit ran when owed (not owed)'), plainMerge.prompts['merge:demo'])
   },
   async 'a guard violation stops the run at that stage'() {
     const r = await run(RO, { 'guard:simplify:after': () => ({ ...READING, head: 'moved' }) })
