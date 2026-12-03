@@ -818,6 +818,20 @@ SHARDS: dict[str, Shard] = {
             ),
         ),
     ),
+    "core-recovery-and-upgrade": Shard(
+        "lushtext-services",
+        (
+            "persistence::recovery_metadata::policy::kani_proofs::",
+            "persistence::format_upgrade::plan::policy::kani_proofs::",
+        ),
+        gate="scheduled",
+        ci_minutes=2.0,
+        ci_peak_gib=2.0,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-recovery-and-format-upgrade-safety): "
+            "local invowk cmd kani --shard core-recovery-and-upgrade (5 harnesses, 0.52 s CBMC, 1.38 GiB peak)"
+        ),
+    ),
 }
 
 
@@ -931,6 +945,8 @@ _DRAFT_FRESHNESS = "persistence::draft::kani_proofs::"
 _LOCAL_HISTORY_RETENTION = "persistence::local_history::kani_proofs::"
 _LEGACY_CONVERTER = "persistence::format_upgrade::legacy::kani_proofs::"
 _INSTANCE_LOCK = "persistence::instance_lock::policy::kani_proofs::"
+_RECOVERY_POLICY = "persistence::recovery_metadata::policy::kani_proofs::"
+_FORMAT_PLAN_POLICY = "persistence::format_upgrade::plan::policy::kani_proofs::"
 _SHELL_POLICY_HARNESSES = (
     _h(_SHELL + "focus_mode_renders_no_secondary_surface", 0.11, "ci"),
     _h(_SHELL + "layout_never_renders_an_unrequested_surface", 0.2, "ci"),
@@ -1355,6 +1371,32 @@ ORACLES: dict[str, Oracle] = {
             "StartupLockAction::may_mutate_persistence",
             "evaluate_startup_lock",
             "process_slot_action",
+        ),
+    ),
+    "crates/lushtext-services/src/persistence/recovery_metadata/policy.rs": Oracle(
+        _SERVICES,
+        (
+            _h(_RECOVERY_POLICY + "recovery_policy_never_quarantines_or_allows_replacement_for_preserved_classes", 0.10, "ci"),
+            _h(_RECOVERY_POLICY + "recovery_version_classification_protects_future_versions", 0.07, "ci"),
+        ),
+        functions=(
+            "classify_version_problem",
+            "decide_recovery_action",
+        ),
+    ),
+    "crates/lushtext-services/src/persistence/format_upgrade/plan/policy.rs": Oracle(
+        _SERVICES,
+        (
+            _h(_FORMAT_PLAN_POLICY + "plan_policy_enforces_diagnostics_future_version_and_body_pairing", 0.08, "ci"),
+            _h(_FORMAT_PLAN_POLICY + "staged_guarded_apply_blocks_partial_group_writes_and_retains_backup_manifest", 0.05, "ci"),
+            _h(_FORMAT_PLAN_POLICY + "start_fresh_protocol_never_removes_without_guards_backup_and_unchanged_facts", 0.22, "ci"),
+        ),
+        functions=(
+            "plan_item_action",
+            "plan_is_clean",
+            "staged_group_write_allowed",
+            "decide_staged_apply_disposition",
+            "step_start_fresh_protocol",
         ),
     ),
 }

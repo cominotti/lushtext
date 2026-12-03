@@ -11,7 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use lushtext_model::persistence::sidecar_identity::stable_path_hash;
-use lushtext_model::values::UnixSecs;
+use lushtext_model::values::{Bytes, UnixSecs};
 use serde::{Deserialize, Serialize};
 
 use crate::filesystem::{
@@ -21,7 +21,7 @@ use crate::filesystem::{
 use crate::persistence::app_data_layout::AppDataLocation;
 use crate::persistence::json_format::{JsonEnvelopeRef, KIND_FORMAT_UPGRADE_BACKUP_MANIFEST};
 
-use super::diagnostics::FormatClassification;
+use super::diagnostics::{FormatClassification, FormatItemPath};
 use super::inventory::FormatInventoryItem;
 
 /// Typed errors returned when creating or executing format-upgrade backups.
@@ -380,6 +380,13 @@ impl From<FormatBackupRecordWire> for FormatBackupRecord {
     }
 }
 
+/// Durable backup manifest paired with its app-data-relative path (`M-6`).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct FormatBackupResult {
+    pub manifest: FormatBackupManifest,
+    pub manifest_relative_path: FormatItemPath,
+}
+
 /// Filesystem location for one in-progress backup run.
 #[derive(Debug)]
 pub(crate) struct BackupSession {
@@ -474,12 +481,12 @@ impl BackupSession {
         });
     }
 
-    /// Write the backup manifest and return the persisted manifest value.
+    /// Write the backup manifest and return the persisted manifest plus its relative path.
     ///
     /// # Errors
     ///
     /// Returns an error when manifest serialization or durable write fails.
-    pub(crate) fn finish(self, data_dir: &Path) -> Result<FormatBackupManifest, FormatBackupError> {
+    pub(crate) fn finish(self, data_dir: &Path) -> Result<FormatBackupResult, FormatBackupError> {
         let manifest = FormatBackupManifest {
             lushtext_version: env!("CARGO_PKG_VERSION").to_string(),
             created_at_unix_secs: self.created_at_unix_secs,
@@ -499,12 +506,15 @@ impl BackupSession {
             source,
         })?;
 
-        let relative_manifest = manifest_path.strip_prefix(data_dir).map_or_else(
-            |_| manifest_path.display().to_string(),
-            |path| path.display().to_string(),
+        let manifest_relative_path = FormatItemPath::from_data_path(data_dir, &manifest_path);
+        tracing::info!(
+            "format-upgrade backup manifest written to {}",
+            manifest_relative_path.display()
         );
-        tracing::info!("format-upgrade backup manifest written to {relative_manifest}");
-        Ok(manifest)
+        Ok(FormatBackupResult {
+            manifest,
+            manifest_relative_path,
+        })
     }
 
     fn backup_path_for(&self, item: &FormatInventoryItem) -> PathBuf {
@@ -532,12 +542,13 @@ pub(crate) fn read_preservable_item_bytes(
     read_preservable_file(item)
 }
 
-/// Remove a copied item from active app data after the manifest is durable.
+/// Remove a copied item while the caller already holds [`fs_write::TargetWriteGuard`]
+/// across the full check-copy-remove sequence (`M-7`).
 ///
 /// # Errors
 ///
 /// Returns an error when the source changed since scan or cannot be removed.
-pub(crate) fn remove_original_after_manifest(
+pub(crate) fn remove_original_after_manifest_under_guard(
     item: &FormatInventoryItem,
 ) -> Result<(), FormatBackupError> {
     ensure_regular_file_unchanged(item)?;
@@ -552,10 +563,10 @@ pub(crate) fn remove_original_after_manifest(
 
 fn read_preservable_file(item: &FormatInventoryItem) -> Result<Vec<u8>, FormatBackupError> {
     let byte_size = ensure_regular_file_unchanged(item)?;
-    if byte_size > MAX_BACKUP_ITEM_BYTES {
+    if byte_size.as_bytes() > MAX_BACKUP_ITEM_BYTES {
         return Err(FormatBackupError::BackupLimitExceeded {
             relative_path: item.path.display(),
-            byte_size,
+            byte_size: byte_size.as_bytes(),
             limit: MAX_BACKUP_ITEM_BYTES,
         });
     }
@@ -566,8 +577,8 @@ fn read_preservable_file(item: &FormatInventoryItem) -> Result<Vec<u8>, FormatBa
 }
 
 /// Re-check the scanned file before copy or removal so an old plan cannot
-/// overwrite or discard metadata that changed after inventory.
-fn ensure_regular_file_unchanged(item: &FormatInventoryItem) -> Result<u64, FormatBackupError> {
+/// overwrite or discard metadata that changed after inventory (`M-7`).
+fn ensure_regular_file_unchanged(item: &FormatInventoryItem) -> Result<Bytes, FormatBackupError> {
     let path = &item.absolute_path;
     match fs_metadata::path_status(path) {
         Ok(PathStatus::File) => {}
@@ -589,15 +600,18 @@ fn ensure_regular_file_unchanged(item: &FormatInventoryItem) -> Result<u64, Form
         path: path.clone(),
         source,
     })?;
+    let current_bytes = Bytes::from_bytes(current.byte_size);
     if let Some(scanned) = item.file_facts
-        && (current.byte_size != scanned.byte_size || current.modified_at() != scanned.modified_at)
+        && (current_bytes != scanned.byte_size
+            || current.modified_at() != scanned.modified_at
+            || current.identity() != scanned.identity)
     {
         return Err(FormatBackupError::ChangedAfterScan {
             relative_path: item.path.display(),
         });
     }
 
-    Ok(current.byte_size)
+    Ok(current_bytes)
 }
 
 fn copied_record(
@@ -651,8 +665,9 @@ mod tests {
             path: FormatItemPath::from_relative(relative),
             absolute_path,
             file_facts: Some(FormatItemFileFacts {
-                byte_size: facts.byte_size,
+                byte_size: Bytes::from_bytes(facts.byte_size),
                 modified_at: facts.modified_at(),
+                identity: facts.identity(),
             }),
             classification,
         }
@@ -727,7 +742,14 @@ mod tests {
         let mut session = BackupSession::create(dir.path(), "convert").expect("create session");
 
         session.copy_item(dir.path(), &item).expect("copy item");
-        let manifest = session.finish(dir.path()).expect("finish manifest");
+        let backup_result = session.finish(dir.path()).expect("finish manifest");
+        let manifest = backup_result.manifest;
+        assert!(
+            backup_result
+                .manifest_relative_path
+                .display()
+                .ends_with("manifest.json")
+        );
 
         assert_eq!(manifest.action, "convert");
         assert_eq!(manifest.records.len(), 1);
@@ -761,7 +783,10 @@ mod tests {
         let mut session = BackupSession::create(dir.path(), "start-fresh").expect("create session");
 
         session.record_failure(&item, "permission denied".to_string());
-        let manifest = session.finish(dir.path()).expect("finish manifest");
+        let manifest = session
+            .finish(dir.path())
+            .expect("finish manifest")
+            .manifest;
 
         assert_eq!(manifest.records.len(), 1);
         let record = &manifest.records[0];
@@ -791,7 +816,7 @@ mod tests {
         );
 
         let facts = item.file_facts.as_mut().expect("file facts");
-        facts.byte_size += 1;
+        facts.byte_size = Bytes::from_bytes(facts.byte_size.as_bytes() + 1);
         let error =
             read_preservable_item_bytes(&item).expect_err("stale scan should block backup reads");
         assert!(
@@ -802,6 +827,37 @@ mod tests {
             error.to_string().contains("changed after the format scan"),
             "unexpected error: {error}"
         );
+
+        let mut nanos_item = super::tests::item(
+            dir.path(),
+            "session.json",
+            FormatClassification::Current { version: Some(1) },
+        );
+        if let Some(ref mut ts) = nanos_item
+            .file_facts
+            .as_mut()
+            .expect("file facts")
+            .modified_at
+        {
+            ts.nanos = (ts.nanos + 1) % 1_000_000_000;
+            assert!(matches!(
+                read_preservable_item_bytes(&nanos_item),
+                Err(FormatBackupError::ChangedAfterScan { .. })
+            ));
+        }
+
+        let mut id_item = super::tests::item(
+            dir.path(),
+            "session.json",
+            FormatClassification::Current { version: Some(1) },
+        );
+        if let Some(ref mut id) = id_item.file_facts.as_mut().expect("file facts").identity {
+            id.inode = id.inode.wrapping_add(1);
+            assert!(matches!(
+                read_preservable_item_bytes(&id_item),
+                Err(FormatBackupError::ChangedAfterScan { .. })
+            ));
+        }
     }
 
     #[test]

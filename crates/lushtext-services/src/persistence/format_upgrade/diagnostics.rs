@@ -5,7 +5,7 @@
 //! These types are plain Rust data so both startup and Preferences can render
 //! the same service decisions without learning old payload formats.
 
-use lushtext_model::values::Bytes;
+use lushtext_model::values::{Bytes, SharedPath, SharedStr};
 use std::path::{Path, PathBuf};
 
 use crate::persistence::json_format::{
@@ -209,7 +209,7 @@ impl FormatMetadataKind {
 /// App-data-relative item path shown to users and persisted in backup manifests.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct FormatItemPath {
-    relative: PathBuf,
+    relative: SharedPath,
 }
 
 impl FormatItemPath {
@@ -217,7 +217,7 @@ impl FormatItemPath {
     #[must_use]
     pub fn from_relative(path: impl Into<PathBuf>) -> Self {
         Self {
-            relative: path.into(),
+            relative: SharedPath::from(path.into()),
         }
     }
 
@@ -226,20 +226,26 @@ impl FormatItemPath {
     pub fn from_data_path(data_dir: &Path, path: &Path) -> Self {
         let relative = path
             .strip_prefix(data_dir)
-            .map_or_else(|_| path.to_path_buf(), Path::to_path_buf);
+            .map_or_else(|_| SharedPath::from(path), SharedPath::from);
         Self { relative }
     }
 
     /// Return the relative path used for app-data-local display and manifests.
     #[must_use]
     pub fn relative(&self) -> &Path {
+        self.relative.as_path()
+    }
+
+    /// Borrow the cheap-to-clone shared relative path.
+    #[must_use]
+    pub const fn shared_relative(&self) -> &SharedPath {
         &self.relative
     }
 
     /// Resolve this item inside an app data directory.
     #[must_use]
     pub fn absolute(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join(&self.relative)
+        data_dir.join(self.relative.as_path())
     }
 
     /// Return a lossy display string suitable for compact UI summaries.
@@ -329,13 +335,40 @@ pub enum FormatInventoryDiagnostic {
         /// Maximum retained entry count.
         limit: usize,
     },
-    /// A known directory path existed but was not a directory.
+    /// A known directory path existed but was not a directory or could not be scanned.
     DirectoryUnavailable {
         /// App-data-relative directory path.
         directory: FormatItemPath,
         /// Diagnostic detail from the filesystem boundary.
-        detail: String,
+        detail: SharedStr,
     },
+}
+
+impl FormatInventoryDiagnostic {
+    /// Directory path associated with this scan diagnostic.
+    #[must_use]
+    pub const fn directory(&self) -> &FormatItemPath {
+        match self {
+            Self::ScanLimitReached { directory, .. }
+            | Self::DirectoryUnavailable { directory, .. } => directory,
+        }
+    }
+
+    /// Short user-facing title and detail text for startup and Preferences rows.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        match self {
+            Self::ScanLimitReached { directory, limit } => {
+                format!(
+                    "{}: scan stopped after {limit} entries",
+                    directory.display()
+                )
+            }
+            Self::DirectoryUnavailable { directory, detail } => {
+                format!("{}: {detail}", directory.display())
+            }
+        }
+    }
 }
 
 /// Return the latest format version supported for `kind`, if registered.

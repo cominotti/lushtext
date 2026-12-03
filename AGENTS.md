@@ -64,7 +64,7 @@ src/
 │   └── workspace/              # mod.rs, workspace_search.rs, workspace_visibility.rs, content_search.rs, palette.rs
 ├── services/                   # Application logic and driven adapters in `crates/lushtext-services/src/` (no GTK)
 │   ├── filesystem/             # Driven adapter: THE filesystem boundary (reads, metadata, traversal, mutation, lock.rs, durable writes, leftovers, fixtures); backend_tap.rs is test-only
-│   ├── persistence/            # Driven adapter: app_data_layout.rs, app_data_leftovers.rs, draft_service/, durable_write.rs (pub(crate)), format_upgrade/, instance_lock.rs (Kani), json_format.rs, json_store.rs, local_history_service.rs + local_history_service/, migration_ledger.rs, recent_documents.rs, recovery_metadata.rs, session_service.rs
+│   ├── persistence/            # Driven adapter: app_data_layout.rs, app_data_leftovers.rs, draft_service/, durable_write.rs (pub(crate)), format_upgrade/ (Kani), instance_lock.rs (Kani), json_format.rs, json_store.rs, local_history_service.rs + local_history_service/, migration_ledger.rs, recent_documents.rs, recovery_metadata/ (Kani), session_service.rs
 │   ├── watch/                  # Driven adapter: workspace_watch.rs (materialized-scope watches)
 │   ├── coordination/           # Application service: single_flight.rs + single_flight/core.rs, protocol_drive.rs (pub(crate)), sync.rs, notifications.rs
 │   ├── editor_io/              # Application service: mod.rs + text_scans/ (load planning, decoding, save helpers, explicit-SIMD health scan)

@@ -33,6 +33,15 @@ pub use plan::{
     build_plan,
 };
 
+#[cfg(any(test, feature = "test-utils"))]
+pub(crate) use apply::apply_plan_with_registry;
+#[cfg(any(test, feature = "test-utils"))]
+pub(crate) use inventory::scan_with_registry;
+#[cfg(any(test, feature = "test-utils"))]
+pub(crate) use legacy::ConverterRegistry;
+#[cfg(any(test, feature = "test-utils"))]
+pub(crate) use plan::{build_plan_with_registry, policy as plan_policy};
+
 #[cfg(feature = "test-utils")]
 pub mod test_support {
     //! Test-only hooks for exercising synthetic old-format converter paths.
