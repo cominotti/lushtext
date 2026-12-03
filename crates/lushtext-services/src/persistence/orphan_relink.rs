@@ -35,6 +35,16 @@ use crate::persistence::local_history_service;
 use crate::persistence::migration_ledger::migration_operation_lock;
 use crate::persistence::recovery_metadata::RecoveryMetadataClass;
 
+/// Bounded entry cap per sidecar folder during orphan discovery.
+///
+/// Kind: cap; power of two (`power-of-two-thresholds`).
+pub const SIDECAR_SCAN_MAX_ENTRIES: usize = 4096;
+
+/// Bounded local-history lineage directory cap during orphan discovery.
+///
+/// Kind: cap; power of two (`power-of-two-thresholds`).
+pub const LOCAL_HISTORY_SCAN_MAX_LINEAGES: usize = 4096;
+
 /// Failures returned while scanning, relinking, or deleting orphaned sidecars.
 #[derive(Debug, Error)]
 pub enum OrphanRelinkError {
@@ -164,25 +174,44 @@ pub fn scan_orphaned_sidecars(data_dir: &Path) -> Result<OrphanScanReport, Orpha
         },
     )?;
 
+    let mut seen_folder_ids = HashSet::new();
+    let build_folder_orphan = |doc: FolderNoteDocument| {
+        if doc.note.is_empty() {
+            return None;
+        }
+        let updated_at = Some(doc.note.updated_at_secs);
+        let char_count = CharCount::from_usize_saturating(doc.note.text.chars().count());
+        let title_preview = SharedStr::from(doc.note.preview_line());
+        Some(OrphanedSidecar {
+            identity: OrphanIdentity::Folder(doc.identity),
+            details: OrphanDetails::FolderNote {
+                title_preview,
+                char_count,
+            },
+            updated_at,
+        })
+    };
+
     scan_json_sidecars::<FolderNoteDocument, _>(
         &folder_note_service::folder_notes_dir(data_dir),
         RecoveryMetadataClass::FolderNoteSidecar,
         &mut report,
         |doc| {
-            if doc.note.is_empty() {
+            let orphan = build_folder_orphan(doc)?;
+            seen_folder_ids.insert(orphan.identity.sidecar_id().clone());
+            Some(orphan)
+        },
+    )?;
+
+    scan_json_sidecars::<FolderNoteDocument, _>(
+        &folder_note_service::legacy_folder_notes_dir(data_dir),
+        RecoveryMetadataClass::FolderNoteSidecar,
+        &mut report,
+        |doc| {
+            if seen_folder_ids.contains(&doc.identity.sidecar_id) {
                 return None;
             }
-            let updated_at = Some(doc.note.updated_at_secs);
-            let char_count = CharCount::from_usize_saturating(doc.note.text.chars().count());
-            let title_preview = SharedStr::from(doc.note.preview_line());
-            Some(OrphanedSidecar {
-                identity: OrphanIdentity::Folder(doc.identity),
-                details: OrphanDetails::FolderNote {
-                    title_preview,
-                    char_count,
-                },
-                updated_at,
-            })
+            build_folder_orphan(doc)
         },
     )?;
 
@@ -404,17 +433,22 @@ where
     }
 
     let policy = DirectoryScanPolicy {
-        max_entries: usize::MAX,
+        max_entries: SIDECAR_SCAN_MAX_ENTRIES,
         include_hidden: true,
     };
+    let mut visited = 0usize;
     fs_tree::visit_directory(dir, policy, |entry| {
+        visited += 1;
         if entry.kind != FileKind::File
             || entry.path.extension().and_then(|ext| ext.to_str()) != Some("json")
         {
             return ControlFlow::Continue(());
         }
-        if let Some(doc) = note_storage::peek_json_file::<T>(&entry.path, metadata_class)
-            && let Some(orphan) = build(doc)
+        let Some(doc) = note_storage::peek_json_file::<T>(&entry.path, metadata_class) else {
+            report.skipped_entries += 1;
+            return ControlFlow::Continue(());
+        };
+        if let Some(orphan) = build(doc)
             && classify_paths_as_orphan(&orphan.identity) == OrphanClassification::Orphaned
         {
             report.items.push(orphan);
@@ -424,7 +458,11 @@ where
     .map_err(|source| OrphanRelinkError::ScanDirectory {
         path: dir.to_path_buf(),
         source,
-    })
+    })?;
+    if visited >= policy.max_entries {
+        report.skipped_entries += 1;
+    }
+    Ok(())
 }
 
 fn scan_local_history_orphans(
@@ -443,41 +481,49 @@ fn scan_local_history_orphans(
     }
 
     let policy = DirectoryScanPolicy {
-        max_entries: usize::MAX,
+        max_entries: LOCAL_HISTORY_SCAN_MAX_LINEAGES,
         include_hidden: true,
     };
+    let mut visited = 0usize;
     fs_tree::visit_directory(&dir, policy, |entry| {
+        visited += 1;
         if entry.kind != FileKind::Directory {
             return ControlFlow::Continue(());
         }
         let index_path = entry.path.join(lineage_index_file_name());
-        if let Some(doc) = note_storage::peek_json_file::<LocalHistoryDocument>(
+        let Some(doc) = note_storage::peek_json_file::<LocalHistoryDocument>(
             &index_path,
             RecoveryMetadataClass::LocalHistoryIndex,
-        ) {
-            if doc.snapshots.is_empty() {
-                return ControlFlow::Continue(());
-            }
-            let latest_content_sha256 = doc.snapshots.first().map(|s| s.content_sha256);
-            let updated_at = doc
-                .snapshots
-                .first()
-                .map(|s| s.captured_at_millis.to_unix_secs_floor());
-            let orphan = OrphanedSidecar {
-                identity: OrphanIdentity::Document(doc.identity),
-                details: OrphanDetails::LocalHistory {
-                    snapshot_count: doc.snapshots.len(),
-                    latest_content_sha256,
-                },
-                updated_at,
-            };
-            if classify_paths_as_orphan(&orphan.identity) == OrphanClassification::Orphaned {
-                report.items.push(orphan);
-            }
+        ) else {
+            report.skipped_entries += 1;
+            return ControlFlow::Continue(());
+        };
+        if doc.snapshots.is_empty() {
+            return ControlFlow::Continue(());
+        }
+        let latest_content_sha256 = doc.snapshots.first().map(|s| s.content_sha256);
+        let updated_at = doc
+            .snapshots
+            .first()
+            .map(|s| s.captured_at_millis.to_unix_secs_floor());
+        let orphan = OrphanedSidecar {
+            identity: OrphanIdentity::Document(doc.identity),
+            details: OrphanDetails::LocalHistory {
+                snapshot_count: doc.snapshots.len(),
+                latest_content_sha256,
+            },
+            updated_at,
+        };
+        if classify_paths_as_orphan(&orphan.identity) == OrphanClassification::Orphaned {
+            report.items.push(orphan);
         }
         ControlFlow::Continue(())
     })
-    .map_err(|source| OrphanRelinkError::ScanDirectory { path: dir, source })
+    .map_err(|source| OrphanRelinkError::ScanDirectory { path: dir, source })?;
+    if visited >= policy.max_entries {
+        report.skipped_entries += 1;
+    }
+    Ok(())
 }
 
 fn classify_paths_as_orphan(identity: &OrphanIdentity) -> OrphanClassification {
@@ -691,29 +737,125 @@ mod tests {
         assert!(capped.is_empty());
     }
 
-    #[cfg(unix)]
     #[test]
-    fn unreadable_target_parent_is_not_classified_as_orphaned() {
+    fn unreadable_or_blocked_paths_never_classify_as_orphaned() {
+        // Pure policy invariant covers InaccessibleOrError unconditionally.
+        assert_eq!(
+            classify_orphan_paths(DualPathProbe {
+                display: PathProbeState::InaccessibleOrError,
+                canonical: PathProbeState::Missing,
+            }),
+            OrphanClassification::ActiveOrAccessible
+        );
+        assert_eq!(
+            classify_orphan_paths(DualPathProbe {
+                display: PathProbeState::Missing,
+                canonical: PathProbeState::InaccessibleOrError,
+            }),
+            OrphanClassification::ActiveOrAccessible
+        );
+
+        // Non-file obstruction (e.g. a file path replaced by a directory) blocks orphaning cleanly without chmod/root assumptions.
         let dir = TempDir::new().expect("tempdir");
         let data_dir = dir.path().join("data");
         fixture::create_dir_all(&data_dir);
-        let locked_parent = dir.path().join("locked");
-        fixture::create_dir_all(&locked_parent);
-        let protected_file = locked_parent.join("secret.txt");
-        fixture::write_text(&protected_file, "secret body\n");
+        let obstructed = dir.path().join("obstructed.txt");
+        fixture::write_text(&obstructed, "secret body\n");
         let note = lushtext_model::persistence::note::RichNoteBody::new("Do not orphan me\n");
-        document_note_service::save_for_path(&data_dir, &protected_file, &note)
-            .expect("save doc note");
+        document_note_service::save_for_path(&data_dir, &obstructed, &note).expect("save doc note");
+        fixture::remove_file(&obstructed);
+        fixture::create_dir_all(&obstructed);
 
-        fixture::set_mode(&locked_parent, 0o000);
-        let probe = fs_metadata::path_status(&protected_file);
-        if probe.is_err() {
-            let report = scan_orphaned_sidecars(&data_dir).expect("scan");
-            assert!(
-                report.items.is_empty(),
-                "permission-denied sidecar target must never be flagged orphaned"
-            );
-        }
-        fixture::set_mode(&locked_parent, 0o755);
+        let report = scan_orphaned_sidecars(&data_dir).expect("scan");
+        assert!(
+            report.items.is_empty(),
+            "obstructed non-missing sidecar target must never be flagged orphaned"
+        );
+    }
+
+    #[test]
+    fn legacy_folder_note_is_discovered_and_preserved_against_conflict() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        fixture::create_dir_all(&data_dir);
+
+        let missing_folder = dir.path().join("deleted-folder");
+        fixture::create_dir_all(&missing_folder);
+        let orphan_identity =
+            folder_note_service::resolve_folder_note_identity(&missing_folder).expect("identity");
+        let legacy_dir = folder_note_service::legacy_folder_notes_dir(&data_dir);
+        fixture::create_dir_all(&legacy_dir);
+        let orphan_doc = FolderNoteDocument {
+            identity: orphan_identity.clone(),
+            note: lushtext_model::persistence::note::RichNoteBody::new("Legacy orphan note\n"),
+        };
+        crate::persistence::recovery_metadata::save_enveloped_json_path_as::<FolderNoteDocument, _>(
+            &crate::persistence::recovery_metadata::RecoveryLoadConfig::new(
+                &data_dir,
+                &legacy_dir.join(note_storage::sidecar_filename(&orphan_identity.sidecar_id)),
+                RecoveryMetadataClass::FolderNoteSidecar,
+            ),
+            folder_note_service::legacy_folder_note_envelope_kind(),
+            &orphan_doc,
+        )
+        .expect("save legacy orphan");
+        fixture::remove_dir_all(&missing_folder);
+
+        let dest_folder = dir.path().join("existing-folder");
+        fixture::create_dir_all(&dest_folder);
+        let dest_identity =
+            folder_note_service::resolve_folder_note_identity(&dest_folder).expect("dest id");
+        let dest_doc = FolderNoteDocument {
+            identity: dest_identity.clone(),
+            note: lushtext_model::persistence::note::RichNoteBody::new("Existing legacy note\n"),
+        };
+        crate::persistence::recovery_metadata::save_enveloped_json_path_as::<FolderNoteDocument, _>(
+            &crate::persistence::recovery_metadata::RecoveryLoadConfig::new(
+                &data_dir,
+                &legacy_dir.join(note_storage::sidecar_filename(&dest_identity.sidecar_id)),
+                RecoveryMetadataClass::FolderNoteSidecar,
+            ),
+            folder_note_service::legacy_folder_note_envelope_kind(),
+            &dest_doc,
+        )
+        .expect("save dest legacy note");
+
+        let report = scan_orphaned_sidecars(&data_dir).expect("scan legacy orphan");
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(
+            report.items[0].identity.sidecar_id(),
+            &orphan_identity.sidecar_id
+        );
+
+        let outcome = relink_orphaned_sidecar(RelinkOrphanRequest {
+            data_dir: &data_dir,
+            orphan: &report.items[0],
+            new_target_path: &dest_folder,
+        })
+        .expect("relink conflict preserved");
+        assert!(matches!(
+            outcome,
+            RelinkOrphanOutcome::ConflictPreserved { .. }
+        ));
+        assert_eq!(
+            folder_note_service::load_for_folder(&data_dir, &dest_folder)
+                .expect("load dest")
+                .expect("dest present")
+                .note
+                .text,
+            "Existing legacy note"
+        );
+    }
+
+    #[test]
+    fn corrupt_sidecar_increments_skipped_entries_within_scan_bounds() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let bookmarks = bookmark_service::bookmarks_dir(&data_dir);
+        fixture::create_dir_all(&bookmarks);
+        fixture::write_text(&bookmarks.join("corrupt.json"), "{broken json");
+
+        let report = scan_orphaned_sidecars(&data_dir).expect("scan with corrupt entry");
+        assert_eq!(report.skipped_entries, 1);
     }
 }

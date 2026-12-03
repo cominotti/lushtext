@@ -374,7 +374,7 @@ where
 }
 
 /// Open `path` for one of the bounded or prefix readers.
-fn open_for_read(path: &Path) -> io::Result<fs::File> {
+pub(crate) fn open_for_read(path: &Path) -> io::Result<fs::File> {
     tap::call(Call::OpenForRead, path, || fs::File::open(path))
 }
 

@@ -684,6 +684,13 @@ marking new ones `UNCLASSIFIED`; review the diff).
 |---|---|---|---|---|
 | `crates/lushtext-services/src/persistence/migration_ledger.rs` | `MAX_MIGRATION_ATTEMPTS` | 4 | retry budget | rounded up (D6) |
 
+### `crates/lushtext-services/src/persistence/orphan_relink.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-services/src/persistence/orphan_relink.rs` | `SIDECAR_SCAN_MAX_ENTRIES` | 4,096 | cap | power of two; bounded per-kind JSON sidecar scan cap during orphan discovery |
+| `crates/lushtext-services/src/persistence/orphan_relink.rs` | `LOCAL_HISTORY_SCAN_MAX_LINEAGES` | 4,096 | cap | power of two; bounded local-history lineage directory scan cap during orphan discovery |
+
 ### `crates/lushtext-services/src/persistence/recent_documents.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

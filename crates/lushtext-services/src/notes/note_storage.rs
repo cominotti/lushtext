@@ -22,6 +22,9 @@ use crate::persistence::recovery_metadata::{
     RecoveryMetadataError, load_enveloped_json_optional_accepting,
     save_enveloped_json_path_accepting,
 };
+use lushtext_model::persistence::orphan_relink::policy::{
+    RelinkConflictDecision, RelinkKind, TargetSidecarOccupancy, relink_conflict_decision,
+};
 use lushtext_model::persistence::sidecar_identity::DocumentSidecarIdentity;
 use lushtext_model::values::{Bytes, SidecarId};
 
@@ -400,6 +403,25 @@ fn legacy_sidecar_document_kinds(class: RecoveryMetadataClass) -> &'static [&'st
             other.slug()
         ),
     }
+}
+
+/// Evaluate `relink_conflict_decision` for a note sidecar relink against an
+/// optional existing destination note.
+#[must_use]
+pub(crate) fn note_relink_conflict_decision(
+    kind: RelinkKind,
+    same_lineage: bool,
+    existing_note: Option<&str>,
+    source_note: &str,
+) -> RelinkConflictDecision {
+    let occupancy = match existing_note {
+        None => TargetSidecarOccupancy::Absent,
+        Some(existing) if existing.is_empty() || same_lineage || existing == source_note => {
+            TargetSidecarOccupancy::ResolvableOrSameLineage
+        }
+        Some(_) => TargetSidecarOccupancy::AmbiguousExistingNote,
+    };
+    relink_conflict_decision(kind, occupancy)
 }
 
 #[cfg(test)]

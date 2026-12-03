@@ -833,16 +833,6 @@ pub(super) fn setup_header_context_menu(imp: &imp::LushtextWorkspaceSection) {
     });
     action_group.add_action(&add_folder_action);
 
-    let move_to_folder_action = gio::SimpleAction::new("move-to-folder", None);
-    let section_weak = obj.downgrade();
-    move_to_folder_action.connect_activate(move |_, _| {
-        if let Some(section) = section_weak.upgrade() {
-            popdown_context_popovers(&section);
-            section.prompt_move_to_folder();
-        }
-    });
-    action_group.add_action(&move_to_folder_action);
-
     let rename_action = gio::SimpleAction::new("rename", None);
     let section_weak = obj.downgrade();
     rename_action.connect_activate(move |_, _| {

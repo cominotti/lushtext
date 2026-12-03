@@ -253,7 +253,7 @@ pub(super) fn rename_target_guarded(
             }
             #[cfg(test)]
             CROSS_DEVICE_FILE_FALLBACKS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            match fs_write::move_durable(old_path, new_path, WriteLabel::SIDEBAR_MOVE) {
+            match fs_write::move_durable_no_replace(old_path, new_path, WriteLabel::SIDEBAR_MOVE) {
                 Ok(()) => Ok(TrackedRenameDurability::Confirmed),
                 Err(move_err) if move_err.kind() == std::io::ErrorKind::AlreadyExists => {
                     Err(TrackedRenameError::DestinationExists {

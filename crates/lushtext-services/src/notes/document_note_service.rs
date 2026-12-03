@@ -303,22 +303,37 @@ pub(crate) fn relink_sidecar_by_id(
         RecoveryMetadataClass::DocumentNoteSidecar,
     );
     note_storage::trace_recovery_diagnostics(&target_load.diagnostics);
-    if let Some(existing) = target_load.value
-        && !existing.note.is_empty()
+    let existing_text = target_load
+        .value
+        .as_ref()
+        .map(|existing| existing.note.text.as_str());
+    let decision = note_storage::note_relink_conflict_decision(
+        lushtext_model::persistence::orphan_relink::policy::RelinkKind::DocumentNote,
+        source_path == new_sidecar_path,
+        existing_text,
+        doc.note.text.as_str(),
+    );
+    if matches!(
+        decision,
+        lushtext_model::persistence::orphan_relink::policy::RelinkConflictDecision::KeepTargetRejectOverwrite
+    ) {
+        return Ok(note_storage::NoteRelinkOutcome::ConflictPreserved);
+    }
+    if target_load
+        .value
+        .as_ref()
+        .is_some_and(|existing| existing.note.text == doc.note.text)
         && source_path != new_sidecar_path
     {
-        if existing.note.text == doc.note.text {
-            fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
-                DocumentNoteError::DeleteSidecar {
-                    path: source_path,
-                    source,
-                }
-            })?;
-            return Ok(note_storage::NoteRelinkOutcome::Relinked(
-                new_identity.sidecar_id,
-            ));
-        }
-        return Ok(note_storage::NoteRelinkOutcome::ConflictPreserved);
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            DocumentNoteError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+        return Ok(note_storage::NoteRelinkOutcome::Relinked(
+            new_identity.sidecar_id,
+        ));
     }
 
     let updated = DocumentNoteDocument {

@@ -2,7 +2,7 @@
 
 //! Called presentation surface in `Preferences > Data` for discovering,
 //! relinking (with bounded advisory suggestions), and deleting orphaned sidecars
-//! and local history lineages.
+//! and local history lineages (`WFR-LOCAL-HISTORY`, `WFR-NOTES-BOOKMARKS`).
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -115,10 +115,10 @@ impl OrphanRelinkGroup {
             data.scan_phase = OrphanScanPhase::Pending;
             next
         };
-        let group = self.clone();
+        let group_weak = Rc::downgrade(&self.0);
 
-        gtk_lush_tasks::spawn_blocking_then(
-            (),
+        gtk_lush_tasks::spawn_blocking_then_weak(
+            &self.0.group,
             move || {
                 let data_dir = json_store::data_dir();
                 let report = scan_orphaned_sidecars(&data_dir);
@@ -130,7 +130,11 @@ impl OrphanRelinkGroup {
                     .collect();
                 (report, folder_paths)
             },
-            move |(), (report_result, folder_paths)| {
+            move |_, (report_result, folder_paths)| {
+                let Some(state) = group_weak.upgrade() else {
+                    return;
+                };
+                let group = OrphanRelinkGroup(state);
                 {
                     let mut data = group.0.data.borrow_mut();
                     if data.scan_generation != generation {
@@ -232,10 +236,10 @@ impl OrphanRelinkGroup {
         let folder_paths = self.0.data.borrow().workspace_folder_paths.clone();
         let orphan_bg = orphan.clone();
         let orphan_ui = orphan.clone();
-        let group = self.clone();
+        let group_weak = Rc::downgrade(&self.0);
 
-        gtk_lush_tasks::spawn_blocking_then(
-            (),
+        gtk_lush_tasks::spawn_blocking_then_weak(
+            &self.0.group,
             move || {
                 find_advisory_suggestions(
                     &orphan_bg,
@@ -245,8 +249,10 @@ impl OrphanRelinkGroup {
                     Duration::from_millis(ORPHAN_SUGGESTION_MAX_MILLIS),
                 )
             },
-            move |(), suggestions| {
-                group.present_relink_choice(&orphan_ui, &suggestions);
+            move |_, suggestions| {
+                if let Some(state) = group_weak.upgrade() {
+                    OrphanRelinkGroup(state).present_relink_choice(&orphan_ui, &suggestions);
+                }
             },
         );
     }
@@ -333,10 +339,10 @@ impl OrphanRelinkGroup {
     pub fn relink_orphan_to_path(&self, orphan: &OrphanedSidecar, target_path: &Path) {
         let orphan_bg = orphan.clone();
         let target_bg = target_path.to_path_buf();
-        let group = self.clone();
+        let group_weak = Rc::downgrade(&self.0);
 
-        gtk_lush_tasks::spawn_blocking_then(
-            (),
+        gtk_lush_tasks::spawn_blocking_then_weak(
+            &self.0.group,
             move || {
                 let data_dir = json_store::data_dir();
                 relink_orphaned_sidecar(RelinkOrphanRequest {
@@ -345,7 +351,11 @@ impl OrphanRelinkGroup {
                     new_target_path: &target_bg,
                 })
             },
-            move |(), result| {
+            move |_, result| {
+                let Some(state) = group_weak.upgrade() else {
+                    return;
+                };
+                let group = OrphanRelinkGroup(state);
                 match result {
                     Ok(RelinkOrphanOutcome::Relinked { destination, .. }) => {
                         let name = destination.as_path().file_name().map_or_else(
@@ -397,10 +407,10 @@ impl OrphanRelinkGroup {
     /// Permanently delete `orphan` after explicit confirmation.
     pub fn delete_orphan_confirmed(&self, orphan: &OrphanedSidecar) {
         let orphan_bg = orphan.clone();
-        let group = self.clone();
+        let group_weak = Rc::downgrade(&self.0);
 
-        gtk_lush_tasks::spawn_blocking_then(
-            (),
+        gtk_lush_tasks::spawn_blocking_then_weak(
+            &self.0.group,
             move || {
                 let data_dir = json_store::data_dir();
                 delete_orphaned_sidecar(DeleteOrphanRequest {
@@ -408,7 +418,11 @@ impl OrphanRelinkGroup {
                     orphan: &orphan_bg,
                 })
             },
-            move |(), result| {
+            move |_, result| {
+                let Some(state) = group_weak.upgrade() else {
+                    return;
+                };
+                let group = OrphanRelinkGroup(state);
                 match result {
                     Ok(()) => group.show_toast("Orphaned entry deleted."),
                     Err(error) => group.show_toast(&format!("Could not delete entry: {error}")),

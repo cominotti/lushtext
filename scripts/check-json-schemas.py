@@ -5,7 +5,7 @@
 Checks:
 1. 1-to-1 parity between every `pub const KIND_*` in
    `crates/lushtext-services/src/persistence/json_format.rs`, this registry,
-   and `schemas/persistent-json/*.cue` closed/open definitions.
+   and `crates/lushtext-services/schemas/persistence/v1/*.cue` closed/open definitions.
 2. CUE package compilation (`cue vet -c .`).
 3. Every checked-in fixture under
    `crates/lushtext-services/tests/fixtures/persistent_json/`:
@@ -13,8 +13,9 @@ Checks:
    - additive unknown-field fixtures pass open reader schemas (`#<Kind>V1Open`)
      and fail closed writer schemas,
    - negative fixtures fail both closed writer and open reader schemas.
-4. Synthetic minimal & maximal positive fixtures, open-reader forward-compat
-   fixtures, `.jsonl` stream records, and negative fixtures across all 18 kinds.
+4. Rust-serialized fixtures exported by `persistent_json_format::export_cue_validation_fixtures`
+   across all 18 `KIND_*` envelopes (including `.jsonl` and additive unknown-field reader fixtures)
+   plus synthetic minimal/maximal/negative corpus validation.
 """
 
 from __future__ import annotations
@@ -35,7 +36,9 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 JSON_FORMAT_PATH = (
     REPO_ROOT / "crates" / "lushtext-services" / "src" / "persistence" / "json_format.rs"
 )
-SCHEMA_DIR = REPO_ROOT / "schemas" / "persistent-json"
+SCHEMA_DIR = (
+    REPO_ROOT / "crates" / "lushtext-services" / "schemas" / "persistence" / "v1"
+)
 FIXTURES_DIR = (
     REPO_ROOT / "crates" / "lushtext-services" / "tests" / "fixtures" / "persistent_json"
 )
@@ -1131,6 +1134,80 @@ def synthetic_negative_cases(
     return cases
 
 
+def _validate_rust_exported_fixtures(cue_bin: str) -> list[str]:
+    """Serialize live production Rust structs via cargo test and vet against CUE."""
+    errors: list[str] = []
+    with tempfile.TemporaryDirectory(prefix="lushtext-cue-rust-export-") as tmp:
+        export_dir = Path(tmp)
+        env = dict(os.environ)
+        env["LUSHTEXT_EXPORT_CUE_FIXTURES_DIR"] = str(export_dir)
+        proc = subprocess.run(
+            [
+                "cargo",
+                "test",
+                "--locked",
+                "-p",
+                "lushtext-services",
+                "--test",
+                "persistent_json_format",
+                "--features",
+                "test-utils",
+                "export_cue_validation_fixtures",
+                "--",
+                "--exact",
+            ],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            errors.append(
+                f"Rust fixture exporter failed (exit {proc.returncode}): {proc.stdout}\n{proc.stderr}"
+            )
+            return errors
+
+        writer_root = export_dir / "writer"
+        open_root = export_dir / "open"
+        for kind, pair in sorted(KIND_SCHEMAS.items()):
+            wdir = writer_root / kind
+            odir = open_root / kind
+            wfiles = sorted(wdir.glob("*.json")) if wdir.is_dir() else []
+            ofiles = sorted(odir.glob("*.json")) if odir.is_dir() else []
+            if not wfiles:
+                errors.append(f"Rust exporter omitted writer fixtures for kind {kind}")
+                continue
+            ok, out = cue_vet(cue_bin, SCHEMA_DIR, pair.writer_def, wfiles)
+            if not ok:
+                errors.append(f"Rust writer fixture(s) for {kind} failed {pair.writer_def}: {out}")
+            if not ofiles:
+                errors.append(f"Rust exporter omitted open-reader fixtures for kind {kind}")
+                continue
+            ok_open, out_open = cue_vet(cue_bin, SCHEMA_DIR, pair.reader_def, ofiles)
+            if not ok_open:
+                errors.append(f"Rust open fixture(s) for {kind} failed {pair.reader_def}: {out_open}")
+            ok_closed_open, _ = cue_vet(cue_bin, SCHEMA_DIR, pair.writer_def, ofiles)
+            if ok_closed_open:
+                errors.append(
+                    f"Rust open fixture(s) for {kind} unexpectedly passed closed {pair.writer_def}"
+                )
+
+        jsonl_path = writer_root / "dev.cominotti.lushtext.replace-all-undo-stream-entry" / "stream.jsonl"
+        if not jsonl_path.is_file():
+            errors.append("Rust exporter omitted stream.jsonl for replace-all-undo-stream-entry")
+        else:
+            ok_jsonl, out_jsonl = cue_vet(
+                cue_bin, SCHEMA_DIR, "#ReplaceUndoStreamEntryJsonlV1", [jsonl_path]
+            )
+            if not ok_jsonl:
+                errors.append(
+                    f"Rust stream.jsonl failed #ReplaceUndoStreamEntryJsonlV1: {out_jsonl}"
+                )
+
+    return errors
+
+
 def _validate_repo_fixtures(cue_bin: str) -> list[str]:
     errors: list[str] = []
     if not FIXTURES_DIR.is_dir():
@@ -1296,7 +1373,7 @@ def _cue_required(args: argparse.Namespace) -> bool:
                 "--porcelain=v1",
                 "--untracked-files=all",
                 "--",
-                "schemas/",
+                "crates/lushtext-services/schemas/",
                 "scripts/check-json-schemas.py",
                 "crates/lushtext-services/src/persistence/json_format.rs",
             ],
@@ -1316,7 +1393,7 @@ def _cue_required(args: argparse.Namespace) -> bool:
                     "--name-only",
                     f"{base_ref}...HEAD",
                     "--",
-                    "schemas/",
+                    "crates/lushtext-services/schemas/",
                     "scripts/check-json-schemas.py",
                     "crates/lushtext-services/src/persistence/json_format.rs",
                 ],
@@ -1426,6 +1503,11 @@ def run_check(args: argparse.Namespace) -> int:
 
     errors.extend(_validate_repo_fixtures(cue_bin))
     errors.extend(_validate_synthetic_corpus(cue_bin))
+    if (
+        os.environ.get("CHECK_POLICY_AGGREGATE") != "1"
+        and os.environ.get("LUSHTEXT_SKIP_RUST_FIXTURE_EXPORT") != "1"
+    ):
+        errors.extend(_validate_rust_exported_fixtures(cue_bin))
     if errors:
         for err in errors:
             print(f"check-json-schemas FAILED: {err}", file=sys.stderr)
@@ -1434,7 +1516,7 @@ def run_check(args: argparse.Namespace) -> int:
     print(
         f"check-json-schemas: ok ({len(KIND_SCHEMAS)} KIND_* contracts, "
         f"{len(REPO_WRITER_FIXTURES) + len(REPO_OPEN_ONLY_FIXTURES) + len(REPO_NEGATIVE_FIXTURES)} repo fixtures, "
-        "synthetic positive/open/JSONL/negative corpus)"
+        "synthetic + Rust-exported positive/open/JSONL/negative corpus)"
     )
     return 0
 

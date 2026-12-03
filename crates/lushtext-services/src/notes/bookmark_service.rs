@@ -418,8 +418,24 @@ pub(crate) fn relink_sidecar_by_id(
     let _guard =
         crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&new_sidecar_path)
             .map_err(BookmarkServiceError::from)?;
-    let merged = merge_bookmark_target(data_dir, &new_sidecar_path, doc, new_identity);
-    save_document_guarded(data_dir, &new_sidecar_path, merged)?;
+    let occupancy = if source_path == new_sidecar_path {
+        lushtext_model::persistence::orphan_relink::policy::TargetSidecarOccupancy::ResolvableOrSameLineage
+    } else {
+        lushtext_model::persistence::orphan_relink::policy::TargetSidecarOccupancy::AmbiguousExistingNote
+    };
+    let document_to_write = match lushtext_model::persistence::orphan_relink::policy::relink_conflict_decision(
+        lushtext_model::persistence::orphan_relink::policy::RelinkKind::Bookmark,
+        occupancy,
+    ) {
+        lushtext_model::persistence::orphan_relink::policy::RelinkConflictDecision::MergeRecordsPreserveAll => {
+            merge_bookmark_target(data_dir, &new_sidecar_path, doc, new_identity)
+        }
+        _ => BookmarkDocument {
+            identity: new_identity,
+            ..doc
+        },
+    };
+    save_document_guarded(data_dir, &new_sidecar_path, document_to_write)?;
     if source_path != new_sidecar_path {
         fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
             BookmarkServiceError::DeleteSidecar {

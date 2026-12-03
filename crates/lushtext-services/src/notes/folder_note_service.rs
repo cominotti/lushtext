@@ -142,8 +142,13 @@ pub fn folder_notes_dir(data_dir: &Path) -> PathBuf {
     AppDataLayout::new(data_dir).path(AppDataLocation::FolderNotes)
 }
 
-fn legacy_folder_notes_dir(data_dir: &Path) -> PathBuf {
+pub(crate) fn legacy_folder_notes_dir(data_dir: &Path) -> PathBuf {
     AppDataLayout::new(data_dir).path(AppDataLocation::LegacyFolderNotes)
+}
+
+#[cfg(test)]
+pub(crate) fn legacy_folder_note_envelope_kind() -> &'static str {
+    crate::persistence::json_format::KIND_LEGACY_WORKSPACE_NOTE_SIDECAR
 }
 
 fn folder_note_sidecar_path(data_dir: &Path, identity: &FolderNoteIdentity) -> PathBuf {
@@ -364,29 +369,45 @@ pub(crate) fn delete_sidecar_by_id(
     Ok(())
 }
 
-/// Explicitly relink one orphaned folder-note sidecar to `new_folder`, preserving
-/// both sides if `new_folder` already holds another distinct non-empty note.
+/// Explicitly relink one orphaned folder-note sidecar (modern or legacy
+/// `workspace-notes/`) to `new_folder`, preserving both sides if `new_folder`
+/// already holds another distinct non-empty note.
 pub(crate) fn relink_sidecar_by_id(
     data_dir: &Path,
     source_sidecar_id: &lushtext_model::values::SidecarId,
     new_folder: &Path,
 ) -> Result<note_storage::NoteRelinkOutcome, FolderNoteError> {
-    let dir = folder_notes_dir(data_dir);
-    let source_path = dir.join(note_storage::sidecar_filename(source_sidecar_id));
-    let load = note_storage::load_json_file_recovering::<FolderNoteDocument>(
+    use lushtext_model::persistence::orphan_relink::policy::{RelinkConflictDecision, RelinkKind};
+
+    let filename = note_storage::sidecar_filename(source_sidecar_id);
+    let primary_path = folder_notes_dir(data_dir).join(&filename);
+    let primary_load = note_storage::load_json_file_recovering::<FolderNoteDocument>(
         data_dir,
-        &source_path,
+        &primary_path,
         RecoveryMetadataClass::FolderNoteSidecar,
     );
-    note_storage::trace_recovery_diagnostics(&load.diagnostics);
-    let Some(doc) = load.value else {
-        return Err(FolderNoteError::DeleteSidecar {
-            path: source_path,
-            source: std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "orphaned folder-note sidecar missing",
-            ),
-        });
+    note_storage::trace_recovery_diagnostics(&primary_load.diagnostics);
+
+    let (source_path, doc) = if let Some(doc) = primary_load.value {
+        (primary_path, doc)
+    } else {
+        let legacy_path = legacy_folder_notes_dir(data_dir).join(&filename);
+        let legacy_load = note_storage::load_json_file_recovering::<FolderNoteDocument>(
+            data_dir,
+            &legacy_path,
+            RecoveryMetadataClass::FolderNoteSidecar,
+        );
+        note_storage::trace_recovery_diagnostics(&legacy_load.diagnostics);
+        let Some(doc) = legacy_load.value else {
+            return Err(FolderNoteError::DeleteSidecar {
+                path: primary_path,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "orphaned folder-note sidecar missing",
+                ),
+            });
+        };
+        (legacy_path, doc)
     };
 
     let new_identity = resolve_folder_note_identity(new_folder)?;
@@ -395,28 +416,39 @@ pub(crate) fn relink_sidecar_by_id(
         crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&new_sidecar_path)
             .map_err(FolderNoteError::from)?;
 
-    let target_load = note_storage::load_json_file_recovering::<FolderNoteDocument>(
+    let target_load = load_for_identity_recovering(
         data_dir,
-        &new_sidecar_path,
-        RecoveryMetadataClass::FolderNoteSidecar,
+        &new_identity,
+        Bytes::from_bytes(crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES),
     );
-    note_storage::trace_recovery_diagnostics(&target_load.diagnostics);
-    if let Some(existing) = target_load.value
-        && !existing.note.is_empty()
+    let existing_text = target_load
+        .document
+        .as_ref()
+        .map(|existing| existing.note.text.as_str());
+    let decision = note_storage::note_relink_conflict_decision(
+        RelinkKind::FolderNote,
+        source_path == new_sidecar_path,
+        existing_text,
+        doc.note.text.as_str(),
+    );
+    if matches!(decision, RelinkConflictDecision::KeepTargetRejectOverwrite) {
+        return Ok(note_storage::NoteRelinkOutcome::ConflictPreserved);
+    }
+    if target_load
+        .document
+        .as_ref()
+        .is_some_and(|existing| existing.note.text == doc.note.text)
         && source_path != new_sidecar_path
     {
-        if existing.note.text == doc.note.text {
-            fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
-                FolderNoteError::DeleteSidecar {
-                    path: source_path,
-                    source,
-                }
-            })?;
-            return Ok(note_storage::NoteRelinkOutcome::Relinked(
-                new_identity.sidecar_id,
-            ));
-        }
-        return Ok(note_storage::NoteRelinkOutcome::ConflictPreserved);
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            FolderNoteError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+        return Ok(note_storage::NoteRelinkOutcome::Relinked(
+            new_identity.sidecar_id,
+        ));
     }
 
     let updated = FolderNoteDocument {

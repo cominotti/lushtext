@@ -258,11 +258,13 @@ impl LocalHistoryReconcileReport {
 
 #[cfg(any(test, feature = "test-utils"))]
 mod caps;
+mod relink;
 #[cfg(any(test, feature = "test-utils"))]
 pub use caps::{
     LocalHistoryRetentionCaps, capture_snapshot_for_path_with_caps, move_path_tree_with_caps,
     preserve_snapshot_for_path_with_caps,
 };
+pub(crate) use relink::{delete_lineage_by_id, relink_lineage_by_id};
 
 #[derive(Debug, Clone, Copy)]
 struct RetentionPolicy {
@@ -571,50 +573,6 @@ pub fn load_snapshot_for_path_cancellable(
     Ok(LocalHistoryPreviewLoadOutcome::Loaded(
         LocalHistorySnapshot { meta, text },
     ))
-}
-
-/// Delete an orphaned local-history lineage directory by `sidecar_id`.
-pub(crate) fn delete_lineage_by_id(
-    data_dir: &Path,
-    sidecar_id: &lushtext_model::values::SidecarId,
-) -> Result<(), LocalHistoryError> {
-    let dir = local_history_dir(data_dir).join(sidecar_id.as_str());
-    remove_obsolete_lineage(&dir)
-}
-
-/// Relink one orphaned local-history lineage to `new_path`, merging into any
-/// existing destination lineage cleanly via [`migrate_loaded_document`].
-pub(crate) fn relink_lineage_by_id(
-    data_dir: &Path,
-    source_sidecar_id: &lushtext_model::values::SidecarId,
-    new_path: &Path,
-) -> Result<lushtext_model::values::SidecarId, LocalHistoryError> {
-    let doc_dir = local_history_dir(data_dir).join(source_sidecar_id.as_str());
-    let index_path = doc_dir.join(lineage_index_file_name());
-    let load = load_history_index(data_dir, &index_path);
-    note_storage::trace_recovery_diagnostics(&load.diagnostics);
-    let Some(document) = load.value else {
-        return Err(LocalHistoryError::Inspect {
-            path: index_path,
-            source: std::io::Error::new(
-                std::io::ErrorKind::NotFound,
-                "orphaned local-history index missing",
-            ),
-        });
-    };
-    let new_identity = resolve_document_identity(new_path)?;
-    let target_id = new_identity.sidecar_id.clone();
-    let mut loaded = LoadedHistoryDocument {
-        dir: doc_dir,
-        document,
-    };
-    migrate_loaded_document(
-        data_dir,
-        &mut loaded,
-        new_identity,
-        DEFAULT_RETENTION_POLICY.per_document_cap,
-    )?;
-    Ok(target_id)
 }
 
 /// Move local-history lineages after an in-app rename of a file or directory tree.

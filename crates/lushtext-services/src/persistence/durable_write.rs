@@ -301,6 +301,7 @@ where
         path,
         label,
         MetadataSource::ExistingDestination,
+        RenameMode::Replace,
         write_content,
     )
 }
@@ -328,19 +329,22 @@ where
         path,
         label,
         MetadataSource::Explicit(metadata_source),
+        RenameMode::Replace,
         write_content,
     )
 }
 
-/// Core state machine for streaming temp-file writes, metadata, rename, and sync.
-///
-/// This private helper owns the exact failure-boundary classification: every
-/// operation before the rename reports `BeforeRename`, while parent-directory
-/// sync after a successful rename reports `AfterRename`.
+#[derive(Clone, Copy)]
+enum RenameMode {
+    Replace,
+    NoReplace,
+}
+
 fn atomic_write_stream_with_metadata<F>(
     path: &Path,
     label: WriteLabel,
     metadata_source: MetadataSource<'_>,
+    rename_mode: RenameMode,
     write_content: F,
 ) -> Result<(), DurableWriteError>
 where
@@ -413,7 +417,10 @@ where
             }
             WriteAction::Rename => {
                 let (tmp_path, _) = temp.as_ref().expect("the protocol renames its temp");
-                outcome_of(sys::rename(tmp_path, path), &mut last_error)
+                outcome_of(
+                    rename_with_mode(tmp_path, path, rename_mode),
+                    &mut last_error,
+                )
             }
             WriteAction::SyncDir => {
                 // The rename has landed: the new bytes are now the
@@ -691,6 +698,22 @@ pub fn create_dir_durable(path: &Path) -> std::io::Result<()> {
     sync_parent_dir(path)
 }
 
+fn rename_with_mode(from: &Path, to: &Path, mode: RenameMode) -> std::io::Result<()> {
+    let RenameMode::NoReplace = mode else {
+        return sys::rename(from, to);
+    };
+    match sys::rename_no_replace(from, to) {
+        Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+            if crate::filesystem::metadata::exists(to) {
+                Err(std::io::ErrorKind::AlreadyExists.into())
+            } else {
+                sys::rename(from, to)
+            }
+        }
+        other => other,
+    }
+}
+
 /// Copy a file durably: the destination receives the source's bytes and
 /// metadata through the full atomic-write protocol. The source is never
 /// touched.
@@ -705,24 +728,42 @@ pub fn copy_durable(from: &Path, to: &Path, label: WriteLabel) -> std::io::Resul
         .map_err(DurableWriteError::into_io_error)
 }
 
-/// Move a file durably by copying: [`copy_durable`], then remove the source
-/// and sync its directory. This is the cross-filesystem fallback for
-/// [`rename_durable`].
-///
-/// The source is removed only after the destination's bytes **and** its
-/// directory entry are durable, so any failure before that leaves the source
-/// in place.
+pub fn move_durable(from: &Path, to: &Path, label: WriteLabel) -> std::io::Result<()> {
+    move_durable_inner(from, to, label, RenameMode::Replace)
+}
+
+/// Move a file durably without overwriting an existing destination via streaming copy and `RENAME_NOREPLACE`.
 ///
 /// # Errors
 ///
-/// Returns an error if the copy fails, the source cannot be removed, or the
-/// source directory cannot be synced after removal.
-pub fn move_durable(from: &Path, to: &Path, label: WriteLabel) -> std::io::Result<()> {
+/// Returns `AlreadyExists` when the destination exists at commit, or any copy, remove, or sync failure.
+pub fn move_durable_no_replace(from: &Path, to: &Path, label: WriteLabel) -> std::io::Result<()> {
+    move_durable_inner(from, to, label, RenameMode::NoReplace)
+}
+
+fn move_durable_inner(
+    from: &Path,
+    to: &Path,
+    label: WriteLabel,
+    rename_mode: RenameMode,
+) -> std::io::Result<()> {
     let (mut protocol, first) = MoveProtocol::start();
     let mut last_error = None;
     let moved = drive(&mut protocol, first, |action| {
         let result = match action {
-            MoveAction::Copy => copy_durable(from, to, label),
+            MoveAction::Copy => match rename_mode {
+                RenameMode::Replace => copy_durable(from, to, label),
+                RenameMode::NoReplace => sys::open_for_read(from).and_then(|mut reader| {
+                    atomic_write_stream_with_metadata(
+                        to,
+                        label,
+                        MetadataSource::Explicit(from),
+                        RenameMode::NoReplace,
+                        |w| std::io::copy(&mut reader, w).map(|_| ()),
+                    )
+                    .map_err(DurableWriteError::into_io_error)
+                }),
+            },
             MoveAction::RemoveSource => remove_move_source(from),
             MoveAction::SyncSourceDir => sync_parent_dir(from),
             #[expect(

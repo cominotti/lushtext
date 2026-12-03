@@ -13,7 +13,7 @@ use lushtext_model::persistence::local_history::{
 };
 use lushtext_model::persistence::migration_ledger::{MigrationKind, MigrationLedgerDocument};
 use lushtext_model::persistence::note::RichNoteBody;
-use lushtext_model::persistence::recent_document::RecentDocumentFile;
+use lushtext_model::persistence::recent_document::{RecentDocumentEntry, RecentDocumentFile};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 use lushtext_model::persistence::sidecar_identity::{DocumentSidecarIdentity, stable_path_hash};
 use lushtext_model::values::{Bytes, DraftId, FileTimestamp, LineIndex, SidecarId, UnixSecs};
@@ -26,20 +26,22 @@ use lushtext_model::workspace::{
 use lushtext_services::filesystem::fixture;
 use lushtext_services::persistence::json_format::{
     self, JsonFormatError, KIND_BOOKMARK_SIDECAR, KIND_DOCUMENT_NOTE_SIDECAR, KIND_DRAFT_MANIFEST,
-    KIND_FOLDER_NOTE_SIDECAR, KIND_LEGACY_WORKSPACE_NOTE_SIDECAR, KIND_LOCAL_HISTORY_INDEX,
-    KIND_MIGRATION_LEDGER, KIND_RECENT_DOCUMENTS, KIND_REPLACE_UNDO_CLEANUP_MARKER,
-    KIND_REPLACE_UNDO_ENTRY, KIND_REPLACE_UNDO_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY,
+    KIND_FOLDER_NOTE_SIDECAR, KIND_FORMAT_UPGRADE_BACKUP_MANIFEST,
+    KIND_LEGACY_WORKSPACE_NOTE_SIDECAR, KIND_LOCAL_HISTORY_INDEX, KIND_MIGRATION_LEDGER,
+    KIND_RECENT_DOCUMENTS, KIND_REPLACE_UNDO_CLEANUP_MARKER, KIND_REPLACE_UNDO_ENTRY,
+    KIND_REPLACE_UNDO_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY, KIND_RETIRED_REPLACE_UNDO_BACKUP,
     KIND_SAVED_SEARCHES, KIND_SEARCH_HISTORY, KIND_SESSION, KIND_WORKSPACE_STATE,
 };
 use lushtext_services::persistence::recovery_metadata::{
     RecoveryLoadConfig, RecoveryLoadOutcome, RecoveryMetadataClass, RecoveryProblem,
-    load_enveloped_json_or_default,
+    load_enveloped_json_or_default, save_enveloped_json_path_as,
 };
 use lushtext_services::{
     notes::bookmark_service, notes::document_note_service, notes::folder_note_service,
-    persistence::draft_service, persistence::local_history_service, persistence::migration_ledger,
-    persistence::session_service, search::saved_searches, search::search_backup,
-    search::search_history, workspace::workspace_manager,
+    persistence::draft_service, persistence::format_upgrade, persistence::local_history_service,
+    persistence::migration_ledger, persistence::recent_documents, persistence::session_service,
+    search::saved_searches, search::search_backup, search::search_history,
+    workspace::workspace_manager,
 };
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
@@ -758,4 +760,357 @@ fn main_loader_exposes_no_undo_for_a_streamed_journal() {
             Some("json")
         );
     }
+}
+
+fn copy_validated_writer_fixture(
+    src_path: &Path,
+    expected_kind: &'static str,
+    export_dir: &Path,
+    slug: &str,
+) {
+    let bytes = fixture::read_bytes(src_path);
+    let _parsed: serde_json::Value = json_format::parse_v1_payload(&bytes, expected_kind)
+        .expect("exported writer fixture parses");
+
+    let writer_dir = export_dir.join("writer").join(expected_kind);
+    fixture::create_dir_all(&writer_dir);
+    fixture::write_bytes(&writer_dir.join(format!("{slug}.json")), &bytes);
+
+    let mut open_val: serde_json::Value =
+        serde_json::from_slice(&bytes).expect("writer fixture deserializes as JSON Value");
+    if let Some(obj) = open_val.as_object_mut() {
+        obj.insert(
+            "future_envelope_field".to_string(),
+            serde_json::json!("forward-compat"),
+        );
+        if let Some(data_obj) = obj
+            .get_mut("data")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            data_obj.insert("future_payload_field".to_string(), serde_json::json!(1));
+        }
+    }
+    let open_dir = export_dir.join("open").join(expected_kind);
+    fixture::create_dir_all(&open_dir);
+    fixture::write_bytes(
+        &open_dir.join(format!("{slug}.json")),
+        serde_json::to_vec_pretty(&open_val).expect("serialize open fixture"),
+    );
+}
+
+#[test]
+fn export_cue_validation_fixtures() {
+    let work_dir = TempDir::new().expect("temp dir");
+    let data_dir = work_dir.path().join("app-data");
+    fixture::create_dir_all(&data_dir);
+
+    let export_temp = TempDir::new().expect("export dir");
+    let export_dir = std::env::var_os("LUSHTEXT_EXPORT_CUE_FIXTURES_DIR").map_or_else(
+        || export_temp.path().to_path_buf(),
+        std::path::PathBuf::from,
+    );
+    fixture::create_dir_all(&export_dir);
+
+    let source_path = work_dir.path().join("project").join("src").join("main.rs");
+    fixture::create_dir_all(source_path.parent().expect("source parent"));
+    fixture::write_text(&source_path, "fn main() {}\n");
+    let canonical_source = lushtext_services::filesystem::metadata::canonical_path(&source_path)
+        .expect("canonical source path");
+    let document_identity =
+        DocumentSidecarIdentity::from_paths(source_path.clone(), canonical_source.clone());
+    let folder_dir = source_path.parent().expect("folder dir");
+    let canonical_folder =
+        lushtext_services::filesystem::metadata::canonical_path(folder_dir).expect("folder canon");
+    let folder_identity =
+        FolderNoteIdentity::from_folders(folder_dir.to_path_buf(), canonical_folder);
+
+    // 1. Workspace state
+    workspace_manager::save(&data_dir, &sample_workspaces_file(folder_dir))
+        .expect("workspace save");
+    copy_validated_writer_fixture(
+        &data_dir.join("workspaces.json"),
+        KIND_WORKSPACE_STATE,
+        &export_dir,
+        "populated",
+    );
+
+    // 2. Recent documents
+    recent_documents::save(
+        &data_dir,
+        &[RecentDocumentEntry::new(
+            source_path.clone(),
+            Some(canonical_source.clone()),
+            UnixSecs::new(42),
+        )],
+    )
+    .expect("recent documents save");
+    copy_validated_writer_fixture(
+        &data_dir.join(recent_documents::RECENT_DOCUMENTS_FILE),
+        KIND_RECENT_DOCUMENTS,
+        &export_dir,
+        "populated",
+    );
+
+    // 3. Saved searches
+    saved_searches::save(&data_dir, &[sample_saved_search()]).expect("saved searches save");
+    copy_validated_writer_fixture(
+        &data_dir.join("saved-searches.json"),
+        KIND_SAVED_SEARCHES,
+        &export_dir,
+        "populated",
+    );
+
+    // 4. Search history
+    search_history::save(&data_dir, &[sample_history_entry()]).expect("search history save");
+    copy_validated_writer_fixture(
+        &data_dir.join("search-history.json"),
+        KIND_SEARCH_HISTORY,
+        &export_dir,
+        "populated",
+    );
+
+    // 5. Session
+    session_service::save(&data_dir, &sample_session(&source_path)).expect("session save");
+    copy_validated_writer_fixture(
+        &data_dir.join("session.json"),
+        KIND_SESSION,
+        &export_dir,
+        "populated",
+    );
+
+    // 6. Draft manifest
+    draft_service::save_manifest(&data_dir, &sample_draft_manifest(&source_path))
+        .expect("draft manifest save");
+    copy_validated_writer_fixture(
+        &data_dir.join("drafts").join("manifest.json"),
+        KIND_DRAFT_MANIFEST,
+        &export_dir,
+        "populated",
+    );
+
+    // 7. Bookmark sidecar
+    bookmark_service::save_document(
+        &data_dir,
+        sample_bookmark_document(document_identity.clone()),
+    )
+    .expect("bookmark save");
+    copy_validated_writer_fixture(
+        &data_dir
+            .join("bookmarks")
+            .join(format!("{}.json", document_identity.sidecar_id)),
+        KIND_BOOKMARK_SIDECAR,
+        &export_dir,
+        "populated",
+    );
+
+    // 8. Document note sidecar
+    document_note_service::save_document(
+        &data_dir,
+        &DocumentNoteDocument {
+            identity: document_identity.clone(),
+            note: RichNoteBody::new("Document note"),
+        },
+    )
+    .expect("doc note save");
+    copy_validated_writer_fixture(
+        &data_dir
+            .join("document-notes")
+            .join(format!("{}.json", document_identity.sidecar_id)),
+        KIND_DOCUMENT_NOTE_SIDECAR,
+        &export_dir,
+        "populated",
+    );
+
+    // 9. Folder note sidecar & 10. Legacy workspace note sidecar
+    let folder_note = FolderNoteDocument {
+        identity: folder_identity.clone(),
+        note: RichNoteBody::new("Folder note"),
+    };
+    folder_note_service::save_document(&data_dir, &folder_note).expect("folder note save");
+    copy_validated_writer_fixture(
+        &data_dir
+            .join("folder-notes")
+            .join(format!("{}.json", folder_identity.sidecar_id)),
+        KIND_FOLDER_NOTE_SIDECAR,
+        &export_dir,
+        "populated",
+    );
+    let legacy_note_path = data_dir
+        .join("workspace-notes")
+        .join(format!("{}.json", folder_identity.sidecar_id));
+    save_enveloped_json_path_as::<FolderNoteDocument, _>(
+        &RecoveryLoadConfig::new(
+            &data_dir,
+            &legacy_note_path,
+            RecoveryMetadataClass::FolderNoteSidecar,
+        ),
+        KIND_LEGACY_WORKSPACE_NOTE_SIDECAR,
+        &folder_note,
+    )
+    .expect("legacy workspace note save");
+    copy_validated_writer_fixture(
+        &legacy_note_path,
+        KIND_LEGACY_WORKSPACE_NOTE_SIDECAR,
+        &export_dir,
+        "populated",
+    );
+
+    // 11. Local history index
+    local_history_service::capture_snapshot_for_path(
+        &data_dir,
+        &source_path,
+        "fn main() {}\n",
+        LocalHistorySnapshotOrigin::Save,
+        local_history_service::LocalHistoryCapturePolicy::PreserveDuplicate,
+    )
+    .expect("capture local history");
+    copy_validated_writer_fixture(
+        &data_dir
+            .join("local-history")
+            .join(stable_path_hash(&canonical_source))
+            .join("index.json"),
+        KIND_LOCAL_HISTORY_INDEX,
+        &export_dir,
+        "populated",
+    );
+
+    // 12. Migration ledger (pre-rename -> committed / pending)
+    migration_ledger::record_pending(
+        &data_dir,
+        &source_path,
+        &work_dir.path().join("project").join("src").join("lib.rs"),
+        &[MigrationKind::Bookmarks, MigrationKind::LocalHistory],
+    )
+    .expect("migration ledger save");
+    copy_validated_writer_fixture(
+        &data_dir.join("migration-ledger.json"),
+        KIND_MIGRATION_LEDGER,
+        &export_dir,
+        "populated",
+    );
+
+    // 13 & 14. Replace All undo manifest + stream entry + `.jsonl`
+    search_backup::fixture::write_stream_journal(&data_dir, &[(&source_path, b"before", b"after")])
+        .expect("stream journal save");
+    let journal_dir = data_dir.join("replace-backup-journal");
+    copy_validated_writer_fixture(
+        &journal_dir.join("manifest.json"),
+        KIND_REPLACE_UNDO_MANIFEST,
+        &export_dir,
+        "populated",
+    );
+    let stream_entry_path = journal_dir.join(format!("{}.json", stable_path_hash(&source_path)));
+    copy_validated_writer_fixture(
+        &stream_entry_path,
+        KIND_REPLACE_UNDO_STREAM_ENTRY,
+        &export_dir,
+        "populated",
+    );
+    let stream_entry_value: serde_json::Value =
+        serde_json::from_slice(&fixture::read_bytes(&stream_entry_path)).expect("stream json");
+    let stream_jsonl_line = serde_json::to_string(&stream_entry_value).expect("jsonl line");
+    let writer_stream_dir = export_dir
+        .join("writer")
+        .join(KIND_REPLACE_UNDO_STREAM_ENTRY);
+    fixture::write_text(
+        &writer_stream_dir.join("stream.jsonl"),
+        &format!("{stream_jsonl_line}\n"),
+    );
+
+    // 15, 16, 17. Legacy inline undo entry, cleanup marker, retired undo backup
+    #[derive(serde::Serialize)]
+    struct LegacyReplaceEntry<'a> {
+        path: &'a Path,
+        original_content: &'a str,
+        replaced_content: &'a str,
+    }
+    #[derive(serde::Serialize)]
+    struct CleanupMarker<'a> {
+        reason: &'a str,
+    }
+    let aux_dir = work_dir.path().join("aux-envelopes");
+    fixture::create_dir_all(&aux_dir);
+    let entry_path = aux_dir.join("undo-entry.json");
+    save_enveloped_json_path_as::<serde_json::Value, _>(
+        &RecoveryLoadConfig::new(
+            &data_dir,
+            &entry_path,
+            RecoveryMetadataClass::ReplaceAllUndoJournal,
+        ),
+        KIND_REPLACE_UNDO_ENTRY,
+        &LegacyReplaceEntry {
+            path: &source_path,
+            original_content: "before",
+            replaced_content: "after",
+        },
+    )
+    .expect("undo entry save");
+    copy_validated_writer_fixture(
+        &entry_path,
+        KIND_REPLACE_UNDO_ENTRY,
+        &export_dir,
+        "populated",
+    );
+
+    let cleanup_path = aux_dir.join("cleanup-marker.json");
+    save_enveloped_json_path_as::<serde_json::Value, _>(
+        &RecoveryLoadConfig::new(
+            &data_dir,
+            &cleanup_path,
+            RecoveryMetadataClass::ReplaceAllUndoJournal,
+        ),
+        KIND_REPLACE_UNDO_CLEANUP_MARKER,
+        &CleanupMarker { reason: "retired" },
+    )
+    .expect("cleanup marker save");
+    copy_validated_writer_fixture(
+        &cleanup_path,
+        KIND_REPLACE_UNDO_CLEANUP_MARKER,
+        &export_dir,
+        "populated",
+    );
+
+    let retired_path = aux_dir.join("retired-undo.json");
+    save_enveloped_json_path_as::<serde_json::Value, _>(
+        &RecoveryLoadConfig::new(
+            &data_dir,
+            &retired_path,
+            RecoveryMetadataClass::ReplaceAllUndoJournal,
+        ),
+        KIND_RETIRED_REPLACE_UNDO_BACKUP,
+        &serde_json::json!([]),
+    )
+    .expect("retired backup save");
+    copy_validated_writer_fixture(
+        &retired_path,
+        KIND_RETIRED_REPLACE_UNDO_BACKUP,
+        &export_dir,
+        "populated",
+    );
+
+    // 18. Format upgrade backup manifest produced by production Start Fresh flow
+    let upgrade_dir = work_dir.path().join("upgrade-data");
+    fixture::create_dir_all(&upgrade_dir);
+    fixture::write_text(
+        &upgrade_dir.join("session.json"),
+        &serde_json::to_string_pretty(&serde_json::json!({
+            "kind": KIND_SESSION,
+            "version": 2,
+            "data": {"tabs": []}
+        }))
+        .expect("future session json"),
+    );
+    let upgrade_inventory = format_upgrade::scan(&upgrade_dir);
+    let upgrade_plan = format_upgrade::build_plan(&upgrade_inventory);
+    let upgrade_outcome =
+        format_upgrade::start_fresh(&upgrade_dir, &upgrade_plan).expect("start_fresh backup");
+    let manifest_rel = upgrade_outcome
+        .backup_manifest_path
+        .expect("backup manifest relative path");
+    copy_validated_writer_fixture(
+        &manifest_rel.absolute(&upgrade_dir),
+        KIND_FORMAT_UPGRADE_BACKUP_MANIFEST,
+        &export_dir,
+        "populated",
+    );
 }
