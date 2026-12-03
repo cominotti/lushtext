@@ -1250,32 +1250,34 @@ mod tests {
     #[test]
     fn test_load_preserves_future_workspace_envelope_version() {
         let dir = TempDir::new().expect("expected operation to succeed");
-        fixture::write_text(
-            &workspaces_path(dir.path()),
-            &serde_json::json!({
-                "kind": KIND_WORKSPACE_STATE,
-                "version": 2,
-                "data": {
-                    "current_scope": { "kind": "all" },
-                    "workspaces": []
-                }
-            })
-            .to_string(),
-        );
+        let future_json = serde_json::json!({
+            "kind": KIND_WORKSPACE_STATE,
+            "version": 2,
+            "data": {
+                "current_scope": { "kind": "all" },
+                "workspaces": []
+            }
+        })
+        .to_string();
+        fixture::write_text(&workspaces_path(dir.path()), &future_json);
 
         let loaded = load_recovering(dir.path());
 
         assert!(loaded.value.workspaces.is_empty());
-        assert_eq!(loaded.outcome, RecoveryLoadOutcome::QuarantinedDefault);
+        assert_eq!(loaded.outcome, RecoveryLoadOutcome::PreservedDefault);
+        assert!(!loaded.replacement_allowed());
         assert!(matches!(
             loaded.diagnostics[0].problem,
             RecoveryProblem::UnsupportedVersion { version: 2, .. }
         ));
-        let quarantine_path = loaded.diagnostics[0]
-            .preservation
-            .quarantine_path()
-            .expect("future workspace evidence should be quarantined");
-        assert!(fixture::read_text(quarantine_path).contains("\"version\":2"));
+        assert_eq!(
+            loaded.diagnostics[0].preservation,
+            RecoveryPreservation::PreservedInPlace
+        );
+        assert_eq!(
+            fixture::read_text(&workspaces_path(dir.path())),
+            future_json
+        );
     }
 
     #[test]

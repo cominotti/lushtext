@@ -7,22 +7,50 @@
 
 use std::collections::BTreeMap;
 
-use crate::persistence::format_upgrade::diagnostics::{FormatClassification, FormatMetadataKind};
+use crate::persistence::format_upgrade::diagnostics::{
+    FormatClassification, FormatInventoryDiagnostic, FormatMetadataKind,
+};
 use crate::persistence::format_upgrade::inventory::{FormatInventory, FormatInventoryItem};
 use crate::persistence::format_upgrade::legacy::ConverterRegistry;
+
+pub mod policy;
+
+pub use policy::FormatPlanGroupKind;
+use policy::{ItemClassificationKind, ItemDependencyRole, PlanActionKind};
 
 /// User-visible plan assembled from one read-only inventory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FormatPlan {
     /// Groups keep dependent metadata together for UI and apply semantics.
     pub groups: Vec<FormatPlanGroup>,
+    /// Bounded-scan diagnostics preserved from inventory (`M-5`).
+    pub diagnostics: Vec<FormatInventoryDiagnostic>,
 }
 
 impl FormatPlan {
-    /// Return whether the plan has no conversion or preservation work.
+    /// Return whether the plan is completely clean (zero actions and zero scan diagnostics).
+    #[must_use]
+    pub fn is_clean(&self) -> bool {
+        let has_planned_actions = self.has_planned_actions();
+        policy::plan_is_clean(has_planned_actions, self.diagnostics.len())
+    }
+
+    /// Return whether the plan has any planned per-item actions.
+    #[must_use]
+    pub fn has_planned_actions(&self) -> bool {
+        self.groups.iter().any(|group| !group.actions.is_empty())
+    }
+
+    /// Return whether the plan carried bounded-scan diagnostics (`M-5`).
+    #[must_use]
+    pub fn has_diagnostics(&self) -> bool {
+        !self.diagnostics.is_empty()
+    }
+
+    /// Return whether the plan has no conversion, preservation, or scan-diagnostic issues.
     #[must_use]
     pub fn has_no_action(&self) -> bool {
-        self.groups.iter().all(|group| group.actions.is_empty())
+        self.is_clean()
     }
 
     /// Return whether startup must ask the user before normal metadata consumers run.
@@ -80,15 +108,6 @@ pub struct FormatPlanGroup {
     pub actions: Vec<FormatPlannedItem>,
 }
 
-/// How tightly items in a plan group are coupled.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FormatPlanGroupKind {
-    /// Items may be preserved or converted independently.
-    Independent,
-    /// Items must all preserve successfully before any group member is replaced.
-    Guarded,
-}
-
 /// One inventory item paired with the command it supports.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FormatPlannedItem {
@@ -130,35 +149,47 @@ pub(crate) fn build_plan_with_registry(
     _registry: &ConverterRegistry,
 ) -> FormatPlan {
     let mut groups = BTreeMap::<FormatMetadataKind, Vec<FormatPlannedItem>>::new();
-    let preserve_draft_bodies = inventory.items.iter().any(|item| {
+    let draft_bodies = if inventory.items.iter().any(|item| {
         matches!(
-            item.kind,
-            FormatMetadataKind::Session | FormatMetadataKind::DraftManifest
-        ) && matches!(action_for_item(item), FormatPlanAction::StartFreshOnly)
-    });
+            dependency_role(item.kind),
+            ItemDependencyRole::SessionOrDraftManifest
+        ) && matches!(
+            action_for_item(
+                item,
+                policy::DraftBodyPreservation::KeepActive,
+                policy::UndoBodyPreservation::KeepActive,
+            ),
+            FormatPlanAction::StartFreshOnly
+        )
+    }) {
+        policy::DraftBodyPreservation::PreserveWithSession
+    } else {
+        policy::DraftBodyPreservation::KeepActive
+    };
     // Likewise, an undo journal whose manifest or entries move aside takes
     // its bodies with it: a body is the only copy of a file's original bytes.
-    let preserve_undo_bodies = inventory.items.iter().any(|item| {
+    let undo_bodies = if inventory.items.iter().any(|item| {
         matches!(
-            item.kind,
-            FormatMetadataKind::ReplaceUndoManifest
-                | FormatMetadataKind::ReplaceUndoEntry
-                | FormatMetadataKind::ReplaceUndoStreamEntry
-        ) && matches!(action_for_item(item), FormatPlanAction::StartFreshOnly)
-    });
+            dependency_role(item.kind),
+            ItemDependencyRole::ReplaceUndoHeaderOrEntry
+        ) && matches!(
+            action_for_item(
+                item,
+                policy::DraftBodyPreservation::KeepActive,
+                policy::UndoBodyPreservation::KeepActive,
+            ),
+            FormatPlanAction::StartFreshOnly
+        )
+    }) {
+        policy::UndoBodyPreservation::PreserveWithManifest
+    } else {
+        policy::UndoBodyPreservation::KeepActive
+    };
     for item in &inventory.items {
         // If session or draft-manifest metadata must move aside, preserve
         // current draft bodies with it so unsaved text is not stranded behind
         // fresh startup defaults.
-        let preserved_body = (preserve_draft_bodies && item.kind == FormatMetadataKind::DraftBody)
-            || (preserve_undo_bodies && item.kind == FormatMetadataKind::ReplaceUndoBody);
-        let action = if preserved_body
-            && matches!(item.classification, FormatClassification::Current { .. })
-        {
-            FormatPlanAction::StartFreshOnly
-        } else {
-            action_for_item(item)
-        };
+        let action = action_for_item(item, draft_bodies, undo_bodies);
         if matches!(action, FormatPlanAction::NoAction) {
             continue;
         }
@@ -179,25 +210,68 @@ pub(crate) fn build_plan_with_registry(
             actions,
         })
         .collect();
-    FormatPlan { groups }
+    FormatPlan {
+        groups,
+        diagnostics: inventory.diagnostics.clone(),
+    }
 }
 
-fn action_for_item(item: &FormatInventoryItem) -> FormatPlanAction {
-    match item.classification {
-        FormatClassification::Missing | FormatClassification::Current { .. } => {
-            FormatPlanAction::NoAction
+const fn classification_kind(classification: &FormatClassification) -> ItemClassificationKind {
+    match classification {
+        FormatClassification::Missing => ItemClassificationKind::Missing,
+        FormatClassification::Current { .. } => ItemClassificationKind::Current,
+        FormatClassification::Upgradeable { .. } => ItemClassificationKind::Upgradeable,
+        FormatClassification::FutureVersion { .. } => ItemClassificationKind::FutureVersion,
+        FormatClassification::UnsupportedOld { .. } => ItemClassificationKind::UnsupportedOld,
+        FormatClassification::Damaged { .. } => ItemClassificationKind::Damaged,
+        FormatClassification::UnsafeToReplace { .. } => ItemClassificationKind::UnsafeToReplace,
+    }
+}
+
+const fn dependency_role(kind: FormatMetadataKind) -> ItemDependencyRole {
+    match kind {
+        FormatMetadataKind::Session | FormatMetadataKind::DraftManifest => {
+            ItemDependencyRole::SessionOrDraftManifest
         }
-        FormatClassification::Upgradeable {
-            from_version,
-            to_version,
-        } => FormatPlanAction::ConvertToLatest {
-            from_version,
-            to_version,
+        FormatMetadataKind::DraftBody => ItemDependencyRole::DraftBody,
+        FormatMetadataKind::ReplaceUndoManifest
+        | FormatMetadataKind::ReplaceUndoEntry
+        | FormatMetadataKind::ReplaceUndoStreamEntry => {
+            ItemDependencyRole::ReplaceUndoHeaderOrEntry
+        }
+        FormatMetadataKind::ReplaceUndoBody => ItemDependencyRole::ReplaceUndoBody,
+        FormatMetadataKind::ReplaceUndoCleanupMarker => {
+            ItemDependencyRole::ReplaceUndoCleanupMarker
+        }
+        _ => ItemDependencyRole::Independent,
+    }
+}
+
+fn action_for_item(
+    item: &FormatInventoryItem,
+    draft_bodies: policy::DraftBodyPreservation,
+    undo_bodies: policy::UndoBodyPreservation,
+) -> FormatPlanAction {
+    let kind = policy::plan_item_action(
+        classification_kind(&item.classification),
+        dependency_role(item.kind),
+        draft_bodies,
+        undo_bodies,
+    );
+    match kind {
+        PlanActionKind::NoAction => FormatPlanAction::NoAction,
+        PlanActionKind::ConvertToLatest => match item.classification {
+            FormatClassification::Upgradeable {
+                from_version,
+                to_version,
+            } => FormatPlanAction::ConvertToLatest {
+                from_version,
+                to_version,
+            },
+            _ => FormatPlanAction::ReportOnly,
         },
-        FormatClassification::FutureVersion { .. } => FormatPlanAction::StartFreshOnly,
-        FormatClassification::UnsupportedOld { .. }
-        | FormatClassification::Damaged { .. }
-        | FormatClassification::UnsafeToReplace { .. } => FormatPlanAction::ReportOnly,
+        PlanActionKind::StartFreshOnly => FormatPlanAction::StartFreshOnly,
+        PlanActionKind::ReportOnly => FormatPlanAction::ReportOnly,
     }
 }
 
@@ -421,5 +495,17 @@ mod tests {
             item(FormatMetadataKind::DraftBody).action,
             FormatPlanAction::StartFreshOnly
         );
+    }
+
+    #[test]
+    fn directory_unavailable_diagnostic_prevents_clean_no_action_plan() {
+        let dir = TempDir::new().expect("temp dir");
+        fixture::write_text(&dir.path().join("bookmarks"), "not a directory");
+        let inventory = crate::persistence::format_upgrade::scan(dir.path());
+        assert!(!inventory.diagnostics.is_empty());
+
+        let plan = build_plan(&inventory);
+
+        assert!(!plan.has_no_action());
     }
 }

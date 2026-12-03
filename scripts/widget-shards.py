@@ -181,6 +181,7 @@ SHARDS: dict[str, Shard] = {
             "editor_memory_eviction",
             "file_tree_item",
             "focus_mode",
+            "format_upgrade",
             "gtk_lush_adoption",
             "markdown_preview",
             "open_popover",

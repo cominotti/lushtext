@@ -680,12 +680,12 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-services/src/persistence/recent_documents.rs` | `MAX_RECENT_LOAD_CANDIDATES` | 512 | derived | computed from named inputs; not rounded (D2) |
 | `crates/lushtext-services/src/persistence/recent_documents.rs` | `MAX_RECENT_LOAD_DIAGNOSTICS` | 32 | presentation cap | up from 20: 32 bounded messages, no timed path (D12, task 9.4) |
 
-### `crates/lushtext-services/src/persistence/recovery_metadata.rs`
+### `crates/lushtext-services/src/persistence/recovery_metadata/mod.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
 |---|---|---|---|---|
-| `crates/lushtext-services/src/persistence/recovery_metadata.rs` | `DEFAULT_MAX_METADATA_BYTES` | 16,777,216 | presentation cap | up from 16,777,216: past it metadata is refused (D12) |
-| `crates/lushtext-services/src/persistence/recovery_metadata.rs` | `MAX_QUARANTINE_NAME_ATTEMPTS` | 64 | retry budget | power of two |
+| `crates/lushtext-services/src/persistence/recovery_metadata/mod.rs` | `DEFAULT_MAX_METADATA_BYTES` | 16,777,216 | presentation cap | up from 16,777,216: past it metadata is refused (D12) |
+| `crates/lushtext-services/src/persistence/recovery_metadata/mod.rs` | `MAX_QUARANTINE_NAME_ATTEMPTS` | 64 | retry budget | power of two |
 
 ### `crates/lushtext-services/src/search/content_search/replace/mod.rs`
 

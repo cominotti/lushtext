@@ -9,19 +9,28 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+pub mod policy;
 mod quarantine;
-use quarantine::quarantine_file_name;
+mod save;
+
+pub use policy::{
+    PreservationAttempt, RecoveryDisposition, RecoveryLoadOutcome, RecoveryProblemKind,
+    ReplacementPermission, ShouldQuarantine, classify_version_problem, decide_recovery_action,
+};
+pub use quarantine::copy_into_quarantine;
+pub use save::{
+    prepare_enveloped_json_replacement, prepare_enveloped_json_replacement_accepting,
+    save_enveloped_json_path, save_enveloped_json_path_accepting, save_enveloped_json_path_as,
+    save_json_path,
+};
 
 use lushtext_model::values::Bytes;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 pub use super::recovery_metadata_error::RecoveryMetadataError;
-use crate::filesystem::{
-    PathStatus, WriteLabel, metadata as fs_metadata, read as fs_read, write as fs_write,
-};
+use crate::filesystem::{PathStatus, metadata as fs_metadata, read as fs_read};
 use crate::persistence::app_data_layout::AppDataLocation;
-use crate::persistence::json_format::{self, JsonEnvelopeRef, JsonFormatError};
+use crate::persistence::json_format::{self, JsonFormatError};
 
 /// Default cap for app-owned metadata files loaded during recovery.
 ///
@@ -43,7 +52,7 @@ pub const QUARANTINE_DIR: &str = AppDataLocation::RecoveryQuarantine.relative_st
 /// looping indefinitely.
 ///
 /// Kind: retry budget; a power of two, rounded up.
-const MAX_QUARANTINE_NAME_ATTEMPTS: u32 = 64;
+pub(super) const MAX_QUARANTINE_NAME_ATTEMPTS: u32 = 64;
 
 /// App-owned metadata category used in diagnostics and quarantine filenames.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,6 +187,34 @@ impl RecoveryProblem {
             Self::RepairSkipped { .. } => "repair-skipped",
         }
     }
+
+    /// Map this problem (including older-vs-future version check) into the pure policy kind.
+    #[must_use]
+    pub fn policy_kind(&self) -> RecoveryProblemKind {
+        match self {
+            Self::Malformed { .. } => RecoveryProblemKind::Malformed,
+            Self::UnsupportedFormat { .. } => RecoveryProblemKind::UnsupportedFormat,
+            Self::UnsupportedVersion {
+                version,
+                supported_versions,
+            } => {
+                classify_version_problem(*version, parse_supported_max_version(supported_versions))
+            }
+            Self::Unreadable { .. } => RecoveryProblemKind::Unreadable,
+            Self::UnsupportedFileKind { .. } => RecoveryProblemKind::UnsupportedFileKind,
+            Self::Oversized { .. } => RecoveryProblemKind::Oversized,
+            Self::Repaired { .. } => RecoveryProblemKind::Repaired,
+            Self::RepairSkipped { .. } => RecoveryProblemKind::RepairSkipped,
+        }
+    }
+}
+
+fn parse_supported_max_version(supported_versions: &str) -> Option<u64> {
+    supported_versions
+        .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+        .filter(|token| !token.is_empty())
+        .filter_map(|token| token.parse::<u64>().ok())
+        .max()
 }
 
 /// How the original metadata was preserved before defaulting or repair.
@@ -229,6 +266,19 @@ impl RecoveryPreservation {
             Self::NotNeeded | Self::Quarantined { .. } | Self::CopiedToQuarantine { .. }
         )
     }
+
+    /// Project this preservation result into the pure [`PreservationAttempt`] enum.
+    #[must_use]
+    pub const fn as_attempt(&self) -> PreservationAttempt {
+        match self {
+            Self::NotNeeded => PreservationAttempt::NotNeeded,
+            Self::Quarantined { .. } => PreservationAttempt::Quarantined,
+            Self::CopiedToQuarantine { .. } => PreservationAttempt::CopiedToQuarantine,
+            Self::CopiedKeepingOriginal { .. } => PreservationAttempt::CopiedKeepingOriginal,
+            Self::PreservedInPlace => PreservationAttempt::PreservedInPlace,
+            Self::Failed { .. } => PreservationAttempt::Failed,
+        }
+    }
 }
 
 /// Structured recovery diagnostic returned to services and later UI adapters.
@@ -245,10 +295,16 @@ pub struct RecoveryDiagnostic {
 }
 
 impl RecoveryDiagnostic {
+    /// Evaluate the pure recovery disposition for this diagnostic.
+    #[must_use]
+    pub fn disposition(&self) -> RecoveryDisposition {
+        decide_recovery_action(self.problem.policy_kind(), self.preservation.as_attempt())
+    }
+
     /// Whether callers may safely replace the original metadata path.
     #[must_use]
-    pub const fn replacement_allowed(&self) -> bool {
-        self.preservation.allows_replacement()
+    pub fn replacement_allowed(&self) -> bool {
+        self.disposition().replacement.is_allowed()
     }
 
     /// Return heap bytes retained by this diagnostic's owned evidence.
@@ -346,21 +402,6 @@ impl RecoveryDiagnostic {
             quarantine
         )
     }
-}
-
-/// High-level outcome of a recovery metadata load.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RecoveryLoadOutcome {
-    /// Metadata was present, valid, and loaded as-is.
-    Loaded,
-    /// Metadata was absent, so the documented default was used.
-    MissingDefault,
-    /// Metadata was bad, preserved in quarantine, and defaulted.
-    QuarantinedDefault,
-    /// Metadata was bad, left in place, and defaulted only with diagnostics.
-    PreservedDefault,
-    /// Metadata could not be loaded directly but a caller returned partial or repaired state.
-    Partial,
 }
 
 /// Value plus integrity diagnostics from a recovery-aware load.
@@ -486,11 +527,9 @@ where
             outcome: RecoveryLoadOutcome::MissingDefault,
             diagnostics: Vec::new(),
         },
-        Ok(PathStatus::Directory | PathStatus::Other) => default_after_problem(
+        Ok(status @ (PathStatus::Directory | PathStatus::Other)) => default_after_problem(
             config,
-            &RecoveryProblem::UnsupportedFileKind {
-                status: fs_metadata::path_status(config.path).unwrap_or(PathStatus::Other),
-            },
+            &RecoveryProblem::UnsupportedFileKind { status },
             None,
             repair,
         ),
@@ -584,11 +623,9 @@ where
             outcome: RecoveryLoadOutcome::MissingDefault,
             diagnostics: Vec::new(),
         },
-        Ok(PathStatus::Directory | PathStatus::Other) => default_after_problem(
+        Ok(status @ (PathStatus::Directory | PathStatus::Other)) => default_after_problem(
             config,
-            &RecoveryProblem::UnsupportedFileKind {
-                status: fs_metadata::path_status(config.path).unwrap_or(PathStatus::Other),
-            },
+            &RecoveryProblem::UnsupportedFileKind { status },
             None,
             repair,
         ),
@@ -602,168 +639,6 @@ where
             },
             None,
             repair,
-        ),
-    }
-}
-
-/// Write recovery metadata through the same durable JSON path as other state.
-///
-/// Callers should only use this after checking `replacement_allowed()` on the
-/// load result that made the write necessary.
-///
-/// # Errors
-///
-/// Returns an error when the parent directory is absent or unwritable, the value
-/// cannot serialize, or the durable replacement fails.
-pub fn save_json_path<T: Serialize>(path: &Path, value: &T) -> Result<(), RecoveryMetadataError> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| RecoveryMetadataError::MissingParent {
-            path: path.to_path_buf(),
-        })?;
-    fs_write::create_dir_all_durable(parent).map_err(|source| {
-        RecoveryMetadataError::CreateDir {
-            path: parent.to_path_buf(),
-            source,
-        }
-    })?;
-    fs_write::atomic_replace_stream(path, WriteLabel::JSON, |writer| {
-        serde_json::to_writer_pretty(writer, value).map_err(io::Error::other)
-    })
-    .map_err(|error| RecoveryMetadataError::Write {
-        path: path.to_path_buf(),
-        source: error.into_io_error(),
-    })
-}
-
-/// Write a v1 envelope after preserving unsupported current metadata if needed.
-///
-/// This helper is intentionally stricter than a plain atomic replace: callers
-/// get an error when an existing unsupported file cannot be quarantined or
-/// copied first, so default v1 state never overwrites the only evidence of old
-/// or damaged metadata.
-///
-/// # Errors
-///
-/// Returns an error when the current file is unsafe to replace, the parent
-/// directory cannot be created, serialization fails, or the durable write fails.
-pub fn save_enveloped_json_path<T: Serialize + DeserializeOwned>(
-    config: &RecoveryLoadConfig<'_>,
-    expected_kind: &'static str,
-    value: &T,
-) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
-    save_enveloped_json_path_as::<T, T>(config, expected_kind, value)
-}
-
-/// Variant of [`save_enveloped_json_path`] allowing a borrowed serializable view
-/// (`Value`) while validating existing files against `Expected`.
-///
-/// # Errors
-///
-/// Same failure modes as [`save_enveloped_json_path`].
-pub fn save_enveloped_json_path_as<Expected: DeserializeOwned, Value: Serialize + ?Sized>(
-    config: &RecoveryLoadConfig<'_>,
-    expected_kind: &'static str,
-    value: &Value,
-) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
-    save_enveloped_json_inner::<Expected, Value>(config, expected_kind, &[], value)
-}
-
-/// Write a v1 envelope while accepting explicit legacy kinds for replacement.
-///
-/// The new file is always written with `expected_kind`; legacy kinds only make
-/// an existing compatible envelope safe to replace.
-///
-/// # Errors
-///
-/// Returns an error when the current file is unsafe to replace, the parent
-/// directory cannot be created, serialization fails, or the durable write fails.
-pub fn save_enveloped_json_path_accepting<T: Serialize + DeserializeOwned>(
-    config: &RecoveryLoadConfig<'_>,
-    expected_kind: &'static str,
-    accepted_legacy_kinds: &[&'static str],
-    value: &T,
-) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
-    save_enveloped_json_inner::<T, T>(config, expected_kind, accepted_legacy_kinds, value)
-}
-
-fn save_enveloped_json_inner<Expected: DeserializeOwned, Value: Serialize + ?Sized>(
-    config: &RecoveryLoadConfig<'_>,
-    expected_kind: &'static str,
-    accepted_legacy_kinds: &[&'static str],
-    value: &Value,
-) -> Result<Vec<RecoveryDiagnostic>, RecoveryMetadataError> {
-    let preparation = prepare_enveloped_json_replacement_accepting::<Expected>(
-        config,
-        expected_kind,
-        accepted_legacy_kinds,
-    );
-    if !preparation.replacement_allowed() {
-        let detail = preparation
-            .diagnostics
-            .iter()
-            .map(RecoveryDiagnostic::summary)
-            .collect::<Vec<_>>()
-            .join("; ");
-        return Err(RecoveryMetadataError::UnsafeReplacement {
-            path: config.path.to_path_buf(),
-            detail,
-        });
-    }
-
-    let envelope = JsonEnvelopeRef::new(expected_kind, value);
-    save_json_path(config.path, &envelope)?;
-    Ok(preparation.diagnostics)
-}
-
-/// Check whether an existing path can be safely replaced by a v1 envelope.
-#[must_use]
-pub fn prepare_enveloped_json_replacement<T>(
-    config: &RecoveryLoadConfig<'_>,
-    expected_kind: &'static str,
-) -> RecoveryLoad<()>
-where
-    T: DeserializeOwned,
-{
-    prepare_enveloped_json_replacement_accepting::<T>(config, expected_kind, &[])
-}
-
-/// Check whether an existing path can be safely replaced by a v1 envelope.
-#[must_use]
-pub fn prepare_enveloped_json_replacement_accepting<T>(
-    config: &RecoveryLoadConfig<'_>,
-    expected_kind: &'static str,
-    accepted_legacy_kinds: &[&'static str],
-) -> RecoveryLoad<()>
-where
-    T: DeserializeOwned,
-{
-    match fs_metadata::path_status(config.path) {
-        Ok(PathStatus::Missing) => RecoveryLoad {
-            value: (),
-            outcome: RecoveryLoadOutcome::MissingDefault,
-            diagnostics: Vec::new(),
-        },
-        Ok(PathStatus::Directory | PathStatus::Other) => default_after_problem(
-            config,
-            &RecoveryProblem::UnsupportedFileKind {
-                status: fs_metadata::path_status(config.path).unwrap_or(PathStatus::Other),
-            },
-            None,
-            |_| RecoveryRepair::Unavailable,
-        ),
-        Ok(PathStatus::File) => load_existing_enveloped_json_file_for_replacement::<T>(
-            config,
-            expected_kind,
-            accepted_legacy_kinds,
-        ),
-        Err(error) => default_after_problem(
-            config,
-            &RecoveryProblem::Unreadable {
-                detail: error.to_string(),
-            },
-            None,
-            |_| RecoveryRepair::Unavailable,
         ),
     }
 }
@@ -787,6 +662,13 @@ where
             );
         }
         Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return RecoveryLoad {
+                value: T::default(),
+                outcome: RecoveryLoadOutcome::MissingDefault,
+                diagnostics: Vec::new(),
+            };
+        }
         Err(error) => {
             return default_after_problem(
                 config,
@@ -861,6 +743,13 @@ where
             );
         }
         Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return RecoveryLoad {
+                value: T::default(),
+                outcome: RecoveryLoadOutcome::MissingDefault,
+                diagnostics: Vec::new(),
+            };
+        }
         Err(error) => {
             return default_after_problem(
                 config,
@@ -907,82 +796,7 @@ where
     }
 }
 
-/// Validate an existing v1 envelope before allowing a save to replace it.
-///
-/// This uses the caller's concrete payload type instead of `serde_json::Value`
-/// so correct-kind envelopes with damaged `data` still get preserved before a
-/// v1 replacement is written.
-fn load_existing_enveloped_json_file_for_replacement<T>(
-    config: &RecoveryLoadConfig<'_>,
-    expected_kind: &'static str,
-    accepted_legacy_kinds: &[&'static str],
-) -> RecoveryLoad<()>
-where
-    T: DeserializeOwned,
-{
-    match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Oversized {
-                    size_bytes: Bytes::from_bytes(facts.byte_size),
-                    max_bytes: config.max_bytes,
-                },
-                None,
-                |_| RecoveryRepair::Unavailable,
-            );
-        }
-        Ok(_) => {}
-        Err(error) => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Unreadable {
-                    detail: error.to_string(),
-                },
-                None,
-                |_| RecoveryRepair::Unavailable,
-            );
-        }
-    }
-
-    let bytes = match fs_read::bytes(config.path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return RecoveryLoad {
-                value: (),
-                outcome: RecoveryLoadOutcome::MissingDefault,
-                diagnostics: Vec::new(),
-            };
-        }
-        Err(error) => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Unreadable {
-                    detail: error.to_string(),
-                },
-                None,
-                |_| RecoveryRepair::Unavailable,
-            );
-        }
-    };
-
-    match json_format::parse_v1_payload_accepting::<T>(&bytes, expected_kind, accepted_legacy_kinds)
-    {
-        Ok(_) => RecoveryLoad {
-            value: (),
-            outcome: RecoveryLoadOutcome::Loaded,
-            diagnostics: Vec::new(),
-        },
-        Err(error) => {
-            let problem = recovery_problem_from_json_format(error);
-            default_after_problem(config, &problem, Some(&bytes), |_| {
-                RecoveryRepair::Unavailable
-            })
-        }
-    }
-}
-
-fn recovery_problem_from_json_format(error: JsonFormatError) -> RecoveryProblem {
+pub(super) fn recovery_problem_from_json_format(error: JsonFormatError) -> RecoveryProblem {
     match error {
         JsonFormatError::Malformed { detail } => RecoveryProblem::Malformed { detail },
         JsonFormatError::UnsupportedFormat { detail } => {
@@ -999,7 +813,7 @@ fn recovery_problem_from_json_format(error: JsonFormatError) -> RecoveryProblem 
 }
 
 /// Preserve damaged metadata, run the caller repair hook, and return a default or repaired value.
-fn default_after_problem<T, F>(
+pub(super) fn default_after_problem<T, F>(
     config: &RecoveryLoadConfig<'_>,
     problem: &RecoveryProblem,
     bytes: Option<&[u8]>,
@@ -1009,13 +823,14 @@ where
     T: Default,
     F: FnOnce(RecoveryRepairContext<'_>) -> RecoveryRepair<T>,
 {
-    let preservation = preserve_original(config, problem, bytes);
+    let preservation = quarantine::preserve_original(config, problem, bytes);
     let base = RecoveryDiagnostic::with_preservation(
         config.class,
         config.path,
         problem.clone(),
         preservation.clone(),
     );
+    let disposition = base.disposition();
 
     let context = RecoveryRepairContext {
         class: config.class,
@@ -1028,7 +843,7 @@ where
     match repair(context) {
         RecoveryRepair::Unavailable => RecoveryLoad {
             value: T::default(),
-            outcome: outcome_for_preservation(&preservation),
+            outcome: disposition.load_outcome,
             diagnostics: vec![base],
         },
         RecoveryRepair::Skipped { mut diagnostics } => {
@@ -1036,7 +851,7 @@ where
             all.append(&mut diagnostics);
             RecoveryLoad {
                 value: T::default(),
-                outcome: outcome_for_preservation(&preservation),
+                outcome: disposition.load_outcome,
                 diagnostics: all,
             }
         }
@@ -1055,171 +870,14 @@ where
     }
 }
 
-fn outcome_for_preservation(preservation: &RecoveryPreservation) -> RecoveryLoadOutcome {
-    if preservation.allows_replacement() {
-        RecoveryLoadOutcome::QuarantinedDefault
-    } else {
-        RecoveryLoadOutcome::PreservedDefault
-    }
-}
-
-/// Move damaged metadata out of the normal load path before callers write replacements.
-///
-/// If durable rename fails but bounded bytes were already read, copying those
-/// bytes to quarantine still preserves evidence; callers must honor
-/// `replacement_allowed()` before writing any repaired/default value.
-fn preserve_original(
-    config: &RecoveryLoadConfig<'_>,
-    problem: &RecoveryProblem,
-    bytes: Option<&[u8]>,
-) -> RecoveryPreservation {
-    if matches!(
-        problem,
-        RecoveryProblem::UnsupportedFileKind { .. } | RecoveryProblem::Unreadable { .. }
-    ) {
-        return RecoveryPreservation::PreservedInPlace;
-    }
-
-    let quarantine_dir = config.quarantine_dir();
-    if let Err(error) = fs_write::create_dir_all_durable(&quarantine_dir) {
-        return RecoveryPreservation::Failed {
-            detail: format!(
-                "failed to create quarantine directory {}: {error}",
-                quarantine_dir.display()
-            ),
-        };
-    }
-
-    let quarantine_path = match next_quarantine_path(&quarantine_dir, config, problem) {
-        Ok(path) => path,
-        Err(error) => {
-            return RecoveryPreservation::Failed {
-                detail: format!("failed to allocate quarantine path: {error}"),
-            };
-        }
-    };
-
-    match fs_write::rename_durable(config.path, &quarantine_path) {
-        Ok(()) => RecoveryPreservation::Quarantined {
-            path: quarantine_path,
-        },
-        Err(rename_error) => match bytes {
-            Some(bytes) => {
-                match fs_write::atomic_replace(
-                    &quarantine_path,
-                    WriteLabel::RECOVERY_QUARANTINE,
-                    bytes,
-                ) {
-                    Ok(()) => RecoveryPreservation::CopiedToQuarantine {
-                        path: quarantine_path,
-                    },
-                    Err(copy_error) => RecoveryPreservation::Failed {
-                        detail: format!(
-                            "rename failed: {rename_error}; copy failed: {}",
-                            copy_error.into_io_error()
-                        ),
-                    },
-                }
-            }
-            None => RecoveryPreservation::Failed {
-                detail: format!(
-                    "rename failed and no bounded bytes were available: {rename_error}"
-                ),
-            },
-        },
-    }
-}
-
-/// Copy `config.path` into the quarantine as evidence of `problem`, leaving
-/// the original where it is (at most `config.max_bytes`).
-///
-/// A caller that must keep the original in place, because a cleanup marker
-/// or a later pass still reads it, records this preservation instead of
-/// moving the file. Returns the diagnostic with its preservation outcome.
-#[must_use]
-pub fn copy_into_quarantine(
-    config: &RecoveryLoadConfig<'_>,
-    problem: RecoveryProblem,
-) -> RecoveryDiagnostic {
-    let preservation = copy_original_into_quarantine(config, &problem);
-    RecoveryDiagnostic::with_preservation(config.class, config.path, problem, preservation)
-}
-
-fn copy_original_into_quarantine(
-    config: &RecoveryLoadConfig<'_>,
-    problem: &RecoveryProblem,
-) -> RecoveryPreservation {
-    let capacity_hint = fs_metadata::file_stat(config.path)
-        .map_or(0, |facts| facts.byte_size)
-        .min(config.max_bytes.as_bytes());
-    let bytes = match fs_read::bounded_bytes(
-        config.path,
-        config.max_bytes.as_bytes(),
-        capacity_hint,
-        || false,
-    ) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return RecoveryPreservation::Failed {
-                detail: format!("failed to read the original for quarantine: {error}"),
-            };
-        }
-    };
-    let quarantine_dir = config.quarantine_dir();
-    if let Err(error) = fs_write::create_dir_all_durable(&quarantine_dir) {
-        return RecoveryPreservation::Failed {
-            detail: format!(
-                "failed to create quarantine directory {}: {error}",
-                quarantine_dir.display()
-            ),
-        };
-    }
-    let quarantine_path = match next_quarantine_path(&quarantine_dir, config, problem) {
-        Ok(path) => path,
-        Err(error) => {
-            return RecoveryPreservation::Failed {
-                detail: format!("failed to allocate quarantine path: {error}"),
-            };
-        }
-    };
-    match fs_write::atomic_replace(&quarantine_path, WriteLabel::RECOVERY_QUARANTINE, &bytes) {
-        Ok(()) => RecoveryPreservation::CopiedKeepingOriginal {
-            path: quarantine_path,
-        },
-        Err(error) => RecoveryPreservation::Failed {
-            detail: format!("copy failed: {}", error.into_io_error()),
-        },
-    }
-}
-
-/// Allocate a unique quarantine filename without overwriting earlier evidence.
-fn next_quarantine_path(
-    quarantine_dir: &Path,
-    config: &RecoveryLoadConfig<'_>,
-    problem: &RecoveryProblem,
-) -> io::Result<PathBuf> {
-    for attempt in 0..MAX_QUARANTINE_NAME_ATTEMPTS {
-        let name = quarantine_file_name(config, problem, attempt);
-        let candidate = quarantine_dir.join(name);
-        match fs_metadata::path_status(&candidate) {
-            Ok(PathStatus::Missing) => return Ok(candidate),
-            Ok(PathStatus::File | PathStatus::Directory | PathStatus::Other) => {}
-            Err(error) => return Err(error),
-        }
-    }
-
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not find a free quarantine filename",
-    ))
-}
-
 #[cfg(test)]
 mod tests {
-    use super::quarantine::{quarantine_hash, sanitize_component, sanitized_extension};
+    use super::quarantine::{
+        quarantine_file_name, quarantine_hash, sanitize_component, sanitized_extension,
+    };
     use super::*;
     use crate::filesystem::fixture;
-    use crate::persistence::json_format::KIND_SESSION;
+    use crate::persistence::json_format::{JsonEnvelopeRef, KIND_SESSION};
     use serde::{Deserialize, Serialize};
     use tempfile::TempDir;
 
@@ -1769,5 +1427,90 @@ mod tests {
         ));
         assert!(diag.preservation.quarantine_path().is_some());
         assert_eq!(fixture::read_text(&path), "original evidence");
+    }
+
+    #[test]
+    fn future_version_enveloped_metadata_is_preserved_in_place_without_quarantine() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("workspaces.json");
+        let future_json = r#"{"kind":"dev.cominotti.lushtext.workspace-state","version":2,"data":{"current_scope":{"kind":"all"},"workspaces":[]}}"#;
+        fixture::write_text(&path, future_json);
+
+        let result: RecoveryLoad<serde_json::Value> = load_enveloped_json_or_default(
+            &RecoveryLoadConfig::new(dir.path(), &path, RecoveryMetadataClass::WorkspaceState),
+            crate::persistence::json_format::KIND_WORKSPACE_STATE,
+        );
+
+        assert_eq!(result.outcome, RecoveryLoadOutcome::PreservedDefault);
+        assert_eq!(
+            result.diagnostics[0].preservation,
+            RecoveryPreservation::PreservedInPlace
+        );
+        assert!(!result.replacement_allowed());
+        assert_eq!(fixture::read_text(&path), future_json);
+    }
+
+    #[test]
+    fn older_unsupported_version_is_quarantined_and_allows_replacement() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("workspaces.json");
+        let older_json = r#"{"kind":"dev.cominotti.lushtext.workspace-state","version":0,"data":{"current_scope":{"kind":"all"},"workspaces":[]}}"#;
+        fixture::write_text(&path, older_json);
+
+        let result: RecoveryLoad<serde_json::Value> = load_enveloped_json_or_default(
+            &RecoveryLoadConfig::new(dir.path(), &path, RecoveryMetadataClass::WorkspaceState),
+            crate::persistence::json_format::KIND_WORKSPACE_STATE,
+        );
+
+        assert_eq!(result.outcome, RecoveryLoadOutcome::QuarantinedDefault);
+        assert!(result.replacement_allowed());
+        let quarantine_path = result.diagnostics[0]
+            .preservation
+            .quarantine_path()
+            .expect("older version quarantined");
+        assert_eq!(fixture::read_text(quarantine_path), older_json);
+    }
+
+    #[test]
+    fn unreadable_enveloped_metadata_under_eacces_and_eio_preserves_live_file() {
+        use crate::filesystem::backend_tap::{self as tap, Address, Injected, TapPlan};
+
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("workspaces.json");
+        let live = r#"{"kind":"dev.cominotti.lushtext.workspace-state","version":1,"data":{"current_scope":{"kind":"all"},"workspaces":[]}}"#;
+        fixture::write_text(&path, live);
+
+        // Call 0 = path_status (Metadata); Call 1 = file_facts (Metadata); Call 4 = fs_read::bytes (Read).
+        for (call_idx, error) in [
+            (
+                0usize,
+                Injected::Kind(io::ErrorKind::PermissionDenied, "EACCES"),
+            ),
+            (1usize, Injected::Kind(io::ErrorKind::Other, "EIO")),
+            (
+                4usize,
+                Injected::Kind(io::ErrorKind::PermissionDenied, "EACCES"),
+            ),
+        ] {
+            let plan = TapPlan::record().inject(Address::ScopeWide { call: call_idx }, error);
+            let guard = tap::install(plan);
+            let result: RecoveryLoad<serde_json::Value> = load_enveloped_json_or_default(
+                &RecoveryLoadConfig::new(dir.path(), &path, RecoveryMetadataClass::WorkspaceState),
+                crate::persistence::json_format::KIND_WORKSPACE_STATE,
+            );
+            let _trace = guard.finish();
+
+            assert_eq!(result.outcome, RecoveryLoadOutcome::PreservedDefault);
+            assert!(matches!(
+                result.diagnostics[0].problem,
+                RecoveryProblem::Unreadable { .. }
+            ));
+            assert_eq!(
+                result.diagnostics[0].preservation,
+                RecoveryPreservation::PreservedInPlace
+            );
+            assert!(!result.replacement_allowed());
+            assert_eq!(fixture::read_text(&path), live);
+        }
     }
 }
