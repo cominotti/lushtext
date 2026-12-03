@@ -323,6 +323,9 @@ panels never waits for the settings file to be synced.
   available or lets you choose the relocated file or folder manually, while
   preserving any existing destination note on conflict; **Delete** removes an
   orphaned entry after confirmation.
+- **Pending Rename Migrations** lists interrupted or failed file/folder rename
+  and `Move to Folder…` metadata migrations (hidden when empty), offering
+  **Retry** and **Dismiss** per entry.
 
 Advanced users can inspect or reset settings with:
 
@@ -360,7 +363,7 @@ Stored state can include document text:
 | `folder-notes/` | Per-folder note sidecars |
 | `workspace-notes/` | Legacy-compatible folder-note sidecars from older releases |
 | `local-history/` | Local-history snapshots for saved files |
-| `migration-ledger.json` | Retryable sidecar and local-history migration work after in-app renames |
+| `migration-ledger.json` | Retryable sidecar and local-history migration work after in-app renames and moves |
 | `recovery-quarantine/` | Preserved malformed or unsupported app-owned recovery metadata |
 | `search-history.json` | Recent workspace search queries and options |
 | `saved-searches.json` | Named saved searches |
@@ -542,6 +545,7 @@ invowk cmd test              # Unit + integration + widget tests
 invowk cmd fmt               # Apply rustfmt everywhere, including widget tests cargo fmt cannot reach
 invowk cmd check             # fmt + all-feature Clippy + fast policy audits (+ clean-tree stamp)
 invowk cmd verify pre-commit        # repo static pre-commit gate
+invowk cmd check json-schemas      # validate all 18 persistent v1 KIND_* CUE schemas & fixtures
 invowk cmd smoke ui          # Pre-build once + run accessibility, visual, and visual-geometry smokes
 invowk cmd check smoke-proof # Verify branch-level live smoke freshness (zero-Cargo on non-visual diffs)
 invowk cmd verify fast # check + bins check + strict rustdoc + bench --no-run
@@ -628,13 +632,15 @@ Cargo workspace:
   home: `ui/sidebar/mod.rs` is its narrative facade, `policy.rs`, `evidence.rs`, and
   `seams.rs` sit beside it, and the per-section coordination roles
   (`scan_admission.rs`, `scan_execution.rs`, `refresh_execution.rs`,
-  `folder_execution.rs`, `file_execution.rs`, `peek_execution.rs`,
+  `folder_execution.rs`, `file_execution.rs`, `move_execution.rs`, `peek_execution.rs`,
   `reorder_execution.rs`, `watch.rs`) live in `workspace_section/`. Plain policy
   for weighted disposal and workspace search lives in
   `crates/lushtext-model/src/{workspace/workspace_search.rs,document/plain_disposal.rs}`, while the
   workspace tree workflow's own pure policy — per-store scan ownership,
-  workspace-save generations, inline-rename intent, and the confirmed-delete
-  identity verdict — lives beside that workflow in `ui/sidebar/policy.rs`.
+  workspace-save generations, close guards (`in_flight_membership_ops`),
+  inline-rename intent, `Move to Folder…` target validation, and the
+  confirmed-delete identity verdict — lives beside that workflow in
+  `ui/sidebar/policy.rs`.
   The Browse Notes and command palette rows draw their text with
   `ui/row_text/` (`LushtextRowText`, a label-role widget measured without
   shaping when its font covers the text), retire their rows in bounded turns

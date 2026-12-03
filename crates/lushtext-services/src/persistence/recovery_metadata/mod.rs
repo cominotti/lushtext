@@ -644,63 +644,95 @@ where
     }
 }
 
+/// Short-circuit failure from [`read_bounded_recovery_bytes`].
+pub(super) enum BoundedRecoveryReadError {
+    MissingDefault,
+    Problem(RecoveryProblem),
+}
+
+impl BoundedRecoveryReadError {
+    pub(super) fn into_load<T, F>(
+        self,
+        config: &RecoveryLoadConfig<'_>,
+        repair: F,
+    ) -> RecoveryLoad<T>
+    where
+        T: Default,
+        F: FnOnce(RecoveryRepairContext<'_>) -> RecoveryRepair<T>,
+    {
+        match self {
+            Self::MissingDefault => RecoveryLoad {
+                value: T::default(),
+                outcome: RecoveryLoadOutcome::MissingDefault,
+                diagnostics: Vec::new(),
+            },
+            Self::Problem(problem) => default_after_problem(config, &problem, None, repair),
+        }
+    }
+}
+
+/// Stream one existing metadata file with a `max_bytes + 1` sentinel, mapping
+/// oversize, missing, and unreadable errors onto [`BoundedRecoveryReadError`].
+pub(super) fn read_bounded_recovery_bytes(
+    config: &RecoveryLoadConfig<'_>,
+) -> Result<Vec<u8>, BoundedRecoveryReadError> {
+    let facts = match fs_metadata::file_stat(config.path) {
+        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
+            return Err(BoundedRecoveryReadError::Problem(
+                RecoveryProblem::Oversized {
+                    size_bytes: Bytes::from_bytes(facts.byte_size),
+                    max_bytes: config.max_bytes,
+                },
+            ));
+        }
+        Ok(facts) => facts,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(BoundedRecoveryReadError::MissingDefault);
+        }
+        Err(error) => {
+            return Err(BoundedRecoveryReadError::Problem(
+                RecoveryProblem::Unreadable {
+                    detail: error.to_string(),
+                },
+            ));
+        }
+    };
+
+    match fs_read::bounded_bytes(
+        config.path,
+        config.max_bytes.as_bytes(),
+        facts.byte_size,
+        || false,
+    ) {
+        Ok(bytes) => Ok(bytes),
+        Err(fs_read::BoundedFileReadError::LimitExceeded { byte_limit }) => Err(
+            BoundedRecoveryReadError::Problem(RecoveryProblem::Oversized {
+                size_bytes: Bytes::from_bytes(byte_limit.saturating_add(1)),
+                max_bytes: config.max_bytes,
+            }),
+        ),
+        Err(fs_read::BoundedFileReadError::Io(error))
+            if error.kind() == io::ErrorKind::NotFound =>
+        {
+            Err(BoundedRecoveryReadError::MissingDefault)
+        }
+        Err(error) => Err(BoundedRecoveryReadError::Problem(
+            RecoveryProblem::Unreadable {
+                detail: error.to_string(),
+            },
+        )),
+    }
+}
+
 /// Load one existing JSON metadata file through the bounded recovery state machine.
 fn load_existing_json_file<T, F>(config: &RecoveryLoadConfig<'_>, repair: F) -> RecoveryLoad<T>
 where
     T: DeserializeOwned + Default,
     F: FnOnce(RecoveryRepairContext<'_>) -> RecoveryRepair<T>,
 {
-    match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Oversized {
-                    size_bytes: Bytes::from_bytes(facts.byte_size),
-                    max_bytes: config.max_bytes,
-                },
-                None,
-                repair,
-            );
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return RecoveryLoad {
-                value: T::default(),
-                outcome: RecoveryLoadOutcome::MissingDefault,
-                diagnostics: Vec::new(),
-            };
-        }
-        Err(error) => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Unreadable {
-                    detail: error.to_string(),
-                },
-                None,
-                repair,
-            );
-        }
-    }
-
-    let bytes = match fs_read::bytes(config.path) {
+    let bytes = match read_bounded_recovery_bytes(config) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return RecoveryLoad {
-                value: T::default(),
-                outcome: RecoveryLoadOutcome::MissingDefault,
-                diagnostics: Vec::new(),
-            };
-        }
-        Err(error) => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Unreadable {
-                    detail: error.to_string(),
-                },
-                None,
-                repair,
-            );
-        }
+        Err(err) => return err.into_load(config, repair),
     };
 
     match serde_json::from_slice(&bytes) {
@@ -731,57 +763,9 @@ where
     T: DeserializeOwned + Default,
     F: FnOnce(RecoveryRepairContext<'_>) -> RecoveryRepair<T>,
 {
-    match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Oversized {
-                    size_bytes: Bytes::from_bytes(facts.byte_size),
-                    max_bytes: config.max_bytes,
-                },
-                None,
-                repair,
-            );
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return RecoveryLoad {
-                value: T::default(),
-                outcome: RecoveryLoadOutcome::MissingDefault,
-                diagnostics: Vec::new(),
-            };
-        }
-        Err(error) => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Unreadable {
-                    detail: error.to_string(),
-                },
-                None,
-                repair,
-            );
-        }
-    }
-
-    let bytes = match fs_read::bytes(config.path) {
+    let bytes = match read_bounded_recovery_bytes(config) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return RecoveryLoad {
-                value: T::default(),
-                outcome: RecoveryLoadOutcome::MissingDefault,
-                diagnostics: Vec::new(),
-            };
-        }
-        Err(error) => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Unreadable {
-                    detail: error.to_string(),
-                },
-                None,
-                repair,
-            );
-        }
+        Err(err) => return err.into_load(config, repair),
     };
 
     match json_format::parse_v1_payload_accepting(&bytes, expected_kind, accepted_legacy_kinds) {
@@ -1481,7 +1465,7 @@ mod tests {
         let live = r#"{"kind":"dev.cominotti.lushtext.workspace-state","version":1,"data":{"current_scope":{"kind":"all"},"workspaces":[]}}"#;
         fixture::write_text(&path, live);
 
-        // Call 0 = path_status (Metadata); Call 1 = file_facts (Metadata); Call 4 = fs_read::bytes (Read).
+        // Call 0 = path_status (Metadata); Call 1 = file_stat (Metadata); Call 2 = open_for_read (OpenForRead).
         for (call_idx, error) in [
             (
                 0usize,
@@ -1489,7 +1473,7 @@ mod tests {
             ),
             (1usize, Injected::Kind(io::ErrorKind::Other, "EIO")),
             (
-                4usize,
+                2usize,
                 Injected::Kind(io::ErrorKind::PermissionDenied, "EACCES"),
             ),
         ] {

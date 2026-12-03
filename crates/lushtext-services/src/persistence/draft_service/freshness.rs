@@ -17,21 +17,28 @@ use crate::filesystem::{
     types::FileKind,
 };
 
-pub(crate) fn bounded_file_sha256(
+pub(crate) fn bounded_file_sha256_until<F: FnMut() -> bool>(
     path: &Path,
+    cancelled: F,
 ) -> Result<ContentSha256, BoundedStreamError<std::convert::Infallible>> {
     let mut hasher = Sha256Hasher::new();
     fs_read::stream_bounded(
         path,
         MAX_AUTOMATIC_DRAFT_BYTES,
         Bytes::kib(64),
-        || false,
+        cancelled,
         |chunk| {
             hasher.update(chunk);
             Ok::<(), std::convert::Infallible>(())
         },
     )?;
     Ok(hasher.finalize())
+}
+
+pub(crate) fn bounded_file_sha256(
+    path: &Path,
+) -> Result<ContentSha256, BoundedStreamError<std::convert::Infallible>> {
+    bounded_file_sha256_until(path, || false)
 }
 
 /// Capture backing-file freshness metadata for a file-backed draft save.
@@ -50,7 +57,9 @@ pub fn capture_backing_freshness(path: &Path) -> BackingFreshness {
     let Some(mtime) = facts.stat.modified_at else {
         return BackingFreshness::UnknownAtSave;
     };
-    let backing_sha256 = if facts.byte_size <= MAX_AUTOMATIC_DRAFT_BYTES {
+    let backing_sha256 = if facts.byte_size == 0 {
+        Some(Sha256Hasher::new().finalize())
+    } else if facts.byte_size <= MAX_AUTOMATIC_DRAFT_BYTES {
         bounded_file_sha256(path).ok()
     } else {
         None

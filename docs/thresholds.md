@@ -1041,6 +1041,18 @@ marking new ones `UNCLASSIFIED`; review the diff).
 |---|---|---|---|---|
 | `crates/lushtext-ui/src/ui/preferences/data_page.rs` | `DATA_DETAILS_MAX_ROWS_PER_GROUP` | 32 | presentation cap | up from 32: rows listed before the omitted-count row (D12) |
 
+### `crates/lushtext-ui/src/ui/preferences/migration_diagnostics.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-ui/src/ui/preferences/migration_diagnostics.rs` | `MIGRATION_DIAGNOSTICS_MAX_RENDERED_ROWS` | 32 | presentation cap | up from 32: unresolved migration rows rendered before the omitted-count summary row (D12) |
+
+### `crates/lushtext-ui/src/ui/preferences/orphan_relink.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-ui/src/ui/preferences/orphan_relink.rs` | `ORPHAN_RELINK_MAX_RENDERED_ROWS` | 32 | presentation cap | up from 32: orphaned sidecar rows rendered before the omitted-count summary row (D12) |
+
 ### `crates/lushtext-ui/src/ui/preferences/preserved_drafts.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

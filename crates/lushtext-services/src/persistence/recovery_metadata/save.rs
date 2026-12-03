@@ -5,7 +5,6 @@
 use std::io;
 use std::path::Path;
 
-use lushtext_model::values::Bytes;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -14,9 +13,7 @@ use super::{
     RecoveryMetadataError, RecoveryProblem, RecoveryRepair, default_after_problem,
     recovery_problem_from_json_format,
 };
-use crate::filesystem::{
-    PathStatus, WriteLabel, metadata as fs_metadata, read as fs_read, write as fs_write,
-};
+use crate::filesystem::{PathStatus, WriteLabel, metadata as fs_metadata, write as fs_write};
 use crate::persistence::json_format::{self, JsonEnvelopeRef};
 
 /// Ensure `path`'s parent directory exists durably and acquire its in-process
@@ -247,57 +244,9 @@ fn load_existing_enveloped_json_file_for_replacement<T>(
 where
     T: DeserializeOwned,
 {
-    match fs_metadata::file_facts(config.path) {
-        Ok(facts) if facts.byte_size > config.max_bytes.as_bytes() => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Oversized {
-                    size_bytes: Bytes::from_bytes(facts.byte_size),
-                    max_bytes: config.max_bytes,
-                },
-                None,
-                |_| RecoveryRepair::Unavailable,
-            );
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return RecoveryLoad {
-                value: (),
-                outcome: RecoveryLoadOutcome::MissingDefault,
-                diagnostics: Vec::new(),
-            };
-        }
-        Err(error) => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Unreadable {
-                    detail: error.to_string(),
-                },
-                None,
-                |_| RecoveryRepair::Unavailable,
-            );
-        }
-    }
-
-    let bytes = match fs_read::bytes(config.path) {
+    let bytes = match super::read_bounded_recovery_bytes(config) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            return RecoveryLoad {
-                value: (),
-                outcome: RecoveryLoadOutcome::MissingDefault,
-                diagnostics: Vec::new(),
-            };
-        }
-        Err(error) => {
-            return default_after_problem(
-                config,
-                &RecoveryProblem::Unreadable {
-                    detail: error.to_string(),
-                },
-                None,
-                |_| RecoveryRepair::Unavailable,
-            );
-        }
+        Err(err) => return err.into_load(config, |_| RecoveryRepair::Unavailable),
     };
 
     match json_format::parse_v1_payload_accepting::<T>(&bytes, expected_kind, accepted_legacy_kinds)

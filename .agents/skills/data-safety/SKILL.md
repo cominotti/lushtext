@@ -33,6 +33,7 @@ Automatic guidance must not create or encourage responsiveness regressions.
   - draft orphan cleanup separates bounded inspection from mutation, reloads the latest trusted manifest, and merges only committed exact fingerprints.
 - For Replace All undo, visible in-memory undo state can update immediately, but disk save/delete work must be generation-guarded so delayed persistence cannot resurrect stale backups or clear a newer one (journal lifetime: `ui/search_panel/AGENTS.md`).
 - For path presence or kind checks, prefer `services::filesystem::metadata::exists` or `path_status`; reserve `file_facts` for workflows that also need canonical identity, byte size, or mtime.
+- Persistent JSON v1 envelope/struct or `SidecarId` changes must update `crates/lushtext-services/schemas/persistence/v1/*.cue`, `scripts/check-json-schemas.py`, and any hand-crafted smoke JSON fixtures (`rust.md`, "Filesystem Boundary"), verified with `invowk cmd check json-schemas`.
 - If deeper review would require repo-wide inspection, many-file greps, or parallel audit subagents, recommend explicit `$data-safety` instead of doing it automatically.
 - When safety and responsiveness pull in different directions, preserve both: do not propose data-loss fixes that introduce UI jank, animation stutter, or "Application Not Responding" risks.
 

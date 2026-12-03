@@ -69,10 +69,10 @@ pub enum DraftConformanceError {
         #[source]
         source: RecoveryMetadataError,
     },
-    /// A file-backed manifest entry lacked `original_mtime_secs`.
-    #[error("file-backed manifest entry {draft_id} missing original_mtime_secs")]
+    /// A file-backed manifest entry lacked verified backing freshness mtime.
+    #[error("file-backed manifest entry {draft_id} missing verified backing freshness")]
     MissingEntryMtime {
-        /// Draft ID whose manifest entry omitted mtime.
+        /// Draft ID whose manifest entry omitted backing freshness mtime.
         draft_id: DraftId,
     },
     /// A manifest entry recorded an mtime not created by the conformance driver.

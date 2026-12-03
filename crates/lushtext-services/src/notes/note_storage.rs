@@ -332,7 +332,7 @@ pub(crate) fn peek_json_file<T: DeserializeOwned>(
     path: &Path,
     class: RecoveryMetadataClass,
 ) -> Option<T> {
-    let facts = fs_metadata::file_facts(path).ok()?;
+    let facts = fs_metadata::file_stat(path).ok()?;
     let max_bytes = crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES;
     if facts.kind != crate::filesystem::FileKind::File || facts.byte_size > max_bytes {
         return None;

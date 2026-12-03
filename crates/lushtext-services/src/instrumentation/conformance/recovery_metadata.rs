@@ -196,7 +196,7 @@ pub fn check_recovery_case(
             Injected::Kind(io::ErrorKind::PermissionDenied, "EACCES"),
         ),
         RecoveryFaultKind::ReadEio => TapPlan::record().inject(
-            Address::ScopeWide { call: 4 },
+            Address::ScopeWide { call: 2 },
             Injected::Kind(io::ErrorKind::Other, "EIO"),
         ),
     };

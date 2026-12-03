@@ -1,6 +1,6 @@
 # Persistent Format Hardening
 
-## Status: Proposed
+## Status: Landed (v1 baseline + C1–C7 hardening; architectural notes below)
 
 ## Summary
 
@@ -15,16 +15,14 @@ introducing a database before the product needs database-shaped queries. The
 next hardening step is a clean public-era format contract for the JSON files we
 write from that point forward.
 
-Current implementation note: public-era app-owned JSON (including
-`recent-documents.json` under `KIND_RECENT_DOCUMENTS`) now uses per-kind v1
-envelopes as the baseline (`supported_version(kind)`). While v1 remains latest,
-format-upgrade scans are no-op for v1 and missing metadata. Future version steps
-should add converter fixtures under the sealed `services::format_upgrade::legacy`
-acyclic chained `ConverterRegistry`, not latest-version runtime readers. Sidecar
-and draft backing checks use lossless 32-hex SHA-256 path hashes, tagged
-`BackingFreshness` (`FileTimestamp` + `Bytes` + `Option<FileIdentity>` +
-bounded `Option<ContentSha256>`), `(Bytes, ContentSha256)` local-history
-deduplication, and a post-D-Bus-primary `.instance.lock` advisory `flock` guard.
+Current implementation note (C1–C7):
+
+- **C1 (`harden-persistence-v1-baseline-and-identity`)**: public-era app-owned JSON (including `recent-documents.json` under `KIND_RECENT_DOCUMENTS`) uses per-kind v1 envelopes (`supported_version(kind)`). Format-upgrade scans are no-op for v1 and missing metadata; future version steps add converter fixtures under `services::format_upgrade::legacy` acyclic chained `ConverterRegistry`, not latest-version runtime readers. Sidecar and draft backing checks use lossless 32-hex SHA-256 `SidecarId` hashes, tagged `BackingFreshness`, `(Bytes, ContentSha256)` local-history deduplication, and a post-D-Bus-primary `.instance.lock` advisory `flock` guard.
+- **C2 (`harden-recovery-and-format-upgrade-safety`)**: `FormatPlan` carries scan `diagnostics` into `startup_data.rs` and `preferences/data_page.rs`; partial Convert preserves `failures` + `backup_manifest_path`; `Start Fresh` holds `TargetWriteGuard` across check -> copy -> remove; `services/recovery_metadata/` distinguishes transient unreadable errors (`replacement_allowed = false`) from structural corruption; `FormatPlanGroupKind::Guarded` enforces staged group backup/write safety.
+- **C3 (`harden-rename-migration-and-sidecar-atomicity`)**: 2-phase write-ahead `PreRename` -> disk rename/move -> `Committed` ledger protocol (`lushtext_model::persistence::migration_ledger::protocol`, `services::persistence::migration_ledger::{tracked_rename, tracked_move}`); guarded read-merge-write across `bookmark_service`, `document_note_service`, `folder_note_service`; monitor re-arm in `ui/editor_page/document_identity.rs::republish_document_identity`; unresolved/exhausted ledger entries surfaced in `Preferences > Data > Pending Rename Migrations` (`ui/preferences/migration_diagnostics.rs`).
+- **C4 (`close-residual-ui-data-safety-gaps`)**: `ui/sidebar/membership_execution.rs` + `ui/sidebar/policy.rs::close_decision` blocks window close while `in_flight_membership_ops > 0`; `ui/window/notes/editor_execution/discard.rs` confirms via `NoteDiscardDecision` before discarding dirty note prose.
+- **C5 (`move-files-and-relink-orphaned-sidecars`)**: `Move to Folder…` (`ui/sidebar/seams.rs`, `ui/sidebar/policy.rs::move_target_disposition`, `ui/sidebar/workspace_section/move_execution.rs`, `filesystem::write::{move_durable, move_durable_no_replace}`) validates targets, refuses cross-device directory moves, and runs tracked sidecar migration; `Orphaned History & Notes` (`lushtext_model::persistence::orphan_relink`, `services/persistence/orphan_relink.rs`, `services/persistence/local_history_service/relink.rs`, `ui/preferences/orphan_relink.rs`) manages relinking (with bounded advisory suggestions and conflict preservation) and deletion.
+- **C7 (`validate-persistent-json-schemas-with-cue`)**: declarative CUE v1 schemas under `crates/lushtext-services/schemas/persistence/v1/*.cue` validate strict closed (`#<Kind>V1`) and additive open (`#<Kind>V1Open`) contracts across all 18 `KIND_*` envelopes in `json_format.rs` via `scripts/check-json-schemas.py` (`invowk cmd check json-schemas`, enforced with `LUSHTEXT_REQUIRE_CUE=1` in CI).
 
 ## Current Format Fit
 
@@ -139,68 +137,33 @@ rather than in that change's directory**, because a change directory is archived
 and these outlive it. Each is a concrete path by which app data becomes invisible
 or is destroyed; none is fixed. Sites are as of that audit.
 
-### M-5 — the startup format gate fails open on a scan failure (MEDIUM)
+### M-5 — the startup format gate fails open on a scan failure — **CLOSED**
 
-`format_upgrade::FormatPlan` carries only `groups` (`services/format_upgrade/plan.rs:16-19`),
-so `build_plan` **structurally discards** `inventory.diagnostics`, and
-`requires_startup_decision()` walks only `groups`. If `bookmarks/` is a file
-instead of a directory, or is unreadable, `scan_json_directory` records a
-diagnostic and contributes zero items — the plan is empty, startup continues
-silently, and **every record in that directory is invisible with no warning**.
-The gate's own contract is that consumers wait "until app-owned metadata is known
-to be current"; an unreadable directory is not current, and the gate says nothing.
-Close: carry diagnostics onto `FormatPlan` and surface an advisory row.
+**Fixed in `harden-recovery-and-format-upgrade-safety`.** `format_upgrade::FormatPlan` (`services/format_upgrade/plan/{mod.rs, policy.rs}`) carries scan `diagnostics`, checked by `requires_startup_decision()` and surfaced as `"Scan Warning: …"` rows in `ui/window/startup_data.rs` and `ui/preferences/data_page.rs` (proved in `core-recovery-and-upgrade`).
 
-### M-6 — a partial Convert loses the pointer to its own backup (MEDIUM)
+### M-6 — a partial Convert loses the pointer to its own backup — **CLOSED**
 
-A mid-loop `?` at `services/format_upgrade/apply.rs:246-262` discards `failures`,
-`converted_count`, **and the backup-manifest handle**. Durability is fine and
-retry is idempotent, but backup items use hashed leaf names and the manifest path
-exists only in a `tracing::info!`, so after a partial Convert the user sees a bare
-I/O error with no indication that a recoverable backup exists or where it is.
-Close: return the partial outcome with its manifest path and name it in the
-re-presented dialog.
+**Fixed in `harden-recovery-and-format-upgrade-safety`.** `services/format_upgrade/apply.rs` retains `failures` and `backup_manifest_path` on partial Convert failures and surfaces `"Backup Manifest"` in `ui/window/startup_data.rs` and `ui/preferences/data_page.rs`.
 
-### M-7 — Start Fresh can delete bytes it never copied (MEDIUM)
+### M-7 — Start Fresh can delete bytes it never copied — **CLOSED**
 
-`services/format_upgrade/backup.rs:262-272` calls
-`ensure_regular_file_unchanged` before the copy, the read, and the removal, but
-**no `TargetWriteGuard` spans check → write**, and `modified_at_secs` is
-whole-second granularity. For Convert this is benign — the old bytes are in the
-backup. For **Start Fresh** it deletes a file whose content changed inside the
-same second as the check, and that content was never copied anywhere.
-Close: hold the target write guard across the check-copy-remove sequence.
+**Fixed in `harden-recovery-and-format-upgrade-safety`.** `services/format_upgrade/backup.rs` and `apply.rs` hold `TargetWriteGuard` across check -> copy -> remove during `Start Fresh` (proved by `start_fresh_protocol_never_removes_without_guards_backup_and_unchanged_facts` in `core-recovery-and-upgrade`).
 
-### M-8 — a transient read failure quarantines the live workspace file (MEDIUM)
+### M-8 — a transient read failure quarantines the live workspace file — **CLOSED**
 
-`RecoveryProblem::Unreadable` is classified identically to structural corruption
-(`services/recovery_metadata.rs:579-587`, `:825-845`) and triggers
-`preserve_original`, which renames the live file away and returns default state
-with `replacement_allowed = true` — after which the sidebar persists an **empty**
-configuration over it. An `EMFILE`, `ENOMEM`, or `EIO` blip at startup therefore
-empties the user's workspace list on disk. Close: separate "unreadable right now"
-from "structurally corrupt" and refuse replacement for the former.
+**Fixed in `harden-recovery-and-format-upgrade-safety`.** `services/recovery_metadata/{mod.rs, policy.rs, quarantine.rs, save.rs}` distinguishes transient `RecoveryProblem::Unreadable` (`replacement_allowed = false`) from structural corruption (proved in `core-recovery-and-upgrade` and `instrumentation/conformance/recovery_metadata.rs`).
 
-### M-9 — no retry route for a `record_pending` failure (MEDIUM, needs-decision)
+### M-9 — no retry route for a `record_pending` failure — **CLOSED**
 
-If the migration ledger cannot record pending work, the rename proceeds and
-nothing retries; and after `MAX_MIGRATION_ATTEMPTS = 3` a kind is skipped forever
-with only a warning. Close: decide whether exhaustion should surface a
-user-actionable state rather than a log line.
+**Fixed across `harden-rename-migration-and-sidecar-atomicity` and `close-residual-ui-data-safety-gaps`.** 2-phase `PreRename` abort safety prevents stranded sidecars when `record_pending` fails, exhausted/unresolved entries surface in `Preferences > Data > Pending Rename Migrations` (`ui/preferences/migration_diagnostics.rs` Retry/Dismiss), and `exhausted_kind_transitions_at_limit_and_recovers_on_retry_or_dismiss` verifies recovery.
 
-### M-10 — `FormatPlanGroupKind::Guarded`'s doc over-promises (LOW)
+### M-10 — `FormatPlanGroupKind::Guarded`'s doc over-promises — **CLOSED**
 
-Group atomicity is enforced only in the backup phase, not in the write loop, so a
-mid-loop `?` can split a Guarded group across two format versions. Contained: the
-gate re-fires next launch and both halves have backups. Close: either enforce it
-in the write loop or narrow the doc.
+**Fixed in `harden-recovery-and-format-upgrade-safety`.** `services/format_upgrade/apply.rs` and `plan/policy.rs` enforce staged `FormatPlanGroupKind::Guarded` write/backup sequencing (proved by `staged_guarded_apply_blocks_partial_group_writes_and_retains_backup_manifest`).
 
-### M-11 — note editor Escape discards typed prose (LOW, needs-decision)
+### M-11 — note editor Escape discards typed prose — **CLOSED**
 
-`ui/window/notes/editor_execution.rs` sets `RESPONSE_CANCEL` as the close response
-with no unsaved guard. Escape-as-Cancel is conventional, so this is a product
-decision. Note that slot 5a *did* fix the adjacent write-failure case: a failed
-save now re-presents the editor pre-filled with the recovered text.
+**Fixed in `close-residual-ui-data-safety-gaps`.** `ui/window/notes/editor_execution/discard.rs` and `lushtext_model::persistence::note::NoteDiscardDecision` (`core-sidebar-close-policy`) prompt `"Discard Unsaved Note Changes?"` before discarding dirty note prose on Escape/close.
 
 ### M-3 — premature teardown survives a refused close — **CLOSED**
 
@@ -247,54 +210,25 @@ directory that is now archived. A grep for these symbols across `docs/` and
 `.agents/` returned **zero hits** for five consecutive slots. Sites below were
 **re-verified against the code in slot 7a**, and one had already moved.
 
-### S5B-1 — the note-sidecar rename/ledger window (MEDIUM)
+### S5B-1 — the note-sidecar rename/ledger window — **CLOSED**
 
-`ui/window/notes/journal.rs`. The migration intent must be recorded durably
-**before** the guarded rename, not after. As written, a crash between the rename
-and the ledger write leaves a sidecar whose on-disk name no longer matches any
-recorded intent, so recovery cannot tell a completed migration from an abandoned
-one. Close: write the pending intent, then rename under the guard, then clear.
-Owner: `WFR-NOTES-BOOKMARKS` (migrated) — the fix is independent of that row's
-structure. Related capability: `persistent-json-format-contract`.
+**Fixed in `harden-rename-migration-and-sidecar-atomicity`.** `model/persistence/migration_ledger/protocol.rs` and `services/persistence/migration_ledger/{tracked_rename, tracked_move}.rs` write the durable `PreRename` intent before guarded disk rename/move and commit on completion (`core-migration-protocol`, `instrumentation/conformance/migration_ledger.rs`). Owner: `WFR-NOTES-BOOKMARKS`.
 
-### S5B-2 — the file monitor is never re-armed on the new path (MEDIUM)
+### S5B-2 — the file monitor is never re-armed on the new path — **CLOSED**
 
-`ui/editor_page/document_identity.rs`. `set_file_path_with_canonical()` →
-`republish_document_identity()` (`:44`, `:65`, definition `:74`) **never calls
-`start_file_monitor()`**, so after a rename or Save As the editor keeps watching
-the *old* path — or nothing. An external edit to the new path is therefore
-undetected, and **the next save silently overwrites it**. This is the same
-re-arming gap M-3 above depended on, reached from a different direction, which is
-why closing M-3 does not close this. Close: re-arm the monitor on the new path as
-part of republishing identity. Owner: `WFR-DOCUMENT-LOAD` / `WFR-DOCUMENT-SAVE`
-boundary. Capability: **`external-file-monitor-coverage`**.
+**Fixed in `harden-rename-migration-and-sidecar-atomicity`.** `ui/editor_page/document_identity.rs::republish_document_identity` re-arms `start_file_monitor()` on the new path. Owner: `WFR-DOCUMENT-LOAD` / `WFR-DOCUMENT-SAVE` boundary. Capability: **`external-file-monitor-coverage`**.
 
-### S5B-3 — unguarded sidecar read-merge-write (MEDIUM)
+### S5B-3 — unguarded sidecar read-merge-write — **CLOSED**
 
-`services/bookmark_service.rs`, `merge_bookmark_target` (`:351`). Only
-`save_document` acquires a `TargetWriteGuard`, so a concurrent bookmark merge can
-read, merge, and write the sidecar across another writer's replacement and drop
-that writer's bookmarks. Close: acquire the same stable target guard for the
-read-merge-write sequence. Owner: `WFR-NOTES-BOOKMARKS` (migrated); the fix is
-structure-independent. Cross-referenced from `docs/next/bookmarks.md`.
+**Fixed in `harden-rename-migration-and-sidecar-atomicity`.** `TargetWriteGuard` + normalized merge across `bookmark_service.rs`, `document_note_service.rs`, `folder_note_service.rs`, `note_storage.rs`, and `properties/sidecar_reconciliation.rs`. Owner: `WFR-NOTES-BOOKMARKS`. Cross-referenced from `docs/next/bookmarks.md`.
 
-### S5B-4 — **HIGH** — close proceeds while a pre-persist workspace mutation is in flight
+### S5B-4 — close proceeds while a pre-persist workspace mutation is in flight — **CLOSED**
 
-`ui/sidebar/membership_execution.rs:41` (`handle_add_folder_to_workspace`) plus
-`close_decision` (`ui/sidebar/policy.rs:512`). A window close can be confirmed
-while a workspace-membership mutation has been applied in memory but not yet
-persisted, so the mutation is lost with no warning — the user adds a folder, closes
-the window, and the folder is gone. **Slot 5b recorded this at HIGH severity**, and
-its site has already **moved once** under slot 5b's own dissolution, which is
-precisely what an archived-only handoff produces. Close: make the close decision
-account for pending workspace persistence, as it already does for drafts and
-sessions. Owner: `WFR-WORKSPACE-TREE` (migrated). Capability:
-**`workspace-state-persistence`**. Cross-referenced from
-`docs/next/workspace-context-switching.md`.
+**Fixed in `close-residual-ui-data-safety-gaps`.** `ui/sidebar/membership_execution.rs` + `ui/sidebar/policy.rs::close_decision` (`ui/sidebar/policy/kani_proofs.rs`, `core-sidebar-close-policy`) blocks window close while `in_flight_membership_ops > 0`. Owner: `WFR-WORKSPACE-TREE`. Capability: **`workspace-state-persistence`**. Cross-referenced from `docs/next/workspace-context-switching.md`.
 
 ### S7B-1 — **LOW** — a startup-critical metadata file that cannot be *read* opens the gate
 
-`services/format_upgrade/plan.rs:188` maps `FormatClassification::Damaged` to
+`services/format_upgrade/plan/mod.rs` maps `FormatClassification::Damaged` to
 `FormatPlanAction::ReportOnly`, and `requires_startup_decision` fires only for
 `ConvertToLatest | StartFreshOnly`. Every **error** path in
 `services/format_upgrade/inventory.rs` — status failure, facts failure, over the

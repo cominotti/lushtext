@@ -224,6 +224,12 @@ as a `const` or literal. A new location is a new variant, which the startup
 leftover sweep (`sweep`: swept, swept last, or covered by its parent) and the
 format-upgrade inventory (scanned, covered by another scan, or exempt with a
 reason) must each decide in their exhaustive `match` before it compiles.
+Every persistent v1 JSON envelope (`18` `KIND_*` constants in `json_format.rs`),
+persisted v1 struct, and `SidecarId` format also stays in lockstep across
+`crates/lushtext-services/schemas/persistence/v1/*.cue`,
+`scripts/check-json-schemas.py`, `tests/fixtures/persistent_json/`, and any
+hand-crafted JSON fixtures built by smoke scripts, verified with
+`invowk cmd check json-schemas`.
 
 Durable atomic writes on Linux require the full ordered filesystem contract:
 probe metadata, create the temp file with safe permissions, write and flush

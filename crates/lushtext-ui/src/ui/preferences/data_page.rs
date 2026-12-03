@@ -48,16 +48,39 @@ enum DataConvertWorkerResult {
 /// Presentation policy for a Data page scan result.
 #[derive(Clone, Copy)]
 enum DataScanPresentation {
-    /// Initial and post-convert scans should reveal actionable state as soon as it is ready.
-    Immediate,
+    /// Initial scan on dialog open; companion groups already run their own startup scans.
+    Initial,
+    /// Post-conversion scan should reveal updated state and refresh companion groups immediately.
+    PostConvert,
     /// Manual Refresh keeps the checking state visible long enough to prove the click did work.
     VisibleDwell,
 }
 
+impl DataScanPresentation {
+    fn minimum_visible_duration(self) -> Duration {
+        match self {
+            Self::Initial | Self::PostConvert => Duration::ZERO,
+            Self::VisibleDwell => DATA_SCAN_MINIMUM_VISIBLE_DURATION,
+        }
+    }
+
+    const fn refreshes_companions(self) -> bool {
+        match self {
+            Self::Initial => false,
+            Self::PostConvert | Self::VisibleDwell => true,
+        }
+    }
+}
+
 impl LushtextPreferences {
-    /// Run the startup or post-conversion scan without extra visible dwell.
-    pub(super) fn run_data_scan_immediate(&self) {
-        self.run_data_scan(DataScanPresentation::Immediate);
+    /// Run the initial startup Data-page scan without extra dwell or duplicate companion scans.
+    pub(super) fn run_data_scan_initial(&self) {
+        self.run_data_scan(DataScanPresentation::Initial);
+    }
+
+    /// Run a post-conversion Data-page scan and refresh companion diagnostics/orphan groups.
+    pub(super) fn run_data_scan_post_convert(&self) {
+        self.run_data_scan(DataScanPresentation::PostConvert);
     }
 
     /// Run a manual scan that keeps the checking state visible for a short dwell.
@@ -75,10 +98,8 @@ impl LushtextPreferences {
 
         let prefs = self.clone();
         let scan_started_at = Instant::now();
-        let minimum_visible_duration = match presentation {
-            DataScanPresentation::Immediate => Duration::ZERO,
-            DataScanPresentation::VisibleDwell => DATA_SCAN_MINIMUM_VISIBLE_DURATION,
-        };
+        let minimum_visible_duration = presentation.minimum_visible_duration();
+        let refresh_companions = presentation.refreshes_companions();
         spawn_blocking_then_weak(
             &prefs,
             || {
@@ -89,7 +110,7 @@ impl LushtextPreferences {
             move |prefs, plan| {
                 let remaining = minimum_visible_duration.saturating_sub(scan_started_at.elapsed());
                 if remaining.is_zero() {
-                    prefs.complete_data_scan(&plan);
+                    prefs.complete_data_scan(&plan, refresh_companions);
                 } else {
                     let prefs_weak = prefs.downgrade();
                     // GLib timeout callbacks run on the GTK main loop; the
@@ -97,7 +118,7 @@ impl LushtextPreferences {
                     // from keeping a closed Preferences dialog alive.
                     glib::timeout_add_local_once(remaining, move || {
                         if let Some(prefs) = prefs_weak.upgrade() {
-                            prefs.complete_data_scan(&plan);
+                            prefs.complete_data_scan(&plan, refresh_companions);
                         }
                     });
                 }
@@ -151,7 +172,7 @@ impl LushtextPreferences {
                     DataConvertWorkerResult::Applied {
                         result: Ok(outcome),
                         ..
-                    } if outcome.is_success() => prefs.run_data_scan_immediate(),
+                    } if outcome.is_success() => prefs.run_data_scan_post_convert(),
                     DataConvertWorkerResult::Applied {
                         plan,
                         result: Ok(outcome),
@@ -219,16 +240,18 @@ impl LushtextPreferences {
     }
 
     /// Accept a completed scan after any visible verification dwell has elapsed.
-    fn complete_data_scan(&self, plan: &format_upgrade::FormatPlan) {
+    fn complete_data_scan(&self, plan: &format_upgrade::FormatPlan, refresh_companions: bool) {
         let imp = self.imp();
         imp.update_data_flags(|f| f.operation_inflight = false);
         imp.data_scan_button.set_sensitive(true);
         self.render_data_plan(plan, None);
-        if let Some(diagnostics) = imp.data_groups.migration_diagnostics.get() {
-            diagnostics.refresh();
-        }
-        if let Some(orphan_relink) = imp.data_groups.orphan_relink.get() {
-            orphan_relink.refresh();
+        if refresh_companions {
+            if let Some(diagnostics) = imp.data_groups.migration_diagnostics.get() {
+                diagnostics.refresh();
+            }
+            if let Some(orphan_relink) = imp.data_groups.orphan_relink.get() {
+                orphan_relink.refresh();
+            }
         }
     }
 

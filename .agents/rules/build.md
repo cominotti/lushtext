@@ -126,11 +126,16 @@ pre-commit hook, CI, and contributor docs:
   terminology, automation docs, the CI job timeouts (`check-workflow-timeouts`),
   the CI Flatpak build mechanism (`check-flatpak-ci-builds`), and `agent-skills`);
 - `invowk cmd check policy-repo` — live repo/code/doc/toolchain-sync invariant
-  audits (`policy-repo --ci` runs in CI `Lint` alongside Fedora's dedicated
-  steps to close non-Cargo parity gaps);
+  audits (`json-schemas`, including `[tools.cue]` / `LUSHTEXT_REQUIRE_CUE=1`,
+  and `policy-repo --ci` in CI `Lint` alongside Fedora's dedicated steps to
+  close non-Cargo parity gaps);
 - `invowk cmd check policy-self-tests` — isolated script `--self-test` suites
   (including `agent-helpers` live `systemd-run --user` cgroup probes, which CI
   containers skip and which stay locally blocking on tooling diffs);
+- `invowk cmd check json-schemas` — validates all 18 persistent v1 `KIND_*`
+  schemas under `crates/lushtext-services/schemas/persistence/v1/*.cue`, checked-in
+  JSON fixtures, and live Rust fixture serialization (`LUSHTEXT_REQUIRE_CUE=1`
+  fails when `cue` is missing; included in `check policy` and `policy-scripts`);
 - `invowk cmd check smoke-proof` — branch-level live smoke freshness over
   `origin/main...HEAD` (enforced by `.githooks/pre-push` and `invowk cmd verify local`,
   closing S7(b));
@@ -513,7 +518,13 @@ It fails with a clear message when the 1.100.0 toolchain is missing.
   `cargo +1.100.0 metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml`.
   `fixtures/gtk-lush-adoption/stock-settle/Cargo.lock` is refreshed the same
   way. `formal/models/Cargo.lock` serves the standalone `formal/models/`
-  workspace outside the root workspace and Flatpak cargo-sources, and
+  workspace (`stateright-journal` depends by path on `lushtext-model` and
+  `lushtext-services`, and `tasks-concurrency` depends on `gtk-lush-tasks`)
+  outside the root workspace and Flatpak cargo-sources: refresh
+  `formal/models/Cargo.lock` and check it with
+  `cargo metadata --locked --format-version 1 --manifest-path formal/models/Cargo.toml`
+  in the same change whenever dependencies or floors of `lushtext-model`,
+  `lushtext-services`, or `gtk-lush-tasks` change.
   `formal/evaluation/stateright/Cargo.lock` is disposable, local-only
   evaluation tooling and is left alone.
 
@@ -1229,11 +1240,12 @@ the widget suite on its platform first.
   `stock-fixtures-changed-range`, and comparing `GTK_LUSH_MSRV` against
   `rust-toolchain.toml`), `Lint (Docs-only)` (`invowk cmd check policy-docs`),
   `Lint (Tooling-only)` on `ubuntu-latest`
-  with Rust `1.98.0`, cached pinned `ruff`/`ty`, and
-  `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 invowk cmd verify pre-commit-tooling`,
+  with Rust `1.98.0`, cached pinned `ruff`/`ty`/`cue`, and
+  `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1 LUSHTEXT_REQUIRE_CUE=1 invowk cmd verify pre-commit-tooling`,
   `Lint` (`invowk cmd check fmt` including widget tests, all-targets/all-features
   Clippy, filesystem-boundary audit, workflow-timeout policy, Python hygiene with
   cached pinned `ruff` + `ty` and `LUSHTEXT_REQUIRE_PYTHON_TOOLS=1`,
+  `invowk cmd check json-schemas` with pinned `cue` and `LUSHTEXT_REQUIRE_CUE=1`,
   Blueprint drift and contract, `invowk cmd check gtk-axioms`,
   `invowk cmd check session-hygiene`, `invowk cmd check cargo-public-api-install`,
   `invowk cmd check policy-repo --ci` with `nodejs` closing the remaining
@@ -1316,6 +1328,10 @@ the widget suite on its platform first.
   `pull-request` shards (`widgets-geometry`, `core-geometry-policies`,
   `core-minimap-fit`, `core-list-budget`, `core-protected-fold`,
   `core-replace-protocol`); schedule and dispatch run every shard.
+- `.github/workflows/formal-concurrency.yml` — path-filtered standalone
+  concurrency model-checking lane running `invowk cmd check formal-models-policy`,
+  `invowk cmd formal stateright` (+ `--full`), and `invowk cmd formal loom` over
+  `formal/models/`.
 - `.github/workflows/end-user-smoke.yml` — scheduled/manual smoke lanes plus a
   split benchmark-report matrix. Its containers run as root with no system
   D-Bus and no `/dev/fuse`: failed-load fixtures use the `smoke-read-faults`
@@ -1379,7 +1395,7 @@ blocks: `CARGO_DENY_VERSION=0.19.8`, `CARGO_NEXTEST_VERSION=0.9.151`,
 (with `CARGO_PUBLIC_API_SHA256=80f55cea…7511`, the crate's checksum, and
 `CARGO_PUBLIC_API_OPENSSL_SYS_VERSION=0.9.118`, its one lockfile override; see
 the GTK Lush Family Foundation section), `GTK_LUSH_MSRV=1.98.0`, and `GTK_LUSH_PUBLIC_API_TOOLCHAIN=nightly-2026-06-01`;
-`KANI_VERSION` and `[tools.invowk]` come from `scripts/tooling-pins.toml`. Update the pin and rerun the affected
+`KANI_VERSION` and `[tools.invowk]`, `[tools.ruff]`, `[tools.ty]`, and `[tools.cue]` come from `scripts/tooling-pins.toml`. Update the pin and rerun the affected
 local validation command when intentionally refreshing a tool.
 
 **When bumping gtk-rs:** update the Fedora version in `ci.yml` and

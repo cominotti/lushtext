@@ -28,6 +28,12 @@ use lushtext_services::workspace::workspace_manager;
 use super::LushtextPreferences;
 use crate::ui::accessibility;
 
+/// Maximum orphaned sidecar rows rendered before an omitted-count summary row.
+///
+/// Kind: presentation cap; a power of two, never rounded down (`power-of-two-thresholds` D12):
+/// bounds GTK widget allocation in `Preferences > Data`.
+const ORPHAN_RELINK_MAX_RENDERED_ROWS: usize = 32;
+
 /// Standalone `Orphaned History & Notes` preferences group mounted into
 /// `Preferences > Data` once per dialog instance.
 #[derive(Clone)]
@@ -160,18 +166,31 @@ impl OrphanRelinkGroup {
             self.0.group.remove(&row);
         }
         let is_empty = items.is_empty();
-        self.0.data.borrow_mut().items = items.clone();
         self.0.group.set_visible(!is_empty);
 
-        let new_rows: Vec<libadwaita::ActionRow> = items
-            .into_iter()
+        let shown = items.len().min(ORPHAN_RELINK_MAX_RENDERED_ROWS);
+        let mut new_rows: Vec<libadwaita::ActionRow> = items
+            .iter()
+            .take(shown)
             .map(|item| {
-                let row = self.build_row(&item);
+                let row = self.build_row(item);
                 self.0.group.add(&row);
                 row
             })
             .collect();
-        self.0.data.borrow_mut().rows = new_rows;
+        if items.len() > shown {
+            let omitted = items.len() - shown;
+            let summary_row = libadwaita::ActionRow::builder()
+                .title(format!("{omitted} more orphaned items omitted"))
+                .subtitle("Relink or delete shown entries to reveal the remaining items")
+                .build();
+            summary_row.set_widget_name("orphan-relink-omitted-row");
+            self.0.group.add(&summary_row);
+            new_rows.push(summary_row);
+        }
+        let mut data = self.0.data.borrow_mut();
+        data.items = items;
+        data.rows = new_rows;
     }
 
     fn build_row(&self, item: &OrphanedSidecar) -> libadwaita::ActionRow {
@@ -198,10 +217,12 @@ impl OrphanRelinkGroup {
             &format!("Relink {title}"),
             "Look for a matching target or choose a replacement path on disk",
         );
-        let group_relink = self.clone();
+        let state_relink = Rc::downgrade(&self.0);
         let item_relink = item.clone();
         relink_button.connect_clicked(move |_| {
-            group_relink.prompt_relink_orphan(&item_relink);
+            if let Some(state) = state_relink.upgrade() {
+                OrphanRelinkGroup(state).prompt_relink_orphan(&item_relink);
+            }
         });
         row.add_suffix(&relink_button);
 
@@ -220,10 +241,12 @@ impl OrphanRelinkGroup {
             &format!("Delete orphaned data for {title}"),
             "Permanently delete this orphaned sidecar after confirmation",
         );
-        let group_delete = self.clone();
+        let state_delete = Rc::downgrade(&self.0);
         let item_delete = item.clone();
         delete_button.connect_clicked(move |_| {
-            group_delete.prompt_delete_orphan(&item_delete);
+            if let Some(state) = state_delete.upgrade() {
+                OrphanRelinkGroup(state).prompt_delete_orphan(&item_delete);
+            }
         });
         row.add_suffix(&delete_button);
 
@@ -295,13 +318,23 @@ impl OrphanRelinkGroup {
         ]);
         dialog.set_response_appearance("relink", libadwaita::ResponseAppearance::Suggested);
 
-        let group = self.clone();
+        let state_weak = Rc::downgrade(&self.0);
         let orphan_c = orphan.clone();
-        let prefs_c = prefs.clone();
-        dialog.connect_response(None, move |_, response| match response {
-            "relink" => group.relink_orphan_to_path(&orphan_c, &suggested_path),
-            "choose" => group.open_target_chooser(&prefs_c, &orphan_c),
-            _ => {}
+        let prefs_weak = prefs.downgrade();
+        dialog.connect_response(None, move |_, response| {
+            let Some(state) = state_weak.upgrade() else {
+                return;
+            };
+            let group = OrphanRelinkGroup(state);
+            match response {
+                "relink" => group.relink_orphan_to_path(&orphan_c, &suggested_path),
+                "choose" => {
+                    if let Some(prefs) = prefs_weak.upgrade() {
+                        group.open_target_chooser(&prefs, &orphan_c);
+                    }
+                }
+                _ => {}
+            }
         });
         dialog.present(Some(&prefs));
     }
@@ -314,22 +347,24 @@ impl OrphanRelinkGroup {
             "Select File to Relink"
         };
         let dialog = gtk4::FileDialog::builder().title(title).modal(true).build();
-        let group = self.clone();
+        let state_weak = Rc::downgrade(&self.0);
         let orphan_c = orphan.clone();
         if orphan.identity.is_folder() {
             dialog.select_folder(parent.as_ref(), gio::Cancellable::NONE, move |res| {
                 if let Ok(file) = res
                     && let Some(path) = file.path()
+                    && let Some(state) = state_weak.upgrade()
                 {
-                    group.relink_orphan_to_path(&orphan_c, &path);
+                    OrphanRelinkGroup(state).relink_orphan_to_path(&orphan_c, &path);
                 }
             });
         } else {
             dialog.open(parent.as_ref(), gio::Cancellable::NONE, move |res| {
                 if let Ok(file) = res
                     && let Some(path) = file.path()
+                    && let Some(state) = state_weak.upgrade()
                 {
-                    group.relink_orphan_to_path(&orphan_c, &path);
+                    OrphanRelinkGroup(state).relink_orphan_to_path(&orphan_c, &path);
                 }
             });
         }
@@ -394,11 +429,13 @@ impl OrphanRelinkGroup {
         dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
         dialog.set_response_appearance("delete", libadwaita::ResponseAppearance::Destructive);
 
-        let group = self.clone();
+        let state_weak = Rc::downgrade(&self.0);
         let orphan_c = orphan.clone();
         dialog.connect_response(None, move |_, response| {
-            if response == "delete" {
-                group.delete_orphan_confirmed(&orphan_c);
+            if response == "delete"
+                && let Some(state) = state_weak.upgrade()
+            {
+                OrphanRelinkGroup(state).delete_orphan_confirmed(&orphan_c);
             }
         });
         dialog.present(Some(&prefs));

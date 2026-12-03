@@ -92,6 +92,10 @@ struct MigratedItem {
 ///
 /// Returns an error when preserving a displaced draft, copying a body,
 /// saving `manifest.json`, or deleting an obsolete body fails.
+///
+/// # Panics
+///
+/// Panics if the process-wide `manifest_write_lock` mutex is poisoned.
 pub fn move_path_tree(
     data_dir: &Path,
     old_path: &Path,
@@ -103,7 +107,7 @@ pub fn move_path_tree(
 
     let _lock = manifest_write_lock()
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+        .expect("draft manifest write lock poisoned");
     let load = load_manifest_recovering(data_dir);
     let mut manifest = load.value;
 

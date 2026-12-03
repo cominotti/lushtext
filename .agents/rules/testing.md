@@ -164,7 +164,9 @@ a helper a test must remember to call first
   to make operations fail: CI containers may run as root. Use feature-gated,
   per-invocation fault seams with no global mutable state; a seam visible
   across threads is keyed by the exact operation target and returns cleanup
-  ownership from registration. The durable-write seam is the conformance tap
+  ownership from registration (process-per-test `cargo nextest` hides
+  single-slot globals that race when tests run in one process under
+  `cargo test --lib` or `cargo-mutants`). The durable-write seam is the conformance tap
   (`services/filesystem/backend_tap.rs`): per-invocation and thread-local.
   Its crashes unwind with `resume_unwind`, so use one only where no lock or
   I/O-doing `Drop` is on the unwind path (the draft service's manifest lock

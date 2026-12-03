@@ -95,7 +95,7 @@ app_data_locations! {
     SavedSearches,
     /// Recent searches.
     SearchHistory,
-    /// Recently opened documents (unversioned, no envelope).
+    /// Recently opened documents (`KIND_RECENT_DOCUMENTS` v1 envelope).
     RecentDocuments,
     /// The post-rename migration ledger.
     MigrationLedger,

@@ -231,7 +231,8 @@ mod tests {
             WriteLabel::LOCAL_HISTORY_COPY.as_str(),
             "local-history-copy"
         );
-        assert_eq!(WriteLabel::KNOWN.len(), 11);
+        assert_eq!(WriteLabel::SIDEBAR_MOVE.as_str(), "sidebar-move");
+        assert_eq!(WriteLabel::KNOWN.len(), 12);
         assert!(
             WriteLabel::KNOWN
                 .iter()

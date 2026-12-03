@@ -25,6 +25,12 @@ use lushtext_services::workspace::file_tree::{SidebarScanBudget, compare_directo
 #[cfg(kani)]
 mod kani_proofs;
 
+pub use super::seams::{
+    DestinationRelation, DestinationTargetState, MoveEntryKind, MoveRefusal, MoveSourceScope,
+    MoveTargetFacts, MoveTargetVerdict, WorkspaceRevealMiss, WorkspaceRevealPlan,
+    WorkspaceRevealRefusal, WorkspaceScanFinish, WorkspaceScanSubmission, WorkspaceScanTicket,
+};
+
 /// Attempts `create_unique` makes before giving up on a free name.
 ///
 /// 1,000: far past any plausible number of `New File N` siblings a user would
@@ -759,47 +765,10 @@ impl WorkspacePersistenceState {
 // Directory-scan flight: plain ownership policy for one workspace dir scan.
 //
 // Relocated from `model/workspace_scan.rs` into `policy.rs` for the `ui/**/policy.rs`
-// mutation scope. GTK payloads remain in the sidebar adapter; `WorkspaceScanFlight`
-// and `WorkspaceScanFlightMetrics` stay `pub` for `lushtext-ui` benchmarks.
+// mutation scope. GTK payloads and scan ticket/result types remain in `seams.rs`;
+// `WorkspaceScanFlight` and `WorkspaceScanFlightMetrics` stay `pub` for `lushtext-ui`
+// benchmarks.
 // ---------------------------------------------------------------------------
-
-/// Identity carried by one admitted or pending directory scan.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WorkspaceScanTicket {
-    /// Section lifetime that admitted the request.
-    pub lifetime: u64,
-    /// Latest target generation for this store at submission time.
-    pub target_generation: TargetGeneration,
-    /// Unique scan generation within this store flight.
-    pub scan_generation: ScanGeneration,
-}
-
-/// Result of submitting one new compact request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkspaceScanSubmission {
-    /// No scan was active, so this ticket receives worker admission now.
-    Start(WorkspaceScanTicket),
-    /// One scan remains active while this ticket replaces the pending request.
-    QueueLatest {
-        /// Latest ticket retained as the sole pending request.
-        ticket: WorkspaceScanTicket,
-        /// Active ticket whose cooperative cancellation should be requested.
-        cancel_active: WorkspaceScanTicket,
-        /// Whether this submission displaced an older pending ticket.
-        replaced_pending: bool,
-    },
-}
-
-/// Result of releasing one active ticket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkspaceScanFinish {
-    /// The completion was stale or already released.
-    Stale,
-    /// The latest pending ticket now receives worker admission.
-    StartLatest(WorkspaceScanTicket),
-    /// The current flight reached terminal idle state.
-    Terminal,
-}
 
 /// Direct scalar ownership evidence for one store flight.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -985,17 +954,6 @@ impl WorkspaceRevealStatus {
     }
 }
 
-/// Why a reveal was refused before any directory was expanded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkspaceRevealRefusal {
-    /// The path is relative, not normal, or under no configured folder.
-    NotInWorkspace,
-    /// Every folder containing the path belongs to a workspace outside the scope.
-    OutsideScope,
-    /// A component below the folder is not admitted by the visibility rule.
-    HiddenByVisibility,
-}
-
 impl From<WorkspaceRevealRefusal> for WorkspaceRevealStatus {
     fn from(refusal: WorkspaceRevealRefusal) -> Self {
         match refusal {
@@ -1003,30 +961,6 @@ impl From<WorkspaceRevealRefusal> for WorkspaceRevealStatus {
             WorkspaceRevealRefusal::OutsideScope => Self::OutsideScope,
             WorkspaceRevealRefusal::HiddenByVisibility => Self::HiddenByVisibility,
         }
-    }
-}
-
-/// Where a reveal goes: the workspace and folder that own the target, and the
-/// directories to expand on the way.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkspaceRevealPlan {
-    /// Workspace whose section shows the target.
-    pub workspace_id: WorkspaceId,
-    /// Configured folder the target lies under (a top-level row).
-    pub folder: PathBuf,
-    /// Directories to expand, in order: the folder itself, then each directory
-    /// down to the target's parent. Empty when the target is the folder.
-    pub ancestors: Vec<PathBuf>,
-    /// The path to select.
-    pub target: PathBuf,
-}
-
-impl WorkspaceRevealPlan {
-    /// Tree depth of the target row: `0` for a folder row, one more per
-    /// directory below it.
-    #[must_use]
-    pub fn depth(&self) -> u32 {
-        u32::try_from(self.ancestors.len()).unwrap_or(u32::MAX)
     }
 }
 
@@ -1106,15 +1040,6 @@ pub fn resolve_workspace_reveal(
     })
 }
 
-/// Why a scanned directory did not contain the next component of a reveal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WorkspaceRevealMiss {
-    /// The component does not exist (or would have been kept had it existed).
-    NotFound,
-    /// The directory was truncated and the component may lie past the cap.
-    BeyondEntryCap,
-}
-
 impl From<WorkspaceRevealMiss> for WorkspaceRevealStatus {
     fn from(miss: WorkspaceRevealMiss) -> Self {
         match miss {
@@ -1154,6 +1079,50 @@ pub fn classify_missing_reveal_component(
         WorkspaceRevealMiss::BeyondEntryCap
     } else {
         WorkspaceRevealMiss::NotFound
+    }
+}
+
+/// Pure policy deciding whether `Move to Folder…` may proceed for `facts`.
+#[must_use]
+pub const fn move_target_disposition(facts: MoveTargetFacts) -> MoveTargetVerdict {
+    if matches!(facts.source_scope, MoveSourceScope::TopLevelFolder) {
+        return MoveTargetVerdict::Refuse(MoveRefusal::TopLevelFolderCannotMove);
+    }
+    if matches!(facts.relation, DestinationRelation::SameParent) {
+        return MoveTargetVerdict::Refuse(MoveRefusal::SameParentFolder);
+    }
+    if matches!(facts.relation, DestinationRelation::SelfOrDescendant) {
+        return MoveTargetVerdict::Refuse(MoveRefusal::SelfOrDescendantTarget);
+    }
+    match facts.target_state {
+        DestinationTargetState::Occupied => {
+            MoveTargetVerdict::Refuse(MoveRefusal::DestinationAlreadyExists)
+        }
+        DestinationTargetState::FreeCrossDevice => match facts.entry_kind {
+            MoveEntryKind::File => MoveTargetVerdict::AllowCrossDeviceFile,
+            MoveEntryKind::Directory => {
+                MoveTargetVerdict::Refuse(MoveRefusal::CrossDeviceDirectoryUnsupported)
+            }
+        },
+        DestinationTargetState::FreeSameFilesystem => MoveTargetVerdict::AllowSameFilesystem,
+    }
+}
+
+/// Pure path classification between `source_path` and `destination_dir` (lexical).
+#[must_use]
+pub fn classify_destination_relation(
+    source_path: &Path,
+    destination_dir: &Path,
+) -> DestinationRelation {
+    if source_path
+        .parent()
+        .is_some_and(|parent| parent == destination_dir)
+    {
+        DestinationRelation::SameParent
+    } else if destination_dir == source_path || destination_dir.starts_with(source_path) {
+        DestinationRelation::SelfOrDescendant
+    } else {
+        DestinationRelation::DistinctFolder
     }
 }
 
@@ -2364,6 +2333,85 @@ mod tests {
                 take: 256,
                 rearm: true
             }
+        );
+    }
+
+    #[test]
+    fn move_target_disposition_enforces_root_cycle_collision_and_exdev_rules() {
+        let base = MoveTargetFacts {
+            source_scope: MoveSourceScope::NestedWorkspaceItem,
+            entry_kind: MoveEntryKind::File,
+            relation: DestinationRelation::DistinctFolder,
+            target_state: DestinationTargetState::FreeSameFilesystem,
+        };
+        assert_eq!(
+            move_target_disposition(base),
+            MoveTargetVerdict::AllowSameFilesystem
+        );
+        assert_eq!(
+            move_target_disposition(MoveTargetFacts {
+                target_state: DestinationTargetState::FreeCrossDevice,
+                ..base
+            }),
+            MoveTargetVerdict::AllowCrossDeviceFile
+        );
+        assert_eq!(
+            move_target_disposition(MoveTargetFacts {
+                entry_kind: MoveEntryKind::Directory,
+                target_state: DestinationTargetState::FreeCrossDevice,
+                ..base
+            }),
+            MoveTargetVerdict::Refuse(MoveRefusal::CrossDeviceDirectoryUnsupported)
+        );
+        assert_eq!(
+            move_target_disposition(MoveTargetFacts {
+                source_scope: MoveSourceScope::TopLevelFolder,
+                ..base
+            }),
+            MoveTargetVerdict::Refuse(MoveRefusal::TopLevelFolderCannotMove)
+        );
+        assert_eq!(
+            move_target_disposition(MoveTargetFacts {
+                relation: DestinationRelation::SameParent,
+                ..base
+            }),
+            MoveTargetVerdict::Refuse(MoveRefusal::SameParentFolder)
+        );
+        assert_eq!(
+            move_target_disposition(MoveTargetFacts {
+                entry_kind: MoveEntryKind::Directory,
+                relation: DestinationRelation::SelfOrDescendant,
+                ..base
+            }),
+            MoveTargetVerdict::Refuse(MoveRefusal::SelfOrDescendantTarget)
+        );
+        assert_eq!(
+            move_target_disposition(MoveTargetFacts {
+                target_state: DestinationTargetState::Occupied,
+                ..base
+            }),
+            MoveTargetVerdict::Refuse(MoveRefusal::DestinationAlreadyExists)
+        );
+    }
+
+    #[test]
+    fn classify_destination_relation_detects_same_parent_and_descendant_cycles() {
+        let src_dir = Path::new("/ws/alpha/sub");
+        assert_eq!(
+            classify_destination_relation(src_dir, Path::new("/ws/alpha")),
+            DestinationRelation::SameParent
+        );
+        assert_eq!(
+            classify_destination_relation(src_dir, src_dir),
+            DestinationRelation::SelfOrDescendant
+        );
+        assert_eq!(
+            classify_destination_relation(src_dir, Path::new("/ws/alpha/sub/deep")),
+            DestinationRelation::SelfOrDescendant
+        );
+        assert_eq!(
+            classify_destination_relation(src_dir, Path::new("/ws/alpha/sub-other")),
+            DestinationRelation::DistinctFolder
         );
     }
 }

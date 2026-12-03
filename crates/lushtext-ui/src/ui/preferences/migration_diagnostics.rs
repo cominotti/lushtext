@@ -16,7 +16,7 @@ use libadwaita::prelude::*;
 
 use crate::ui::accessibility::{self, AnnouncementLane};
 use lushtext_model::persistence::migration_ledger::MigrationStage;
-use lushtext_model::values::MigrationGeneration;
+use lushtext_model::values::{MigrationGeneration, ScanGeneration};
 use lushtext_services::persistence::{
     json_store,
     migration_ledger::{self, ActionableMigrationEntry},
@@ -24,13 +24,21 @@ use lushtext_services::persistence::{
 
 use super::LushtextPreferences;
 
+/// Maximum unresolved rename-migration rows rendered before an omitted-count summary row.
+///
+/// Kind: presentation cap; a power of two, never rounded down (`power-of-two-thresholds` D12):
+/// bounds GTK widget allocation in `Preferences > Data`.
+const MIGRATION_DIAGNOSTICS_MAX_RENDERED_ROWS: usize = 32;
+
 /// Standalone controller + `AdwPreferencesGroup` for surfacing failed or
 /// ambiguous rename migrations and allowing explicit user Retry or Dismiss.
 #[derive(Clone)]
-pub struct MigrationDiagnosticsGroup {
+pub struct MigrationDiagnosticsGroup(Rc<MigrationDiagnosticsState>);
+
+struct MigrationDiagnosticsState {
     group: libadwaita::PreferencesGroup,
-    rows: Rc<RefCell<Vec<libadwaita::ActionRow>>>,
-    refresh_generation: Rc<Cell<u64>>,
+    rows: RefCell<Vec<libadwaita::ActionRow>>,
+    refresh_generation: Cell<ScanGeneration>,
 }
 
 impl Default for MigrationDiagnosticsGroup {
@@ -55,36 +63,40 @@ impl MigrationDiagnosticsGroup {
             "Lists interrupted or failed file rename metadata migrations with retry and dismiss actions",
         );
 
-        Self {
+        Self(Rc::new(MigrationDiagnosticsState {
             group,
-            rows: Rc::new(RefCell::new(Vec::new())),
-            refresh_generation: Rc::new(Cell::new(0)),
-        }
+            rows: RefCell::new(Vec::new()),
+            refresh_generation: Cell::new(ScanGeneration::default()),
+        }))
     }
 
     /// Underlying `libadwaita::PreferencesGroup` widget to mount into `Preferences > Data`.
     #[must_use]
     pub fn widget(&self) -> &libadwaita::PreferencesGroup {
-        &self.group
+        &self.0.group
     }
 
     /// Reload unresolved entries off the GTK thread and rebuild the row list.
     pub fn refresh(&self) {
-        let generation = self.refresh_generation.get().wrapping_add(1);
-        self.refresh_generation.set(generation);
-        let this = self.clone();
+        let generation = self.0.refresh_generation.get().next();
+        self.0.refresh_generation.set(generation);
+        let state_weak = Rc::downgrade(&self.0);
         spawn_blocking_then_weak(
-            &self.group,
+            &self.0.group,
             || migration_ledger::list_actionable_entries(&json_store::data_dir()),
             move |_group, result| {
-                if this.refresh_generation.get() != generation {
+                let Some(state) = state_weak.upgrade() else {
+                    return;
+                };
+                if state.refresh_generation.get() != generation {
                     return;
                 }
+                let controller = MigrationDiagnosticsGroup(state);
                 match result {
-                    Ok(entries) => this.render_entries(&entries),
+                    Ok(entries) => controller.render_entries(&entries),
                     Err(error) => {
                         tracing::warn!("Could not load pending rename migrations: {error}");
-                        this.render_error(&error.to_string());
+                        controller.render_error(&error.to_string());
                     }
                 }
             },
@@ -92,9 +104,9 @@ impl MigrationDiagnosticsGroup {
     }
 
     fn clear_rows(&self) {
-        let mut rows = self.rows.borrow_mut();
+        let mut rows = self.0.rows.borrow_mut();
         for row in rows.drain(..) {
-            self.group.remove(&row);
+            self.0.group.remove(&row);
         }
     }
 
@@ -105,24 +117,35 @@ impl MigrationDiagnosticsGroup {
             .subtitle(glib::markup_escape_text(error_detail).as_str())
             .build();
         row.set_widget_name("migration-diagnostics-error-row");
-        self.group.add(&row);
-        self.rows.borrow_mut().push(row);
-        self.group.set_visible(true);
+        self.0.group.add(&row);
+        self.0.rows.borrow_mut().push(row);
+        self.0.group.set_visible(true);
     }
 
     fn render_entries(&self, entries: &[ActionableMigrationEntry]) {
         self.clear_rows();
         if entries.is_empty() {
-            self.group.set_visible(false);
+            self.0.group.set_visible(false);
             return;
         }
 
-        for entry in entries {
+        let shown = entries.len().min(MIGRATION_DIAGNOSTICS_MAX_RENDERED_ROWS);
+        for entry in &entries[..shown] {
             let row = self.build_entry_row(entry);
-            self.group.add(&row);
-            self.rows.borrow_mut().push(row);
+            self.0.group.add(&row);
+            self.0.rows.borrow_mut().push(row);
         }
-        self.group.set_visible(true);
+        if entries.len() > shown {
+            let omitted = entries.len() - shown;
+            let summary_row = libadwaita::ActionRow::builder()
+                .title(format!("{omitted} more pending migrations omitted"))
+                .subtitle("Resolve or dismiss shown entries to reveal the remaining items")
+                .build();
+            summary_row.set_widget_name("migration-diagnostics-omitted-row");
+            self.0.group.add(&summary_row);
+            self.0.rows.borrow_mut().push(summary_row);
+        }
+        self.0.group.set_visible(true);
     }
 
     fn build_entry_row(&self, entry: &ActionableMigrationEntry) -> libadwaita::ActionRow {
@@ -170,38 +193,50 @@ impl MigrationDiagnosticsGroup {
         row.add_suffix(&actions);
 
         let generation = entry.generation;
-        let controller_retry = self.clone();
-        let retry_for_click = retry_btn.clone();
-        let dismiss_for_retry = dismiss_btn.clone();
+        let state_retry = Rc::downgrade(&self.0);
+        let retry_for_click = retry_btn.downgrade();
+        let dismiss_for_retry = dismiss_btn.downgrade();
         let title_retry = title_plain.clone();
         retry_btn.connect_clicked(move |_| {
-            retry_for_click.set_sensitive(false);
-            dismiss_for_retry.set_sensitive(false);
-            accessibility::set_disabled(&retry_for_click, true);
-            accessibility::set_disabled(&dismiss_for_retry, true);
-            controller_retry.trigger_retry(generation, &title_retry);
+            if let Some(btn) = retry_for_click.upgrade() {
+                btn.set_sensitive(false);
+                accessibility::set_disabled(&btn, true);
+            }
+            if let Some(btn) = dismiss_for_retry.upgrade() {
+                btn.set_sensitive(false);
+                accessibility::set_disabled(&btn, true);
+            }
+            if let Some(state) = state_retry.upgrade() {
+                MigrationDiagnosticsGroup(state).trigger_retry(generation, &title_retry);
+            }
         });
 
-        let controller_dismiss = self.clone();
-        let retry_for_dismiss = retry_btn;
-        let dismiss_for_click = dismiss_btn.clone();
+        let state_dismiss = Rc::downgrade(&self.0);
+        let retry_for_dismiss = retry_btn.downgrade();
+        let dismiss_for_click = dismiss_btn.downgrade();
         let title_dismiss = title_plain;
         dismiss_btn.connect_clicked(move |_| {
-            retry_for_dismiss.set_sensitive(false);
-            dismiss_for_click.set_sensitive(false);
-            accessibility::set_disabled(&retry_for_dismiss, true);
-            accessibility::set_disabled(&dismiss_for_click, true);
-            controller_dismiss.trigger_dismiss(generation, &title_dismiss);
+            if let Some(btn) = retry_for_dismiss.upgrade() {
+                btn.set_sensitive(false);
+                accessibility::set_disabled(&btn, true);
+            }
+            if let Some(btn) = dismiss_for_click.upgrade() {
+                btn.set_sensitive(false);
+                accessibility::set_disabled(&btn, true);
+            }
+            if let Some(state) = state_dismiss.upgrade() {
+                MigrationDiagnosticsGroup(state).trigger_dismiss(generation, &title_dismiss);
+            }
         });
 
         row
     }
 
     fn trigger_retry(&self, generation: MigrationGeneration, label: &str) {
-        let this = self.clone();
+        let state_weak = Rc::downgrade(&self.0);
         let label = label.to_string();
         spawn_blocking_then_weak(
-            &self.group,
+            &self.0.group,
             move || migration_ledger::retry_entry(&json_store::data_dir(), generation),
             move |group, result| {
                 match result {
@@ -228,16 +263,18 @@ impl MigrationDiagnosticsGroup {
                         );
                     }
                 }
-                this.refresh();
+                if let Some(state) = state_weak.upgrade() {
+                    MigrationDiagnosticsGroup(state).refresh();
+                }
             },
         );
     }
 
     fn trigger_dismiss(&self, generation: MigrationGeneration, label: &str) {
-        let this = self.clone();
+        let state_weak = Rc::downgrade(&self.0);
         let label = label.to_string();
         spawn_blocking_then_weak(
-            &self.group,
+            &self.0.group,
             move || migration_ledger::dismiss_entry(&json_store::data_dir(), generation),
             move |group, result| {
                 if let Err(error) = result {
@@ -249,7 +286,9 @@ impl MigrationDiagnosticsGroup {
                         AnnouncementLane::StatusUpdate,
                     );
                 }
-                this.refresh();
+                if let Some(state) = state_weak.upgrade() {
+                    MigrationDiagnosticsGroup(state).refresh();
+                }
             },
         );
     }

@@ -469,7 +469,7 @@ impl LushtextPreferences {
         self.obj().setup_set_aside_group();
         let _ = self.obj().mount_migration_diagnostics();
         let _ = self.obj().mount_orphan_relink();
-        self.obj().run_data_scan_immediate();
+        self.obj().run_data_scan_initial();
         self.obj().refresh_set_aside_drafts();
     }
 }

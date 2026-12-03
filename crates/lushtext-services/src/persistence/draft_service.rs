@@ -2969,9 +2969,9 @@ mod tests {
     fn file_entry(
         id: impl AsRef<str>,
         path: &Path,
-        original_mtime_secs: Option<UnixSecs>,
+        verified_mtime_secs: Option<UnixSecs>,
     ) -> DraftEntry {
-        let backing = match original_mtime_secs {
+        let backing = match verified_mtime_secs {
             Some(secs) => BackingFreshness::Verified {
                 mtime: FileTimestamp::new(secs, 0),
                 byte_size: Bytes::from_bytes(0),

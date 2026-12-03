@@ -10,7 +10,10 @@ carried by the OpenSpec change `consolidate-formal-verification-on-kani`
 Decided by the maintainer on 2026-09-23. `extend-closed-loop-geometry-verification`
 (2026-09-25) extended phase 3 (two-bin requests, the A7/A8 envelope revisited
 against real consumers, the adaptive-shell breakpoint loop, and both in-Kani
-unbounded attempts); the lane is now 92 harnesses in twelve shards.
+unbounded attempts); later persistence/formal hardening expanded the Kani shard
+table to `245` harnesses across `44` shards (`39` oracle-covered modules, plus `9`
+harnesses and `4` imported modules in explicit no-oracle lists in
+`scripts/kani-shards.py`).
 
 ## 1. Motivation
 
@@ -53,7 +56,9 @@ The programme therefore does two things:
 **Current decision.** Kani remains the programme's primary maintained verifier
 for bit-precise Rust harnesses, supplemented by the surgical Miri UB lane
 (`invowk cmd formal miri`) and the promoted Track B2 `stateright` / `loom`
-lanes (`formal/models/`, `invowk cmd formal stateright`, `invowk cmd formal loom`).
+lanes (`formal/models/`, `.github/workflows/formal-concurrency.yml`,
+`invowk cmd check formal-models-policy`, `invowk cmd formal stateright`,
+`invowk cmd formal loom`).
 The testing stack the project already runs covers the rest: proptest, cargo-fuzz,
 and the headless widget harness, whose probes pin the GTK axioms.
 
@@ -3120,15 +3125,19 @@ Phase A delivered three coordinated OpenSpec changes alongside the Phase B evalu
   above); proof strength (C3 task 3.11) measured with them. The whole-plan
   harness file is kept at
   `.claude/handoffs/c3/kani_proofs-whole-plan-harnesses.rs` as history.
-- Multi-process safety of the draft journal and the target guard (axiom A6).
-  K8 showed two concrete losses when two processes open the same draft over
-  one data directory (phase 4, K8); accepted with documentation because a
-  unique `GApplication` makes that need two D-Bus sessions of one user. The
-  follow-up, if ever reported, is an inter-process data-directory lock. The
-  target guard and the draft journal coordinator are process-local (one
-  journal per application since `verify-multi-window-draft-journal`, which
-  made cleanup gating, startup restore, and duplicate-path detection
-  per application instead of per window).
+- Multi-process safety of the draft journal and the target guard (axiom A6) —
+  **inter-process lock implemented in `harden-persistence-v1-baseline-and-identity`**.
+  K8 showed two concrete losses when two processes open the same draft over one
+  data directory (phase 4, K8; the negative proof remains as the regression pin if
+  the lock were bypassed). `services/persistence/instance_lock.rs` and
+  `filesystem/lock.rs` now acquire an exclusive `.instance.lock` advisory `flock`
+  guard post-D-Bus-primary in `app.rs::startup()`, proved by
+  `persistence::instance_lock::policy::kani_proofs` in `core-persistence-policies`
+  and verified by `tests/integration/instance_lock.rs` + `tests/widget/app.rs`. The
+  target guard and the draft journal coordinator remain process-local under that
+  single-writer data-directory invariant (one journal per application since
+  `verify-multi-window-draft-journal`, which made cleanup gating, startup
+  restore, and duplicate-path detection per application instead of per window).
 - `verify-multi-window-draft-journal`: a window **destroyed without its close
   flow** while it holds the journal lane keeps the lane until its in-flight
   work completes (A21); if its last reference drops first, dispose releases
@@ -3341,3 +3350,31 @@ Phase A delivered three coordinated OpenSpec changes alongside the Phase B evalu
   `persistence::instance_lock::policy::kani_proofs`: local verification `7.9 s` CBMC,
   `1.6 GiB` peak RSS; CI runner dispatch pending) and registered their four
   Kani mutation oracles in `scripts/kani-shards.py`.
+- `adopt-stateright-and-tasks-concurrency-lanes`: promoted Track B2 model
+  checking under standalone `formal/models/` (`stateright-journal` and
+  `tasks-concurrency`, gated by `.github/workflows/formal-concurrency.yml` running
+  `invowk cmd check formal-models-policy`, `invowk cmd formal stateright` /
+  `--full`, and `invowk cmd formal loom`).
+- `harden-recovery-and-format-upgrade-safety`: added shard
+  `core-recovery-and-upgrade` (`5` harnesses across
+  `lushtext_services::persistence::recovery_metadata::policy::kani_proofs` and
+  `persistence::format_upgrade::plan::policy::kani_proofs`: local verification
+  `0.52 s` CBMC, `1.38 GiB` peak RSS; CI runner dispatch pending) and registered
+  their Kani mutation oracles in `scripts/kani-shards.py`.
+- `harden-rename-migration-and-sidecar-atomicity`: added shard
+  `core-migration-protocol` (`7` harnesses in
+  `lushtext_model::persistence::migration_ledger::protocol::kani_proofs`, `6` in
+  `ORACLES` plus the `should_panic` regression
+  `unconditional_pre_rename_promotion_strands_sidecars_on_pre_rename_crash` in
+  `NOT_ORACLE_HARNESSES`; CI runner dispatch pending).
+- `close-residual-ui-data-safety-gaps`: added shard
+  `core-sidebar-close-policy` (`3` harnesses across
+  `lushtext_ui::ui::sidebar::policy::kani_proofs` close-decision proofs and
+  `lushtext_model::persistence::note::kani_proofs`: local verification `78.2 s`
+  CBMC, `4.5 GiB` peak RSS; CI runner dispatch pending) and registered their
+  oracles in `scripts/kani-shards.py`.
+- `move-files-and-relink-orphaned-sidecars`: added shard `core-move-and-relink`
+  (`4` harnesses across `lushtext_model::persistence::orphan_relink::policy::kani_proofs`
+  and `lushtext_ui::ui::sidebar::policy::kani_proofs::move_target_refuses_roots_cycles_collisions_and_cross_device_dirs`;
+  CI runner dispatch pending) and registered their Kani mutation oracles in
+  `scripts/kani-shards.py`.

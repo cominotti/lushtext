@@ -19,6 +19,7 @@ use lushtext_model::persistence::orphan_relink::{
     AdvisoryRelinkSuggestion, OrphanDetails, OrphanIdentity, OrphanScanReport, OrphanedSidecar,
     SuggestionConfidence,
 };
+use lushtext_model::persistence::sidecar_identity::Sha256Hasher;
 use lushtext_model::values::{
     CharCount, ContentSha256, FileIdentity, SharedPath, SharedStr, SidecarId,
 };
@@ -440,7 +441,7 @@ where
     fs_tree::visit_directory(dir, policy, |entry| {
         visited += 1;
         if entry.kind != FileKind::File
-            || entry.path.extension().and_then(|ext| ext.to_str()) != Some("json")
+            || entry.path.extension().and_then(std::ffi::OsStr::to_str) != Some("json")
         {
             return ControlFlow::Continue(());
         }
@@ -604,15 +605,25 @@ impl CandidateMatchState {
         }
 
         if let Some(expected_sha) = self.expected_sha256
-            && let Ok(facts) = fs_metadata::file_facts(path)
+            && let Ok(facts) = fs_metadata::file_stat(path)
             && facts.kind == FileKind::File
             && facts.byte_size <= MAX_AUTOMATIC_DRAFT_BYTES
-            && freshness::bounded_file_sha256(path).ok() == Some(expected_sha)
         {
-            self.suggestions.push(AdvisoryRelinkSuggestion {
-                candidate_path: SharedPath::from(path),
-                confidence: SuggestionConfidence::ContentHashMatch,
-            });
+            let matched = if facts.byte_size == 0 {
+                Sha256Hasher::new().finalize() == expected_sha
+            } else {
+                let started = self.started;
+                let max_duration = self.max_duration;
+                freshness::bounded_file_sha256_until(path, || started.elapsed() >= max_duration)
+                    .ok()
+                    == Some(expected_sha)
+            };
+            if matched {
+                self.suggestions.push(AdvisoryRelinkSuggestion {
+                    candidate_path: SharedPath::from(path),
+                    confidence: SuggestionConfidence::ContentHashMatch,
+                });
+            }
         }
 
         self.can_continue()

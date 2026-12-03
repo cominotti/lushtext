@@ -3,9 +3,11 @@
 //! Preferences dialog adapter for GSettings-backed application options.
 //!
 //! The public dialog owns template wiring and direct settings bindings, while
-//! the Data page workflow is split into `data_page.rs` so format-upgrade UI
-//! state stays separate from simple preference rows, and the Preserved Drafts
-//! review surface into `preserved_drafts.rs`.
+//! the Data page workflow is split into `data_page.rs`, Preserved Drafts into
+//! `preserved_drafts.rs`, Pending Rename Migrations into
+//! `migration_diagnostics.rs`, and Orphaned History & Notes into
+//! `orphan_relink.rs` so format-upgrade and recovery UI state stay separate
+//! from simple preference rows.
 
 mod appearance;
 mod data_page;

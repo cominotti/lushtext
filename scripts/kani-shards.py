@@ -842,7 +842,10 @@ SHARDS: dict[str, Shard] = {
     ),
     "core-sidebar-close-policy": Shard(
         "lushtext-ui",
-        ("ui::sidebar::policy::kani_proofs::",),
+        (
+            "ui::sidebar::policy::kani_proofs::close_decision_blocks_immediate_close_while_membership_or_save_pending",
+            "ui::sidebar::policy::kani_proofs::membership_op_and_save_lifecycle_never_permits_premature_close",
+        ),
         gate="scheduled",
         ci_minutes=2.0,
         ci_peak_gib=2.0,
@@ -860,14 +863,19 @@ SHARDS: dict[str, Shard] = {
     ),
     "core-move-and-relink": Shard(
         "lushtext-model",
-        (
-            "persistence::orphan_relink::policy::kani_proofs::",
-            "persistence::move_target::kani_proofs::",
-        ),
+        ("persistence::orphan_relink::policy::kani_proofs::",),
         gate="scheduled",
         ci_minutes=2.0,
         ci_peak_gib=2.0,
         measured_in="PENDING DISPATCH (owed by move-files-and-relink-orphaned-sidecars)",
+        extra_packages=(
+            (
+                "lushtext-ui",
+                (
+                    "ui::sidebar::policy::kani_proofs::move_target_refuses_roots_cycles_collisions_and_cross_device_dirs",
+                ),
+            ),
+        ),
     ),
 }
 
@@ -980,7 +988,6 @@ _GTK_SETTLE = "kani_proofs::"
 _GTK_VIEWPORT = "kani_proofs::"
 _DRAFT_FRESHNESS = "persistence::draft::kani_proofs::"
 _LOCAL_HISTORY_RETENTION = "persistence::local_history::kani_proofs::"
-_MOVE_TARGET_POLICY = "persistence::move_target::kani_proofs::"
 _ORPHAN_RELINK_POLICY = "persistence::orphan_relink::policy::kani_proofs::"
 _LEGACY_CONVERTER = "persistence::format_upgrade::legacy::kani_proofs::"
 _INSTANCE_LOCK = "persistence::instance_lock::policy::kani_proofs::"
@@ -1479,21 +1486,6 @@ ORACLES: dict[str, Oracle] = {
             "normalize_note_text",
         ),
     ),
-    "crates/lushtext-model/src/persistence/move_target.rs": Oracle(
-        _MODEL,
-        (
-            _h(
-                _MOVE_TARGET_POLICY
-                + "move_target_refuses_roots_cycles_collisions_and_cross_device_dirs",
-                0.20,
-                "ci",
-            ),
-        ),
-        functions=(
-            "move_target_disposition",
-            "classify_destination_relation",
-        ),
-    ),
     "crates/lushtext-model/src/persistence/orphan_relink/policy.rs": Oracle(
         _MODEL,
         (
@@ -1520,12 +1512,19 @@ ORACLES: dict[str, Oracle] = {
                 0.16,
                 "ci",
             ),
+            _h(
+                _SIDEBAR_CLOSE + "move_target_refuses_roots_cycles_collisions_and_cross_device_dirs",
+                0.20,
+                "ci",
+            ),
         ),
         functions=(
             "WorkspacePersistenceState::begin_membership_op",
             "WorkspacePersistenceState::finish_membership_op",
             "WorkspacePersistenceState::in_flight_membership_ops",
             "WorkspacePersistenceState::close_decision",
+            "move_target_disposition",
+            "classify_destination_relation",
         ),
     ),
 }

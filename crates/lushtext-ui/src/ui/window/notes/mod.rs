@@ -65,9 +65,10 @@
 //!    [`LushtextWindow::migrate_note_sidecars_after_rename`] through
 //!    `ui/window/documents.rs`. That ordering guarantee is the tree's, not this
 //!    workflow's.
-//! 2. **Record before moving.** `journal` writes pending ledger state for all
-//!    three sidecar kinds *before* the first move, then runs bookmarks, document
-//!    notes, and folder notes in that fixed order.
+//! 2. **Record before moving.** `journal` delegates through the 2-phase
+//!    `PreRename` -> `Committed` `migration_ledger` (`services::persistence::migration_ledger`)
+//!    for all three sidecar kinds *before* filesystem moves, and retries/surfaces
+//!    unresolved entries in `Preferences > Data > Pending Rename Migrations`.
 //! 3. **Reconcile whatever is left.** `reconcile_pending_migrations_on_startup`
 //!    finishes tracked kinds a previous run did not.
 //!
@@ -106,7 +107,7 @@
 //! | facade | this module |
 //! | pure policy | `policy` |
 //! | seam value objects | `seams` (`NotesBrowserTicket`, phantom-typed by flight) |
-//! | coordination | `journal` (the migration ledger), `source_execution` (bounded source build for both the browser and the palette), `query_execution` (the browser query), `bookmark_execution` (bookmark lifecycle and editor note resolution), `editor_execution` (document and folder note editors) |
+//! | coordination | `journal` (2-phase migration ledger bridge), `source_execution` (bounded source build for both the browser and the palette), `query_execution` (the browser query), `install_execution` (sliced first-publish install), `bookmark_execution` (bookmark lifecycle and editor note resolution), `editor_execution` + `editor_execution/discard` (document and folder note editors and dirty discard confirmation) |
 //! | evidence | `evidence` |
 //! | called presentation surfaces, carrying **no** role | `browser` (dialog shell, session state, row and header factories, preview projection), `row_model` (the lazy list and section model and its row object), `menu` (the header Notes menu), `chrome` (dialog close/Escape/focus/empty-state helpers shared by three dialogs), `targets` (window-side target resolution) |
 //! | test-only configuration | `test_policy` |

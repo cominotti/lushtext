@@ -11,13 +11,13 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::ui::sidebar::policy::{
+    DestinationTargetState, MoveEntryKind, MoveRefusal, MoveSourceScope, MoveTargetFacts,
+    MoveTargetVerdict, RenameDurability, classify_destination_relation, move_target_disposition,
+};
 use glib::prelude::*;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
-use lushtext_model::persistence::move_target::{
-    DestinationTargetState, MoveEntryKind, MoveRefusal, MoveSourceScope, MoveTargetFacts,
-    MoveTargetVerdict, classify_destination_relation, move_target_disposition,
-};
 use lushtext_model::values::SharedPath;
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::filesystem::{
@@ -34,7 +34,6 @@ use lushtext_services::persistence::{
 
 use super::FileTreeItem;
 use super::file_execution::report_post_transition_warnings;
-use crate::ui::sidebar::policy::RenameDurability;
 
 struct CompletedMove {
     old_path: PathBuf,
