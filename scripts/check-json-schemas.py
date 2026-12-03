@@ -165,18 +165,17 @@ def parse_json_format_kinds(json_format_path: Path) -> dict[str, str]:
     if not kinds:
         raise ValueError(f"no KIND_* constants found in {json_format_path}")
 
-    sv_match = re.search(
-        r"pub\s+const\s+fn\s+supported_version\b.*?\{(.*?)\n\}",
-        text,
-        re.DOTALL,
-    )
-    if sv_match is not None:
-        sv_body = sv_match.group(1)
-        for const_name in kinds:
-            if const_name not in sv_body:
-                raise ValueError(
-                    f"{const_name} is missing from supported_version() in {json_format_path}"
-                )
+    fn_start = text.find("pub const fn supported_version")
+    if fn_start != -1:
+        brace_start = text.find("{", fn_start)
+        fn_end = text.find("\n}", brace_start) if brace_start != -1 else -1
+        if brace_start != -1 and fn_end != -1:
+            sv_body = text[brace_start + 1 : fn_end]
+            for const_name in kinds:
+                if const_name not in sv_body:
+                    raise ValueError(
+                        f"{const_name} is missing from supported_version() in {json_format_path}"
+                    )
     return kinds
 
 
@@ -925,211 +924,197 @@ def synthetic_negative_cases(
             cases.append((kind, "undocumented-payload-field", stray_data))
 
     # Domain-specific invariant rejections:
-    cases.append(
-        (
-            "dev.cominotti.lushtext.local-history-index",
-            "bad-content-sha256-length",
-            {
-                "kind": "dev.cominotti.lushtext.local-history-index",
-                "version": 1,
-                "data": {
-                    "identity": _identity_doc(),
-                    "snapshots": [
-                        {
-                            "snapshot_id": "history-1",
-                            "captured_at_millis": 1,
-                            "origin": "Save",
-                            "byte_len": 1,
-                            "content_sha256": "abc123",
-                        }
-                    ],
-                },
-            },
-        )
-    )
-    cases.append(
-        (
-            "dev.cominotti.lushtext.bookmark-sidecar",
-            "bad-sidecar-id-hex",
-            {
-                "kind": "dev.cominotti.lushtext.bookmark-sidecar",
-                "version": 1,
-                "data": {
-                    "identity": {
-                        "display_path": "/tmp/a.rs",
-                        "canonical_path": "/tmp/a.rs",
-                        "sidecar_id": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+    cases.extend(
+        [
+            (
+                "dev.cominotti.lushtext.local-history-index",
+                "bad-content-sha256-length",
+                {
+                    "kind": "dev.cominotti.lushtext.local-history-index",
+                    "version": 1,
+                    "data": {
+                        "identity": _identity_doc(),
+                        "snapshots": [
+                            {
+                                "snapshot_id": "history-1",
+                                "captured_at_millis": 1,
+                                "origin": "Save",
+                                "byte_len": 1,
+                                "content_sha256": "abc123",
+                            }
+                        ],
                     },
-                    "bookmarks": [],
                 },
-            },
-        )
-    )
-    cases.append(
-        (
-            "dev.cominotti.lushtext.draft-manifest",
-            "invalid-backing-freshness-tag",
-            {
-                "kind": "dev.cominotti.lushtext.draft-manifest",
-                "version": 1,
-                "data": {
-                    "drafts": [
-                        {
-                            "draft_id": SAMPLE_SIDECAR_A,
-                            "original_path": "/tmp/a.rs",
-                            "backing_freshness": {"kind": "bogus_variant"},
-                            "saved_at_secs": 1,
-                        }
-                    ]
+            ),
+            (
+                "dev.cominotti.lushtext.bookmark-sidecar",
+                "bad-sidecar-id-hex",
+                {
+                    "kind": "dev.cominotti.lushtext.bookmark-sidecar",
+                    "version": 1,
+                    "data": {
+                        "identity": {
+                            "display_path": "/tmp/a.rs",
+                            "canonical_path": "/tmp/a.rs",
+                            "sidecar_id": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+                        },
+                        "bookmarks": [],
+                    },
                 },
-            },
-        )
-    )
-    cases.append(
-        (
-            "dev.cominotti.lushtext.draft-manifest",
-            "file-backed-missing-freshness",
-            {
-                "kind": "dev.cominotti.lushtext.draft-manifest",
-                "version": 1,
-                "data": {
-                    "drafts": [
-                        {
-                            "draft_id": SAMPLE_SIDECAR_A,
-                            "original_path": "/tmp/a.rs",
-                            "saved_at_secs": 1,
-                        }
-                    ]
+            ),
+            (
+                "dev.cominotti.lushtext.draft-manifest",
+                "invalid-backing-freshness-tag",
+                {
+                    "kind": "dev.cominotti.lushtext.draft-manifest",
+                    "version": 1,
+                    "data": {
+                        "drafts": [
+                            {
+                                "draft_id": SAMPLE_SIDECAR_A,
+                                "original_path": "/tmp/a.rs",
+                                "backing_freshness": {"kind": "bogus_variant"},
+                                "saved_at_secs": 1,
+                            }
+                        ]
+                    },
                 },
-            },
-        )
-    )
-    cases.append(
-        (
-            "dev.cominotti.lushtext.draft-manifest",
-            "untitled-with-backing-freshness",
-            {
-                "kind": "dev.cominotti.lushtext.draft-manifest",
-                "version": 1,
-                "data": {
-                    "drafts": [
-                        {
-                            "draft_id": "untitled-0000000000000001",
-                            "original_path": None,
-                            "backing_freshness": {"kind": "unknown_at_save"},
-                            "saved_at_secs": 1,
-                        }
-                    ]
+            ),
+            (
+                "dev.cominotti.lushtext.draft-manifest",
+                "file-backed-missing-freshness",
+                {
+                    "kind": "dev.cominotti.lushtext.draft-manifest",
+                    "version": 1,
+                    "data": {
+                        "drafts": [
+                            {
+                                "draft_id": SAMPLE_SIDECAR_A,
+                                "original_path": "/tmp/a.rs",
+                                "saved_at_secs": 1,
+                            }
+                        ]
+                    },
                 },
-            },
-        )
-    )
-    cases.append(
-        (
-            "dev.cominotti.lushtext.draft-manifest",
-            "nanos-out-of-range",
-            {
-                "kind": "dev.cominotti.lushtext.draft-manifest",
-                "version": 1,
-                "data": {
-                    "drafts": [
-                        {
-                            "draft_id": SAMPLE_SIDECAR_A,
-                            "original_path": "/tmp/a.rs",
-                            "backing_freshness": {
-                                "kind": "verified",
-                                "mtime": {"secs": 1, "nanos": 1000000000},
-                                "byte_size": 0,
-                            },
-                            "saved_at_secs": 1,
-                        }
-                    ]
+            ),
+            (
+                "dev.cominotti.lushtext.draft-manifest",
+                "untitled-with-backing-freshness",
+                {
+                    "kind": "dev.cominotti.lushtext.draft-manifest",
+                    "version": 1,
+                    "data": {
+                        "drafts": [
+                            {
+                                "draft_id": "untitled-0000000000000001",
+                                "original_path": None,
+                                "backing_freshness": {"kind": "unknown_at_save"},
+                                "saved_at_secs": 1,
+                            }
+                        ]
+                    },
                 },
-            },
-        )
-    )
-    cases.append(
-        (
-            "dev.cominotti.lushtext.migration-ledger",
-            "completed-and-exhausted-conflict",
-            {
-                "kind": "dev.cominotti.lushtext.migration-ledger",
-                "version": 1,
-                "data": {
-                    "next_generation": 2,
-                    "entries": [
-                        {
-                            "generation": 1,
-                            "old_path": "/tmp/a.rs",
-                            "new_path": "/tmp/b.rs",
-                            "stage": {"stage": "committed"},
-                            "created_at_secs": 1,
-                            "updated_at_secs": 2,
-                            "kinds": [
-                                {
-                                    "kind": "Bookmarks",
-                                    "completed": True,
-                                    "exhausted": True,
-                                    "attempts": 1,
-                                    "last_attempt_secs": 2,
-                                    "last_error": None,
-                                }
-                            ],
-                        }
-                    ],
+            ),
+            (
+                "dev.cominotti.lushtext.draft-manifest",
+                "nanos-out-of-range",
+                {
+                    "kind": "dev.cominotti.lushtext.draft-manifest",
+                    "version": 1,
+                    "data": {
+                        "drafts": [
+                            {
+                                "draft_id": SAMPLE_SIDECAR_A,
+                                "original_path": "/tmp/a.rs",
+                                "backing_freshness": {
+                                    "kind": "verified",
+                                    "mtime": {"secs": 1, "nanos": 1000000000},
+                                    "byte_size": 0,
+                                },
+                                "saved_at_secs": 1,
+                            }
+                        ]
+                    },
                 },
-            },
-        )
-    )
-    cases.append(
-        (
-            "dev.cominotti.lushtext.migration-ledger",
-            "invalid-stage-tag",
-            {
-                "kind": "dev.cominotti.lushtext.migration-ledger",
-                "version": 1,
-                "data": {
-                    "next_generation": 2,
-                    "entries": [
-                        {
-                            "generation": 1,
-                            "old_path": "/tmp/a.rs",
-                            "new_path": "/tmp/b.rs",
-                            "stage": {"stage": "unknown_stage"},
-                            "created_at_secs": 1,
-                            "updated_at_secs": 2,
-                            "kinds": [],
-                        }
-                    ],
+            ),
+            (
+                "dev.cominotti.lushtext.migration-ledger",
+                "completed-and-exhausted-conflict",
+                {
+                    "kind": "dev.cominotti.lushtext.migration-ledger",
+                    "version": 1,
+                    "data": {
+                        "next_generation": 2,
+                        "entries": [
+                            {
+                                "generation": 1,
+                                "old_path": "/tmp/a.rs",
+                                "new_path": "/tmp/b.rs",
+                                "stage": {"stage": "committed"},
+                                "created_at_secs": 1,
+                                "updated_at_secs": 2,
+                                "kinds": [
+                                    {
+                                        "kind": "Bookmarks",
+                                        "completed": True,
+                                        "exhausted": True,
+                                        "attempts": 1,
+                                        "last_attempt_secs": 2,
+                                        "last_error": None,
+                                    }
+                                ],
+                            }
+                        ],
+                    },
                 },
-            },
-        )
-    )
-    cases.append(
-        (
-            "dev.cominotti.lushtext.format-upgrade-backup-manifest",
-            "copied-with-non-null-detail",
-            {
-                "kind": "dev.cominotti.lushtext.format-upgrade-backup-manifest",
-                "version": 1,
-                "data": {
-                    "lushtext_version": "0.1.0",
-                    "created_at_unix_secs": 1,
-                    "action": "convert",
-                    "records": [
-                        {
-                            "original_relative_path": "session.json",
-                            "metadata_kind": "session",
-                            "original_classification": "current",
-                            "original_version": 1,
-                            "backup_relative_path": "format-upgrade-backups/r/items/a.json",
-                            "result": "copied-to-backup",
-                            "detail": "should be null",
-                        }
-                    ],
+            ),
+            (
+                "dev.cominotti.lushtext.migration-ledger",
+                "invalid-stage-tag",
+                {
+                    "kind": "dev.cominotti.lushtext.migration-ledger",
+                    "version": 1,
+                    "data": {
+                        "next_generation": 2,
+                        "entries": [
+                            {
+                                "generation": 1,
+                                "old_path": "/tmp/a.rs",
+                                "new_path": "/tmp/b.rs",
+                                "stage": {"stage": "unknown_stage"},
+                                "created_at_secs": 1,
+                                "updated_at_secs": 2,
+                                "kinds": [],
+                            }
+                        ],
+                    },
                 },
-            },
-        )
+            ),
+            (
+                "dev.cominotti.lushtext.format-upgrade-backup-manifest",
+                "copied-with-non-null-detail",
+                {
+                    "kind": "dev.cominotti.lushtext.format-upgrade-backup-manifest",
+                    "version": 1,
+                    "data": {
+                        "lushtext_version": "0.1.0",
+                        "created_at_unix_secs": 1,
+                        "action": "convert",
+                        "records": [
+                            {
+                                "original_relative_path": "session.json",
+                                "metadata_kind": "session",
+                                "original_classification": "current",
+                                "original_version": 1,
+                                "backup_relative_path": "format-upgrade-backups/r/items/a.json",
+                                "result": "copied-to-backup",
+                                "detail": "should be null",
+                            }
+                        ],
+                    },
+                },
+            ),
+        ]
     )
     return cases
 

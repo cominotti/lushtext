@@ -412,9 +412,9 @@ pub(crate) fn relink_sidecar_by_id(
 
     let new_identity = resolve_folder_note_identity(new_folder)?;
     let new_sidecar_path = folder_note_sidecar_path(data_dir, &new_identity);
-    let _guard =
-        crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&new_sidecar_path)
-            .map_err(FolderNoteError::from)?;
+    let _guard = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(
+        &new_sidecar_path,
+    )?;
 
     let target_load = load_for_identity_recovering(
         data_dir,

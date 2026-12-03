@@ -5,6 +5,7 @@ Define LushText's unsaved-close safety coverage so tab and window close flows
 protect drafts, saves, and modified user data through user-facing decisions.
 
 ## Requirements
+
 ### Requirement: File-backed close decisions are covered through window close flows
 The test suite SHALL cover modified file-backed documents through the same tab
 and window close-request paths used by users.
@@ -84,3 +85,10 @@ tabs require one coordinated decision.
 - **WHEN** the user confirms a window close decision
 - **THEN** session and draft cleanup state is persisted consistently before the
   app exits or destroys the window
+
+### Requirement: In-flight workspace membership operations block close completion
+The widget test suite SHALL verify that closing a window while an off-GTK `Add Folder` membership worker is in flight defers window destruction until the folder applies and `workspaces.json` is durably persisted.
+
+#### Scenario: Closing window during Add Folder worker persists the new folder
+- **WHEN** a widget test delays the `Add Folder` identity-resolution worker and requests window close before completion
+- **THEN** the window stays open until the worker finishes and the durable `workspaces.json` write lands on disk

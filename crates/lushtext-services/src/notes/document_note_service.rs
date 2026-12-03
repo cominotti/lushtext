@@ -293,9 +293,9 @@ pub(crate) fn relink_sidecar_by_id(
 
     let new_identity = note_storage::resolve_document_identity(new_path)?;
     let new_sidecar_path = dir.join(note_storage::sidecar_filename(&new_identity.sidecar_id));
-    let _guard =
-        crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&new_sidecar_path)
-            .map_err(DocumentNoteError::from)?;
+    let _guard = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(
+        &new_sidecar_path,
+    )?;
 
     let target_load = note_storage::load_json_file_recovering::<DocumentNoteDocument>(
         data_dir,

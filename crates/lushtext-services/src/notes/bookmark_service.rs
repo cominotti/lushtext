@@ -415,9 +415,9 @@ pub(crate) fn relink_sidecar_by_id(
     let new_sidecar_path = dir.join(note_storage::sidecar_filename(&new_identity.sidecar_id));
     let target_id = new_identity.sidecar_id.clone();
 
-    let _guard =
-        crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&new_sidecar_path)
-            .map_err(BookmarkServiceError::from)?;
+    let _guard = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(
+        &new_sidecar_path,
+    )?;
     let occupancy = if source_path == new_sidecar_path {
         lushtext_model::persistence::orphan_relink::policy::TargetSidecarOccupancy::ResolvableOrSameLineage
     } else {

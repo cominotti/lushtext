@@ -450,18 +450,20 @@ The Replace All shells (`apply.rs`, `undo.rs`, `search_backup.rs`) SHALL have a 
 - **THEN** each conformance driver fails on a minimal shrunk script and passes all reach-floor checks in `invowk cmd test prop` within the 10-second per-property budget
 
 ### Requirement: Complementary Phase B verification evaluations are recorded without adoption
-The project MAY host disposable Phase B evaluation tracks (ESBMC, `stateright` over `journal_model`, `stateright`/`loom` over `gtk-lush-tasks`, and ASan/LSan C/FFI probes) under `formal/evaluation/` and `scripts/formal-evaluation.sh`. Each track SHALL record calibration or failing-first checks and empirical metrics in a decision record, add zero production dependencies or CI gates, and adopt nothing unless a separate change amends the Kani-only rule.
+Kani SHALL remain the primary formal verifier under `crates/**`, while empirical Track B2 (`stateright` over `journal_model` and `stateright`/`loom` over `gtk-lush-tasks`) is promoted to `formal/models/` per the 2026-12-01 record; ESBMC (`formal/evaluation/`) and ASan probes remain non-adopted.
 
 #### Scenario: Evaluation artifacts stay disposable and isolated from gates
-- **WHEN** Phase B evaluation packages (`formal/evaluation/stateright-shared/`, `formal/evaluation/tasks-concurrency/`), `formal/evaluation/asan/lsan.supp`, and `scripts/formal-evaluation.sh` targets (`esbmc-*`, `b2-*`, `asan-probe`) exist
-- **THEN** standalone Cargo packages declare an empty `[workspace]` table and appear in the root `Cargo.toml` `exclude` list
-- **AND** `invowk cmd check`, `invowk cmd check policy`, `invowk cmd test`, `invowk cmd kani`, `cargo deny`, `cargo hakari verify`, and CI workflows pass unchanged without Phase B tools installed
+- **WHEN** Phase B evaluation artifacts (`formal/evaluation/esbmc/`, `formal/evaluation/asan/lsan.supp`) remain in the repository
+- **THEN** they stay excluded from the root Cargo workspace, `cargo hakari verify`, and blocking PR gates
 
 #### Scenario: Tracks record empirical metrics and calibration or failing-first checks
-- **WHEN** a Phase B evaluation track runs or triggers its fail-closed abort rule
-- **THEN** `docs/next/formal-verification-complementary-lanes.md` records measured wall time, peak RSS, and state or interleaving counts (or exact GOTO and version diagnostics on an ESBMC abort), alongside calibration against known Kani answers or failing-first checks (including `SlotGuard` drop checks and a deliberate 1-byte C/FFI heap OOB/UAF caught by ASan)
+- **WHEN** Phase B or promoted Track B2 lanes run calibration checks
+- **THEN** `docs/next/formal-verification-complementary-lanes.md` and `docs/next/formal-verification.md` record measured wall time, peak RSS, and calibration outcomes
 
 #### Scenario: Kani remains the single maintained formal tool
-- **WHEN** the Phase B evaluation change completes
-- **THEN** Kani stays the only maintained formal verification tool in `crates/**` and CI workflows
-- **AND** any recommendation to adopt ESBMC, `stateright`, `loom`, or ASan/LSan is deferred to a separate OpenSpec change
+- **WHEN** evaluating any non-Track-B2 tool such as ESBMC, Verus, Quint, or Lean
+- **THEN** Kani stays the sole primary verifier in `crates/**` until an empirical decision record proves otherwise
+
+#### Scenario: Promoted Track B2 lanes run alongside primary Kani gates
+- **WHEN** `invowk cmd formal stateright` or `invowk cmd formal loom` runs against `formal/models/`
+- **THEN** it complements (never weakens or replaces) all existing Kani shards and `proof-strength` mutation gates

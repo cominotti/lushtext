@@ -131,35 +131,32 @@ The system SHALL persist workspace folder additions, removals, reorders, workspa
 - **AND** the app does not silently select another concrete workspace
 
 ### Requirement: Workspace persistence failures remain pending, visible, and close-safe
-Workspace state persistence SHALL track requested, in-flight, durably accepted, and failed generations explicitly. Starting a background write MUST NOT mark its generation clean before success. A failed current generation MUST remain retryable, MUST expose user-visible failure feedback, and MUST continue blocking workspace-persistence readiness until a later durable success supersedes it. Window close MUST flush the newest requested workspace snapshot after any in-flight write and MUST abort close without destroying the window when that terminal snapshot cannot be saved.
+Workspace persistence SHALL keep unsaved mutations pending and close-safe across retries, debounces, and off-GTK folder membership resolutions (`pending_membership_ops > 0`), never allowing window destruction until membership resolutions apply and the newest generation persists durably.
 
 #### Scenario: Background workspace write fails without a newer mutation
-- **WHEN** the current debounced workspace save returns an I/O error
-- **THEN** the failed generation remains pending or failed rather than appearing clean
-- **AND** the user sees retryable failure feedback
-- **AND** automation readiness continues to report workspace persistence as unsettled
+- **WHEN** a debounced workspace write fails while no newer workspace mutation has occurred
+- **THEN** the workspace stays dirty and retries or awaits close-time persistence with user feedback
 
 #### Scenario: Newer mutation arrives during an older write
-- **WHEN** workspace state changes while an earlier snapshot is in flight
-- **THEN** success of the older generation does not mark the newer generation durable
-- **AND** the newest snapshot is scheduled next without an older completion overwriting its membership, order, rename, or scope
+- **WHEN** a user edits workspaces while an older save is in flight
+- **THEN** completing the older write schedules persistence for the newer generation instead of marking state clean
 
 #### Scenario: Failure is followed by recovery
-- **WHEN** retry, a later mutation, or close flush successfully saves the newest requested generation after a failure
-- **THEN** failed state and visible failure feedback resolve for that generation
-- **AND** readiness becomes settled only after no newer dirty or in-flight generation remains
+- **WHEN** a later save succeeds after an earlier workspace persistence failure
+- **THEN** pending error state clears and the newer workspace snapshot is durably persisted
 
 #### Scenario: Window closes before debounce fires
-- **WHEN** workspace state is dirty and the user closes the window before the debounce deadline
-- **THEN** close safety bypasses the debounce and asynchronously persists the newest snapshot
-- **AND** the window is destroyed only after that generation is durably accepted together with the existing draft and session close guarantees
+- **WHEN** the window closes while a workspace debounce timer is pending
+- **THEN** close safety flushes the newest workspace state before destroying the window
 
 #### Scenario: Window closes while workspace write is in flight
-- **WHEN** close safety starts during an older workspace save and a newer snapshot exists
-- **THEN** close waits for the in-flight terminal and then flushes the newest generation if needed
-- **AND** it neither launches conflicting writes nor accepts the older generation as terminal for close
+- **WHEN** the window closes during an active workspace save worker
+- **THEN** close safety waits for completion and persists any newer generation before destroying the window
 
 #### Scenario: Close-time workspace save fails
-- **WHEN** the newest workspace snapshot cannot be saved during close safety
-- **THEN** close is cancelled, the window becomes usable again, and workspace state remains retryable
-- **AND** no final session save or window destruction claims the close transaction completed
+- **WHEN** flushing workspace state during window close fails
+- **THEN** close is cancelled, the window stays open, and workspace persistence remains retryable
+
+#### Scenario: Window closes while off-GTK folder membership add is in flight
+- **WHEN** the user activates `Add Folder` and closes the window before the identity-resolution worker applies the folder
+- **THEN** close safety defers close until the membership worker applies and the resulting `workspaces.json` write succeeds or cancels close on failure

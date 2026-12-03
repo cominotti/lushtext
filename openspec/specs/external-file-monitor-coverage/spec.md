@@ -3,7 +3,9 @@
 ## Purpose
 Define LushText's external file-monitor coverage so disk changes, reload flows,
 and self-save suppression stay covered through user-visible behavior.
+
 ## Requirements
+
 ### Requirement: External file modifications are covered end to end
 The test suite SHALL cover the editor's live file monitor path from an actual
 on-disk external modification through the user-visible inline alert.
@@ -82,3 +84,13 @@ When an external change is reloaded into a protected document, the reload SHALL 
 - **WHEN** another program appends 500,000 characters to the giant paragraph of an open protected document and the user reloads
 - **THEN** the reloaded buffer is folded at every turn boundary and the snapshot's hidden-character count reflects the new length
 
+### Requirement: Republishing document identity re-arms the live file monitor on the new path
+When an editor's backing identity changes via in-app sidebar rename or Save As (`republish_document_identity`), the editor SHALL stop any monitor watching the old path and re-arm `start_file_monitor()` on the new path while suppressing false own-save alerts.
+
+#### Scenario: External edit after sidebar rename triggers changed-on-disk warning
+- **WHEN** an open saved file is renamed in the sidebar and another process later modifies the renamed path
+- **THEN** the editor detects the external modification on the new path and shows the changed-on-disk alert before `Ctrl+S` can overwrite it
+
+#### Scenario: External edit after Save As triggers changed-on-disk warning without self-save alert
+- **WHEN** a tab completes Save As to a new path
+- **THEN** its own Save As write produces no false alert, and a subsequent external edit to the new path triggers the changed-on-disk alert

@@ -3348,8 +3348,9 @@ Phase A delivered three coordinated OpenSpec changes alongside the Phase B evalu
   `persistence::draft::kani_proofs`, `persistence::local_history::kani_proofs`,
   `persistence::format_upgrade::legacy::kani_proofs`, and
   `persistence::instance_lock::policy::kani_proofs`: local verification `7.9 s` CBMC,
-  `1.6 GiB` peak RSS; CI runner dispatch pending) and registered their four
-  Kani mutation oracles in `scripts/kani-shards.py`.
+  `1.6 GiB` peak RSS; CI runs `1.37m / 0.95 GiB` and `1.80m / 0.95 GiB` -> recorded
+  **`1.9m / 1.0 GiB`**) and registered their four Kani mutation oracles in
+  `scripts/kani-shards.py`.
 - `adopt-stateright-and-tasks-concurrency-lanes`: promoted Track B2 model
   checking under standalone `formal/models/` (`stateright-journal` and
   `tasks-concurrency`, gated by `.github/workflows/formal-concurrency.yml` running
@@ -3359,22 +3360,27 @@ Phase A delivered three coordinated OpenSpec changes alongside the Phase B evalu
   `core-recovery-and-upgrade` (`5` harnesses across
   `lushtext_services::persistence::recovery_metadata::policy::kani_proofs` and
   `persistence::format_upgrade::plan::policy::kani_proofs`: local verification
-  `0.52 s` CBMC, `1.38 GiB` peak RSS; CI runner dispatch pending) and registered
+  `0.52 s` CBMC, `1.38 GiB` peak RSS; CI runs `1.57m / 0.95 GiB` and
+  `1.23m / 0.95 GiB` -> recorded **`1.6m / 1.0 GiB`**) and registered
   their Kani mutation oracles in `scripts/kani-shards.py`.
 - `harden-rename-migration-and-sidecar-atomicity`: added shard
   `core-migration-protocol` (`7` harnesses in
   `lushtext_model::persistence::migration_ledger::protocol::kani_proofs`, `6` in
   `ORACLES` plus the `should_panic` regression
   `unconditional_pre_rename_promotion_strands_sidecars_on_pre_rename_crash` in
-  `NOT_ORACLE_HARNESSES`; CI runner dispatch pending).
+  `NOT_ORACLE_HARNESSES`; CI runs `1.71m / 0.95 GiB` and `1.40m / 0.95 GiB` ->
+  recorded **`1.8m / 1.0 GiB`**).
 - `close-residual-ui-data-safety-gaps`: added shard
   `core-sidebar-close-policy` (`3` harnesses across
   `lushtext_ui::ui::sidebar::policy::kani_proofs` close-decision proofs and
   `lushtext_model::persistence::note::kani_proofs`: local verification `78.2 s`
-  CBMC, `4.5 GiB` peak RSS; CI runner dispatch pending) and registered their
-  oracles in `scripts/kani-shards.py`.
+  CBMC, `4.5 GiB` peak RSS; CI runs `4.18m / 4.19 GiB` and `5.17m / 4.19 GiB` ->
+  recorded **`5.2m / 4.2 GiB`**) and registered their oracles in
+  `scripts/kani-shards.py`.
 - `move-files-and-relink-orphaned-sidecars`: added shard `core-move-and-relink`
   (`4` harnesses across `lushtext_model::persistence::orphan_relink::policy::kani_proofs`
   and `lushtext_ui::ui::sidebar::policy::kani_proofs::move_target_refuses_roots_cycles_collisions_and_cross_device_dirs`;
-  CI runner dispatch pending) and registered their Kani mutation oracles in
-  `scripts/kani-shards.py`.
+  CI runs `2.14m / 1.69 GiB` and `2.68m / 1.69 GiB` -> recorded **`2.7m / 1.7 GiB`**)
+  and registered their Kani mutation oracles in `scripts/kani-shards.py`.
+- **Dual `kani.yml` CI dispatches for the persistence hardening series (`47130592617` and `47130601504` on `90646f28`, all `46/46` jobs passed each):**
+  updated `scripts/kani-shards.py` (`44` shards, `245` harnesses, `527.8` total CI runner-min, zero `PENDING DISPATCH` remaining): all five new shards recorded at the max of the two runs rounded up to `0.1`, and older shards whose measured minutes rose (`widgets-geometry` `9.6m`, `widgets-slice-loop-rest` `13.7m`, `widgets-slice-loop-pairs-two` `9.5m`, `core-journal-liveness-bound` `17.6m`, `core-replace-stream` `5.0m`, `core-held-input` `2.8m`, `gtk-lush-primitives` `2.4m`) were raised, never lowered. Also validated all `10` new/modified oracle modules via `PROOF_STRENGTH_TIER=ci invowk cmd kani proof-strength` above the `50.0%` floor.

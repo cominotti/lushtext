@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::*;
+use std::time::Duration;
+
+use super::{
+    DualPathProbe, OrphanClassification, PathProbeState, RelinkConflictDecision, RelinkKind,
+    SuggestionBudgetFacts, SuggestionLoopDisposition, TargetSidecarOccupancy,
+    classify_orphan_paths, relink_conflict_decision, suggestion_budget_disposition,
+};
 
 fn any_probe_state() -> PathProbeState {
     match kani::any::<u8>() % 3 {

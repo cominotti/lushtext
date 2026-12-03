@@ -2,7 +2,12 @@
 
 //! Kani proofs for the 2-phase write-ahead `migration_ledger::protocol` core.
 
-use super::*;
+use super::{
+    FileIdentity, KindFailureTransition, KindRetryDisposition, MigrationProtocolModel,
+    ModelStepOutcome, PROTOCOL_KIND_COUNT, PathSlot, PreRenamePathObservation, PreRenameResolution,
+    ProtoKindStatus, ProtoStage, classify_kind_for_reconcile, next_kind_failure_transition,
+    resolve_pre_rename_disk_state,
+};
 
 fn any_identity() -> FileIdentity {
     FileIdentity {

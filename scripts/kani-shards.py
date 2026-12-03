@@ -290,9 +290,18 @@ STREAM_REPLACE_RAISED_IN = "; raised by runs 44330495557, 44338924357 (max of th
 # is raised (`EXPAND_KANI_COVERAGE_RAISED_IN`) and none is lowered.
 EXPAND_KANI_COVERAGE_MEASURED_IN = "runs 46542730544, 46542736615 (max of the two)"
 EXPAND_KANI_COVERAGE_RAISED_IN = "; raised by runs 46542730544, 46542736615 (max of the two)"
+# The persistence-v1-hardening series added five scheduled shards
+# (`core-persistence-policies`, `core-recovery-and-upgrade`,
+# `core-migration-protocol`, `core-sidebar-close-policy`, and
+# `core-move-and-relink`): measured by two parallel dispatched kani.yml runs on
+# `90646f28` (`47130592617` and `47130601504`, 46/46 jobs passed each, max of
+# the two rounded up to 0.1). Any older shard exceeded by either run is raised
+# (`PERSISTENCE_HARDENING_RAISED_IN`), never lowered.
+PERSISTENCE_HARDENING_MEASURED_IN = "runs 47130592617, 47130601504 (max of the two)"
+PERSISTENCE_HARDENING_RAISED_IN = "; raised by runs 47130592617, 47130601504 (max of the two)"
 REPLACE_PROTOCOL_CI_MINUTES = 2.8
 REPLACE_PROTOCOL_CI_PEAK_GIB = 1.7
-REPLACE_STREAM_CI_MINUTES = 4.8
+REPLACE_STREAM_CI_MINUTES = 5.0
 REPLACE_STREAM_CI_PEAK_GIB = 3.5
 # The local `invowk cmd kani --measure` runs (this workstation, 2026-11-17):
 # core-replace-protocol 1.66 min / 1.66 GiB on the final protocol inputs
@@ -320,9 +329,14 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::request_landing_",
         ),
         gate="pull-request",
-        ci_minutes=9.2,
+        ci_minutes=9.6,
         ci_peak_gib=1.8,
-        measured_in=MEASURED_IN + PROOF_STRENGTH_RAISED_IN + CLOSE_PROTECTED_RAISED_IN,
+        measured_in=(
+            MEASURED_IN
+            + PROOF_STRENGTH_RAISED_IN
+            + CLOSE_PROTECTED_RAISED_IN
+            + PERSISTENCE_HARDENING_RAISED_IN
+        ),
     ),
     "widgets-slice-loop-rest": Shard(
         "gtk-lush-widgets",
@@ -331,10 +345,12 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::slice_loop_rests_with_two_bins",
         ),
         gate="scheduled",
-        ci_minutes=13.2,
+        ci_minutes=13.7,
         ci_peak_gib=1.8,
         measured_in=(
-            CLOSED_LOOP_MEASURED_IN + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
+            CLOSED_LOOP_MEASURED_IN
+            + WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN
+            + PERSISTENCE_HARDENING_RAISED_IN
         ),
     ),
     # The anchor model of extend-closed-loop-geometry-verification made the
@@ -401,9 +417,13 @@ SHARDS: dict[str, Shard] = {
         "gtk-lush-widgets",
         ("kani_proofs::slice_bin_decision_",),
         gate="scheduled",
-        ci_minutes=9.3,
+        ci_minutes=9.5,
         ci_peak_gib=1.7,
-        measured_in=WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN + EXPAND_KANI_COVERAGE_RAISED_IN,
+        measured_in=(
+            WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN
+            + EXPAND_KANI_COVERAGE_RAISED_IN
+            + PERSISTENCE_HARDENING_RAISED_IN
+        ),
     ),
     "widgets-slice-loop-unbounded": Shard(
         "gtk-lush-widgets",
@@ -454,9 +474,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-services",
         ("persistence::draft_service::kani_proofs::a_dirty_editor_may_need_seven_steps",),
         gate="scheduled",
-        ci_minutes=13.0,
+        ci_minutes=17.6,
         ci_peak_gib=6.8,
-        measured_in=SHELL_CONFORMANCE_MEASURED_IN,
+        measured_in=SHELL_CONFORMANCE_MEASURED_IN + PERSISTENCE_HARDENING_RAISED_IN,
     ),
     # probe-long-line-toolkit-costs added the responsiveness-budget arithmetic
     # here: seconds of CBMC, too small for a shard of its own.
@@ -768,15 +788,15 @@ SHARDS: dict[str, Shard] = {
         gate="scheduled",
         ci_minutes=REPLACE_STREAM_CI_MINUTES,
         ci_peak_gib=REPLACE_STREAM_CI_PEAK_GIB,
-        measured_in=REPLACE_MEASURED_IN,
+        measured_in=REPLACE_MEASURED_IN + PERSISTENCE_HARDENING_RAISED_IN,
     ),
     "core-held-input": Shard(
         "lushtext-model",
         ("document::held_input::kani_proofs::",),
         gate="scheduled",
-        ci_minutes=1.7,
+        ci_minutes=2.8,
         ci_peak_gib=1.0,
-        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
+        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN + PERSISTENCE_HARDENING_RAISED_IN,
     ),
     "core-single-flight": Shard(
         "lushtext-services",
@@ -790,9 +810,9 @@ SHARDS: dict[str, Shard] = {
         "gtk-lush-settle",
         ("kani_proofs::",),
         gate="scheduled",
-        ci_minutes=1.8,
+        ci_minutes=2.4,
         ci_peak_gib=1.7,
-        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
+        measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN + PERSISTENCE_HARDENING_RAISED_IN,
         extra_packages=(("gtk-lush-viewport", ("kani_proofs::",)),),
     ),
     "core-persistence-policies": Shard(
@@ -802,12 +822,9 @@ SHARDS: dict[str, Shard] = {
             "persistence::local_history::kani_proofs::",
         ),
         gate="scheduled",
-        ci_minutes=3.0,
-        ci_peak_gib=2.0,
-        measured_in=(
-            "PENDING DISPATCH (owed by harden-persistence-v1-baseline-and-identity): "
-            "local invowk cmd kani --shard core-persistence-policies (7 harnesses, 7.9 s CBMC, 1.6 GiB peak)"
-        ),
+        ci_minutes=1.9,
+        ci_peak_gib=1.0,
+        measured_in=PERSISTENCE_HARDENING_MEASURED_IN,
         extra_packages=(
             (
                 "lushtext-services",
@@ -825,20 +842,17 @@ SHARDS: dict[str, Shard] = {
             "persistence::format_upgrade::plan::policy::kani_proofs::",
         ),
         gate="scheduled",
-        ci_minutes=2.0,
-        ci_peak_gib=2.0,
-        measured_in=(
-            "PENDING DISPATCH (owed by harden-recovery-and-format-upgrade-safety): "
-            "local invowk cmd kani --shard core-recovery-and-upgrade (5 harnesses, 0.52 s CBMC, 1.38 GiB peak)"
-        ),
+        ci_minutes=1.6,
+        ci_peak_gib=1.0,
+        measured_in=PERSISTENCE_HARDENING_MEASURED_IN,
     ),
     "core-migration-protocol": Shard(
         "lushtext-model",
         ("persistence::migration_ledger::protocol::kani_proofs::",),
         gate="scheduled",
-        ci_minutes=2.5,
-        ci_peak_gib=2.0,
-        measured_in="PENDING DISPATCH (owed by harden-rename-migration-and-sidecar-atomicity)",
+        ci_minutes=1.8,
+        ci_peak_gib=1.0,
+        measured_in=PERSISTENCE_HARDENING_MEASURED_IN,
     ),
     "core-sidebar-close-policy": Shard(
         "lushtext-ui",
@@ -847,13 +861,9 @@ SHARDS: dict[str, Shard] = {
             "ui::sidebar::policy::kani_proofs::membership_op_and_save_lifecycle_never_permits_premature_close",
         ),
         gate="scheduled",
-        ci_minutes=2.0,
-        ci_peak_gib=2.0,
-        measured_in=(
-            "PENDING DISPATCH (owed by close-residual-ui-data-safety-gaps): "
-            "local invowk cmd kani --shard core-sidebar-close-policy "
-            "(3 harnesses, 78.2 s CBMC, 4.5 GiB peak)"
-        ),
+        ci_minutes=5.2,
+        ci_peak_gib=4.2,
+        measured_in=PERSISTENCE_HARDENING_MEASURED_IN,
         extra_packages=(
             (
                 "lushtext-model",
@@ -865,9 +875,9 @@ SHARDS: dict[str, Shard] = {
         "lushtext-model",
         ("persistence::orphan_relink::policy::kani_proofs::",),
         gate="scheduled",
-        ci_minutes=2.0,
-        ci_peak_gib=2.0,
-        measured_in="PENDING DISPATCH (owed by move-files-and-relink-orphaned-sidecars)",
+        ci_minutes=2.7,
+        ci_peak_gib=1.7,
+        measured_in=PERSISTENCE_HARDENING_MEASURED_IN,
         extra_packages=(
             (
                 "lushtext-ui",
