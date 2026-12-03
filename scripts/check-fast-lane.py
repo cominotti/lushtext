@@ -249,7 +249,10 @@ def self_test() -> int:
                  ".agents/skills/skill-policy.toml", ".agents/skills/x/scripts/run.py",
                  ".claude/workflows/x.js", ".github/workflows/ci.yml", ".githooks/pre-commit",
                  "build-aux/cargo.sh", "invowkfile.cue", "newtop/file.md", "docs", "../docs/x.md", "/docs/x.md",
-                 "crates/lushtext/README.md"):
+                 "crates/lushtext/README.md",
+                 "formal/models/README.md", "formal/models/Cargo.toml",
+                 "formal/models/stateright-journal/src/lib.rs", "scripts/formal-models.sh",
+                 ".github/workflows/formal-concurrency.yml"):
         expect(path, NOT_ELIGIBLE)
 
     failures.extend(audit_repo_findings(REPO_ROOT))

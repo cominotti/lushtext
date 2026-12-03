@@ -21,6 +21,10 @@ smoke-read-faults = []
 # never in release, Meson, Flatpak or Snap builds.
 smoke-list-budgets = []
 responsiveness-probes = []
+# Verification-only seam exposing `draft_service::journal_model` read-only types
+# and Hash derives for `formal/models/stateright-journal`. Never enabled in
+# release, Meson, Flatpak, or Snap builds.
+formal-models = []
 fuzzing = []
 property-tests = ["test-utils", "lushtext-model/property-tests"]
 test-utils = ["lushtext-model/test-utils"]

@@ -1,20 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `stateright` CLI runner for `gtk-lush-tasks` concurrency model (Track B2).
+//! `stateright` CLI runner for `tasks-concurrency`.
 
+use std::process::ExitCode;
 use std::time::Instant;
 
-use gtk_lush_tasks_concurrency_eval::{Mutant, TasksModel};
 use stateright::{Checker, Model};
+use tasks_concurrency::{Mutant, TasksModel};
 
-fn main() {
+const MAX_WORKERS: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpectedVerdict {
+    Hold,
+    Violated,
+}
+
+fn main() -> ExitCode {
     let mut mutant = Mutant::None;
     let mut max_concurrent = 2usize;
     let mut max_spawns = 3u8;
     let mut before_yield = 2usize;
-    let mut threads = 8usize;
+    let mut threads = MAX_WORKERS;
     let mut chained = false;
     let mut no_panics = false;
+    let mut expect = ExpectedVerdict::Hold;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -32,12 +42,24 @@ fn main() {
             "--limit" => max_concurrent = value().parse().expect("--limit N"),
             "--spawns" => max_spawns = value().parse().expect("--spawns N"),
             "--before-yield" => before_yield = value().parse().expect("--before-yield N"),
-            "--threads" => threads = value().parse().expect("--threads N"),
+            "--threads" | "--workers" => threads = value().parse().expect("--threads N"),
             "--chained" => chained = true,
             "--no-panics" => no_panics = true,
+            "--expect" => {
+                expect = match value().as_str() {
+                    "hold" | "pass" => ExpectedVerdict::Hold,
+                    "violated" | "violation" => ExpectedVerdict::Violated,
+                    other => panic!("unknown --expect {other} (expected hold|violated)"),
+                };
+            }
             other => panic!("unknown argument {other}"),
         }
     }
+
+    assert!(
+        (1..=MAX_WORKERS).contains(&threads),
+        "--threads/--workers must be within 1..={MAX_WORKERS} (got {threads})"
+    );
 
     let model = TasksModel {
         max_concurrent_spawns: max_concurrent,
@@ -63,7 +85,7 @@ fn main() {
     let mut any_violated = false;
     for prop in model.properties() {
         match checker.discovery(prop.name) {
-            None => println!("{}: HOLDS", prop.name),
+            None => println!("{}: HOLDS", property_name(prop.name)),
             Some(path) => {
                 any_violated = true;
                 let steps = path.into_vec();
@@ -82,4 +104,19 @@ fn main() {
     } else {
         println!("verdict=HOLDS");
     }
+
+    let ok = match expect {
+        ExpectedVerdict::Hold => !any_violated,
+        ExpectedVerdict::Violated => any_violated,
+    };
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("tasks-concurrency: verdict did not match expected outcome");
+        ExitCode::FAILURE
+    }
+}
+
+fn property_name(name: &str) -> &str {
+    name
 }

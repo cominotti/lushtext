@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `stateright` protocol & GLib main-loop priority model of
-//! `crates/gtk-lush/tasks/src/lib.rs` (Track B2).
+//! `crates/gtk-lush/tasks/src/lib.rs`.
 
 use std::collections::VecDeque;
 
@@ -478,5 +478,55 @@ impl Model for TasksModel {
                 s.lower_priority_runs > 0
             }),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stateright::Checker;
+
+    #[test]
+    fn gtk_lush_tasks_constants_match_modeled_protocol() {
+        assert_eq!(gtk_lush_tasks::DEFAULT_MAX_CONCURRENT_SPAWNS, 8);
+        assert_eq!(
+            gtk_lush_tasks::completion_priority(),
+            glib::Priority::from(124),
+        );
+        // `COMPLETION_PRIORITY_VALUE = 124`, one step above `GTK_TEXT_VIEW_PRIORITY_VALIDATE` (125).
+        assert!(
+            gtk_lush_tasks::completion_priority() < glib::Priority::from(125),
+            "completion_priority must outrank GtkTextView incremental validation (125)"
+        );
+        assert!(
+            gtk_lush_tasks::completion_priority() > glib::Priority::HIGH_IDLE,
+            "completion_priority must sit below G_PRIORITY_HIGH_IDLE"
+        );
+    }
+
+    #[test]
+    fn stateright_clean_and_mutants_match_expectations() {
+        let clean = TasksModel::default_clean()
+            .checker()
+            .threads(2)
+            .spawn_bfs()
+            .join();
+        for prop in TasksModel::default_clean().properties() {
+            assert!(
+                clean.discovery(prop.name).is_none(),
+                "clean model violated {}",
+                prop.name
+            );
+        }
+
+        let mut skip_unwind = TasksModel::default_clean();
+        skip_unwind.mutant = Mutant::SkipCompletionUnwindGuard;
+        let unwind_chk = skip_unwind.checker().threads(2).spawn_bfs().join();
+        assert!(unwind_chk.discovery("NoStrandedCompletions").is_some());
+
+        let mut worker_slab = TasksModel::default_clean();
+        worker_slab.mutant = Mutant::WorkerTouchesSlab;
+        let slab_chk = worker_slab.checker().threads(2).spawn_bfs().join();
+        assert!(slab_chk.discovery("MainThreadSlabOnly").is_some());
     }
 }

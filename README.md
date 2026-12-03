@@ -764,9 +764,9 @@ closed; its rationale, measured baseline, and deferred work are recorded in
 The formal-verification programme — its phases, GTK and POSIX axiom ledgers,
 draft-journal invariants, and deferral inventory — is recorded in
 [`docs/next/formal-verification.md`](docs/next/formal-verification.md). Its
-only tool is [Kani](https://github.com/model-checking/kani): `#[cfg(kani)]`
-harnesses beside the code they check prove the slice-bin geometry and feedback
-loop (`gtk-lush-widgets`), `GenerationGate` and `RestState`/`rests_at_lower`
+primary maintained verifier is [Kani](https://github.com/model-checking/kani):
+`#[cfg(kani)]` harnesses beside the code they check prove the slice-bin geometry
+and feedback loop (`gtk-lush-widgets`), `GenerationGate` and `RestState`/`rests_at_lower`
 primitives (`gtk-lush-settle`, `gtk-lush-viewport`), the held-typing buffer and
 dispositions (`held_input`), single-flight core transitions
 (`single_flight::core`), the draft journal's decision core under crashes and
@@ -785,17 +785,21 @@ and the fast shards gated `pull-request` (among them `widgets-geometry` and
 `core-geometry-policies`) on every pull request, within per-shard wall-time and
 memory budgets measured on the CI runner and recorded in
 `scripts/kani-shards.py`. Three measured, local-only evaluations kept Kani as
-the only maintained formal verification tool: Quint vs TLA+
+the core bit-precise prover and motivated two promoted complementary lanes: Quint vs TLA+
 ([`docs/next/formal-verification-quint-vs-tlaplus.md`](docs/next/formal-verification-quint-vs-tlaplus.md)),
 Verus on unbounded claims
 ([`docs/next/formal-verification-verus.md`](docs/next/formal-verification-verus.md)),
 and complementary ESBMC / shared-model `stateright` + `loom` / ASan+LSan lanes
 ([`docs/next/formal-verification-complementary-lanes.md`](docs/next/formal-verification-complementary-lanes.md)),
-reproducible through `invowk cmd formal eval` (`invowk cmd kani formal-eval` alias)
+still reproducible for remaining evaluation targets through `invowk cmd formal eval` (`invowk cmd kani formal-eval` alias)
 over disposable models in `formal/evaluation/`. A surgical Miri UB lane
 (`invowk cmd formal miri`, `.github/workflows/miri.yml`) complements Kani on unsafe
 AVX2 scans (`+avx2,+popcnt` anti-false-green guard) and pure model/service cores
-under Stacked and Tree Borrows.
+under Stacked and Tree Borrows, and the promoted Track B2 lanes in `formal/models/`
+(`invowk cmd formal stateright`, `invowk cmd formal loom`, `.github/workflows/formal-concurrency.yml`)
+check the live `draft_service::journal_model` state space (`stateright 0.31.0` via the
+non-shipping `formal-models` feature) and `gtk-lush-tasks` wakeup/slab/unwind
+protocol (`stateright 0.31.0` + `loom 0.7.3`) inside an isolated excluded Cargo workspace.
 
 Kani proves the pure cores; shell conformance checks that the imperative code
 driving them obeys them. A test-only tap at the one protocol loop and at every

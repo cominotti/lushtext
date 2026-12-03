@@ -48,11 +48,14 @@ The programme therefore does two things:
    behaves the way we believe". A model built on believed behaviour proves the
    bug correct. Checked against an envelope, 129a7e61 fails in two steps.
 
-## 2. Tool: Kani only (decided 2026-09-23, supersedes the pragmatic mix)
+## 2. Tool: Kani primary, plus surgical Miri and promoted Track B2 lanes (updated 2026-12-02)
 
-**Current decision.** Kani is the programme's single formal tool. The testing
-stack the project already runs covers the rest: proptest, cargo-fuzz, and the
-headless widget harness, whose probes pin the GTK axioms.
+**Current decision.** Kani remains the programme's primary maintained verifier
+for bit-precise Rust harnesses, supplemented by the surgical Miri UB lane
+(`invowk cmd formal miri`) and the promoted Track B2 `stateright` / `loom`
+lanes (`formal/models/`, `invowk cmd formal stateright`, `invowk cmd formal loom`).
+The testing stack the project already runs covers the rest: proptest, cargo-fuzz,
+and the headless widget harness, whose probes pin the GTK axioms.
 
 Why one tool:
 
@@ -191,15 +194,20 @@ record is [`formal-verification-complementary-lanes.md`](./formal-verification-c
   `>30 min` / ~42% RAM unbounded), and hits 180 s / `14,336 MiB` ceilings on
   `minimap` and `replace/stream` probes (`settings_write_batch` `--k-induction`
   passed in `7.0 s` / `329 MiB`).
-- **Track B2 (`stateright-shared` + `tasks-concurrency`): Adopt-in-follow-up.**
-  Running `stateright 0.31.0` directly against `journal_model.rs` inside an
-  ephemeral detached scratch worktree reproduces L1 (`0.4 s`), K8 (`0.1 s`),
-  `TwoWindowScope` at 7 actions (`3.4 s` / `42 MiB` / `3,317,157` states), and
-  `SingleWindowScope` at 8 actions (`171.5 s` / `4,620 MiB` / `287,640,515`
-  states) with zero `env.rs` drift; `tasks-concurrency` (`loom 0.7.3` +
-  `stateright 0.31.0`) catches wakeup, `CompletionUnwindGuard`, and
-  `SlotGuard` main-thread invariants on `crates/gtk-lush/tasks/src/lib.rs` in
-  `<1 s`.
+- **Track B2 (`stateright-shared` + `tasks-concurrency`): Adopted (`adopt-stateright-and-tasks-concurrency-lanes`, 2026-12-02).**
+  Initially evaluated inside an ephemeral detached scratch worktree (`0.4 s` L1,
+  `0.1 s` K8, `3.4 s` `TwoWindowScope`, `171.5 s` `SingleWindowScope`) and
+  subsequently promoted to the standalone excluded workspace `formal/models/`
+  (`stateright-journal` via the non-shipping `lushtext-services` feature
+  `formal-models`, and `tasks-concurrency` using `stateright 0.31.0` + `loom 0.7.3`
+  over `gtk-lush-tasks`). Under `invowk cmd formal stateright --full` (4 bounded
+  workers, `16G` scope, peak `4,822 MiB`) and `invowk cmd formal loom` (`621 MiB`),
+  `stateright-journal` verifies L1 6-fail/7-hold (`0.319 s` / `0.334 s`),
+  `K3Scope` K8 (`0.596 s`), `TwoWindowScope` (`2.685 s`, `3,317,157` unique states),
+  and `SingleWindowScope` (`230.772 s`, `287,640,515` unique states), and
+  `tasks-concurrency` checks all clean and mutant `stateright` (`0.001 s`–`0.008 s`)
+  and `loom` (`0.14 s`) concurrency protocols. `.github/workflows/formal-concurrency.yml`
+  runs the fast tier on path-filtered PRs/pushes and `--full` weekly/manually.
 - **Track B3 (ASan/LSan on C/FFI boundaries): Adopt-in-follow-up (local /
   nightly).** With `nightly-2026-08-21` `-Z sanitizer=address`,
   `scripts/heavy.sh --mem 16G` (no `RLIMIT_AS`), and minimal DSO suppressions

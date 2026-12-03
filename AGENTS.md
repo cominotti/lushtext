@@ -256,6 +256,9 @@ invowk cmd test widget-shard --shard <shard>  # one CI widget shard, exactly as 
 invowk cmd check widget-shards # every widget test in exactly one shard, each measured within 20 minutes
 invowk cmd kani --shard <shard>  # one Kani shard (pinned Kani; memory-capped scope)
 invowk cmd check kani-shards       # every harness in exactly one shard and oracle list
+invowk cmd formal stateright       # Stateright 0.31.0 journal-model lane (formal/models/stateright-journal; --full adds 8-step SingleWindowScope)
+invowk cmd formal loom             # Loom 0.7.3 + Stateright 0.31.0 concurrency lane (formal/models/tasks-concurrency)
+invowk cmd check formal-models-policy # verify formal/models isolation and non-shipping formal-models feature gating
 invowk cmd formal miri             # surgical Miri UB check (simd + model + services, Stacked & Tree Borrows)
 invowk cmd check miri-lane         # offline Miri driver self-test and shellcheck
 invowk cmd formal eval --target <t> # local-only disposable formal evaluation lane (`formal/evaluation/`)

@@ -1,0 +1,169 @@
+name: Formal Concurrency
+
+# Complementary concurrency and state-space verification via `formal/models/`:
+# - PR / push to main (path-filtered): fast <10 s `stateright` (`l1-prefix3`,
+#   `K3Scope` K8, `TwoWindowScope`) and `tasks-concurrency` (`stateright` + `loom`).
+# - Weekly schedule / workflow_dispatch: adds exhaustive 8-step `SingleWindowScope`.
+
+on:
+  pull_request:
+    paths:
+      - crates/lushtext-services/Cargo.toml
+      - crates/lushtext-services/src/persistence/draft_service.rs
+      - crates/lushtext-services/src/persistence/draft_service/**
+      - crates/lushtext-model/src/persistence/draft.rs
+      - crates/gtk-lush/tasks/**
+      - formal/models/**
+      - scripts/formal-models.sh
+      - scripts/tooling-pins.toml
+      - .github/workflows/formal-concurrency.yml
+      - invowkfile.cue
+      - Cargo.toml
+      - rust-toolchain.toml
+  push:
+    branches: [main]
+    paths:
+      - crates/lushtext-services/Cargo.toml
+      - crates/lushtext-services/src/persistence/draft_service.rs
+      - crates/lushtext-services/src/persistence/draft_service/**
+      - crates/lushtext-model/src/persistence/draft.rs
+      - crates/gtk-lush/tasks/**
+      - formal/models/**
+      - scripts/formal-models.sh
+      - scripts/tooling-pins.toml
+      - .github/workflows/formal-concurrency.yml
+      - invowkfile.cue
+      - Cargo.toml
+      - rust-toolchain.toml
+  schedule:
+    - cron: "29 6 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: formal-concurrency-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  stateright:
+    name: Stateright Journal (Fast)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: registry.fedoraproject.org/fedora:45
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install system dependencies
+        run: |
+          dnf --disablerepo=fedora-cisco-openh264 install -y \
+            glib2-devel \
+            curl \
+            gcc \
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: formal/models
+          shared-key: fedora-45-formal-models-stateright
+          cache-targets: false
+          cache-bin: false
+
+      - name: Run fast stateright journal checks
+        run: invowk cmd formal stateright --workers 4
+
+  loom:
+    name: Tasks Concurrency (Stateright + Loom)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: registry.fedoraproject.org/fedora:45
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install system dependencies
+        run: |
+          dnf --disablerepo=fedora-cisco-openh264 install -y \
+            glib2-devel \
+            curl \
+            gcc \
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: formal/models
+          shared-key: fedora-45-formal-models-loom
+          cache-targets: false
+          cache-bin: false
+
+      - name: Run gtk-lush-tasks stateright and loom checks
+        run: invowk cmd formal loom --workers 4
+
+  stateright-full:
+    name: Stateright Journal (Full 8-step)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container:
+      image: registry.fedoraproject.org/fedora:45
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install system dependencies
+        run: |
+          dnf --disablerepo=fedora-cisco-openh264 install -y \
+            glib2-devel \
+            curl \
+            gcc \
+            gzip \
+            python3 \
+            tar
+
+      - name: Setup pinned tooling
+        uses: ./.github/actions/setup-tooling
+        with:
+          tools: invowk
+          cache-key-os: fedora-45
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.0
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: formal/models
+          shared-key: fedora-45-formal-models-stateright-full
+          cache-targets: false
+          cache-bin: false
+
+      - name: Run full 8-step stateright journal check
+        run: invowk cmd formal stateright --full --workers 4

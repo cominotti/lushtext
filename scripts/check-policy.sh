@@ -225,6 +225,15 @@ run_one() {
             ./scripts/run-miri.sh --self-test
             ./scripts/formal-evaluation.sh --self-test
             ;;
+        formal-models-policy)
+            echo "Checking formal/models isolation and non-shipping formal-models feature gating..."
+            ./scripts/formal-models.sh --check-policy
+            ;;
+        formal-models-lane)
+            echo "Checking the formal/models concurrency driver..."
+            run_shellcheck scripts/formal-models.sh
+            ./scripts/formal-models.sh --self-test
+            ;;
         widget-shards)
             echo "Checking the widget shard table..."
             ./scripts/widget-shards.py check --self-test
@@ -350,7 +359,8 @@ run_one() {
                 scripts/test-tasks.sh scripts/gtk-lush-tasks.sh \
                 scripts/flatpak-tasks.sh scripts/mutants-bench-fuzz.sh \
                 scripts/dev-tasks.sh scripts/install-ci-tool.sh \
-                scripts/formal-evaluation.sh scripts/run-miri.sh
+                scripts/formal-evaluation.sh scripts/run-miri.sh \
+                scripts/formal-models.sh
             ;;
         *)
             echo "unknown policy check: $name" >&2
@@ -603,7 +613,7 @@ case "$mode" in
             workflow-boundaries accessibility-policy gtk-lush-policy \
             gtk-lush-adoption-matrix terminology kill-point-gating \
             workflow-scripts agent-docs build-cache-audit wait-for-audit \
-            fast-lane-audit responsiveness-policy-sync
+            fast-lane-audit responsiveness-policy-sync formal-models-policy
         run_suite \
             rust-ast-policy hakari visual-proof-policy hexagonal-boundaries \
             explicit-simd agent-skills blueprint
@@ -613,7 +623,7 @@ case "$mode" in
             temp-scope rustc-frontend-threads flatpak-install-origin \
             flatpak-source-tree flatpak-identity-verifier agent-helpers \
             build-cache-helpers git-hooks-self-tests cargo-public-api-install \
-            responsiveness-lane miri-lane automation-client release-helper
+            responsiveness-lane miri-lane formal-models-lane automation-client release-helper
         ./scripts/install-ci-tool.sh --self-test
         ;;
     full)
@@ -637,7 +647,7 @@ case "$mode" in
             workflow-boundaries accessibility-policy gtk-lush-policy \
             gtk-lush-adoption-matrix terminology kill-point-gating \
             workflow-scripts agent-docs build-cache-audit wait-for-audit \
-            fast-lane-audit responsiveness-policy-sync
+            fast-lane-audit responsiveness-policy-sync formal-models-policy
         run_suite \
             hexagonal-boundaries explicit-simd agent-skills
         export CHECK_POLICY_AGGREGATE=0
@@ -645,7 +655,7 @@ case "$mode" in
             temp-scope rustc-frontend-threads flatpak-install-origin \
             flatpak-source-tree flatpak-identity-verifier agent-helpers \
             build-cache-helpers git-hooks-self-tests cargo-public-api-install \
-            responsiveness-lane miri-lane automation-client release-helper
+            responsiveness-lane miri-lane formal-models-lane automation-client release-helper
         echo "Checking pure-script visual-proof policy shim and CI tool installer..."
         ./scripts/check-visual-proof-policy.py --self-test --shim-only
         ./scripts/install-ci-tool.sh --self-test

@@ -104,8 +104,8 @@ mod draft_error;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod fixture;
 pub mod journal_core;
-#[cfg(any(kani, test, feature = "test-utils"))]
-pub(crate) mod journal_model;
+#[cfg(any(kani, test, feature = "test-utils", feature = "formal-models"))]
+pub mod journal_model;
 #[cfg(kani)]
 mod kani_proofs;
 pub mod set_aside;

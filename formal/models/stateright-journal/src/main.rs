@@ -1,14 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! CLI runner for `lushtext-journal-stateright-shared` (Track B2).
+//! CLI runner for `stateright-journal`.
 
+use std::process::ExitCode;
 use std::time::Instant;
 
-use lushtext_journal_stateright_shared::{
-    K3Scope, SharedJournalModel, TwoWindowScope, check_l1_prefix3, install_quiet_model_panic_hook,
-};
 use lushtext_services::persistence::draft_service::journal_model::{Scope, SingleWindowScope};
 use stateright::{Checker, HasDiscoveries, Model};
+use stateright_journal::{
+    K3Scope, SharedJournalModel, TwoWindowScope, check_l1_prefix3, install_quiet_model_panic_hook,
+};
+
+const MAX_WORKERS: usize = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExpectedVerdict {
+    Hold,
+    Violated,
+}
 
 fn run_model<
     S: Scope + Clone + std::fmt::Debug + std::hash::Hash + Eq + Send + Sync + 'static,
@@ -21,7 +30,8 @@ fn run_model<
     threads: usize,
     strategy: &str,
     finish_when_k8: bool,
-) {
+    expect: ExpectedVerdict,
+) -> bool {
     if !model.count_steps {
         assert!(
             threads == 1 && strategy == "bfs",
@@ -81,18 +91,23 @@ fn run_model<
     } else {
         println!("verdict=HOLDS");
     }
+    match expect {
+        ExpectedVerdict::Hold => !any_violated,
+        ExpectedVerdict::Violated => any_violated,
+    }
 }
 
-fn main() {
+fn main() -> ExitCode {
     install_quiet_model_panic_hook();
 
-    let mut mode = String::from("single-window");
+    let mut mode = String::from("two-window");
     let mut max_steps: Option<usize> = None;
-    let mut threads = 8usize;
+    let mut threads = MAX_WORKERS;
     let mut strategy = String::from("dfs");
     let mut depth_bound = false;
     let mut finish_when_k8 = false;
     let mut l1_steps = 7usize;
+    let mut expect = ExpectedVerdict::Hold;
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -100,16 +115,28 @@ fn main() {
         match arg.as_str() {
             "--mode" => mode = value(),
             "--max-steps" => max_steps = Some(value().parse().expect("--max-steps N")),
-            "--threads" => threads = value().parse().expect("--threads N"),
+            "--threads" | "--workers" => threads = value().parse().expect("--threads N"),
             "--strategy" => strategy = value(),
             "--depth-bound" => depth_bound = true,
             "--finish-when-k8" => finish_when_k8 = true,
             "--l1-steps" => l1_steps = value().parse().expect("--l1-steps N"),
+            "--expect" => {
+                expect = match value().as_str() {
+                    "hold" | "pass" => ExpectedVerdict::Hold,
+                    "violated" | "violation" => ExpectedVerdict::Violated,
+                    other => panic!("unknown --expect {other} (expected hold|violated)"),
+                };
+            }
             other => panic!("unknown argument {other}"),
         }
     }
 
-    match mode.as_str() {
+    assert!(
+        (1..=MAX_WORKERS).contains(&threads),
+        "--threads/--workers must be within 1..={MAX_WORKERS} (got {threads})"
+    );
+
+    let ok = match mode.as_str() {
         "single-window" => {
             let steps = max_steps.unwrap_or(8);
             run_model(
@@ -118,7 +145,8 @@ fn main() {
                 threads,
                 &strategy,
                 finish_when_k8,
-            );
+                expect,
+            )
         }
         "k3-k8" => {
             let steps = max_steps.unwrap_or(6);
@@ -128,7 +156,8 @@ fn main() {
                 threads,
                 &strategy,
                 finish_when_k8,
-            );
+                expect,
+            )
         }
         "two-window" => {
             let steps = max_steps.unwrap_or(7);
@@ -138,11 +167,12 @@ fn main() {
                 threads,
                 &strategy,
                 finish_when_k8,
-            );
+                expect,
+            )
         }
         "l1" => {
             let started = Instant::now();
-            let res = check_l1_prefix3(l1_steps, threads);
+            let res = check_l1_prefix3(l1_steps);
             let elapsed = started.elapsed();
             println!(
                 "harness=l1-prefix3 l1_steps={l1_steps} unique_states={} dirty_cases={} violations={} lane_drain_failures={}",
@@ -151,6 +181,7 @@ fn main() {
                 res.violations,
                 res.lane_drain_failures,
             );
+            let violated = res.violations > 0 || res.lane_drain_failures > 0;
             if let Some(sample) = res.sample_violation {
                 println!("L1: VIOLATED; sample: {sample}");
             } else if res.lane_drain_failures > 0 {
@@ -159,7 +190,18 @@ fn main() {
                 println!("L1: HOLDS");
             }
             println!("wall_seconds={:.3}", elapsed.as_secs_f64());
+            match expect {
+                ExpectedVerdict::Hold => !violated,
+                ExpectedVerdict::Violated => violated,
+            }
         }
         other => panic!("unknown --mode {other}"),
+    };
+
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("stateright-journal: verdict did not match expected outcome");
+        ExitCode::FAILURE
     }
 }

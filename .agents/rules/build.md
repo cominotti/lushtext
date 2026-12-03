@@ -512,7 +512,9 @@ It fails with a clear message when the 1.100.0 toolchain is missing.
   cooldown allows), checked with
   `cargo +1.100.0 metadata --locked --format-version 1 --manifest-path fuzz/Cargo.toml`.
   `fixtures/gtk-lush-adoption/stock-settle/Cargo.lock` is refreshed the same
-  way. `formal/evaluation/stateright/Cargo.lock` is disposable, local-only
+  way. `formal/models/Cargo.lock` serves the standalone `formal/models/`
+  workspace outside the root workspace and Flatpak cargo-sources, and
+  `formal/evaluation/stateright/Cargo.lock` is disposable, local-only
   evaluation tooling and is left alone.
 
 **Current exceptions:**
@@ -664,19 +666,34 @@ Which shards a change runs, and when, is decided by
 [`verification-runs.md`](./verification-runs.md); harness placement and style
 are in [`testing.md`](./testing.md). This section covers the lane.
 
-- **Tool.** Kani is the programme's **only** formal tool
-  (`docs/next/formal-verification.md` §2). Do not add a second specification
-  language without a recorded maintainer decision. The disposable Quint vs
-  TLA+, Verus, and complementary-lane evaluation models in
+- **Tool.** Kani is the programme's primary verifier
+  (`docs/next/formal-verification.md` §2), supplemented by the surgical Miri
+  UB lane and the promoted Track B2 concurrency/state-space lanes in
+  `formal/models/` (`stateright-journal` over live `journal_model.rs` via
+  non-shipping `lushtext-services` feature `formal-models`, and
+  `tasks-concurrency` using `stateright 0.31.0` + `loom 0.7.3` over
+  `gtk-lush-tasks`). Do not add another specification language without a
+  recorded maintainer decision. The remaining disposable evaluation models in
   `formal/evaluation/` run only through the local-only
   `invowk cmd formal eval` (`invowk cmd kani formal-eval` alias;
   `--target verus-*`, `esbmc-*`, `b2-shared`, `b2-tasks`, `b2-all`,
-  `asan-probe`, `phase-b-all`, run directly, never inside one `heavy.sh`: the
+  `asan-probe`, `phase-b-all`, where `b2-shared`/`b2-tasks` now delegate to
+  `scripts/formal-models.sh`; run directly, never inside one `heavy.sh`: the
   script wraps each build/check in its own `heavy.sh --mem 16G` call), which
   is never a prerequisite of `invowk cmd check`, `invowk cmd check policy`,
   `test`, `kani`, or `end-user-smoke`. Standalone packages under
-  `formal/evaluation/` (`verus/proofs`, `verus/drift`, `stateright-shared`,
-  `tasks-concurrency`) stay excluded in the root `Cargo.toml`.
+  `formal/evaluation/` (`verus/proofs`, `verus/drift`) and `formal/models/`
+  stay excluded in the root `Cargo.toml`.
+- **Promoted Stateright and Loom lanes.** `invowk cmd formal stateright`
+  (`--full` for exhaustive 8-step `SingleWindowScope`) and
+  `invowk cmd formal loom` run `scripts/formal-models.sh` with `1..=4`
+  bounded worker threads, an isolated `target/formal-models` directory, and a
+  `16G` `with-memory-cap.sh` scope (`formal-concurrency.yml` on path-filtered
+  PRs/pushes plus weekly/manual `--full`). `invowk cmd check formal-models-policy`
+  and `invowk cmd check formal-models-lane` (in `invowk cmd check policy`)
+  verify that `formal/models/` stays excluded from root `Cargo.lock` and
+  that the `formal-models` feature never enters shipping builds (`cargo check
+  -p lushtext --bins --locked`, `cargo-sources.json`, `workspace-hack`).
 - **Pin.** `[rust].kani_version` in `scripts/tooling-pins.toml`, currently `0.68.0` (CBMC 6.11.0), is
   the only copy: `.github/workflows/kani.yml`'s `shards` job derives it from
   the `invowkfile.cue`. Kani pins its own nightly, independent of
@@ -774,7 +791,7 @@ are in [`testing.md`](./testing.md). This section covers the lane.
   `RUSTC_WRAPPER` / `CARGO_BUILD_RUSTC_WRAPPER`, and isolating `target/miri`.
   Scheduled weekly and path-filtered on PRs/`main` via
   `.github/workflows/miri.yml`; self-tested offline in
-  `invowk cmd check miri-lane`. Kani stays the single formal verification tool.
+  `invowk cmd check miri-lane`.
 - **Proof strength.** `ORACLES` in `scripts/kani-shards.py` maps every
   Kani-checked module (optionally scoped to named functions) to its harnesses,
   cheapest first, with each harness's measured local seconds and a `ci` or

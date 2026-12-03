@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! `stateright` model driving the real `lushtext_services::persistence::draft_service::journal_model`
-//! directly (Track B2 of `evaluate-complementary-verification-lanes`).
+//! directly (no `env.rs` copy or scratch-worktree patch).
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -343,12 +343,8 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> SharedJournalMo
     }
 }
 
-impl<
-        S: Scope + Clone + Send + Sync + 'static,
-        const IDS: usize,
-        const W: usize,
-        const P: usize,
-    > Model for SharedJournalModel<S, IDS, W, P>
+impl<S: Scope + Clone + Send + Sync + 'static, const IDS: usize, const W: usize, const P: usize>
+    Model for SharedJournalModel<S, IDS, W, P>
 where
     Journal<S, IDS, W, P>: Clone + std::fmt::Debug + std::hash::Hash + Eq + Send + Sync,
 {
@@ -455,13 +451,9 @@ where
 
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
-            Property::always("S1", |_, s: &Self::State| {
-                s.journal.acceptance_is_durable()
-            }),
+            Property::always("S1", |_, s: &Self::State| s.journal.acceptance_is_durable()),
             Property::always("S2", |_, s: &Self::State| !s.cleanup_unsafe),
-            Property::always("S3", |_, s: &Self::State| {
-                s.journal.delete_ordering_holds()
-            }),
+            Property::always("S3", |_, s: &Self::State| s.journal.delete_ordering_holds()),
             Property::always("S4", |_, s: &Self::State| {
                 let (reconciled, explained) = s.journal.trust_is_founded();
                 reconciled && explained
@@ -492,32 +484,23 @@ pub struct L1Outcome {
 /// using `stateright` to enumerate all reachable 3-step prefix states, then draining the lane
 /// and stepping `l1_steps` fault-free pass actions.
 #[must_use]
-pub fn check_l1_prefix3(l1_steps: usize, threads: usize) -> L1Outcome {
-    use stateright::Checker;
-    let prefix_model = SharedJournalModel::<SingleWindowScope, 3, 1, 1>::new(3, false, false);
-    // Use BFS with count_steps=true? No: with prefix length 3, depth-bound=false is slightly larger
-    // than prefix-only, wait: Kani's L1 starts with Startup(Fault::None) and takes 3 arbitrary steps.
-    // Exploring BFS with count_steps=true collects every reachable state at n <= 3, and we check n == 3
-    // (or all n <= 3; since no-ops are pruned in next_state, any prefix of <=3 effective steps is
-    // equivalent to 3 steps with no-ops).
+pub fn check_l1_prefix3(l1_steps: usize) -> L1Outcome {
     let model = SharedJournalModel::<SingleWindowScope, 3, 1, 1>::new(3, false, true);
-    let _ = prefix_model;
     let mut visited = HashSet::new();
     let mut frontier = model.init_states();
     for s in &frontier {
         visited.insert(s.journal.clone());
     }
-    let _ = threads;
     for _depth in 0..3 {
         let mut next_frontier = Vec::new();
         for s in frontier {
             let mut actions = Vec::new();
             model.actions(&s, &mut actions);
             for a in actions {
-                if let Some(ns) = model.next_state(&s, a) {
-                    if visited.insert(ns.journal.clone()) {
-                        next_frontier.push(ns);
-                    }
+                if let Some(ns) = model.next_state(&s, a)
+                    && visited.insert(ns.journal.clone())
+                {
+                    next_frontier.push(ns);
                 }
             }
         }
@@ -539,7 +522,6 @@ pub fn check_l1_prefix3(l1_steps: usize, threads: usize) -> L1Outcome {
                 continue;
             }
             dirty_cases_checked += 1;
-            // Enumerate all `RestoreApply` ending branches during drain + pass.
             let mut active = vec![journal.clone()];
             for _ in 0..3 {
                 let mut next_active = Vec::new();
@@ -616,15 +598,8 @@ pub fn check_l1_prefix3(l1_steps: usize, threads: usize) -> L1Outcome {
                             for ending in ADMITTED_ENDINGS {
                                 let mut nj = j.clone();
                                 let mut c = TreeChoices::new_fixed(0, Some(ending));
-                                let _ = step_panic_safe(
-                                    &mut nj,
-                                    &mut c,
-                                    0,
-                                    0,
-                                    action,
-                                    id,
-                                    Fault::None,
-                                );
+                                let _ =
+                                    step_panic_safe(&mut nj, &mut c, 0, 0, action, id, Fault::None);
                                 next_active.push(nj);
                             }
                         } else {
@@ -656,15 +631,52 @@ pub fn check_l1_prefix3(l1_steps: usize, threads: usize) -> L1Outcome {
         }
     }
 
-    // Keep unused import check clean when `Checker` is referenced in helper signatures if needed.
-    let _ = <SharedJournalModel<SingleWindowScope, 3, 1, 1> as Model>::properties;
-    fn _assert_checker<M: Model>(_c: &dyn Checker<M>) {}
-
     L1Outcome {
         unique_prefix_states: visited.len(),
         dirty_cases_checked,
         violations,
         lane_drain_failures,
         sample_violation,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stateright::{Checker, HasDiscoveries};
+
+    #[test]
+    fn calibration_l1_six_steps_violates_and_seven_steps_holds() {
+        install_quiet_model_panic_hook();
+        let six = check_l1_prefix3(6);
+        assert!(
+            six.violations > 0,
+            "calibration: 6 fault-free pass steps must fail L1"
+        );
+        let seven = check_l1_prefix3(7);
+        assert_eq!(seven.lane_drain_failures, 0);
+        assert_eq!(seven.violations, 0, "7 steps must hold L1: {seven:?}");
+    }
+
+    #[test]
+    fn calibration_k3_k8_multi_process_violates_s1_and_no_body_without_entry() {
+        install_quiet_model_panic_hook();
+        let model = SharedJournalModel::<K3Scope, 3, 1, 2>::new(6, false, true);
+        let checker = model
+            .checker()
+            .threads(2)
+            .finish_when(HasDiscoveries::AllOf(
+                ["S1", "NoBodyWithoutEntry"].into_iter().collect(),
+            ))
+            .spawn_dfs()
+            .join();
+        assert!(
+            checker.discovery("S1").is_some(),
+            "K8 must catch S1 multi-process loss"
+        );
+        assert!(
+            checker.discovery("NoBodyWithoutEntry").is_some(),
+            "K8 must catch body-without-entry loss"
+        );
     }
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! `loom` weak-memory and interleaving checks of `crates/gtk-lush/tasks/src/lib.rs`
-//! (Track B2 of `evaluate-complementary-verification-lanes`).
+//! `loom` weak-memory and interleaving checks of `crates/gtk-lush/tasks/src/lib.rs`.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -202,7 +201,9 @@ impl Drop for CompletionUnwindGuard<'_> {
                 }
             };
             if rearm {
-                self.proto.delivery_dispatches.fetch_add(1, Ordering::SeqCst);
+                self.proto
+                    .delivery_dispatches
+                    .fetch_add(1, Ordering::SeqCst);
             }
         }
     }
@@ -281,10 +282,7 @@ fn deliver_one_completion(
     unwind_guard.disarmed_normally = true;
 }
 
-fn drain_pending_tasks_source(
-    proto: &Arc<Proto>,
-    handles: &mut Vec<thread::JoinHandle<()>>,
-) {
+fn drain_pending_tasks_source(proto: &Arc<Proto>, handles: &mut Vec<thread::JoinHandle<()>>) {
     proto.wake_armed.store(false, Ordering::SeqCst);
     while let Some(id) = proto.pop_pending_task() {
         if let Some(slot_guard) = proto.try_acquire_slot() {
@@ -299,10 +297,7 @@ fn drain_pending_tasks_source(
     }
     let cond_pc = proto.pending_count.load(Ordering::SeqCst);
     let cond_at = proto.active_threads.load(Ordering::SeqCst);
-    if !proto.skip_rearm_mutant
-        && cond_pc > 0
-        && cond_at < proto.limit
-    {
+    if !proto.skip_rearm_mutant && cond_pc > 0 && cond_at < proto.limit {
         proto.arm_pending_wake();
     }
 }
@@ -320,8 +315,6 @@ fn calibration_relaxed_wake_mutant_loses_wakeup() {
         inner.relaxed_mutant = true;
         let proto = Arc::new(inner);
 
-        // Pre-acquire the single slot on thread 1 so thread 2's try_acquire fails
-        // and enters enqueue_pending_task while thread 1 concurrently releases.
         let slot = proto.try_acquire_slot().expect("slot 1 available");
         let t1 = thread::spawn(move || {
             drop(slot);
@@ -355,7 +348,6 @@ fn calibration_slot_guard_main_vs_worker_drop() {
         let main_id = thread::current().id();
         let proto = Proto::new(1, main_id);
 
-        // Case 1: SlotGuard dropped directly on worker (e.g., if WorkCleanup were bypassed).
         let slot = proto.try_acquire_slot().unwrap();
         let p_worker = Arc::clone(&proto);
         let worker = thread::spawn(move || {
@@ -395,7 +387,6 @@ fn loom_bounded_dispatch_and_pending_drain() {
             assert!(proto.active_threads.load(Ordering::Acquire) <= proto.limit);
         }
 
-        // Concurrently pump one completion while initial workers are running/delivering.
         deliver_one_completion(&proto, &slab, &mut completed, false);
         drain_pending_tasks_source(&proto, &mut handles);
 
@@ -404,7 +395,6 @@ fn loom_bounded_dispatch_and_pending_drain() {
             deliver_one_completion(&proto, &slab, &mut completed, false);
             drain_pending_tasks_source(&proto, &mut handles);
         }
-        // Drain any remaining completions.
         for _ in 0..3 {
             deliver_one_completion(&proto, &slab, &mut completed, false);
         }
@@ -445,7 +435,6 @@ fn loom_work_cleanup_and_completion_unwind_guard() {
         w2.join().unwrap();
 
         let dispatches_before = proto.delivery_dispatches.load(Ordering::SeqCst);
-        // First completion's `then` panics -> CompletionUnwindGuard must re-arm for id2.
         deliver_one_completion(&proto, &slab, &mut completed, true);
         let dispatches_after_unwind = proto.delivery_dispatches.load(Ordering::SeqCst);
         assert!(
@@ -523,8 +512,6 @@ fn loom_concurrent_release_and_drain_no_lost_wakeup() {
         let mut handles = Vec::new();
         drain_pending_tasks_source(&proto, &mut handles);
         releaser.join().unwrap();
-        // If `wake_armed` was set during/after `drain_pending_tasks_source`, a follow-up
-        // drain runs; if not, `pending_count` must already be 0!
         if proto.wake_armed.load(Ordering::SeqCst) {
             drain_pending_tasks_source(&proto, &mut handles);
         }
@@ -537,7 +524,6 @@ fn loom_concurrent_release_and_drain_no_lost_wakeup() {
         for h in handles {
             h.join().unwrap();
         }
-        // Drain final completion queue so SlotGuards drop cleanly.
         let mut lane = proto.completions.lock().unwrap();
         lane.queue.clear();
         lane.armed = false;
