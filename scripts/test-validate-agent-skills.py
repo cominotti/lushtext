@@ -55,6 +55,8 @@ class ValidatorFixture:
         data_safety_skill: str = "routing-root",
         data_safety_suffixes: tuple[str, ...] = ("src/ui",),
         data_safety_keywords: tuple[str, ...] = ("file I/O",),
+        architecture_skill: str = "routing-root",
+        architecture_suffixes: tuple[str, ...] = ("src/ui",),
     ) -> None:
         implicit_rows = "\n".join(
             f'{name} = {str(value).lower()}' for name, value in implicit.items()
@@ -65,6 +67,7 @@ class ValidatorFixture:
             f'{{ keyword = "{keyword}", pattern = "fixture_{index}" }}'
             for index, keyword in enumerate(data_safety_keywords)
         )
+        arch_suffix_rows = ", ".join(f'"{suffix}"' for suffix in architecture_suffixes)
         (self.root / "skill-policy.toml").write_text(
             "schema_version = 1\n"
             'excluded_prefixes = ["openspec-", "speckit-"]\n\n'
@@ -80,6 +83,9 @@ class ValidatorFixture:
             f'skill = "{data_safety_skill}"\n'
             f"path_suffixes = [{suffix_rows}]\n"
             f"content_patterns = [{pattern_rows}]\n\n"
+            "[architecture]\n"
+            f'skill = "{architecture_skill}"\n'
+            f"path_suffixes = [{arch_suffix_rows}]\n\n"
             "[filesystem_contract]\n"
             "paths = []\n\n"
             "[release]\n"
@@ -337,6 +343,86 @@ class AgentSkillValidatorTests(unittest.TestCase):
         errors = VALIDATOR.validate_skills(self.root)
         self.assertTrue(any("is not a regex" in error for error in errors), errors)
 
+    def test_architecture_triggers_must_stay_inside_the_skill_description(self) -> None:
+        self.assertEqual(self.errors(), [])
+        self.fixture.write_policy(
+            implicit={"routing-root": True},
+            umbrella="routing-root",
+            architecture_suffixes=("src/ui", "lushtext-model/src"),
+        )
+        errors = self.errors()
+        self.assertTrue(
+            any("architecture path suffix 'lushtext-model/src' is not named" in error for error in errors),
+            errors,
+        )
+        self.assertFalse(any("architecture path suffix 'src/ui'" in error for error in errors), errors)
+
+        self.fixture.write_policy(
+            implicit={"routing-root": True},
+            umbrella="routing-root",
+            architecture_skill="gone-away",
+        )
+        errors = self.errors()
+        self.assertTrue(any("registered skill is missing: gone-away" in error for error in errors), errors)
+
+        self.fixture.write_policy(
+            implicit={"routing-root": True},
+            umbrella="routing-root",
+        )
+        policy_path = self.root / "skill-policy.toml"
+        raw_policy = policy_path.read_text(encoding="utf-8")
+        for target, replacement, expected_error in (
+            ('path_suffixes = ["src/ui"]\n', "path_suffixes = []\n", "architecture.path_suffixes"),
+            ('path_suffixes = ["src/ui"]\n', 'path_suffixes = "src/ui"\n', "architecture.path_suffixes"),
+            ('path_suffixes = ["src/ui"]\n', "path_suffixes = 123\n", "architecture.path_suffixes"),
+            ('path_suffixes = ["src/ui"]\n', 'path_suffixes = ["src/ui/"]\n', "architecture.path_suffixes"),
+            ('skill = "routing-root"\npath_suffixes = ["src/ui"]\n', 'skill = "   "\npath_suffixes = ["src/ui"]\n', "architecture.skill"),
+            ('[architecture]\nskill = "routing-root"\npath_suffixes = ["src/ui"]\n', '[architecture]\nskill = "routing-root"\npath_suffixes = ["src/ui"]\nextra = true\n', "architecture policy has unsupported shape"),
+            ('[architecture]\nskill = "routing-root"\npath_suffixes = ["src/ui"]\n', "", "unsupported or missing top-level registry keys"),
+        ):
+            policy_path.write_text(raw_policy.replace(target, replacement), encoding="utf-8")
+            errors = VALIDATOR.validate_skills(self.root)
+            self.assertTrue(any(expected_error in error for error in errors), f"{target!r}: {errors}")
+
+        self.fixture.add_skill(
+            "rust-hex-arch",
+            frontmatter=(
+                "name: rust-hex-arch\n"
+                'description: "Architecture review under ui/ code."'
+            ),
+            openai=(
+                "interface:\n"
+                '  display_name: "Rust Hex Architecture"\n'
+                '  short_description: "Review Rust boundaries, CQS, and domain design"\n'
+                '  default_prompt: "Use $rust-hex-arch to review boundaries."\n'
+                "policy:\n"
+                "  allow_implicit_invocation: false\n"
+            ),
+        )
+        self.fixture.write_policy(
+            implicit={"routing-root": True, "rust-hex-arch": True},
+            umbrella="routing-root",
+            architecture_skill="rust-hex-arch",
+        )
+        errors = self.errors()
+        self.assertTrue(
+            any("rust-hex-arch must set allow_implicit_invocation: true" in error for error in errors),
+            errors,
+        )
+
+    def test_rejects_oversized_or_angle_bracket_skill_description(self) -> None:
+        self.fixture.add_skill(
+            "too-long",
+            frontmatter=f'name: too-long\ndescription: "{"x" * 1025}"',
+        )
+        self.fixture.add_skill(
+            "angle-brackets",
+            frontmatter='name: angle-brackets\ndescription: "Use for <bad> descriptions."',
+        )
+        errors = self.errors()
+        self.assertTrue(any("too-long" in e and "1024 characters" in e for e in errors), errors)
+        self.assertTrue(any("angle-brackets" in e and "angle brackets" in e for e in errors), errors)
+
 
 class RuleFrontmatterTests(unittest.TestCase):
     """Prove each rule-scope finding fires, and that a conforming tree passes.
@@ -507,6 +593,26 @@ class RuleFrontmatterTests(unittest.TestCase):
         self.assertTrue(any("no rule files found" in error for error in self.errors()))
         empty = Path(self.tempdir.name) / "absent"
         self.assertTrue(any("rules root is missing" in error for error in VALIDATOR.validate_rules(empty)))
+
+    def test_openspec_paths_globs_pass_dead_glob_validation(self) -> None:
+        self.write_rule(
+            "openspec-aware.md",
+            "---\n"
+            "description: OpenSpec-aware rule\n"
+            "paths:\n"
+            '  - "**/*.rs"\n'
+            '  - "openspec/changes/**/*.md"\n'
+            '  - "openspec/specs/**/*.md"\n'
+            "---\n\n# Body\n",
+        )
+        tracked_with_openspec = (
+            *self.TRACKED,
+            "openspec/changes/archive/2026-04-14-add-minimap/design.md",
+            "openspec/specs/agent-guidance-loading/spec.md",
+        )
+        self.assertEqual(self.errors(tracked=tracked_with_openspec), [])
+        dead = [e for e in self.errors() if "matches no tracked file" in e]
+        self.assertEqual(len(dead), 2, dead)
 
 
 if __name__ == "__main__":

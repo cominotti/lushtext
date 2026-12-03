@@ -390,6 +390,19 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-model/src/document/surrounding_text.rs` | `SURROUNDING_WINDOW_CHARS` | 1,024 | presentation cap | up from 1,024: context an input method receives (D12) |
 | `crates/lushtext-model/src/document/surrounding_text.rs` | `SURROUNDING_MAX_SELECTION_CHARS` | 8,192 | presentation cap | up from 8,192: selection an input method receives (D12) |
 
+### `crates/lushtext-model/src/persistence/migration_ledger/protocol.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-model/src/persistence/migration_ledger/protocol.rs` | `PROTOCOL_KIND_COUNT` | 6 | out: tool | verification model scope (Kani harnesses and conformance driver; matches `MigrationKind::ALL.len()`) |
+
+### `crates/lushtext-model/src/persistence/orphan_relink.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-model/src/persistence/orphan_relink.rs` | `ORPHAN_SUGGESTION_MAX_CANDIDATES` | 512 | cap | maximum workspace candidate paths checked during bounded advisory matching per orphan (`move-files-and-relink-orphaned-sidecars`) |
+| `crates/lushtext-model/src/persistence/orphan_relink.rs` | `ORPHAN_SUGGESTION_MAX_MILLIS` | 50 | out: time | wall-clock millisecond cap per orphan advisory candidate scan (`move-files-and-relink-orphaned-sidecars`) |
+
 ### `crates/lushtext-model/src/persistence/recent_document.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
@@ -397,13 +410,6 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-model/src/persistence/recent_document.rs` | `age_label::MINUTE` | 60 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
 | `crates/lushtext-model/src/persistence/recent_document.rs` | `age_label::HOUR` | 3,600 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
 | `crates/lushtext-model/src/persistence/recent_document.rs` | `age_label::DAY` | 86,400 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
-
-### `crates/lushtext-model/src/persistence/sidecar_identity.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-model/src/persistence/sidecar_identity.rs` | `stable_bytes_hash::FNV_OFFSET` | 14,695,981,039,346,656,037 | out: code | exit code, errno or hash constant (D1) |
-| `crates/lushtext-model/src/persistence/sidecar_identity.rs` | `stable_bytes_hash::FNV_PRIME` | 1,099,511,628,211 | out: code | exit code, errno or hash constant (D1) |
 
 ### `crates/lushtext-model/src/workspace/content_search.rs`
 
@@ -662,12 +668,6 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-services/src/persistence/format_upgrade/diagnostics.rs` | `REPLACE_JOURNAL_SCAN_MAX_ENTRIES` | 16,384 | presentation cap | up from 10,000: equal to JOURNAL_SCAN_MAX_ENTRIES (asserted); M12 (D12) |
 | `crates/lushtext-services/src/persistence/format_upgrade/diagnostics.rs` | `DRAFT_BODY_SCAN_MAX_ENTRIES` | 2,048 | cap | power of two |
 
-### `crates/lushtext-services/src/persistence/json_format.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-services/src/persistence/json_format.rs` | `SUPPORTED_JSON_VERSION` | 1 | out: identifier | format version, discriminant or sentinel (D1) |
-
 ### `crates/lushtext-services/src/persistence/local_history_service.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
@@ -684,6 +684,13 @@ marking new ones `UNCLASSIFIED`; review the diff).
 |---|---|---|---|---|
 | `crates/lushtext-services/src/persistence/migration_ledger.rs` | `MAX_MIGRATION_ATTEMPTS` | 4 | retry budget | rounded up (D6) |
 
+### `crates/lushtext-services/src/persistence/orphan_relink.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-services/src/persistence/orphan_relink.rs` | `SIDECAR_SCAN_MAX_ENTRIES` | 4,096 | cap | power of two; bounded per-kind JSON sidecar scan cap during orphan discovery |
+| `crates/lushtext-services/src/persistence/orphan_relink.rs` | `LOCAL_HISTORY_SCAN_MAX_LINEAGES` | 4,096 | cap | power of two; bounded local-history lineage directory scan cap during orphan discovery |
+
 ### `crates/lushtext-services/src/persistence/recent_documents.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
@@ -693,12 +700,12 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-services/src/persistence/recent_documents.rs` | `MAX_RECENT_LOAD_CANDIDATES` | 512 | derived | computed from named inputs; not rounded (D2) |
 | `crates/lushtext-services/src/persistence/recent_documents.rs` | `MAX_RECENT_LOAD_DIAGNOSTICS` | 32 | presentation cap | up from 20: 32 bounded messages, no timed path (D12, task 9.4) |
 
-### `crates/lushtext-services/src/persistence/recovery_metadata.rs`
+### `crates/lushtext-services/src/persistence/recovery_metadata/mod.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
 |---|---|---|---|---|
-| `crates/lushtext-services/src/persistence/recovery_metadata.rs` | `DEFAULT_MAX_METADATA_BYTES` | 16,777,216 | presentation cap | up from 16,777,216: past it metadata is refused (D12) |
-| `crates/lushtext-services/src/persistence/recovery_metadata.rs` | `MAX_QUARANTINE_NAME_ATTEMPTS` | 64 | retry budget | power of two |
+| `crates/lushtext-services/src/persistence/recovery_metadata/mod.rs` | `DEFAULT_MAX_METADATA_BYTES` | 16,777,216 | presentation cap | up from 16,777,216: past it metadata is refused (D12) |
+| `crates/lushtext-services/src/persistence/recovery_metadata/mod.rs` | `MAX_QUARANTINE_NAME_ATTEMPTS` | 64 | retry budget | power of two |
 
 ### `crates/lushtext-services/src/search/content_search/replace/mod.rs`
 
@@ -1033,6 +1040,18 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | File | Constant | Value | Kind | Rounding or reason |
 |---|---|---|---|---|
 | `crates/lushtext-ui/src/ui/preferences/data_page.rs` | `DATA_DETAILS_MAX_ROWS_PER_GROUP` | 32 | presentation cap | up from 32: rows listed before the omitted-count row (D12) |
+
+### `crates/lushtext-ui/src/ui/preferences/migration_diagnostics.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-ui/src/ui/preferences/migration_diagnostics.rs` | `MIGRATION_DIAGNOSTICS_MAX_RENDERED_ROWS` | 32 | presentation cap | up from 32: unresolved migration rows rendered before the omitted-count summary row (D12) |
+
+### `crates/lushtext-ui/src/ui/preferences/orphan_relink.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-ui/src/ui/preferences/orphan_relink.rs` | `ORPHAN_RELINK_MAX_RENDERED_ROWS` | 32 | presentation cap | up from 32: orphaned sidecar rows rendered before the omitted-count summary row (D12) |
 
 ### `crates/lushtext-ui/src/ui/preferences/preserved_drafts.rs`
 

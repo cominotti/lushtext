@@ -161,5 +161,5 @@ pub mod units;
 pub use generations::*;
 pub use ids::*;
 pub use shared::{SharedPath, SharedPaths, SharedStr};
-pub use timestamps::{MonotonicMicros, UnixMillis, UnixSecs};
+pub use timestamps::{FileTimestamp, MonotonicMicros, UnixMillis, UnixSecs};
 pub use units::{Bytes, CharCount, InvalidTabWidth, LineIndex, LineNumber, Micros, Sp, TabWidth};

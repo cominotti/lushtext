@@ -140,12 +140,13 @@ jobs:
       - name: Setup pinned tooling
         uses: ./.github/actions/setup-tooling
         with:
-          tools: invowk ruff ty
+          tools: invowk ruff ty cue
           cache-key-os: ubuntu
 
       - name: Run formatting and script policy audits
         env:
           LUSHTEXT_REQUIRE_PYTHON_TOOLS: "1"
+          LUSHTEXT_REQUIRE_CUE: "1"
         run: invowk cmd verify pre-commit-tooling
 
   lint:
@@ -193,7 +194,7 @@ jobs:
       - name: Setup pinned tooling
         uses: ./.github/actions/setup-tooling
         with:
-          tools: invowk ruff ty
+          tools: invowk ruff ty cue
           cache-key-os: fedora-45
 
       - name: Check invowkfile
@@ -251,6 +252,11 @@ jobs:
         env:
           LUSHTEXT_REQUIRE_PYTHON_TOOLS: "1"
         run: invowk cmd check python-hygiene
+
+      - name: Persistent JSON schemas (CUE)
+        env:
+          LUSHTEXT_REQUIRE_CUE: "1"
+        run: invowk cmd check json-schemas
 
       - name: Blueprint template drift and contract
         run: invowk cmd check blueprint

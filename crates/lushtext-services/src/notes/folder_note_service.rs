@@ -9,6 +9,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use crate::filesystem::write as fs_write;
 use crate::filesystem::{
     DirectoryScanPolicy, metadata as fs_metadata, mutate as fs_mutate, tree as fs_tree,
 };
@@ -140,8 +142,13 @@ pub fn folder_notes_dir(data_dir: &Path) -> PathBuf {
     AppDataLayout::new(data_dir).path(AppDataLocation::FolderNotes)
 }
 
-fn legacy_folder_notes_dir(data_dir: &Path) -> PathBuf {
+pub(crate) fn legacy_folder_notes_dir(data_dir: &Path) -> PathBuf {
     AppDataLayout::new(data_dir).path(AppDataLocation::LegacyFolderNotes)
+}
+
+#[cfg(test)]
+pub(crate) fn legacy_folder_note_envelope_kind() -> &'static str {
+    crate::persistence::json_format::KIND_LEGACY_WORKSPACE_NOTE_SIDECAR
 }
 
 fn folder_note_sidecar_path(data_dir: &Path, identity: &FolderNoteIdentity) -> PathBuf {
@@ -292,14 +299,27 @@ pub fn save_document(
     data_dir: &Path,
     document: &FolderNoteDocument,
 ) -> Result<(), FolderNoteError> {
+    let path = folder_note_sidecar_path(data_dir, &document.identity);
+    let _guard = if document.note.is_empty() {
+        crate::persistence::recovery_metadata::acquire_existing_parent_target_guard(&path)?
+    } else {
+        Some(crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&path)?)
+    };
+    save_document_guarded(data_dir, &path, document)
+}
+
+fn save_document_guarded(
+    data_dir: &Path,
+    path: &Path,
+    document: &FolderNoteDocument,
+) -> Result<(), FolderNoteError> {
     if document.note.is_empty() {
         return delete_sidecar_file(data_dir, &document.identity);
     }
 
-    let path = folder_note_sidecar_path(data_dir, &document.identity);
     Ok(note_storage::save_json_file_recovering(
         data_dir,
-        &path,
+        path,
         RecoveryMetadataClass::FolderNoteSidecar,
         document,
     )?)
@@ -313,6 +333,9 @@ pub fn save_document(
 /// sidecar cannot be deleted.
 pub fn delete_for_folder(data_dir: &Path, folder: &Path) -> Result<(), FolderNoteError> {
     let identity = resolve_folder_note_identity(folder)?;
+    let path = folder_note_sidecar_path(data_dir, &identity);
+    let _guard =
+        crate::persistence::recovery_metadata::acquire_existing_parent_target_guard(&path)?;
     delete_sidecar_file(data_dir, &identity)
 }
 
@@ -328,6 +351,122 @@ fn delete_sidecar_file(
             .map_err(|source| FolderNoteError::DeleteSidecar { path, source })?;
     }
     Ok(())
+}
+
+/// Delete one orphaned folder-note sidecar file directly by `sidecar_id`.
+pub(crate) fn delete_sidecar_by_id(
+    data_dir: &Path,
+    sidecar_id: &lushtext_model::values::SidecarId,
+) -> Result<(), FolderNoteError> {
+    let filename = note_storage::sidecar_filename(sidecar_id);
+    for path in [
+        folder_notes_dir(data_dir).join(&filename),
+        legacy_folder_notes_dir(data_dir).join(&filename),
+    ] {
+        fs_mutate::remove_file_if_exists(&path)
+            .map_err(|source| FolderNoteError::DeleteSidecar { path, source })?;
+    }
+    Ok(())
+}
+
+/// Explicitly relink one orphaned folder-note sidecar (modern or legacy
+/// `workspace-notes/`) to `new_folder`, preserving both sides if `new_folder`
+/// already holds another distinct non-empty note.
+pub(crate) fn relink_sidecar_by_id(
+    data_dir: &Path,
+    source_sidecar_id: &lushtext_model::values::SidecarId,
+    new_folder: &Path,
+) -> Result<note_storage::NoteRelinkOutcome, FolderNoteError> {
+    use lushtext_model::persistence::orphan_relink::policy::{RelinkConflictDecision, RelinkKind};
+
+    let filename = note_storage::sidecar_filename(source_sidecar_id);
+    let primary_path = folder_notes_dir(data_dir).join(&filename);
+    let primary_load = note_storage::load_json_file_recovering::<FolderNoteDocument>(
+        data_dir,
+        &primary_path,
+        RecoveryMetadataClass::FolderNoteSidecar,
+    );
+    note_storage::trace_recovery_diagnostics(&primary_load.diagnostics);
+
+    let (source_path, doc) = if let Some(doc) = primary_load.value {
+        (primary_path, doc)
+    } else {
+        let legacy_path = legacy_folder_notes_dir(data_dir).join(&filename);
+        let legacy_load = note_storage::load_json_file_recovering::<FolderNoteDocument>(
+            data_dir,
+            &legacy_path,
+            RecoveryMetadataClass::FolderNoteSidecar,
+        );
+        note_storage::trace_recovery_diagnostics(&legacy_load.diagnostics);
+        let Some(doc) = legacy_load.value else {
+            return Err(FolderNoteError::DeleteSidecar {
+                path: primary_path,
+                source: std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "orphaned folder-note sidecar missing",
+                ),
+            });
+        };
+        (legacy_path, doc)
+    };
+
+    let new_identity = resolve_folder_note_identity(new_folder)?;
+    let new_sidecar_path = folder_note_sidecar_path(data_dir, &new_identity);
+    let _guard = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(
+        &new_sidecar_path,
+    )?;
+
+    let target_load = load_for_identity_recovering(
+        data_dir,
+        &new_identity,
+        Bytes::from_bytes(crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES),
+    );
+    let existing_text = target_load
+        .document
+        .as_ref()
+        .map(|existing| existing.note.text.as_str());
+    let decision = note_storage::note_relink_conflict_decision(
+        RelinkKind::FolderNote,
+        source_path == new_sidecar_path,
+        existing_text,
+        doc.note.text.as_str(),
+    );
+    if matches!(decision, RelinkConflictDecision::KeepTargetRejectOverwrite) {
+        return Ok(note_storage::NoteRelinkOutcome::ConflictPreserved);
+    }
+    if target_load
+        .document
+        .as_ref()
+        .is_some_and(|existing| existing.note.text == doc.note.text)
+        && source_path != new_sidecar_path
+    {
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            FolderNoteError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+        return Ok(note_storage::NoteRelinkOutcome::Relinked(
+            new_identity.sidecar_id,
+        ));
+    }
+
+    let updated = FolderNoteDocument {
+        identity: new_identity.clone(),
+        note: doc.note,
+    };
+    save_document_guarded(data_dir, &new_sidecar_path, &updated)?;
+    if source_path != new_sidecar_path {
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            FolderNoteError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+    }
+    Ok(note_storage::NoteRelinkOutcome::Relinked(
+        new_identity.sidecar_id,
+    ))
 }
 
 /// Move folder-note sidecars after an in-app folder-directory rename.
@@ -390,16 +529,25 @@ pub fn move_folder_tree(
             let new_sidecar_path = folder_note_sidecar_path(data_dir, &new_identity);
             // Per-item isolation; `SidecarMigrationTally` documents the failure
             // mode this prevents.
-            let outcome =
+            // Hold TargetWriteGuard across target read -> merge -> write so a
+            // concurrent save on `new_folder` cannot be overwritten.
+            let outcome = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(
+                &new_sidecar_path,
+            )
+            .map_err(FolderNoteError::from)
+            .and_then(|_guard| {
                 merge_folder_note_target(data_dir, &new_sidecar_path, document, new_identity)
-                    .and_then(|document| save_document(data_dir, &document))
+                    .and_then(|document| {
+                        save_document_guarded(data_dir, &new_sidecar_path, &document)
+                    })
                     .and_then(|()| {
                         if sidecar_path == new_sidecar_path {
                             Ok(())
                         } else {
                             remove_obsolete_sidecar(&sidecar_path)
                         }
-                    });
+                    })
+            });
             tally.record(&sidecar_path, outcome);
         }
     }
@@ -1105,5 +1253,89 @@ mod tests {
             !fs_metadata::exists(&corrupt_sidecar),
             "corrupt sidecar should be moved out of normal load path"
         );
+    }
+
+    #[test]
+    fn move_folder_tree_holds_target_write_guard_across_read_merge_write() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let dir = TempDir::new().expect("tempdir");
+        let old_folder = dir.path().join("old-workspace");
+        let new_folder = dir.path().join("new-workspace");
+        create_dir(&old_folder);
+        create_dir(&new_folder);
+
+        let old_identity = resolve_folder_note_identity(&old_folder).expect("old identity");
+        let new_identity = resolve_folder_note_identity(&new_folder).expect("new identity");
+        let new_sidecar_path = folder_note_sidecar_path(dir.path(), &new_identity);
+
+        save_document(
+            dir.path(),
+            &FolderNoteDocument {
+                identity: old_identity,
+                note: RichNoteBody {
+                    text: "older source folder note".to_string(),
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(15),
+                },
+            },
+        )
+        .expect("save old folder note");
+        save_document(
+            dir.path(),
+            &FolderNoteDocument {
+                identity: new_identity.clone(),
+                note: RichNoteBody {
+                    text: "stale target folder note".to_string(),
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(10),
+                },
+            },
+        )
+        .expect("save initial target folder note");
+
+        let guard = fs_write::TargetWriteGuard::acquire(&new_sidecar_path).expect("target guard");
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_bg = Arc::clone(&finished);
+        let data_dir = dir.path().to_path_buf();
+        let old_bg = old_folder;
+        let new_bg = new_folder.clone();
+        let handle = std::thread::spawn(move || {
+            let result = move_folder_tree(&data_dir, &old_bg, &new_bg);
+            finished_bg.store(true, Ordering::SeqCst);
+            result
+        });
+
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "move_folder_tree must block on TargetWriteGuard before reading target sidecar"
+        );
+
+        note_storage::save_json_file_recovering(
+            dir.path(),
+            &new_sidecar_path,
+            RecoveryMetadataClass::FolderNoteSidecar,
+            &FolderNoteDocument {
+                identity: new_identity,
+                note: RichNoteBody {
+                    text: "concurrent newer folder note".to_string(),
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(50),
+                },
+            },
+        )
+        .expect("write concurrent target update under guard");
+        drop(guard);
+
+        let migrated = handle.join().expect("thread").expect("move_folder_tree");
+        assert_eq!(migrated, 1);
+
+        let loaded = load_for_folder(dir.path(), &new_folder)
+            .expect("load merged folder note")
+            .expect("merged folder note exists");
+        assert_eq!(loaded.note.text, "concurrent newer folder note");
     }
 }

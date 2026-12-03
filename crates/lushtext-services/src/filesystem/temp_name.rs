@@ -137,6 +137,7 @@ mod tests {
                 ".manifest.json.recovery-quarantine.4242.38654705671.tmp",
                 ".manifest.json.local-history-copy.4242.38654705671.tmp",
                 ".manifest.json.format-upgrade-backup.4242.38654705671.tmp",
+                ".manifest.json.sidebar-move.4242.38654705671.tmp",
                 ".manifest.json.format-upgrade-manifest.4242.38654705671.tmp",
                 ".manifest.json.format-upgrade-convert.4242.38654705671.tmp",
                 ".manifest.json.style-scheme.4242.38654705671.tmp",

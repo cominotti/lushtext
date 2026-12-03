@@ -14,8 +14,9 @@ use lushtext_services::persistence::format_upgrade::{
 use lushtext_services::persistence::json_format::{
     JsonEnvelopeRef, KIND_BOOKMARK_SIDECAR, KIND_DOCUMENT_NOTE_SIDECAR, KIND_DRAFT_MANIFEST,
     KIND_FOLDER_NOTE_SIDECAR, KIND_LOCAL_HISTORY_INDEX, KIND_MIGRATION_LEDGER,
-    KIND_REPLACE_UNDO_CLEANUP_MARKER, KIND_REPLACE_UNDO_ENTRY, KIND_REPLACE_UNDO_MANIFEST,
-    KIND_SAVED_SEARCHES, KIND_SEARCH_HISTORY, KIND_SESSION, KIND_WORKSPACE_STATE,
+    KIND_RECENT_DOCUMENTS, KIND_REPLACE_UNDO_CLEANUP_MARKER, KIND_REPLACE_UNDO_ENTRY,
+    KIND_REPLACE_UNDO_MANIFEST, KIND_SAVED_SEARCHES, KIND_SEARCH_HISTORY, KIND_SESSION,
+    KIND_WORKSPACE_STATE,
 };
 use serde_json::json;
 
@@ -31,6 +32,7 @@ fn mixed_app_data_inventory_reports_current_v1_without_actions() {
 
     for (relative, kind) in [
         ("workspaces.json", FormatMetadataKind::WorkspaceState),
+        ("recent-documents.json", FormatMetadataKind::RecentDocuments),
         ("session.json", FormatMetadataKind::Session),
         ("drafts/manifest.json", FormatMetadataKind::DraftManifest),
         ("drafts/file-1.draft", FormatMetadataKind::DraftBody),
@@ -77,6 +79,12 @@ fn mixed_app_data_inventory_reports_current_v1_without_actions() {
 
 fn seed_v1_metadata(ctx: &TestContext) {
     write_envelope(ctx, "workspaces.json", KIND_WORKSPACE_STATE, &json!({}));
+    write_envelope(
+        ctx,
+        "recent-documents.json",
+        KIND_RECENT_DOCUMENTS,
+        &json!({"entries": []}),
+    );
     write_envelope(ctx, "session.json", KIND_SESSION, &json!({}));
     write_envelope(ctx, "drafts/manifest.json", KIND_DRAFT_MANIFEST, &json!({}));
     fixture::write_text(&ctx.data_dir().join("drafts/file-1.draft"), "unsaved text");

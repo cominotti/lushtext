@@ -22,7 +22,7 @@ use lushtext_model::persistence::local_history::{
     LocalHistorySnapshotMeta, LocalHistorySnapshotOrigin,
 };
 use lushtext_model::values::{
-    CleanBaselineGeneration, EditGeneration, EditorGeneration, PathGeneration,
+    Bytes, CleanBaselineGeneration, EditGeneration, EditorGeneration, PathGeneration,
     PeriodicHistoryGeneration, Sp,
 };
 use lushtext_services::persistence::local_history_service::LocalHistoryAvailability;
@@ -135,7 +135,7 @@ pub(super) fn viewer_dialog_size(parent_width: Sp, parent_height: Sp) -> (Sp, Sp
 /// Whether one snapshot is a legacy empty baseline row.
 #[must_use]
 pub(super) fn is_empty_baseline_snapshot(meta: &LocalHistorySnapshotMeta) -> bool {
-    meta.origin == LocalHistorySnapshotOrigin::Baseline && meta.byte_len == 0
+    meta.origin == LocalHistorySnapshotOrigin::Baseline && meta.byte_len.is_zero()
 }
 
 /// Whether a legacy empty baseline should be hidden from the browser.
@@ -165,7 +165,9 @@ pub(super) fn filter_visible_snapshots(
         .count();
     let non_empty_periodic_count = snapshots
         .iter()
-        .filter(|meta| meta.origin == LocalHistorySnapshotOrigin::Periodic && meta.byte_len > 0)
+        .filter(|meta| {
+            meta.origin == LocalHistorySnapshotOrigin::Periodic && !meta.byte_len.is_zero()
+        })
         .count();
 
     snapshots
@@ -326,11 +328,11 @@ pub(crate) const fn should_reschedule_periodic_capture(
 
 /// Format one snapshot's origin and size for a row subtitle.
 #[must_use]
-pub(super) fn format_snapshot_meta(origin: LocalHistorySnapshotOrigin, byte_len: u64) -> String {
-    if byte_len == 0 {
+pub(super) fn format_snapshot_meta(origin: LocalHistorySnapshotOrigin, byte_len: Bytes) -> String {
+    if byte_len.is_zero() {
         format!("{} · Empty file", origin.label())
     } else {
-        format!("{} · {}", origin.label(), format_bytes(byte_len))
+        format!("{} · {}", origin.label(), format_bytes(byte_len.as_bytes()))
     }
 }
 
@@ -347,14 +349,15 @@ pub(super) fn format_bytes(byte_len: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lushtext_model::values::ContentSha256;
 
     fn meta(origin: LocalHistorySnapshotOrigin, byte_len: u64) -> LocalHistorySnapshotMeta {
         LocalHistorySnapshotMeta {
             snapshot_id: lushtext_model::values::SnapshotId::from(format!("{origin:?}-{byte_len}")),
             origin,
-            byte_len,
+            byte_len: Bytes::from_bytes(byte_len),
             captured_at_millis: lushtext_model::values::UnixMillis::new(0),
-            content_hash: String::new(),
+            content_sha256: ContentSha256::from_bytes([0; 32]),
         }
     }
 
@@ -530,7 +533,11 @@ mod tests {
         ];
         let visible = filter_visible_snapshots(snapshots);
         assert_eq!(visible.len(), 2);
-        assert!(visible.iter().all(|meta| meta.byte_len > 0));
+        assert!(
+            visible
+                .iter()
+                .all(|meta| meta.byte_len > Bytes::from_bytes(0))
+        );
     }
 
     #[test]
@@ -558,13 +565,19 @@ mod tests {
     #[test]
     fn snapshot_meta_names_an_empty_file_rather_than_zero_bytes() {
         assert_eq!(
-            format_snapshot_meta(LocalHistorySnapshotOrigin::Baseline, 0),
+            format_snapshot_meta(LocalHistorySnapshotOrigin::Baseline, Bytes::from_bytes(0)),
             format!(
                 "{} · Empty file",
                 LocalHistorySnapshotOrigin::Baseline.label()
             )
         );
-        assert!(format_snapshot_meta(LocalHistorySnapshotOrigin::Periodic, 2048).contains("2 KiB"));
+        assert!(
+            format_snapshot_meta(
+                LocalHistorySnapshotOrigin::Periodic,
+                Bytes::from_bytes(2048)
+            )
+            .contains("2 KiB")
+        );
     }
 
     /// Displayed sizes are IEC, like every tier the app names

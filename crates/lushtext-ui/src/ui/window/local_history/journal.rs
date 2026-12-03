@@ -23,11 +23,10 @@ use gtk4::prelude::*;
 use crate::ui::editor_page::LushtextEditorPage;
 use crate::ui::status_bar::MessageKind;
 use lushtext_model::persistence::local_history::LocalHistorySnapshotMeta;
-use lushtext_model::persistence::migration_ledger::MigrationKind;
 use lushtext_services::persistence::recovery_metadata::RecoveryDiagnostic;
 use lushtext_services::{
     filesystem::metadata as fs_metadata, persistence::json_store,
-    persistence::local_history_service, persistence::migration_ledger,
+    persistence::local_history_service,
 };
 
 use crate::ui::window::LushtextWindow;
@@ -183,58 +182,5 @@ impl LushtextWindow {
             });
             simple.set_enabled(enabled);
         }
-    }
-
-    /// Migrate local-history lineages after an in-app sidebar rename.
-    pub(in crate::ui::window) fn migrate_local_history_after_rename(
-        &self,
-        old_path: &Path,
-        new_path: &Path,
-    ) {
-        let old_path = old_path.to_path_buf();
-        let new_path = new_path.to_path_buf();
-        let old_for_move = old_path.clone();
-        let new_for_move = new_path.clone();
-        let window_weak = self.downgrade();
-        spawn_blocking_then(
-            (),
-            move || {
-                let data_dir = json_store::data_dir();
-                // One kind, but the same one-critical-section contract: the
-                // ledger entry and the move share a lock, so a concurrent notes
-                // or local-history rename of the same tree cannot observe this
-                // one half-applied.
-                migration_ledger::run_tracked_rename(
-                    &data_dir,
-                    &old_for_move,
-                    &new_for_move,
-                    &[MigrationKind::LocalHistory],
-                    |rename| {
-                        rename.run_kind(&data_dir, MigrationKind::LocalHistory, || {
-                            local_history_service::move_path_tree(
-                                &data_dir,
-                                &old_for_move,
-                                &new_for_move,
-                            )
-                        })
-                    },
-                )
-            },
-            move |(), result| {
-                if let Err(error) = result {
-                    tracing::error!(
-                        "Failed to migrate local history for {} -> {}: {error}",
-                        old_path.display(),
-                        new_path.display()
-                    );
-                    if let Some(window) = window_weak.upgrade() {
-                        window.publish_status_message(
-                            "Rename succeeded, but local history could not be moved",
-                            MessageKind::Warning,
-                        );
-                    }
-                }
-            },
-        );
     }
 }

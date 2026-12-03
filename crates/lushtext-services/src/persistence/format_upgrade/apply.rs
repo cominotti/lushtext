@@ -5,7 +5,7 @@
 //! Inventory and planning remain read-only. This module is the only part of the
 //! workflow that backs up, converts, removes, or writes app-owned metadata.
 
-use std::io;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -13,11 +13,15 @@ use serde::{Deserialize, Serialize};
 use crate::filesystem::{WriteLabel, write as fs_write};
 use crate::persistence::format_upgrade::backup::{
     BackupSession, FormatBackupError, FormatBackupManifest, read_preservable_item_bytes,
-    remove_original_after_manifest,
+    remove_original_after_manifest_under_guard,
 };
-use crate::persistence::format_upgrade::diagnostics::{FormatClassification, FormatItemPath};
+use crate::persistence::format_upgrade::diagnostics::{
+    FormatClassification, FormatItemPath, FormatMetadataKind,
+};
 use crate::persistence::format_upgrade::legacy::{ConverterRegistry, FormatConverterError};
-use crate::persistence::format_upgrade::plan::{FormatPlan, FormatPlanAction};
+use crate::persistence::format_upgrade::plan::{
+    self, FormatPlan, FormatPlanAction, FormatPlanGroupKind, FormatPlannedItem,
+};
 
 /// Typed errors returned when applying a format-upgrade plan or Start Fresh action.
 #[derive(Debug, thiserror::Error)]
@@ -31,15 +35,6 @@ pub enum FormatApplyError {
     /// Creating or finishing the backup session failed.
     #[error(transparent)]
     Backup(#[from] FormatBackupError),
-    /// Writing converted latest-format metadata failed.
-    #[error("failed to write {}: {source}", path.display())]
-    WriteConverted {
-        /// Destination metadata file path.
-        path: PathBuf,
-        /// Underlying I/O error.
-        #[source]
-        source: io::Error,
-    },
 }
 
 /// Typed item-level failure while converting a single upgradeable metadata file.
@@ -49,6 +44,11 @@ enum FormatItemConvertError {
     NotJsonConvertible { kind_label: &'static str },
     #[error("{relative_path} is not upgradeable")]
     NotUpgradeable { relative_path: String },
+    #[error("{kind_label} converter produced an invalid latest envelope: {detail}")]
+    InvalidConvertedEnvelope {
+        kind_label: &'static str,
+        detail: String,
+    },
     #[error(transparent)]
     Backup(#[from] FormatBackupError),
     #[error(transparent)]
@@ -86,6 +86,8 @@ pub struct FormatApplyOutcome {
     pub action: FormatApplyAction,
     /// Backup manifest written before any replacement or removal.
     pub backup_manifest: Option<FormatBackupManifest>,
+    /// App-data-relative path of the durable backup manifest (`M-6`).
+    pub backup_manifest_path: Option<FormatItemPath>,
     /// Item-level failures that kept some data unchanged or retryable.
     pub failures: Vec<FormatApplyFailure>,
 }
@@ -254,6 +256,72 @@ fn start_fresh_with_failure_seams_for_test(
     apply_start_fresh_impl(data_dir, plan, seams)
 }
 
+struct AcquiredTargetGuards {
+    _guards: Vec<fs_write::TargetWriteGuard>,
+    guard_failures: BTreeMap<FormatItemPath, String>,
+}
+
+/// Acquire sorted, deduplicated [`fs_write::TargetWriteGuard`]s across every target
+/// item so concurrent in-process writers cannot interleave between check, backup
+/// copy, and write/unlink (`M-7`).
+fn acquire_target_guards(items: &[&FormatPlannedItem]) -> AcquiredTargetGuards {
+    let mut identities = BTreeMap::<PathBuf, fs_write::WriteTargetIdentity>::new();
+    let mut guard_failures = BTreeMap::new();
+    for planned in items {
+        match fs_write::resolve_target_identity(&planned.item.absolute_path) {
+            Ok(identity) => {
+                identities
+                    .entry(identity.as_path().to_path_buf())
+                    .or_insert(identity);
+            }
+            Err(error) => {
+                guard_failures.insert(
+                    planned.item.path.clone(),
+                    format!(
+                        "failed to resolve write guard for {}: {error}",
+                        planned.item.absolute_path.display()
+                    ),
+                );
+            }
+        }
+    }
+    let guards = identities
+        .into_values()
+        .map(fs_write::TargetWriteGuard::from_identity)
+        .collect();
+    AcquiredTargetGuards {
+        _guards: guards,
+        guard_failures,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum ApplyBatchKey {
+    GuardedSessionAndDrafts,
+    GuardedReplaceUndo,
+    Independent(FormatMetadataKind),
+}
+
+fn apply_batch_key(kind: FormatPlanGroupKind, metadata_kind: FormatMetadataKind) -> ApplyBatchKey {
+    match (kind, metadata_kind) {
+        (
+            FormatPlanGroupKind::Guarded,
+            FormatMetadataKind::Session
+            | FormatMetadataKind::DraftManifest
+            | FormatMetadataKind::DraftBody,
+        ) => ApplyBatchKey::GuardedSessionAndDrafts,
+        (
+            FormatPlanGroupKind::Guarded,
+            FormatMetadataKind::ReplaceUndoManifest
+            | FormatMetadataKind::ReplaceUndoEntry
+            | FormatMetadataKind::ReplaceUndoStreamEntry
+            | FormatMetadataKind::ReplaceUndoBody
+            | FormatMetadataKind::ReplaceUndoCleanupMarker,
+        ) => ApplyBatchKey::GuardedReplaceUndo,
+        _ => ApplyBatchKey::Independent(metadata_kind),
+    }
+}
+
 fn apply_convert_impl(
     data_dir: &Path,
     plan: &FormatPlan,
@@ -265,10 +333,19 @@ fn apply_convert_impl(
         return Err(FormatApplyError::NoConvertActions);
     }
 
+    let acquired = acquire_target_guards(&items);
     let mut backup = BackupSession::create(data_dir, "convert")?;
     let mut failures = Vec::new();
     for planned in items.iter().copied() {
         let item = &planned.item;
+        if let Some(detail) = acquired.guard_failures.get(&item.path) {
+            backup.record_failure(item, detail.clone());
+            failures.push(FormatApplyFailure {
+                path: item.path.clone(),
+                detail: detail.clone(),
+            });
+            continue;
+        }
         #[cfg(test)]
         if seams.should_fail_backup(&item.path) {
             let detail = "test seam: backup failure".to_string();
@@ -292,68 +369,107 @@ fn apply_convert_impl(
     // Replacement only starts after every actionable item has preservation
     // evidence. This conservative rule also protects guarded groups.
     if !failures.is_empty() {
-        let manifest = backup.finish(data_dir)?;
+        let backup_result = backup.finish(data_dir)?;
         return Ok(FormatApplyOutcome {
             action: FormatApplyAction::Convert { converted_count: 0 },
-            backup_manifest: Some(manifest),
+            backup_manifest: Some(backup_result.manifest),
+            backup_manifest_path: Some(backup_result.manifest_relative_path),
             failures,
         });
     }
 
-    #[cfg(test)]
-    if let Some(group_failure) = items
-        .iter()
-        .find(|planned| seams.should_fail_group(&planned.item.path))
-    {
-        let detail = "test seam: grouped-item failure after backup".to_string();
-        failures.push(FormatApplyFailure {
-            path: group_failure.item.path.clone(),
-            detail,
-        });
-        let manifest = backup.finish(data_dir)?;
-        return Ok(FormatApplyOutcome {
-            action: FormatApplyAction::Convert { converted_count: 0 },
-            backup_manifest: Some(manifest),
-            failures,
-        });
-    }
-
-    let manifest = backup.finish(data_dir)?;
+    let backup_result = backup.finish(data_dir)?;
     let mut converted_count = 0;
-    for planned in items.iter().copied() {
-        let item = &planned.item;
-        #[cfg(test)]
-        if seams.should_fail_write(&item.path) {
-            failures.push(FormatApplyFailure {
-                path: item.path.clone(),
-                detail: "test seam: write failure".to_string(),
-            });
-            continue;
+
+    // Coalesce dependent cross-kind Guarded items (e.g., Session + DraftManifest,
+    // ReplaceUndoManifest + entries) into cohesive atomic batches before any disk
+    // replacement write begins (`M-10`).
+    let mut batches: BTreeMap<ApplyBatchKey, (FormatPlanGroupKind, Vec<&FormatPlannedItem>)> =
+        BTreeMap::new();
+    for group in &plan.groups {
+        let key = apply_batch_key(group.kind, group.metadata_kind);
+        for planned in group
+            .actions
+            .iter()
+            .filter(|planned| matches!(planned.action, FormatPlanAction::ConvertToLatest { .. }))
+        {
+            let entry = batches
+                .entry(key)
+                .or_insert_with(|| (group.kind, Vec::new()));
+            entry.1.push(planned);
         }
-        match convert_item(planned, registry) {
-            Ok(bytes) => {
-                fs_write::atomic_replace(
+    }
+
+    for (batch_kind, group_items) in batches.into_values() {
+        // Stage and validate every member in memory before any disk replacement
+        // write runs for the group (`M-10`).
+        let mut staged = Vec::with_capacity(group_items.len());
+        for planned in group_items {
+            #[cfg(test)]
+            if seams.should_fail_group(&planned.item.path) {
+                staged.push((
+                    planned,
+                    Err("test seam: grouped-item failure after backup".to_string()),
+                ));
+                continue;
+            }
+            let result =
+                convert_and_validate_item(planned, registry).map_err(|error| error.to_string());
+            staged.push((planned, result));
+        }
+
+        let group_status = if staged.iter().all(|(_, result)| result.is_ok()) {
+            plan::policy::GroupStagingStatus::AllConverted
+        } else {
+            plan::policy::GroupStagingStatus::Incomplete
+        };
+        for (planned, result) in staged {
+            let item = &planned.item;
+            let item_status = if result.is_ok() {
+                plan::policy::ItemConversionStatus::Converted
+            } else {
+                plan::policy::ItemConversionStatus::Failed
+            };
+            if plan::policy::staged_group_write_allowed(batch_kind, group_status, item_status) {
+                let Ok(bytes) = result else {
+                    continue;
+                };
+                #[cfg(test)]
+                if seams.should_fail_write(&item.path) {
+                    failures.push(FormatApplyFailure {
+                        path: item.path.clone(),
+                        detail: "test seam: write failure".to_string(),
+                    });
+                    continue;
+                }
+                // Record write errors rather than `?`-returning so partial
+                // conversions retain `converted_count`, `failures`, and
+                // `backup_manifest_path` (`M-6`).
+                match fs_write::atomic_replace(
                     &item.absolute_path,
                     WriteLabel::FORMAT_UPGRADE_CONVERT,
                     &bytes,
-                )
-                .map_err(fs_write::DurableWriteError::into_io_error)
-                .map_err(|source| FormatApplyError::WriteConverted {
-                    path: item.absolute_path.clone(),
-                    source,
-                })?;
-                converted_count += 1;
+                ) {
+                    Ok(()) => converted_count += 1,
+                    Err(error) => failures.push(FormatApplyFailure {
+                        path: item.path.clone(),
+                        detail: error.into_io_error().to_string(),
+                    }),
+                }
+            } else if let Err(detail) = result {
+                failures.push(FormatApplyFailure {
+                    path: item.path.clone(),
+                    detail,
+                });
             }
-            Err(error) => failures.push(FormatApplyFailure {
-                path: item.path.clone(),
-                detail: error.to_string(),
-            }),
         }
     }
 
+    let _disposition = plan::policy::decide_staged_apply_disposition(true, failures.len());
     Ok(FormatApplyOutcome {
         action: FormatApplyAction::Convert { converted_count },
-        backup_manifest: Some(manifest),
+        backup_manifest: Some(backup_result.manifest),
+        backup_manifest_path: Some(backup_result.manifest_relative_path),
         failures,
     })
 }
@@ -368,11 +484,29 @@ fn apply_start_fresh_impl(
         return Err(FormatApplyError::NoStartFreshActions);
     }
 
+    // Hold TargetWriteGuard across check -> backup copy -> manifest -> remove (`M-7`),
+    // driving the Kani-verified `StartFreshProtocolState` transition sequence.
+    let mut sf_state = plan::policy::StartFreshProtocolState::default();
+    let acquired = acquire_target_guards(&items);
+    if acquired.guard_failures.is_empty() {
+        sf_state = plan::policy::step_start_fresh_protocol(
+            sf_state,
+            plan::policy::StartFreshStep::AcquireGuards,
+        );
+    }
     let mut backup = BackupSession::create(data_dir, "start-fresh")?;
     let mut failures = Vec::new();
     let mut copied_items = Vec::new();
     for planned in items.iter().copied() {
         let item = &planned.item;
+        if let Some(detail) = acquired.guard_failures.get(&item.path) {
+            backup.record_failure(item, detail.clone());
+            failures.push(FormatApplyFailure {
+                path: item.path.clone(),
+                detail: detail.clone(),
+            });
+            continue;
+        }
         #[cfg(test)]
         if seams.should_fail_backup(&item.path) {
             let detail = "test seam: backup failure".to_string();
@@ -406,22 +540,38 @@ fn apply_start_fresh_impl(
         }
     }
 
-    if !failures.is_empty() {
+    sf_state = plan::policy::step_start_fresh_protocol(
+        sf_state,
+        plan::policy::StartFreshStep::CheckAndCopyAll {
+            unchanged: failures.is_empty(),
+        },
+    );
+    if !failures.is_empty() || !sf_state.all_copied() {
         // Do not remove any active file unless every planned preservation copy
         // succeeds; partial preservation would split dependent metadata across
         // active and backup storage.
-        let manifest = backup.finish(data_dir)?;
+        let backup_result = backup.finish(data_dir)?;
+        let _sf_done = plan::policy::step_start_fresh_protocol(
+            sf_state,
+            plan::policy::StartFreshStep::ReleaseGuards,
+        );
         return Ok(FormatApplyOutcome {
             action: FormatApplyAction::StartFresh {
                 start_fresh_count: 0,
             },
-            backup_manifest: Some(manifest),
+            backup_manifest: Some(backup_result.manifest),
+            backup_manifest_path: Some(backup_result.manifest_relative_path),
             failures,
         });
     }
 
-    let manifest = backup.finish(data_dir)?;
+    let backup_result = backup.finish(data_dir)?;
+    sf_state = plan::policy::step_start_fresh_protocol(
+        sf_state,
+        plan::policy::StartFreshStep::FinishManifest,
+    );
     let mut removed = 0;
+    let mut removed_targets: HashSet<PathBuf> = HashSet::new();
     for planned in copied_items {
         let item = &planned.item;
         #[cfg(test)]
@@ -432,20 +582,44 @@ fn apply_start_fresh_impl(
             });
             continue;
         }
-        match remove_original_after_manifest(item) {
-            Ok(()) => removed += 1,
-            Err(error) => failures.push(FormatApplyFailure {
-                path: item.path.clone(),
-                detail: error.to_string(),
-            }),
+        if !removed_targets.insert(item.absolute_path.clone()) {
+            continue;
+        }
+        match remove_original_after_manifest_under_guard(item) {
+            Ok(()) => {
+                sf_state = plan::policy::step_start_fresh_protocol(
+                    sf_state,
+                    plan::policy::StartFreshStep::RemoveCopiedOriginal {
+                        still_unchanged: true,
+                    },
+                );
+                removed += 1;
+            }
+            Err(error) => {
+                sf_state = plan::policy::step_start_fresh_protocol(
+                    sf_state,
+                    plan::policy::StartFreshStep::RemoveCopiedOriginal {
+                        still_unchanged: false,
+                    },
+                );
+                failures.push(FormatApplyFailure {
+                    path: item.path.clone(),
+                    detail: error.to_string(),
+                });
+            }
         }
     }
+    let _sf_done = plan::policy::step_start_fresh_protocol(
+        sf_state,
+        plan::policy::StartFreshStep::ReleaseGuards,
+    );
 
     Ok(FormatApplyOutcome {
         action: FormatApplyAction::StartFresh {
             start_fresh_count: removed,
         },
-        backup_manifest: Some(manifest),
+        backup_manifest: Some(backup_result.manifest),
+        backup_manifest_path: Some(backup_result.manifest_relative_path),
         failures,
     })
 }
@@ -465,8 +639,8 @@ fn preservation_items(plan: &FormatPlan) -> Vec<&super::plan::FormatPlannedItem>
         .collect()
 }
 
-fn convert_item(
-    planned: &super::plan::FormatPlannedItem,
+fn convert_and_validate_item(
+    planned: &FormatPlannedItem,
     registry: &ConverterRegistry,
 ) -> Result<Vec<u8>, FormatItemConvertError> {
     let Some(kind) = planned.item.kind.json_kind() else {
@@ -474,15 +648,60 @@ fn convert_item(
             kind_label: planned.item.kind.label(),
         });
     };
-    let FormatClassification::Upgradeable { from_version, .. } = planned.item.classification else {
+    let FormatClassification::Upgradeable {
+        from_version,
+        to_version,
+    } = planned.item.classification
+    else {
         return Err(FormatItemConvertError::NotUpgradeable {
             relative_path: planned.item.path.display(),
         });
     };
     let bytes = read_preservable_item_bytes(&planned.item)?;
-    registry
-        .convert(kind, from_version, &bytes)
-        .map_err(Into::into)
+    let converted = registry.convert(kind, from_version, &bytes)?;
+    validate_converted_envelope(kind, to_version, planned.item.kind.label(), &converted)?;
+    Ok(converted)
+}
+
+fn validate_converted_envelope(
+    expected_kind: &'static str,
+    expected_version: u32,
+    kind_label: &'static str,
+    bytes: &[u8],
+) -> Result<(), FormatItemConvertError> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| {
+        FormatItemConvertError::InvalidConvertedEnvelope {
+            kind_label,
+            detail: error.to_string(),
+        }
+    })?;
+    let Some(object) = value.as_object() else {
+        return Err(FormatItemConvertError::InvalidConvertedEnvelope {
+            kind_label,
+            detail: "expected JSON object envelope".to_string(),
+        });
+    };
+    let found_kind = object.get("kind").and_then(serde_json::Value::as_str);
+    if found_kind != Some(expected_kind) {
+        return Err(FormatItemConvertError::InvalidConvertedEnvelope {
+            kind_label,
+            detail: format!("expected kind {expected_kind}, found {found_kind:?}"),
+        });
+    }
+    let found_version = object.get("version").and_then(serde_json::Value::as_u64);
+    if found_version != Some(u64::from(expected_version)) {
+        return Err(FormatItemConvertError::InvalidConvertedEnvelope {
+            kind_label,
+            detail: format!("expected version {expected_version}, found {found_version:?}"),
+        });
+    }
+    if !object.contains_key("data") {
+        return Err(FormatItemConvertError::InvalidConvertedEnvelope {
+            kind_label,
+            detail: "missing data payload".to_string(),
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -703,7 +922,10 @@ mod tests {
     #[test]
     fn empty_plans_return_structured_apply_errors() {
         let dir = TempDir::new().expect("temp dir");
-        let empty = FormatPlan { groups: Vec::new() };
+        let empty = FormatPlan {
+            groups: Vec::new(),
+            diagnostics: Vec::new(),
+        };
 
         assert!(matches!(
             apply_plan(dir.path(), &empty),
@@ -713,5 +935,269 @@ mod tests {
             start_fresh(dir.path(), &empty),
             Err(FormatApplyError::NoStartFreshActions)
         ));
+    }
+
+    #[test]
+    fn partial_convert_write_failure_returns_backup_manifest_and_converted_count() {
+        use crate::filesystem::backend_tap::{
+            self as tap, Address, Injected, ProtocolKind, TapPlan,
+        };
+        use crate::persistence::json_format::{KIND_SAVED_SEARCHES, KIND_WORKSPACE_STATE};
+
+        fn convert_ws(_bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+            Ok(serde_json::to_vec_pretty(&json!({
+                "kind": KIND_WORKSPACE_STATE,
+                "version": 1,
+                "data": {"current_scope": {"kind": "all"}, "workspaces": []}
+            }))?)
+        }
+        fn convert_saved(_bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+            Ok(serde_json::to_vec_pretty(&json!({
+                "kind": KIND_SAVED_SEARCHES,
+                "version": 1,
+                "data": []
+            }))?)
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        write_json(
+            &dir.path().join("workspaces.json"),
+            &json!({"kind": KIND_WORKSPACE_STATE, "version": 0, "data": {}}),
+        );
+        write_json(
+            &dir.path().join("saved-searches.json"),
+            &json!({"kind": KIND_SAVED_SEARCHES, "version": 0, "data": []}),
+        );
+        let registry = ConverterRegistry::production()
+            .with_converter(KIND_WORKSPACE_STATE, 0, 1, convert_ws)
+            .with_converter(KIND_SAVED_SEARCHES, 0, 1, convert_saved);
+        let inventory = scan_with_registry(dir.path(), FormatScanBounds::default(), &registry);
+        let plan = build_plan_with_registry(&inventory, &registry);
+
+        // Fail the second Convert atomic_replace write via backend_tap:
+        // runs 0,1 = backup items; run 2 = manifest; run 3 = first convert write (workspaces.json);
+        // run 4 = second convert write (saved-searches.json).
+        let tap_plan = TapPlan::record().inject(
+            Address::Protocol {
+                kind: ProtocolKind::Write,
+                run: 4,
+                ordinal: 0,
+                call: 0,
+            },
+            Injected::FAIL,
+        );
+        let tap_guard = tap::install(tap_plan);
+        let outcome = apply_plan_with_registry(dir.path(), &plan, &registry)
+            .expect("partial write failure must return FormatApplyOutcome instead of Err");
+        let _trace = tap_guard.finish();
+
+        assert!(!outcome.is_success());
+        assert_eq!(outcome.converted_count(), 1);
+        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(
+            outcome.failures[0].path.relative(),
+            Path::new("saved-searches.json")
+        );
+        assert!(outcome.backup_manifest.is_some());
+        assert!(
+            outcome
+                .backup_manifest_path
+                .as_ref()
+                .is_some_and(|p| p.display().ends_with("manifest.json"))
+        );
+        assert!(
+            fixture::read_text(&dir.path().join("workspaces.json")).contains(r#""version": 1"#)
+        );
+        assert!(
+            fixture::read_text(&dir.path().join("saved-searches.json")).contains(r#""version": 0"#)
+        );
+    }
+
+    #[test]
+    fn guarded_group_conversion_error_prevents_partial_group_writes() {
+        use crate::persistence::json_format::KIND_REPLACE_UNDO_STREAM_ENTRY;
+
+        fn convert_stream_entry(bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+            let value: serde_json::Value = serde_json::from_slice(bytes)?;
+            if value["data"]["fail"].as_bool() == Some(true) {
+                return Err(std::io::Error::other("synthetic group conversion failure").into());
+            }
+            Ok(serde_json::to_vec_pretty(&json!({
+                "kind": KIND_REPLACE_UNDO_STREAM_ENTRY,
+                "version": 1,
+                "data": value["data"]
+            }))?)
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let journal = dir.path().join("replace-backup-journal");
+        fixture::create_dir_all(&journal);
+        let entry1 = journal.join("entry-1.json");
+        let entry2 = journal.join("entry-2.json");
+        write_json(
+            &entry1,
+            &json!({"kind": KIND_REPLACE_UNDO_STREAM_ENTRY, "version": 0, "data": {"fail": false}}),
+        );
+        write_json(
+            &entry2,
+            &json!({"kind": KIND_REPLACE_UNDO_STREAM_ENTRY, "version": 0, "data": {"fail": true}}),
+        );
+        let registry = ConverterRegistry::production().with_converter(
+            KIND_REPLACE_UNDO_STREAM_ENTRY,
+            0,
+            1,
+            convert_stream_entry,
+        );
+        let inventory = scan_with_registry(dir.path(), FormatScanBounds::default(), &registry);
+        let plan = build_plan_with_registry(&inventory, &registry);
+
+        let outcome = apply_plan_with_registry(dir.path(), &plan, &registry).expect("outcome");
+
+        assert!(!outcome.is_success());
+        assert_eq!(outcome.converted_count(), 0);
+        assert!(fixture::read_text(&entry1).contains(r#""version": 0"#));
+        assert!(fixture::read_text(&entry2).contains(r#""version": 0"#));
+    }
+
+    #[test]
+    fn cross_kind_guarded_group_conversion_error_prevents_partial_writes() {
+        use crate::persistence::json_format::{KIND_DRAFT_MANIFEST, KIND_SESSION};
+
+        fn convert_session_v0(_bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+            Ok(serde_json::to_vec_pretty(&json!({
+                "kind": KIND_SESSION,
+                "version": 1,
+                "data": {"tabs": []}
+            }))?)
+        }
+
+        fn fail_draft_manifest_v0(_bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+            Err(std::io::Error::other("synthetic draft manifest failure").into())
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let session_path = dir.path().join("session.json");
+        let drafts_dir = dir.path().join("drafts");
+        fixture::create_dir_all(&drafts_dir);
+        let manifest_path = drafts_dir.join("manifest.json");
+        write_json(
+            &session_path,
+            &json!({"kind": KIND_SESSION, "version": 0, "data": {"tabs": []}}),
+        );
+        write_json(
+            &manifest_path,
+            &json!({"kind": KIND_DRAFT_MANIFEST, "version": 0, "data": {"drafts": []}}),
+        );
+
+        let registry = ConverterRegistry::production()
+            .with_converter(KIND_SESSION, 0, 1, convert_session_v0)
+            .with_converter(KIND_DRAFT_MANIFEST, 0, 1, fail_draft_manifest_v0);
+        let inventory = scan_with_registry(dir.path(), FormatScanBounds::default(), &registry);
+        let plan = build_plan_with_registry(&inventory, &registry);
+
+        let outcome = apply_plan_with_registry(dir.path(), &plan, &registry).expect("outcome");
+
+        assert!(!outcome.is_success());
+        assert_eq!(outcome.converted_count(), 0);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(fixture::read_text(&session_path).contains(r#""version": 0"#));
+        assert!(fixture::read_text(&manifest_path).contains(r#""version": 0"#));
+    }
+
+    #[test]
+    fn start_fresh_holds_target_write_guard_during_backup_to_remove_window() {
+        use crate::filesystem::backend_tap::{self as tap, ActionAt, ProtocolKind, TapPlan};
+
+        let dir = TempDir::new().expect("temp dir");
+        let session_path = dir.path().join("session.json");
+        write_json(
+            &session_path,
+            &json!({"kind": KIND_SESSION, "version": 2, "data": {"tabs": []}}),
+        );
+        let inventory = crate::persistence::format_upgrade::scan(dir.path());
+        let plan = crate::persistence::format_upgrade::build_plan(&inventory);
+
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (proceed_tx, proceed_rx) = std::sync::mpsc::channel();
+        let path_for_thread = session_path;
+
+        // Pause right before BackupSession::finish writes manifest.json (run 1 of ProtocolKind::Write):
+        // Start Fresh has already copied session.json and has not yet removed it.
+        let data_dir = dir.path().to_path_buf();
+        let runner = std::thread::spawn(move || {
+            let tap_plan = TapPlan::record().before_action(
+                ActionAt::Ordinal {
+                    kind: ProtocolKind::Write,
+                    run: 1,
+                    ordinal: 0,
+                },
+                move || {
+                    entered_tx.send(()).expect("signal paused in start_fresh");
+                    proceed_rx.recv().expect("resume start_fresh");
+                },
+            );
+            let guard = tap::install(tap_plan);
+            let res = start_fresh(&data_dir, &plan);
+            let _trace = guard.finish();
+            res
+        });
+
+        entered_rx
+            .recv()
+            .expect("start_fresh reached manifest write");
+
+        let (writer_done_tx, writer_done_rx) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let _target_guard =
+                fs_write::TargetWriteGuard::acquire(&path_for_thread).expect("acquire guard");
+            writer_done_tx.send(()).expect("writer acquired guard");
+        });
+
+        // A concurrent writer taking TargetWriteGuard MUST block while Start Fresh spans check->copy->remove.
+        let blocked = writer_done_rx
+            .recv_timeout(std::time::Duration::from_millis(120))
+            .is_err();
+        proceed_tx.send(()).expect("unblock start_fresh");
+        writer.join().expect("writer joins");
+        let outcome = runner.join().expect("runner joins").expect("start_fresh");
+        assert!(
+            blocked,
+            "TargetWriteGuard must remain held across Start Fresh check->copy->remove"
+        );
+        assert!(outcome.is_success());
+    }
+
+    #[test]
+    fn start_fresh_refuses_to_delete_concurrently_replaced_same_size_bytes() {
+        let dir = TempDir::new().expect("temp dir");
+        let session_path = dir.path().join("session.json");
+        write_json(
+            &session_path,
+            &json!({"kind": KIND_SESSION, "version": 2, "data": {"tag": "a"}}),
+        );
+        let inventory = crate::persistence::format_upgrade::scan(dir.path());
+        let plan = crate::persistence::format_upgrade::build_plan(&inventory);
+
+        // Concurrent atomic replace writes same byte length in the same second,
+        // changing FileIdentity (and subsecond FileTimestamp).
+        let replacement = serde_json::to_vec_pretty(&json!({
+            "kind": KIND_SESSION,
+            "version": 2,
+            "data": {"tag": "b"}
+        }))
+        .expect("json");
+        fs_write::atomic_replace(&session_path, WriteLabel::JSON, &replacement)
+            .expect("concurrent replace");
+
+        let outcome = start_fresh(dir.path(), &plan).expect("start_fresh");
+        assert!(!outcome.is_success());
+        assert_eq!(outcome.start_fresh_count(), 0);
+        assert!(
+            outcome
+                .failures
+                .iter()
+                .any(|f| f.detail.contains("changed after the format scan"))
+        );
+        assert!(fixture::read_text(&session_path).contains(r#""tag": "b""#));
     }
 }

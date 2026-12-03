@@ -2,7 +2,9 @@
 
 ## Purpose
 Define the GNOME Text Editor-style Open header control, recent-document popover, recent-history behavior, keyboard and accessibility contract, ten-row viewport sizing, and verification expectations.
+
 ## Requirements
+
 ### Requirement: Header Open Control Matches GNOME Text Editor
 The system SHALL replace the direct header Open button with a GNOME Text Editor-style Open menu button. In wide layouts, the button MUST render a flat `Open` label with a down chevron. In constrained layouts where the text form cannot fit comfortably, the button MUST render a flat folder icon while preserving the same popover behavior and accessibility meaning.
 
@@ -431,3 +433,10 @@ Recent-document loading SHALL use the filesystem boundary's bounded byte reader 
 - **THEN** the established missing-file and corruption-recovery behavior remains unchanged
 - **AND** no raw filesystem read bypass is introduced
 
+### Requirement: Recent document persistence uses a v1 envelope and guards concurrent loads
+`recent-documents.json` SHALL persist under the `dev.cominotti.lushtext.recent-documents` v1 envelope while remaining non-blocking on recovery defaults, and `load_recent_documents_async` SHALL reject concurrent overlapping startup loads so in-flight removals are never discarded.
+
+#### Scenario: Concurrent recent-document load call does not clear in-flight removals
+- **WHEN** a user removes a recent entry while a startup `load_recent_documents_async` is in flight and another load call occurs
+- **THEN** the re-entrancy guard ignores the duplicate call without clearing `removed_while_loading`
+- **AND** the removed entry does not reappear once the startup load merges

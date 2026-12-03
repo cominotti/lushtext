@@ -9,11 +9,13 @@ driving the real `journal_model.rs` via scratch-worktree patch and modelling
 **Track B3** (ASan/LSan on targeted GTK/GLib C/FFI boundaries) — against the
 repository's Kani lane ([`formal-verification.md`](./formal-verification.md)).
 
-The evaluation packages and helper data live in `formal/evaluation/`
-(`esbmc/`, `stateright-shared/`, `tasks-concurrency/`, `asan/`). They are
-**disposable evaluation artifacts, not maintained CI gates**: no production
-crate under `crates/` depends on them, `.github/` workflows are unchanged, and
-no claim elsewhere in the programme rests on them alone (§6, gate audit).
+The evaluation packages and helper data originally lived in `formal/evaluation/`
+(`esbmc/`, `stateright-shared/`, `tasks-concurrency/`, `asan/`). Track B1 and
+Track B3 remain **disposable evaluation artifacts, not maintained CI gates**;
+Track B2 was subsequently **promoted** by OpenSpec change
+`adopt-stateright-and-tasks-concurrency-lanes` (2026-12-02) into the standalone
+excluded workspace `formal/models/` (`stateright-journal` and
+`tasks-concurrency`), retiring `formal/evaluation/{stateright-shared,tasks-concurrency}`.
 
 **Results in one paragraph.**
 
@@ -63,7 +65,7 @@ no claim elsewhere in the programme rests on them alone (§6, gate audit).
 | Track | Recommendation | Summary rationale |
 |---|---|---|
 | Track B1 — ESBMC over Kani `0.68.0` GOTO | **Reject/Defer** | Fails calibration on passing Kani harnesses (`slice_covers`, `an_apply_run`) and hits 180 s / 14 GiB ceilings on `minimap` / `replace/stream` loop targets. |
-| Track B2 — `stateright-shared` + `tasks-concurrency` | **Adopt-in-follow-up** | Eliminates `env.rs` model drift on `journal_model.rs` and adds `<1 s` concurrent scheduler (`stateright`) + weak-memory (`loom`) coverage for `gtk-lush-tasks`; keep Kani as primary maintained gate. |
+| Track B2 — `stateright-shared` + `tasks-concurrency` | **Adopted** (`adopt-stateright-and-tasks-concurrency-lanes`, 2026-12-02) | Eliminates `env.rs` model drift on `journal_model.rs` (via non-shipping `formal-models` feature) and adds `<1 s` concurrent scheduler (`stateright`) + weak-memory (`loom`) coverage for `gtk-lush-tasks` in `formal/models/` (`invowk cmd formal stateright` / `loom`, `.github/workflows/formal-concurrency.yml`); Kani stays primary verifier. |
 | Track B3 — ASan/LSan C/FFI probes | **Adopt-in-follow-up** (local / nightly) | Catches real C/FFI heap OOB/UAF in `responsiveness_probe`, `surrounding_text`, and `gtk-axioms` with ~1.0–1.08x wall and ~1.73x peak RSS on `gtk-axioms`; nightly dependency + `RLIMIT_AS` incompatibility + Fedora C-DSO suppressions make it unsuitable as a blocking PR gate. |
 
 ---
@@ -433,7 +435,10 @@ is bounded to `1..4`, Java/TLC/Apalache enforce `-Xmx <= 3/4 * MEM_MB`, and
 ./scripts/formal-evaluation.sh esbmc-versions
 FORMAL_EVAL_ESBMC_TIMEOUT=180 ./scripts/formal-evaluation.sh esbmc-check
 
-# Track B2 — stateright over real journal_model.rs + gtk-lush-tasks stateright/loom
+# Track B2 (promoted to formal/models/ on 2026-12-02; legacy targets delegate here)
+invowk cmd formal stateright         # fast tier (L1 6/7, K3Scope K8, TwoWindowScope)
+invowk cmd formal stateright --full  # adds exhaustive 8-step SingleWindowScope
+invowk cmd formal loom               # gtk-lush-tasks stateright + loom checks
 ./scripts/formal-evaluation.sh b2-shared
 ./scripts/formal-evaluation.sh b2-tasks
 ./scripts/formal-evaluation.sh b2-all
@@ -457,11 +462,20 @@ invowk cmd formal eval --target asan-probe
 1. **ESBMC (`esbmc --binary` over Kani `0.68.0` GOTO):** **Reject/Defer.** Do not
    integrate ESBMC into CI or local Kani replacement flows while calibration
    harnesses (`slice_covers`, `an_apply_run`) time out under ESBMC `8.8.0`.
-2. **`stateright-shared` + `tasks-concurrency`:** **Adopt-in-follow-up** as a
-   separate OpenSpec change that decides clean visibility exposure on
-   `journal_model.rs` (eliminating the scratch-worktree patch and deleting the
-   drifting Phase A `env.rs` copy) and promotes `tasks-concurrency` (`<1 s`) as
-   a complementary protocol check on `crates/gtk-lush/tasks`.
+2. **`stateright-shared` + `tasks-concurrency`:** **Adopted (2026-12-02)** by
+   OpenSpec change `adopt-stateright-and-tasks-concurrency-lanes`:
+   `formal/models/stateright-journal` consumes live `journal_model.rs` via the
+   non-shipping `lushtext-services` feature `formal-models` (retiring the
+   scratch-worktree patch and `formal/evaluation/stateright-shared`),
+   `formal/models/tasks-concurrency` verifies `gtk-lush-tasks` under `stateright 0.31.0`
+   + `loom 0.7.3` (retiring `formal/evaluation/tasks-concurrency`), and
+   `invowk cmd formal stateright` (`--full`) / `invowk cmd formal loom` +
+   `.github/workflows/formal-concurrency.yml` maintain both lanes under `16G`
+   memory caps and `1..=4` workers (measured locally under `heavy.sh --envelope 16G`
+   on 2026-12-02: `loom` `0.14 s`, `tasks-concurrency` stateright `0.001 s`–`0.008 s` /
+   `621 MiB` peak; `stateright --full` L1 `0.319 s`/`0.334 s`, K8 `0.596 s`,
+   `TwoWindowScope` `2.685 s`, `SingleWindowScope` `230.772 s` / `287,640,515`
+   unique states / `4,822 MiB` peak).
 3. **ASan/LSan C/FFI probes:** **Adopt-in-follow-up** as an optional /
    scheduled nightly check (`-Z sanitizer=address`, RSS-capped without
    `RLIMIT_AS`, scoped `LSAN_OPTIONS` + minimal `lsan.supp`) targeting

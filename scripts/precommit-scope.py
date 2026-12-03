@@ -1497,6 +1497,9 @@ def self_test() -> None:
             "openspec/check.sh",
             ".agents/custom.js",
             ".claude/helper.mjs",
+            "formal/models/README.md",
+            "formal/models/Cargo.toml",
+            "formal/models/stateright-journal/src/lib.rs",
         ):
             assert not allowlisted(full_path), full_path
             assert not tooling_allowlisted(full_path), full_path
@@ -1516,8 +1519,10 @@ def self_test() -> None:
 
         for trig in (
             "scripts/check-policy.sh",
+            "scripts/formal-models.sh",
             ".githooks/pre-commit",
             ".github/workflows/ci.yml",
+            ".github/workflows/formal-concurrency.yml",
             ".agents/skills/publish-release/scripts/validate-release-notes.py",
             ".claude/workflows/programme-change.js",
             "build-aux/meson.build",

@@ -18,9 +18,13 @@ This folder owns the top-level application shell adapter.
 - The draft journal is **one per application**, not one per window (`drafts/admission.rs`, `ProcessDraftJournal`): every registration, body-write pass, deletion, and orphan-cleanup pass of every window takes its one journal lane and marks itself pending when another window holds it; a draft id is claimed by one window (an open of a file another window has open presents that window's tab, and any second editor that still appears holds its autosave, restore, and deletion); only the first window to reach its startup data flow restores the session and schedules orphan cleanup; every commit, authority change, and cleanup removal is mirrored into every window's manifest copy; cleanup inspects the persisted manifest under its lock; and session saves carry every window's tabs in creation order with an application-wide generation. Window dispose leaves the journal (lane, claims, cleanup ownership) exactly once. The two-window Kani journal harness (`journal_invariants_hold_across_two_windows`) and `crates/lushtext/tests/widget/multi_window_drafts.rs` pin each of these; do not scope any of them back to one window.
 - Keep confirmed window-close coordination in `dialogs.rs`: reject user input across the selected-save pipeline and later draft/session yields, fingerprint discarded editor identity/content generation/modified/path state at confirmation, recheck active saves and freshness before cleanup/destruction, and restore retryable drafts plus sensitivity on every aborted close.
 - Keep bookmark and note workflows in the private `notes/` module. `mod.rs`
-  is the narrative facade; `bookmark_execution.rs`, `editor_execution.rs`,
-  `source_execution.rs`, `query_execution.rs`, and `install_execution.rs` own
-  their coordination, and `browser.rs` is a called presentation surface.
+  is the narrative facade; `bookmark_execution.rs`, `editor_execution.rs` (plus
+  `editor_execution/discard.rs` with `NoteDiscardDecision` for dirty-prose
+  Escape/close confirmation), `source_execution.rs`, `query_execution.rs`,
+  `install_execution.rs`, and `journal.rs` (delegating 2-phase sidecar migration
+  to `services::persistence::migration_ledger`, with unresolved entries surfaced
+  in `ui/preferences/migration_diagnostics.rs`) own their coordination, and
+  `browser.rs` is a called presentation surface.
   Keep these GTK workflows out of `documents.rs`, `imp.rs`, and services. Browse
   Notes and Browse Bookmarks are modes of one live dialog/source/query owner;
   mode participates in every generation check. Bound live-editor snapshot bytes

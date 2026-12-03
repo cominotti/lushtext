@@ -550,21 +550,24 @@ script, and inside a workflow both skills below run their single-pass forms.
      ran in its findings file; `impl-slots.sh` gives no slot to a name
      without a change worktree, and the guard (below) compares this
      change's slot and `MERGE-LOCK` ownership around the lens group.
-   - **Domain lenses, only when the change touches data or performance**, as
-     the skills' own triggers declare. The selector's flags: `data` (the
-     `[data_safety]` table of `.agents/skills/skill-policy.toml`, the
-     machine form of the `data-safety` description) adds the `data-safety`
-     full audit; `performance` (`performance-scope`) adds the three
-     gtk-perf-review leaf checklists by name, since a workflow agent cannot
-     delegate; `modules_moved`, inside such a fan-out, adds `rust-hex-arch`.
-     With neither flag, `code-review` runs alone. A domain lens returns
+   - **Domain lenses, only when the change touches application architecture,
+     data, or performance**, as the skills' own triggers declare. The
+     selector's flags: `architecture` (the `[architecture]` table of
+     `.agents/skills/skill-policy.toml`, matching `rust-hex-arch` triggers)
+     and `modules_moved` both add `rust-hex-arch`; `data` (the `[data_safety]`
+     table of `.agents/skills/skill-policy.toml`, the machine form of the
+     `data-safety` description) adds the `data-safety` full audit;
+     `performance` (`performance-scope`) adds the three gtk-perf-review leaf
+     checklists by name, since a workflow agent cannot delegate. With none of
+     those flags set, `code-review` runs alone. A domain lens returns
      `status: ran` with a non-empty `examined` list (files read, checklist
      sections applied), or it is a failed lens.
      `scripts/agent-topology.py validate` (in `invowk cmd check agent-skills`)
      checks the selector against the skills' trigger text in both
      directions: every path and keyword the `data-safety` description names
-     is selected and every selected one is named, and the same for the areas
-     of the `gtk-perf-review` description against the performance scope.
+     is selected and every selected one is named, every `[architecture]`
+     suffix and `rust-hex-arch` path agree, and the same for the areas of
+     the `gtk-perf-review` description against the performance scope.
    - The script refuses, before its first agent, any change or branch name
      that is not a lowercase name (a main-branch alias such as `main`,
      `HEAD` or `@`, a ref path, a revision expression or a commit hash), a
@@ -612,7 +615,7 @@ script, and inside a workflow both skills below run their single-pass forms.
    `origin/main` merge under `MERGE-LOCK` that conflicts is aborted, the lock
    released and the run blocked; a clean one joins the reviewed range. It
    also checks what the skills do not: every `tasks.md` box, the verdicts,
-   that the data-safety audit ran when it was owed, and the docs. Then it
+   that the data-safety and rust-hex-arch audits ran when they were owed, and the docs. Then it
    follows "Merging". Its verdict is one of a fixed set, and a missing or
    unknown verdict stops the run as unfinished. Its archive commit is the
    one "Merging" step 4 describes, with the spec sync of the archive skill

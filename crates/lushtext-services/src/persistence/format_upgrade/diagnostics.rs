@@ -5,16 +5,16 @@
 //! These types are plain Rust data so both startup and Preferences can render
 //! the same service decisions without learning old payload formats.
 
-use lushtext_model::values::Bytes;
+use lushtext_model::values::{Bytes, SharedPath, SharedStr};
 use std::path::{Path, PathBuf};
 
 use crate::persistence::json_format::{
     KIND_BOOKMARK_SIDECAR, KIND_DOCUMENT_NOTE_SIDECAR, KIND_DRAFT_MANIFEST,
     KIND_FOLDER_NOTE_SIDECAR, KIND_LEGACY_WORKSPACE_NOTE_SIDECAR, KIND_LOCAL_HISTORY_INDEX,
-    KIND_MIGRATION_LEDGER, KIND_REPLACE_UNDO_CLEANUP_MARKER, KIND_REPLACE_UNDO_ENTRY,
-    KIND_REPLACE_UNDO_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY, KIND_RETIRED_REPLACE_UNDO_BACKUP,
-    KIND_SAVED_SEARCHES, KIND_SEARCH_HISTORY, KIND_SESSION, KIND_WORKSPACE_STATE,
-    SUPPORTED_JSON_VERSION,
+    KIND_MIGRATION_LEDGER, KIND_RECENT_DOCUMENTS, KIND_REPLACE_UNDO_CLEANUP_MARKER,
+    KIND_REPLACE_UNDO_ENTRY, KIND_REPLACE_UNDO_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY,
+    KIND_RETIRED_REPLACE_UNDO_BACKUP, KIND_SAVED_SEARCHES, KIND_SEARCH_HISTORY, KIND_SESSION,
+    KIND_WORKSPACE_STATE, supported_version,
 };
 
 /// Default maximum number of sidecar files scanned per app-owned sidecar directory.
@@ -90,6 +90,8 @@ impl Default for FormatScanBounds {
 pub enum FormatMetadataKind {
     /// Persisted workspace folders and current workspace scope.
     WorkspaceState,
+    /// Recently opened document list.
+    RecentDocuments,
     /// Global tab/session restore state.
     Session,
     /// Draft manifest that maps draft IDs to plain draft body files.
@@ -133,6 +135,7 @@ impl FormatMetadataKind {
     pub const fn json_kind(self) -> Option<&'static str> {
         match self {
             Self::WorkspaceState => Some(KIND_WORKSPACE_STATE),
+            Self::RecentDocuments => Some(KIND_RECENT_DOCUMENTS),
             Self::Session => Some(KIND_SESSION),
             Self::DraftManifest => Some(KIND_DRAFT_MANIFEST),
             Self::DraftBody | Self::ReplaceUndoBody => None,
@@ -157,6 +160,7 @@ impl FormatMetadataKind {
     pub const fn label(self) -> &'static str {
         match self {
             Self::WorkspaceState => "workspace state",
+            Self::RecentDocuments => "recent documents",
             Self::Session => "session",
             Self::DraftManifest => "draft manifest",
             Self::DraftBody => "draft body",
@@ -181,7 +185,7 @@ impl FormatMetadataKind {
     #[must_use]
     pub const fn startup_critical(self) -> bool {
         match self {
-            Self::SavedSearches | Self::SearchHistory => false,
+            Self::RecentDocuments | Self::SavedSearches | Self::SearchHistory => false,
             Self::WorkspaceState
             | Self::Session
             | Self::DraftManifest
@@ -205,7 +209,7 @@ impl FormatMetadataKind {
 /// App-data-relative item path shown to users and persisted in backup manifests.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct FormatItemPath {
-    relative: PathBuf,
+    relative: SharedPath,
 }
 
 impl FormatItemPath {
@@ -213,7 +217,7 @@ impl FormatItemPath {
     #[must_use]
     pub fn from_relative(path: impl Into<PathBuf>) -> Self {
         Self {
-            relative: path.into(),
+            relative: SharedPath::from(path.into()),
         }
     }
 
@@ -222,20 +226,26 @@ impl FormatItemPath {
     pub fn from_data_path(data_dir: &Path, path: &Path) -> Self {
         let relative = path
             .strip_prefix(data_dir)
-            .map_or_else(|_| path.to_path_buf(), Path::to_path_buf);
+            .map_or_else(|_| SharedPath::from(path), SharedPath::from);
         Self { relative }
     }
 
     /// Return the relative path used for app-data-local display and manifests.
     #[must_use]
     pub fn relative(&self) -> &Path {
+        self.relative.as_path()
+    }
+
+    /// Borrow the cheap-to-clone shared relative path.
+    #[must_use]
+    pub const fn shared_relative(&self) -> &SharedPath {
         &self.relative
     }
 
     /// Resolve this item inside an app data directory.
     #[must_use]
     pub fn absolute(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join(&self.relative)
+        data_dir.join(self.relative.as_path())
     }
 
     /// Return a lossy display string suitable for compact UI summaries.
@@ -325,19 +335,46 @@ pub enum FormatInventoryDiagnostic {
         /// Maximum retained entry count.
         limit: usize,
     },
-    /// A known directory path existed but was not a directory.
+    /// A known directory path existed but was not a directory or could not be scanned.
     DirectoryUnavailable {
         /// App-data-relative directory path.
         directory: FormatItemPath,
         /// Diagnostic detail from the filesystem boundary.
-        detail: String,
+        detail: SharedStr,
     },
 }
 
-/// Return the latest format version used by the public JSON envelope.
+impl FormatInventoryDiagnostic {
+    /// Directory path associated with this scan diagnostic.
+    #[must_use]
+    pub const fn directory(&self) -> &FormatItemPath {
+        match self {
+            Self::ScanLimitReached { directory, .. }
+            | Self::DirectoryUnavailable { directory, .. } => directory,
+        }
+    }
+
+    /// Short user-facing title and detail text for startup and Preferences rows.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        match self {
+            Self::ScanLimitReached { directory, limit } => {
+                format!(
+                    "{}: scan stopped after {limit} entries",
+                    directory.display()
+                )
+            }
+            Self::DirectoryUnavailable { directory, detail } => {
+                format!("{}: {detail}", directory.display())
+            }
+        }
+    }
+}
+
+/// Return the latest format version supported for `kind`, if registered.
 #[must_use]
-pub const fn latest_format_version() -> u32 {
-    SUPPORTED_JSON_VERSION
+pub const fn latest_format_version_for(kind: &str) -> Option<u32> {
+    supported_version(kind)
 }
 
 #[cfg(test)]
@@ -348,6 +385,11 @@ mod tests {
     fn metadata_kind_labels_and_startup_policy_are_stable() {
         let cases = [
             (FormatMetadataKind::WorkspaceState, "workspace state", true),
+            (
+                FormatMetadataKind::RecentDocuments,
+                "recent documents",
+                false,
+            ),
             (FormatMetadataKind::Session, "session", true),
             (FormatMetadataKind::DraftManifest, "draft manifest", true),
             (FormatMetadataKind::DraftBody, "draft body", true),

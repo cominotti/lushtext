@@ -216,6 +216,15 @@ class LensFixture(unittest.TestCase):
                 {"keyword": "persistence", "pattern": "json_store|durable_write"},
             ],
         },
+        "architecture": {
+            "skill": "rust-hex-arch",
+            "path_suffixes": [
+                "lushtext-model/src",
+                "lushtext-services/src",
+                "lushtext-ui/src",
+                "lushtext/src",
+            ],
+        },
     }
 
     def setUp(self) -> None:
@@ -262,12 +271,17 @@ class ReviewLensTests(LensFixture):
             texts or {},
         )
 
-    def flags(self, result: dict[str, object]) -> tuple[bool, bool, bool]:
-        return result["data"], result["performance"], result["modules_moved"]
+    def flags(self, result: dict[str, object]) -> tuple[bool, bool, bool, bool]:
+        return (
+            result["architecture"],
+            result["data"],
+            result["performance"],
+            result["modules_moved"],
+        )
 
-    def test_draft_service_edit_is_data_and_performance(self) -> None:
+    def test_draft_service_edit_is_architecture_data_and_performance(self) -> None:
         result = self.lenses(("M", "crates/lushtext-ui/src/services/draft_service.rs"))
-        self.assertEqual(self.flags(result), (True, True, False))
+        self.assertEqual(self.flags(result), (True, True, True, False))
 
     def test_extracted_model_crate_edit_is_data_and_performance(self) -> None:
         policy = {
@@ -309,31 +323,50 @@ class ReviewLensTests(LensFixture):
 
     def test_docs_edit_needs_no_domain_lens(self) -> None:
         result = self.lenses(("M", "docs/memorials/x.md"), ("A", "openspec/changes/x/design.md"))
-        self.assertEqual(self.flags(result), (False, False, False))
+        self.assertEqual(self.flags(result), (False, False, False, False))
 
     def test_gtk_lush_settle_edit_is_performance_only(self) -> None:
         result = self.lenses(
             ("M", "crates/gtk-lush/settle/src/lib.rs"),
             texts={"crates/gtk-lush/settle/src/lib.rs": "fn debounce() {}"},
         )
-        self.assertEqual(self.flags(result), (False, True, False))
+        self.assertEqual(self.flags(result), (False, False, True, False))
+
+    def test_application_crate_edit_sets_architecture_without_module_move(self) -> None:
+        for path in (
+            "crates/lushtext-model/src/values/mod.rs",
+            "crates/lushtext-services/src/persistence/draft_service.rs",
+            "crates/lushtext-ui/src/ui/sidebar/policy.rs",
+            "crates/lushtext/src/main.rs",
+        ):
+            result = self.lenses(("M", path))
+            self.assertTrue(result["architecture"], f"{path} should set architecture=True")
+            self.assertFalse(result["modules_moved"], f"{path} should not set modules_moved")
+        for non_app_path in (
+            "crates/lushtext/tests/widget/window.rs",
+            "crates/lushtext-model/tests/x.rs",
+            "crates/lushtext-ui/benches/benchmarks.rs",
+            "crates/gtk-lush/settle/src/lib.rs",
+        ):
+            result = self.lenses(("M", non_app_path))
+            self.assertFalse(result["architecture"], f"{non_app_path} must stay architecture=False")
 
     def test_renamed_module_is_a_module_move(self) -> None:
         result = self.lenses(
             ("R", "crates/lushtext-ui/src/model/old_name.rs"),
             ("R", "crates/lushtext-ui/src/model/new_name.rs"),
         )
-        self.assertEqual(self.flags(result), (True, True, True))
+        self.assertEqual(self.flags(result), (True, True, True, True))
         result = self.lenses(("A", "crates/gtk-lush/settle/tests/new_test.rs"))
         self.assertFalse(result["modules_moved"], "a test file outside src/ is not a module move")
 
     def test_content_pattern_outside_the_suffixes_is_data(self) -> None:
         path = "crates/gtk-lush/tasks/src/lib.rs"
         result = self.lenses(("M", path), texts={path: "pub fn spawn_blocking_then<S>() {}"})
-        self.assertEqual(self.flags(result), (True, False, False))
+        self.assertEqual(self.flags(result), (False, True, False, False))
         self.assertEqual(result["data_content_hits"], {path: ["spawn_blocking_then"]})
         result = self.lenses(("M", path), texts={path: "pub fn unrelated() {}"})
-        self.assertEqual(self.flags(result), (False, False, False))
+        self.assertEqual(self.flags(result), (False, False, False, False))
 
     def test_collect_changes_reads_renames_uncommitted_and_untracked(self) -> None:
         env = dict(TOPOLOGY.scrubbed_git_env(), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
@@ -366,7 +399,7 @@ class ReviewLensTests(LensFixture):
         self.assertIn("spawn_blocking_then", texts["crates/gtk-lush/tasks/src/core.rs"])
         self.assertIn("json_store", texts["crates/gtk-lush/tasks/src/fresh.rs"])
         result = TOPOLOGY.review_lenses(self.topology, self.POLICY, changes, texts)
-        self.assertEqual(self.flags(result), (True, False, True))
+        self.assertEqual(self.flags(result), (False, True, False, True))
 
     def test_a_policy_without_the_data_safety_table_fails(self) -> None:
         # A branch that predates the [data_safety] table must not read as
@@ -379,6 +412,51 @@ class ReviewLensTests(LensFixture):
         ):
             with self.assertRaises(ValueError):
                 TOPOLOGY.review_lenses(self.topology, policy, change, {})
+
+    def test_a_policy_without_the_architecture_table_fails(self) -> None:
+        change = [TOPOLOGY.ChangedPath("M", "crates/lushtext-ui/src/ui/sidebar/policy.rs")]
+        for policy in (
+            {key: value for key, value in self.POLICY.items() if key != "architecture"},
+            {**self.POLICY, "architecture": "not-a-dict"},
+            {**self.POLICY, "architecture": {"skill": "   ", "path_suffixes": ["lushtext-ui/src"]}},
+            {**self.POLICY, "architecture": {"skill": "rust-hex-arch", "path_suffixes": []}},
+            {**self.POLICY, "architecture": {"skill": "rust-hex-arch", "path_suffixes": "lushtext-ui/src"}},
+            {**self.POLICY, "architecture": {"skill": "rust-hex-arch", "path_suffixes": 123}},
+            {**self.POLICY, "architecture": {"skill": "rust-hex-arch", "path_suffixes": ["lushtext-ui/src/"]}},
+        ):
+            with self.assertRaises(ValueError):
+                TOPOLOGY.review_lenses(self.topology, policy, change, {})
+
+    def test_the_cli_exits_non_zero_without_the_architecture_table(self) -> None:
+        policy_file = self.root / "policy-no-arch.toml"
+        policy_file.write_text(
+            "[performance]\npackage_metadata_namespace = 'lushtext-agent'\n"
+            "package_metadata_key = 'performance-roots'\nfallback_suffixes = []\n"
+            "[data_safety]\nskill = 'data-safety'\npath_suffixes = ['src/ui']\n"
+            "content_patterns = [{ keyword = 'persistence', pattern = 'json_store' }]\n"
+            "[release]\nworkflow_role_marker = 'agent-release-role'\nrequired_workflow_roles = []\n",
+            encoding="utf-8",
+        )
+        metadata_file = self.root / "metadata-no-arch.json"
+        metadata_file.write_text(
+            json.dumps({"workspace_root": str(self.root), "workspace_members": [], "packages": []}),
+            encoding="utf-8",
+        )
+        env = dict(TOPOLOGY.scrubbed_git_env(), GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+        subprocess.run(["git", "init", "-q", "-b", "main", str(self.root)], check=True, env=env)
+        subprocess.run(
+            ["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-q",
+             "--allow-empty", "-m", "base"],
+            check=True, capture_output=True, env=env,
+        )
+        run = subprocess.run(
+            [sys.executable, str(SCRIPT), "--repo-root", str(self.root), "--metadata-json",
+             str(metadata_file), "--policy", str(policy_file), "review-lenses", "--base", "main"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertNotEqual(run.returncode, 0, run.stdout)
+        self.assertIn("architecture", run.stderr)
 
     def test_the_cli_exits_non_zero_without_the_data_safety_table(self) -> None:
         policy_file = self.root / "policy.toml"
@@ -409,13 +487,16 @@ class ReviewLensTests(LensFixture):
         self.assertNotEqual(run.returncode, 0, run.stdout)
         self.assertIn("data_safety", run.stderr)
 
-    def test_flags_only_prints_one_line_with_the_three_flags(self) -> None:
+    def test_flags_only_prints_one_line_with_the_four_flags(self) -> None:
         # The workflow's scope reading copies this line; it must be short.
         line = TOPOLOGY.flags_line(
             self.lenses(("M", "crates/lushtext-ui/src/services/draft_service.rs"))
         )
         self.assertNotIn("\n", line)
-        self.assertEqual(json.loads(line), {"data": True, "modules_moved": False, "performance": True})
+        self.assertEqual(
+            json.loads(line),
+            {"architecture": True, "data": True, "modules_moved": False, "performance": True},
+        )
 
 
 
@@ -430,14 +511,24 @@ class LensTriggerDriftTests(LensFixture):
         "Performance entry point. Use for Rust changes in ui, services, model, benches or the GTK Lush "
         "settle crates, their Cargo dependency changes, and search/replace questions."
     )
+    ARCH = (
+        "Architecture review for LushText Rust under lushtext-model/, lushtext-services/, "
+        "lushtext-ui/ or lushtext/: dependency direction, value types and ports."
+    )
 
-    def errors(self, data: str | None = None, perf: str | None = None) -> list[str]:
+    def errors(
+        self, data: str | None = None, perf: str | None = None, arch: str | None = None
+    ) -> list[str]:
         policy = dict(self.POLICY)
         policy["performance"] = {**self.POLICY["performance"], "umbrella": "gtk-perf-review"}
         return TOPOLOGY.lens_trigger_errors(
             self.topology,
             policy,
-            {"data-safety": self.DATA if data is None else data, "gtk-perf-review": self.PERF if perf is None else perf},
+            {
+                "data-safety": self.DATA if data is None else data,
+                "gtk-perf-review": self.PERF if perf is None else perf,
+                "rust-hex-arch": self.ARCH if arch is None else arch,
+            },
         )
 
     def test_matching_triggers_pass(self) -> None:
@@ -470,6 +561,30 @@ class LensTriggerDriftTests(LensFixture):
     def test_a_selected_performance_area_must_be_named(self) -> None:
         errors = self.errors(perf=self.PERF.replace("or the GTK Lush settle crates", "crates"))
         self.assertTrue(any("settle" in e and "not named" in e for e in errors), errors)
+
+    def test_an_architecture_path_the_description_names_must_be_selected(self) -> None:
+        errors = self.errors(arch=self.ARCH.replace("lushtext/", "lushtext/, benches/"))
+        self.assertTrue(any("benches/" in e and "not in [architecture].path_suffixes" in e for e in errors), errors)
+
+    def test_a_selected_architecture_path_must_be_named(self) -> None:
+        errors = self.errors(arch=self.ARCH.replace("lushtext-model/, ", ""))
+        self.assertTrue(any("lushtext-model/" in e and "not named" in e for e in errors), errors)
+
+    def test_missing_or_malformed_architecture_table_fails_trigger_validation(self) -> None:
+        for broken in (
+            {k: v for k, v in self.POLICY.items() if k != "architecture"},
+            {**self.POLICY, "architecture": "not-a-dict"},
+            {**self.POLICY, "architecture": {"skill": "rust-hex-arch", "path_suffixes": "lushtext-ui/src"}},
+            {**self.POLICY, "architecture": {"skill": "rust-hex-arch", "path_suffixes": 123}},
+        ):
+            broken_policy = dict(broken)
+            broken_policy["performance"] = {**self.POLICY["performance"], "umbrella": "gtk-perf-review"}
+            errors = TOPOLOGY.lens_trigger_errors(
+                self.topology,
+                broken_policy,
+                {"data-safety": self.DATA, "gtk-perf-review": self.PERF, "rust-hex-arch": self.ARCH},
+            )
+            self.assertTrue(any("architecture" in e for e in errors), errors)
 
 
 if __name__ == "__main__":

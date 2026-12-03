@@ -31,11 +31,17 @@ mod notes;
 #[path = "integration/local_history.rs"]
 mod local_history;
 
+#[path = "integration/move_and_relink.rs"]
+mod move_and_relink;
+
 #[path = "integration/search_replace.rs"]
 mod search_replace;
 
 #[path = "integration/format_upgrade.rs"]
 mod format_upgrade;
+
+#[path = "integration/instance_lock.rs"]
+mod instance_lock;
 
 #[path = "integration/document_scale.rs"]
 mod document_scale;

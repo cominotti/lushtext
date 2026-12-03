@@ -13,7 +13,7 @@ use crate::ui::accessibility;
 use gtk4::{self, CompositeTemplate, gio, glib};
 use libadwaita::prelude::*;
 use libadwaita::subclass::prelude::*;
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 
 /// Dynamic excluded-name rows managed inside `workspace_excluded_names_row`.
 #[derive(Default)]
@@ -168,8 +168,19 @@ pub struct LushtextPreferences {
     pub data_details_list: gtk4::ListBox,
     /// Consolidated Data-page scan, conversion, and focus-pending flags.
     pub data_flags: Cell<PreferencesDataFlags>,
+    /// Standalone Data-page diagnostic and orphan-relink groups mounted once.
+    pub data_groups: PreferencesDataGroups,
     /// Throttles repeated Data-page format scan/apply outcome announcements.
     pub data_announcement_throttler: accessibility::AnnouncementThrottler,
+}
+
+/// Optional Data-page groups mounted lazily at most once per dialog.
+#[derive(Default)]
+pub struct PreferencesDataGroups {
+    /// Standalone migration-diagnostics group.
+    pub migration_diagnostics: OnceCell<super::migration_diagnostics::MigrationDiagnosticsGroup>,
+    /// Standalone orphaned sidecar/history relink group.
+    pub orphan_relink: OnceCell<super::orphan_relink::OrphanRelinkGroup>,
 }
 
 impl LushtextPreferences {
@@ -254,6 +265,7 @@ impl Default for LushtextPreferences {
             settings: crate::ui::settings_writes::shared(),
             data_details_list: gtk4::ListBox::new(),
             data_flags: Cell::default(),
+            data_groups: PreferencesDataGroups::default(),
             data_announcement_throttler: accessibility::AnnouncementThrottler::default(),
         }
     }
@@ -455,7 +467,9 @@ impl LushtextPreferences {
         });
 
         self.obj().setup_set_aside_group();
-        self.obj().run_data_scan_immediate();
+        let _ = self.obj().mount_migration_diagnostics();
+        let _ = self.obj().mount_orphan_relink();
+        self.obj().run_data_scan_initial();
         self.obj().refresh_set_aside_drafts();
     }
 }

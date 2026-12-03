@@ -4,23 +4,25 @@
 Define the user-facing, app-owned metadata format upgrade workflow so supported older data is discovered before normal startup consumers run, converted only through sealed upgrade code, and preserved safely before replacement.
 
 ## Requirements
+
 ### Requirement: Startup preflight inventories app-owned metadata before restore
-The system SHALL run a bounded app-owned metadata format preflight before workspace loading, session restore, draft restore, sidecar browse recovery, or any other normal startup consumer can default, quarantine, rewrite, or delete upgradeable metadata. The preflight SHALL classify known metadata paths and bounded sidecar directories as current, missing, upgradeable, future-version, unsupported-old, damaged, or unsafe-to-replace.
+Startup preflight SHALL inventory known app-owned metadata under bounded limits before normal restore runs, carrying any `inventory.diagnostics` onto `FormatPlan` so unreadable or blocked metadata roots surface an explicit startup/Data warning instead of passing silently.
 
 #### Scenario: Current metadata continues startup without a gate
-- **WHEN** every discovered app-owned metadata file is missing or already uses the latest supported format
-- **THEN** startup proceeds to the normal workspace, session, draft, sidecar, and autosave flows without showing the compatibility dialog
-- **AND** the preflight does not write metadata or alter recovery state
+- **WHEN** preflight finds only current or missing metadata and zero scan diagnostics
+- **THEN** startup proceeds directly to normal workspace, session, and draft restore
 
 #### Scenario: Upgradeable critical metadata gates startup before restore
-- **WHEN** preflight finds supported older workspace, session, draft-manifest, sidecar, local-history, search, migration-ledger, or Replace All undo metadata that affects startup or recovery behavior
-- **THEN** normal metadata consumers remain paused
-- **AND** the user is shown a compatibility decision before any affected metadata is defaulted, quarantined as ordinary corruption, or rewritten
+- **WHEN** preflight finds supported older startup-critical metadata
+- **THEN** startup presents the format gate before normal consumers rewrite or quarantine that metadata
 
 #### Scenario: Preflight is bounded and app-data scoped
-- **WHEN** the app data directory contains many sidecars, history lineages, backup entries, or unrelated files
-- **THEN** preflight scans only documented app-owned metadata locations with documented bounds
-- **AND** the GTK main thread remains responsive while blocking filesystem work runs off the main thread
+- **WHEN** preflight scans app data
+- **THEN** it visits only bounded app-data locations and obeys entry and byte ceilings
+
+#### Scenario: Unreadable or blocked metadata root surfaces plan diagnostics
+- **WHEN** a metadata sidecar directory is unreadable or replaced by a non-directory entry during inventory
+- **THEN** `FormatPlan` retains those `inventory.diagnostics` and surfaces an explicit warning instead of reporting clean current state
 
 ### Requirement: Upgrade decisions use safest user-facing defaults
 The system SHALL present user choices based on the preflight plan. Supported older metadata SHALL offer Convert as the primary action. Future or newer metadata SHALL NOT offer Convert and SHALL default to Quit as the safest action. Start Fresh SHALL preserve affected data before writing replacement latest-format state.
@@ -69,60 +71,55 @@ The system SHALL keep legacy payload structs, old-version parsers, and old-to-la
 - **AND** filesystem writes occur only in the explicit apply command
 
 ### Requirement: Format upgrades preserve previous bytes before writing latest state
-The system SHALL preserve affected metadata before applying an upgrade or Start Fresh action. Preservation MUST record enough information to identify the original app-data-relative path, metadata kind, previous version or classification, LushText version performing the action, timestamp, and per-item result. Replacement writes MUST use the durable filesystem boundary.
+Before writing latest state, conversion SHALL back up every actionable item, stage all `Guarded` group conversions in memory before touching disk, and return partial `Convert` outcomes containing the durable backup manifest path and failures rather than discarding them. `Start Fresh` SHALL hold `TargetWriteGuard` across check, copy, and removal.
 
 #### Scenario: Conversion backs up before first replacement write
 - **WHEN** the user confirms Convert
-- **THEN** each affected metadata item is backed up or quarantined before the first latest-format replacement for that item is written
-- **AND** a backup failure prevents replacement of that item
+- **THEN** each affected metadata item is backed up before any replacement write begins
+- **AND** a backup failure blocks replacement writes
 
 #### Scenario: Latest writes use durable envelopes
-- **WHEN** conversion writes a latest-format JSON metadata file
-- **THEN** the written file uses the public latest JSON envelope for its document kind
-- **AND** the write goes through the durable filesystem boundary with temp-file, flush/sync, rename, and parent-directory durability semantics
+- **WHEN** conversion writes an upgraded metadata file
+- **THEN** it writes a valid latest envelope through the durable filesystem boundary
 
 #### Scenario: Dependent upgrades avoid unsafe partial state
-- **WHEN** an upgrade plan contains dependent items such as session entries and matching draft manifest entries
-- **THEN** the plan applies those dependent items as one guarded group or fails before writing a misleading partial result
-- **AND** the outcome reports which items remain unchanged and retryable
+- **WHEN** a `Guarded` plan group converts dependent items such as session and draft manifest
+- **THEN** all items in the group are converted and validated in memory before any disk replacement write runs
+
+#### Scenario: Partial conversion failure exposes the backup manifest path
+- **WHEN** a replacement write fails mid-conversion after backups completed
+- **THEN** `Convert` returns the partial outcome carrying `converted_count`, `failures`, and the durable backup manifest path to the UI
+
+#### Scenario: Start Fresh guards check-copy-remove atomically against concurrent edits
+- **WHEN** `Start Fresh` inspects, copies, and removes an affected item
+- **THEN** `TargetWriteGuard` plus subsecond `FileTimestamp` and `FileIdentity` span the entire check-copy-remove sequence
 
 ### Requirement: Preferences exposes a Data page for status and retry
-The system SHALL add a `Preferences > Data` page that lets the user inspect current app-owned metadata format status, manually rescan, retry applicable upgrades, and see concise recovery/backup state. The page SHALL render correctly for empty/current state, representative upgradeable state, many or awkward items, failed conversion state, future-version state, active verification state, and constrained dialog geometry. Empty or irrelevant action groups MUST NOT be shown, and a completed current-state scan SHALL provide an explicit verified-current visual affordance alongside the manual rescan control.
+`Preferences > Data` SHALL display format status, scan diagnostics, manual rescan, retryable upgrades, and backup manifest paths on partial failures, suppressing the verified-current indicator whenever diagnostics or partial failures exist.
 
 #### Scenario: Current data shows a quiet status
-- **WHEN** the user opens `Preferences > Data` with no app data or only latest-format metadata
-- **THEN** the page reports that the data format is current
-- **AND** no destructive, irrelevant, or empty action section is presented
-- **AND** the Data Format row shows a verified-current affordance near the manual rescan control
+- **WHEN** the user opens `Preferences > Data` with only latest metadata and zero scan diagnostics
+- **THEN** the page shows a quiet current status with the verified-current affordance
 
 #### Scenario: Manual rescan gives visible verification feedback
-- **WHEN** the user activates the manual Data Format rescan control
-- **THEN** the Data Format row reports that app data formats are being verified
-- **AND** the rescan control is disabled while verification is active
-- **AND** a fast no-op scan remains visibly in the verification state for at least one short perceptible dwell interval before returning to the completed state
-- **AND** a completed current scan restores the quiet current status with the verified-current affordance visible
+- **WHEN** the user activates manual rescan
+- **THEN** the row shows active verification feedback for at least one short dwell before returning to the final state
 
 #### Scenario: Upgradeable data can be converted from Preferences
-- **WHEN** the manual scan finds supported older metadata after startup
-- **THEN** the page shows a grouped summary and a Convert action
-- **AND** activating Convert uses the same format-upgrade service path as startup conversion
+- **WHEN** manual scan finds upgradeable metadata
+- **THEN** the page exposes a grouped summary and Convert action
 
 #### Scenario: Future data has no Convert control
-- **WHEN** the manual scan finds metadata from a newer LushText format
-- **THEN** the page explains that this app cannot convert it
-- **AND** no Convert action is visible or enabled for that item
-- **AND** no verified-current affordance is shown for the non-current state
+- **WHEN** manual scan finds future-version metadata
+- **THEN** no Convert action is available and verified-current stays hidden
 
 #### Scenario: Many details scroll without hiding commands
-- **WHEN** the page displays many metadata items or long app-data-relative paths
-- **THEN** the summary and primary actions remain reachable
-- **AND** only the item detail region scrolls without horizontal scrolling, fake rows, or clipped commands
+- **WHEN** many metadata items or long paths exist
+- **THEN** only the detail region scrolls while actions stay reachable
 
 #### Scenario: Failure status remains actionable
-- **WHEN** a previous conversion attempt failed
-- **THEN** the page reports a concise failure status with retry or quit/start-fresh guidance as appropriate
-- **AND** detailed paths remain available through logs, backup manifests, or an explicit details area rather than overwhelming the main page
-- **AND** no verified-current affordance is shown for the failed state
+- **WHEN** a conversion partially fails or scan diagnostics exist
+- **THEN** `Preferences > Data` displays the failure and durable backup manifest path with Retry available and hides verified-current
 
 ### Requirement: Format-upgrade behavior has layered deterministic coverage
 The project SHALL cover the format-upgrade workflow with deterministic tests at the lowest practical level, plus widget coverage for startup and Preferences behavior. Test coverage MUST include no-op current v1 behavior, supported older conversion fixtures once a newer format exists, future-version refusal, backup-before-write ordering, failure retry, generated malformed input classification, and constrained UI states.
@@ -158,3 +155,10 @@ The project SHALL cover the format-upgrade workflow with deterministic tests at 
 #### Scenario: Release and production service builds exclude test fault seams
 - **WHEN** `lushtext-services` builds without `#[cfg(test)]`
 - **THEN** `FormatApplyFailureSeams` and `"test seam"` strings are absent from the compiled production module
+
+### Requirement: Upgrade planning and staged apply protocol are Kani-verified
+Pure `format_upgrade::plan` and staged `Guarded` apply decision cores SHALL be verified with Kani and `backend_tap` fault conformance so non-empty diagnostics never look clean, `FutureVersion` never offers conversion, dependent bodies pair with manifests, and uncopied bytes are never deleted.
+
+#### Scenario: Conformance and Kani enforce guarded backup-before-write invariants
+- **WHEN** `backend_tap` injects write failures or concurrent same-second target edits during Convert or Start Fresh
+- **THEN** every affected file's original bytes remain in backup or untouched on disk and the outcome matches the verified protocol

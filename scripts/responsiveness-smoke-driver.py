@@ -2188,7 +2188,7 @@ def seed_untitled_drafts(data_dir: Path, body: Path, count: int) -> list[str]:
     manifest = {
         "kind": "dev.cominotti.lushtext.draft-manifest",
         "version": 1,
-        "data": {"drafts": [{"draft_id": draft_id, "original_path": None, "original_mtime_secs": None, "saved_at_secs": 1} for draft_id in ids]},
+        "data": {"drafts": [{"draft_id": draft_id, "original_path": None, "saved_at_secs": 1} for draft_id in ids]},
     }
     (drafts / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     session = {

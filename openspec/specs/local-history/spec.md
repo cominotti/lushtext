@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change session-time-travel. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: The system captures local-history snapshots for saved documents automatically
 The system SHALL capture local-history snapshots for saved, file-backed documents without blocking the GTK main thread. The system MUST record a baseline snapshot when a clean saved document first becomes modified, MUST record additional snapshots no more than once every five minutes while that document remains modified, and MUST record a snapshot after each successful save. The system MUST skip writing a new snapshot when the candidate content is identical to the most recent snapshot already stored for that document.
 
@@ -166,12 +168,16 @@ The system SHALL apply LushText’s existing large-file safety thresholds to loc
 - **AND** the system does not create new local-history snapshots for that document
 
 ### Requirement: Local history is stored as app-data lineages keyed by saved-document identity
-The system SHALL persist local history under `$XDG_DATA_HOME/lushtext/local-history/` using one lineage per saved-document identity derived from the document's canonical path. Snapshot metadata and snapshot text MUST live under that lineage rather than inside the source-file tree, so history remains separate from user documents and version-controlled project files.
+The system SHALL store each document's local-history lineage under app data keyed by its canonical saved-document SHA-256 identity and MAY persist optional advisory `last_file_identity` (`FileIdentity`) metadata without ever auto-migrating lineages by inode alone.
 
 #### Scenario: First snapshot creates an app-data lineage for the document
-- **WHEN** the system captures the first local-history snapshot for a saved document
-- **THEN** the snapshot is stored under the app data directory in that document's local-history lineage
-- **AND** the source document's own directory is not used as the history store
+- **WHEN** the first local-history snapshot is recorded for a saved file
+- **THEN** the system stores the snapshot body and lineage index inside that document's app-data lineage directory rather than in the user's project directory
+
+#### Scenario: Identity records advisory file identity without auto-migrating
+- **WHEN** a local-history lineage index is written for a saved file whose platform identity is available
+- **THEN** the index records `last_file_identity` purely as advisory metadata
+- **AND** opening a different path that happens to reuse that inode never auto-migrates or attaches the old lineage
 
 ### Requirement: Local-history indexes use the public v1 JSON envelope
 The system SHALL persist each local-history lineage `index.json` as a supported v1 app-owned JSON envelope. Snapshot body files MUST remain plain UTF-8 text files outside the JSON envelope.
@@ -187,17 +193,15 @@ The system SHALL persist each local-history lineage `index.json` as a supported 
 - **AND** it loads the selected snapshot body from the separate text file
 
 ### Requirement: Local-history retention stays bounded across documents
-The system SHALL keep local-history retention bounded by trimming the oldest stored snapshots after newer ones are recorded. The shipped retention policy MUST keep at most 64 snapshots for one document lineage and at most 256 snapshots across the whole app-data history store. Both are retention tiers rounded up to a power of two, so an upgrade from the former 48 and 240 trims no stored snapshot.
+The system SHALL enforce per-document and global snapshot caps through a pure retention policy verified with Kani so indexes are persisted before pruned files are removed, neither cap is exceeded, and snapshot-ID collisions on merge never drop surviving bodies.
 
 #### Scenario: One document lineage trims its oldest snapshots after the per-document cap
-- **WHEN** a document's local-history lineage grows beyond 64 stored snapshots
-- **THEN** the oldest snapshots in that lineage are removed
-- **AND** the newest snapshots remain available for browsing and restore
+- **WHEN** a single saved document accumulates more than the per-document snapshot cap
+- **THEN** the oldest snapshots for that document are pruned while the newest snapshots up to the cap remain intact
 
 #### Scenario: Global retention trims the oldest snapshots across all lineages
-- **WHEN** the total number of stored local-history snapshots across the app exceeds 256
-- **THEN** the oldest stored snapshots across all lineages are trimmed
-- **AND** newer snapshots remain available across the retained lineages
+- **WHEN** total retained local-history snapshots across all documents exceed the global retention cap
+- **THEN** the oldest snapshots across all lineages are pruned until total stored snapshots stay within the global cap
 
 ### Requirement: Local-history snapshots use the native Adwaita sidebar rail
 The system SHALL present local-history snapshot entries through an `AdwSidebar` rail rather than a hand-built `GtkListBox` rail. The sidebar rail MUST preserve newest-first ordering, async preview loading, compact navigation handoff, Copy, Restore, empty snapshot handling, preview-error handling, safety snapshots, and large-file availability gating.
@@ -262,22 +266,23 @@ The system SHALL treat unsupported old-shape, wrong-kind, unsupported-version, m
 - **AND** it preserves the lineage data with a diagnostic that manual inspection may be required
 
 ### Requirement: Local-history lineage migrations are retryable and merge-safe
-The system SHALL record pending local-history lineage migrations before or as part of the post-rename lineage migration workflow. If migration, merge, or cleanup fails, the pending state MUST survive restart and be retried during startup reconciliation.
+Local-history lineage migrations SHALL run inside the same single-worker 2-phase rename ledger critical section as bookmarks, notes, closed drafts, and recents so rapid sequential renames (`A -> B -> C`) never interleave across split workers or strand lineages.
 
 #### Scenario: Pending local-history migration survives restart
-- **WHEN** an in-app file or directory rename succeeds but local-history lineage migration fails before completion
-- **THEN** a pending migration record remains in app data
-- **AND** restarting LushText retries the local-history migration
+- **WHEN** an in-app rename commits on disk before local-history migration completes
+- **THEN** startup recovery retries and completes the pending lineage migration
 
 #### Scenario: Target lineage is written before source cleanup
-- **WHEN** local-history migration moves snapshots from an old identity to a new identity
-- **THEN** the target lineage index and snapshot bodies are durably written before the old lineage is removed
-- **AND** cleanup failure leaves retryable diagnostic state
+- **WHEN** migrating a lineage directory into an existing target lineage
+- **THEN** the merged target index and snapshots are durably persisted before deleting the obsolete source lineage
 
 #### Scenario: Save As never consumes pending rename lineage
-- **WHEN** a document has pending local-history rename migration state and the user later uses Save As to a different path
-- **THEN** the Save As path starts a separate lineage
-- **AND** the pending rename migration remains tied only to the original in-app rename
+- **WHEN** a user performs Save As to a new path
+- **THEN** it starts a fresh history lineage without inheriting or consuming unrelated rename-migration entries
+
+#### Scenario: Rapid sequential renames never strand sidecars or history
+- **WHEN** a user renames `A -> B` and immediately `B -> C` across the unified migration worker
+- **THEN** `migration_operation_lock` serializes the entire `A -> B` and `B -> C` migrations so all sidecars and history arrive at `C`
 
 ### Requirement: Local-history reconciliation is bounded and conservative
 The system SHALL reconcile duplicate or orphaned local-history lineages conservatively during startup and browsing. Reconciliation MUST be bounded in time and data volume, MUST preserve the newest durable snapshots when deterministic, and MUST preserve evidence instead of deleting ambiguous non-empty lineage data.
@@ -470,3 +475,16 @@ A document installed in Protected View SHALL NOT trigger baseline or periodic lo
 - **WHEN** the user restores a snapshot whose longest paragraph exceeds `L_PROTECT_EDIT` into an editable document
 - **THEN** the restore installs with the fold applied at insertion, the document enters Protected View, and Undo Restore remains available
 
+### Requirement: Local-history snapshots deduplicate by byte length and SHA-256 digest
+`LocalHistorySnapshotMeta` SHALL persist a validated 64-hex `ContentSha256` digest of normalized snapshot bytes, and `DeduplicateLatest` SHALL skip capture only when both `byte_len` (`Bytes`) and `content_sha256` match the newest stored snapshot.
+
+#### Scenario: Deduplication checks both byte length and SHA-256 digest
+- **WHEN** a capture boundary runs with `DeduplicateLatest`
+- **THEN** the snapshot is skipped only if both `byte_len` and `content_sha256` equal the latest snapshot's metadata
+
+### Requirement: Orphaned local-history lineages support manual relink and confirmed deletion
+Users SHALL be able to inspect orphaned local-history lineages in `Preferences > Data` and explicitly relink them to an existing saved file (merging snapshots safely) or delete them after confirmation, without automatic inode-based reattachment.
+
+#### Scenario: Manual relink re-keys and merges an orphaned history lineage
+- **WHEN** the user confirms relinking an orphaned history lineage to a target file in `Preferences > Data`
+- **THEN** its snapshots migrate under `migration_operation_lock` to the target file's canonical lineage directory and become browsable immediately

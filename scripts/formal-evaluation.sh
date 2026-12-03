@@ -799,73 +799,16 @@ cmd_esbmc_check() {
   return $ok
 }
 
-# --- Track B2: stateright-shared + tasks-concurrency --------------------------
-
-cleanup_b2_scratch() {
-  local scratch="$EVAL_DIR/scratch/b2-shared"
-  if [[ -d $scratch ]]; then
-    git -C "$REPO_ROOT" worktree remove --force "$scratch" >/dev/null 2>&1 || rm -rf -- "$scratch"
-  fi
-}
+# --- Track B2: promoted to formal/models/ (scripts/formal-models.sh) ---------
 
 cmd_b2_shared() {
-  local scratch="$EVAL_DIR/scratch/b2-shared"
-  local pkg_src="$MODELS/stateright-shared"
-  local target_dir="$EVAL_DIR/target-stateright-shared"
-  local bin="$target_dir/release/lushtext-journal-stateright-shared"
-  mkdir -p "$EVAL_DIR/scratch" "$RUNS"
-  cleanup_b2_scratch
-  trap cleanup_b2_scratch EXIT INT TERM
-
-  git -C "$REPO_ROOT" worktree add --detach "$scratch" HEAD >/dev/null
-  git -C "$scratch" apply "$pkg_src/journal_model_pub.patch" || die "journal_model_pub.patch failed to apply"
-  mkdir -p "$scratch/formal/evaluation/stateright-shared"
-  cp -r "$pkg_src/." "$scratch/formal/evaluation/stateright-shared/"
-
-  "${HEAVY[@]}" env CARGO_TARGET_DIR="$target_dir" \
-    cargo build --release --manifest-path "$scratch/formal/evaluation/stateright-shared/Cargo.toml"
-
-  if [[ ! -f $pkg_src/Cargo.lock && -f $scratch/formal/evaluation/stateright-shared/Cargo.lock ]]; then
-    cp "$scratch/formal/evaluation/stateright-shared/Cargo.lock" "$pkg_src/Cargo.lock"
-  fi
-
-  local ok=0
-  "${HEAVY[@]}" "$0" b-measure b2-shared-l1-6 violation -- "$bin" --mode l1 --l1-steps 6 || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-shared-l1-7 pass -- "$bin" --mode l1 --l1-steps 7 || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-shared-k3-k8-6-dfs violation -- "$bin" --mode k3-k8 --max-steps 6 --threads 8 --strategy dfs --finish-when-k8 || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-shared-k3-k8-7-dfs violation -- "$bin" --mode k3-k8 --max-steps 7 --threads 8 --strategy dfs --finish-when-k8 || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-shared-single-window-8 pass -- "$bin" --mode single-window --max-steps 8 --threads 8 --strategy dfs || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-shared-two-window-7 pass -- "$bin" --mode two-window --max-steps 7 --threads 8 --strategy dfs || ok=1
-
-  cleanup_b2_scratch
-  trap - EXIT INT TERM
-  return $ok
+  echo "formal-evaluation: Track B2 stateright-journal promoted to formal/models/stateright-journal (delegating to scripts/formal-models.sh stateright --full)" >&2
+  "$REPO_ROOT/scripts/formal-models.sh" stateright --full
 }
 
 cmd_b2_tasks() {
-  local pkg="$MODELS/tasks-concurrency"
-  local target_dir="$EVAL_DIR/target-tasks-concurrency"
-  local bin="$target_dir/release/gtk-lush-tasks-concurrency-eval"
-  mkdir -p "$RUNS"
-
-  "${HEAVY[@]}" env CARGO_TARGET_DIR="$target_dir" \
-    cargo build --release --manifest-path "$pkg/Cargo.toml"
-
-  local ok=0
-  "${HEAVY[@]}" "$0" b-measure b2-tasks-loom pass -- \
-    env CARGO_TARGET_DIR="$target_dir" \
-    cargo test --release --manifest-path "$pkg/Cargo.toml" --test loom_protocol -- --nocapture || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-clean-3 pass -- \
-    "$bin" --mutant none --limit 2 --spawns 3 --before-yield 2 || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-clean-5 pass -- \
-    "$bin" --mutant none --limit 2 --spawns 5 --before-yield 2 || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-chained pass -- \
-    "$bin" --mutant none --limit 2 --spawns 3 --before-yield 2 --chained || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-skip-unwind violation -- \
-    "$bin" --mutant skip-unwind-guard --limit 2 --spawns 3 --before-yield 2 || ok=1
-  "${HEAVY[@]}" "$0" b-measure b2-tasks-stateright-worker-slab violation -- \
-    "$bin" --mutant worker-slab --limit 2 --spawns 3 --before-yield 2 || ok=1
-  return $ok
+  echo "formal-evaluation: Track B2 tasks-concurrency promoted to formal/models/tasks-concurrency (delegating to scripts/formal-models.sh loom)" >&2
+  "$REPO_ROOT/scripts/formal-models.sh" loom
 }
 
 # --- Track B3: ASan/LSan on C/FFI GTK boundary -------------------------------

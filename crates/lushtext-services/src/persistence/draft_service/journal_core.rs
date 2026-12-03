@@ -291,6 +291,7 @@ pub const fn untrusted_commit_disposition(
 /// The next thing a serialized draft deletion does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
+#[cfg_attr(feature = "formal-models", derive(Hash))]
 pub enum DeletionStep {
     /// Durably preserve the body before anything is deleted.
     Preserve,
@@ -368,6 +369,7 @@ pub const fn startup_may_retire_stale(manifest_trusted: bool) -> bool {
 /// How one restore attempt ended, from the journal's point of view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
+#[cfg_attr(feature = "formal-models", derive(Hash))]
 pub enum RestoreEnding {
     /// The body was installed into the editor: the user sees it.
     Applied,

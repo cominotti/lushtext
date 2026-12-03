@@ -82,10 +82,12 @@ simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 
 [target.aarch64-unknown-linux-gnu.dependencies]
 getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+libc = { version = "0.2" }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
+libc = { version = "0.2" }
 simdutf8 = { version = "0.1", features = ["aarch64_neon", "public_imp"] }
 
 ### END HAKARI SECTION

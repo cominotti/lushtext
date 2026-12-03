@@ -40,6 +40,9 @@ struct WorkspaceTreeTestPolicy {
     /// Delays the workspace-list load worker so a test can create a workspace
     /// between the load's dispatch and its adoption.
     load_worker_delay_ms: AtomicU64,
+    /// Delays the off-GTK Add Folder identity-resolution worker so a test can
+    /// close the window while membership resolution is in flight.
+    membership_worker_delay_ms: AtomicU64,
     /// Overrides a directory's retained-byte budget; zero keeps production.
     directory_retained_bytes: AtomicU64,
 }
@@ -50,6 +53,7 @@ impl WorkspaceTreeTestPolicy {
             placeholder_cleanup_delay_ms: AtomicU64::new(0),
             rename_worker_delay_ms: AtomicU64::new(0),
             load_worker_delay_ms: AtomicU64::new(0),
+            membership_worker_delay_ms: AtomicU64::new(0),
             directory_retained_bytes: AtomicU64::new(0),
         }
     }
@@ -115,9 +119,37 @@ pub fn set_workspace_load_worker_delay_for_test(delay_ms: u64) {
         .store(delay_ms, Ordering::Release);
 }
 
+/// RAII guard that resets the armed Add Folder worker delay when dropped.
+#[must_use = "dropping the guard immediately resets the worker delay"]
+pub struct WorkspaceMembershipWorkerDelayGuard;
+
+impl Drop for WorkspaceMembershipWorkerDelayGuard {
+    fn drop(&mut self) {
+        POLICY
+            .membership_worker_delay_ms
+            .store(0, Ordering::Release);
+    }
+}
+
+/// Delay the off-GTK Add Folder identity worker so window-close races can be driven.
+pub fn set_workspace_membership_worker_delay(delay_ms: u64) -> WorkspaceMembershipWorkerDelayGuard {
+    POLICY
+        .membership_worker_delay_ms
+        .store(delay_ms, Ordering::Release);
+    WorkspaceMembershipWorkerDelayGuard
+}
+
 /// Sleep for the armed load-worker delay, if a test set one.
 pub(super) fn delay_load_worker() {
     let delay_ms = POLICY.load_worker_delay_ms.load(Ordering::Acquire);
+    if delay_ms > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+    }
+}
+
+/// Sleep for the armed Add Folder membership-worker delay, if a test set one.
+pub(super) fn delay_membership_worker() {
+    let delay_ms = POLICY.membership_worker_delay_ms.load(Ordering::Acquire);
     if delay_ms > 0 {
         std::thread::sleep(std::time::Duration::from_millis(delay_ms));
     }

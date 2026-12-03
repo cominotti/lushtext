@@ -2,7 +2,9 @@
 
 ## Purpose
 Define folder-note behavior for workspace folders, plus the unified workspace-scoped notes browser that combines folder notes, document notes, bookmarks, and eligible saved open-tab rows.
+
 ## Requirements
+
 ### Requirement: Users can create and manage one folder note for each workspace folder
 The system SHALL allow users to create, edit, view, and clear one folder note for a concrete workspace folder without requiring an active document. A direct folder-note workflow MUST target one folder at a time and MUST NOT guess a target when the current shared scope is `All workspaces`, when the selected workspace has zero folders, or when the selected workspace has multiple folders.
 
@@ -482,3 +484,21 @@ When a byte limit cuts the Notes browser source, the browser SHALL show a persis
 - **WHEN** every row fits the byte limits
 - **THEN** no limit label is visible, whatever the number of rows
 
+### Requirement: Unsaved folder-note prose prompts before Escape or dialog dismissal
+Pressing `Escape` or dismissing the folder-note editor while `NoteEditorPresentation` reports unsaved changes SHALL prompt before discarding typed prose, while dismissing an unmodified note SHALL close immediately.
+
+#### Scenario: Escape on dirty folder note prompts before discarding
+- **WHEN** the user types changes into a folder-note dialog and presses `Escape` or clicks Cancel
+- **THEN** a confirmation prompt asks whether to discard unsaved note changes
+- **AND** choosing Keep Editing returns to the editor with the typed prose intact while Discard closes without saving
+
+#### Scenario: Escape on clean folder note closes immediately
+- **WHEN** the user opens a folder-note dialog and presses `Escape` without meaningful edits
+- **THEN** the dialog closes immediately with no confirmation prompt
+
+### Requirement: Orphaned folder-note sidecars support manual relink and confirmed deletion
+Users SHALL be able to inspect orphaned folder-note sidecars in `Preferences > Data` and explicitly relink them to an existing directory or confirm deletion, preserving both notes on conflict.
+
+#### Scenario: Manual relink rehomes an orphaned folder note to an existing folder
+- **WHEN** the user confirms relinking an orphaned folder note to an existing workspace directory
+- **THEN** the folder note is rehomed to that folder's canonical identity under `TargetWriteGuard`

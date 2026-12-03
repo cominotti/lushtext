@@ -4,23 +4,26 @@
 Define the integrity contract for app-owned recovery metadata so malformed, partial, and repairable state is diagnosed, preserved, and safely replaced without data loss.
 
 ## Requirements
+
 ### Requirement: App-owned recovery metadata is loaded with explicit integrity outcomes
-The system SHALL distinguish valid, missing, malformed, unreadable, non-file, oversized, unsupported-format, unsupported-version, and partially repairable app-owned recovery metadata. Recovery metadata includes workspace state, session state, draft manifests, note and bookmark sidecars, local-history indexes, saved-search state, Replace All undo journals, and migration ledgers. A caller that loads recovery metadata MUST receive structured diagnostics instead of silently treating every failure as empty default state.
+App-owned recovery loaders SHALL classify missing, malformed, non-file, oversized, and transient unreadable states explicitly. Structural corruption is quarantined before replacement, while transient `Unreadable` states MUST leave live files untouched with replacement disallowed (`PreservedDefault`).
 
 #### Scenario: Missing metadata uses a default without a warning
-- **WHEN** a recovery metadata file does not exist
-- **THEN** the loader returns the documented default state for that metadata kind
-- **AND** no corruption or quarantine warning is reported
+- **WHEN** an app-owned recovery metadata file does not exist
+- **THEN** the loader returns the default value with no warning or quarantine action
 
 #### Scenario: Malformed metadata returns diagnostics
-- **WHEN** a recovery metadata file exists but cannot be parsed
-- **THEN** the loader returns a diagnostic that identifies the metadata kind and failure category
-- **AND** the caller does not silently treat the failure as ordinary missing state
+- **WHEN** an app-owned recovery metadata file contains invalid JSON
+- **THEN** the loader quarantines the broken bytes, returns a default value, and records a diagnostic allowing replacement
 
 #### Scenario: Non-file metadata path is rejected
-- **WHEN** a recovery metadata path is a directory or other unsupported file kind
-- **THEN** the loader reports an integrity diagnostic
-- **AND** the unsupported path is not overwritten by default metadata during the same load
+- **WHEN** an app-owned recovery metadata path resolves to a directory or non-regular file
+- **THEN** the loader leaves the entry untouched and sets replacement disallowed
+
+#### Scenario: Transient unreadable metadata never quarantines or allows overwrite
+- **WHEN** inspecting or reading live metadata fails with a transient I/O error (`EMFILE`, `ENOMEM`, `EIO`, `EACCES`)
+- **THEN** the loader keeps the live file in place without moving it to quarantine
+- **AND** `replacement_allowed()` returns `false`, preventing callers such as workspace persistence from overwriting it with defaults
 
 ### Requirement: Recovery metadata classifies unsupported JSON format state
 The system SHALL classify unsupported JSON format state separately from ordinary malformed JSON. Unsupported format state includes bare pre-public JSON, wrong-kind envelopes, recognized-kind envelopes with no supported upgrade path, recognized-kind envelopes with future versions, and envelopes whose payload cannot be read under either the latest schema or an explicitly supported upgrade schema. Supported older envelopes discovered by the format-upgrade preflight SHALL be classified as upgradeable before ordinary recovery/default handling is allowed to consume them.
@@ -176,3 +179,29 @@ Envelope decoding in `json_format` SHALL take ownership of the `"data"` value wi
 #### Scenario: Future version above u32::MAX is preserved accurately
 - **WHEN** recovery or format preflight reads an envelope declaring version `5_000_000_000`
 - **THEN** the resulting unsupported-version diagnostic preserves `5_000_000_000` rather than substituting `u32::MAX`
+
+### Requirement: Recovery decision policy is verified with Kani and fault conformance
+A pure recovery-policy decision core SHALL govern quarantine, preservation, and replacement eligibility, proved with Kani so `Unreadable`, `UnsupportedFileKind`, and `FutureVersion` never mutate live paths or allow replacement, and tested in lockstep under `backend_tap` I/O faults.
+
+#### Scenario: Fault-injected recovery conformance preserves live files on transient I/O errors
+- **WHEN** `backend_tap` injects read or stat failures while loading recovery metadata
+- **THEN** the service preserves the on-disk file and matches the verified recovery policy
+
+### Requirement: Two-phase rename migration ledger prevents crash orphans and silent abandonment
+`migration-ledger.json` SHALL record a `PreRename` entry carrying `expected_identity` before renaming user files, promote it to `Committed` on rename success, resolve interrupted `PreRename` entries conservatively via `lstat`, and transition exhausted entries to an explicit `Exhausted` / `NeedsAttention` UI-actionable state.
+
+#### Scenario: Crash before filesystem rename aborts PreRename safely
+- **WHEN** LushText crashes after recording `PreRename` and before renaming the file on disk
+- **THEN** startup recovery sees `old_path` matching `expected_identity` and clears the `PreRename` entry without moving sidecars
+
+#### Scenario: Crash after filesystem rename promotes PreRename and migrates sidecars
+- **WHEN** LushText crashes after the disk rename succeeded and before `Committed` was written
+- **THEN** startup recovery sees `new_path` matching `expected_identity` with `old_path` gone, promotes the entry to `Committed`, and migrates sidecars
+
+#### Scenario: Ambiguous disk state marks NeedsAttention without moving sidecars
+- **WHEN** startup recovery finds both or neither path matching `expected_identity` for a `PreRename` entry
+- **THEN** it transitions the entry to `NeedsAttention` instead of moving sidecars blindly
+
+#### Scenario: Exhausted migration entries remain actionable in Preferences Data
+- **WHEN** a migration kind exceeds `MAX_MIGRATION_ATTEMPTS`
+- **THEN** the ledger marks it `Exhausted` and `Preferences > Data` surfaces Retry and Dismiss actions

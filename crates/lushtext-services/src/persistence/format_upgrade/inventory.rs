@@ -10,16 +10,16 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use crate::filesystem::{
-    DirectoryScanPolicy, FileKind, FileTimestamp, PathStatus, metadata as fs_metadata,
-    read as fs_read, tree as fs_tree,
+    DirectoryScanPolicy, FileIdentity, FileKind, FileTimestamp, PathStatus,
+    metadata as fs_metadata, read as fs_read, tree as fs_tree,
 };
 use crate::persistence::app_data_layout::{AppDataLayout, AppDataLocation};
 use crate::persistence::format_upgrade::diagnostics::{
     FormatClassification, FormatInventoryDiagnostic, FormatItemPath, FormatMetadataKind,
-    FormatScanBounds, latest_format_version,
+    FormatScanBounds, latest_format_version_for,
 };
 use crate::persistence::format_upgrade::legacy::ConverterRegistry;
-use lushtext_model::values::Bytes;
+use lushtext_model::values::{Bytes, SharedStr};
 use lushtext_model::workspace::WorkspacesFile;
 
 use crate::persistence::json_format;
@@ -68,9 +68,7 @@ const fn inventory_decision(location: AppDataLocation) -> InventoryDecision {
         }
         L::RetiredReplaceBackup => D::FixedJson(K::RetiredReplaceUndoBackup),
         L::Root => D::NotInventoried("the data home itself; its files are locations of their own"),
-        L::RecentDocuments => D::NotInventoried(
-            "unversioned, with no envelope; its loader recovers a corrupt file as an empty list",
-        ),
+        L::RecentDocuments => D::FixedJson(K::RecentDocuments),
         L::StyleSchemes => {
             D::NotInventoried("user-installable GtkSourceView XML, not LushText JSON")
         }
@@ -79,14 +77,16 @@ const fn inventory_decision(location: AppDataLocation) -> InventoryDecision {
         L::FormatUpgradeBackups => {
             D::NotInventoried("the upgrade's own backups; inventorying them would be circular")
         }
+        L::InstanceLock => D::NotInventoried("process advisory lockfile managed by flock"),
     }
 }
 
 /// The order the inventory scans its locations in, which is the order its
 /// diagnostics are reported in.
-const INVENTORY_ORDER: [AppDataLocation; 14] = [
+const INVENTORY_ORDER: [AppDataLocation; 15] = [
     AppDataLocation::Workspaces,
     AppDataLocation::Session,
+    AppDataLocation::RecentDocuments,
     AppDataLocation::DraftManifest,
     AppDataLocation::DraftsDir,
     AppDataLocation::SavedSearches,
@@ -113,15 +113,16 @@ pub struct FormatInventory {
 }
 
 impl FormatInventory {
-    /// Return whether every discovered item is current or missing.
+    /// Return whether every discovered item is current or missing and no scan diagnostics exist.
     #[must_use]
     pub fn is_current_or_empty(&self) -> bool {
-        self.items.iter().all(|item| {
-            matches!(
-                item.classification,
-                FormatClassification::Current { .. } | FormatClassification::Missing
-            )
-        })
+        self.diagnostics.is_empty()
+            && self.items.iter().all(|item| {
+                matches!(
+                    item.classification,
+                    FormatClassification::Current { .. } | FormatClassification::Missing
+                )
+            })
     }
 
     /// Return upgradeable items in stable scan order.
@@ -166,9 +167,11 @@ impl FormatInventoryItem {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FormatItemFileFacts {
     /// File length in bytes.
-    pub byte_size: u64,
+    pub byte_size: Bytes,
     /// Last modification timestamp, if available.
     pub modified_at: Option<FileTimestamp>,
+    /// Stable filesystem identity (`device`, `inode`), if available.
+    pub identity: Option<FileIdentity>,
 }
 
 /// Accumulates one bounded, read-only metadata scan.
@@ -365,8 +368,20 @@ impl<'a> InventoryBuilder<'a> {
         );
 
         let dir = self.data_dir.join(relative_dir);
-        if !matches!(fs_metadata::path_status(&dir), Ok(PathStatus::Directory)) {
-            return;
+        match fs_metadata::path_status(&dir) {
+            Ok(PathStatus::Missing) => return,
+            Ok(PathStatus::Directory) => {}
+            Ok(status) => {
+                self.push_directory_unavailable(
+                    relative_dir,
+                    format!("expected directory, found {status:?}"),
+                );
+                return;
+            }
+            Err(error) => {
+                self.push_directory_unavailable(relative_dir, error.to_string());
+                return;
+            }
         }
 
         for entry in
@@ -418,8 +433,20 @@ impl<'a> InventoryBuilder<'a> {
     fn scan_replace_undo_bodies(&mut self) {
         let relative_dir = AppDataLocation::ReplaceJournalBodies.relative_str();
         let dir = self.data_dir.join(relative_dir);
-        if !matches!(fs_metadata::path_status(&dir), Ok(PathStatus::Directory)) {
-            return;
+        match fs_metadata::path_status(&dir) {
+            Ok(PathStatus::Missing) => return,
+            Ok(PathStatus::Directory) => {}
+            Ok(status) => {
+                self.push_directory_unavailable(
+                    relative_dir,
+                    format!("expected directory, found {status:?}"),
+                );
+                return;
+            }
+            Err(error) => {
+                self.push_directory_unavailable(relative_dir, error.to_string());
+                return;
+            }
         }
         for entry in
             self.scan_bounded_directory(&dir, relative_dir, self.bounds.max_replace_journal_entries)
@@ -473,7 +500,7 @@ impl<'a> InventoryBuilder<'a> {
         self.diagnostics
             .push(FormatInventoryDiagnostic::DirectoryUnavailable {
                 directory: FormatItemPath::from_relative(relative_dir),
-                detail,
+                detail: SharedStr::from(detail),
             });
     }
 }
@@ -569,12 +596,12 @@ fn classify_path(
         );
     }
 
-    if file_facts.byte_size > max_metadata_bytes.as_bytes() {
+    if file_facts.byte_size > max_metadata_bytes {
         return (
             FormatClassification::Damaged {
                 detail: format!(
                     "metadata file is {} bytes, above {} byte limit",
-                    file_facts.byte_size,
+                    file_facts.byte_size.as_bytes(),
                     max_metadata_bytes.as_bytes()
                 ),
             },
@@ -610,8 +637,9 @@ struct ItemFileFactsError {
 fn item_file_facts(path: &Path) -> Result<FormatItemFileFacts, ItemFileFactsError> {
     fs_metadata::file_facts(path)
         .map(|facts| FormatItemFileFacts {
-            byte_size: facts.byte_size,
+            byte_size: Bytes::from_bytes(facts.byte_size),
             modified_at: facts.modified_at(),
+            identity: facts.identity(),
         })
         .map_err(ItemFileFactsError::from)
 }
@@ -661,16 +689,22 @@ fn classify_json_bytes(
             detail: format!("missing envelope version for {expected_kind}"),
         };
     };
+    let Some(supported_version) = latest_format_version_for(expected_kind) else {
+        return FormatClassification::UnsupportedOld {
+            version: None,
+            detail: format!("unregistered envelope kind {expected_kind}"),
+        };
+    };
     // Check oversized/future version numbers before narrowing to `u32` so
     // versions > `u32::MAX` are preserved verbatim instead of becoming `u32::MAX`.
-    if raw_version > u64::from(latest_format_version()) {
+    if raw_version > u64::from(supported_version) {
         return FormatClassification::FutureVersion {
             version: raw_version,
-            supported_version: latest_format_version(),
+            supported_version,
         };
     }
-    let version = u32::try_from(raw_version).unwrap_or(latest_format_version());
-    if version == latest_format_version() {
+    let version = u32::try_from(raw_version).unwrap_or(supported_version);
+    if version == supported_version {
         if object.contains_key("data") {
             if let Err(error) = validate_latest_payload(bytes, kind) {
                 return FormatClassification::UnsupportedOld {

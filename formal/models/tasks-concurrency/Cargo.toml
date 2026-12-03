@@ -1,0 +1,13 @@
+[package]
+name = "tasks-concurrency"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+glib = { version = "0.22", features = ["v2_88"] }
+gtk-lush-tasks = { path = "../../../crates/gtk-lush/tasks" }
+loom = "0.7.3"
+stateright = "0.31.0"

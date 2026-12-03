@@ -16,7 +16,7 @@
 //! | --- | --- |
 //! | `policy.rs` | pure policy — the workflow's only one. Imports no GTK-family crate, which is what keeps it inside the default mutation scope |
 //! | `evidence.rs` | evidence — the one typed observation surface, and the only thing `window.workspace` projects from |
-//! | `seams.rs` | seam value objects — `WorkspaceWatchTicket`, `FileOperationTicket`, the watch generations, and the window's file-row projection |
+//! | `seams.rs` | seam value objects — `WorkspaceWatchTicket`, `FileOperationTicket`, `MoveTargetFacts`/`MoveTargetVerdict`, the watch generations, and the window's file-row projection |
 //! | `list_execution.rs` | coordination, `execution`: workspace-list load and add / rename / unlist |
 //! | `membership_execution.rs` | coordination, `execution`: a workspace's folder add / remove / reorder |
 //! | `filter_execution.rs` | coordination, `execution`: the workspace scope filter and its fade |
@@ -26,7 +26,7 @@
 //! | `width_preset.rs` | **not this workflow's**: `WFR-SHELL-GEOMETRY` owns it |
 //! | `file_tree_item.rs` | outside this workflow — no coordination tier |
 //!
-//! # The thirteen stage orders, and where control resumes
+//! # The fourteen stage orders, and where control resumes
 //!
 //! Every one of these is deferred somewhere, so "where control resumes" is the part a
 //! reader cannot guess. `⇢` marks a stage boundary control does **not** cross
@@ -44,6 +44,7 @@
 //! | targeted in-place refresh | coalesce ⇢ debounce ⇢ plan → splice | in the refresh debounce; a pending full refresh releases and dominates queued targeted paths |
 //! | watcher install and mailbox | compute targets ⇢ install worker ⇢ poll mailbox ⇢ reconcile | in the install completion, validated as a unit by `WorkspaceWatchTicket`: a stale lifetime **retires**, a stale target generation **restarts** |
 //! | file create / rename / delete | inline entry or dialog ⇢ filesystem worker ⇢ project onto the row → migrate sidecars | in the worker completion, gated by `FileOperationTicket` so a recycled row is never rewritten; sidecar migration is a **call** into the notes workflow, after the row updates settle |
+//! | move to folder | folder chooser ⇢ pre-flight + filesystem worker (`policy::move_target_disposition`) → tracked sidecar migration → project onto tree/tabs | in the chooser response, then the move worker completion (atomically moved same-device or `move_durable` for cross-device files; cross-device directories refused), followed by tracked 2-phase sidecar migration |
 //! | `Space` peek | key (captured on the list view, gated against focused controls that own their keys) ⇢ read worker ⇢ popover | in the peek worker, rejected if the request token or path changed |
 //! | focused-folder drilldown | activate → reseed rows ⇢ scan ⇢ restore expansion | in the scan for the new root; leaving restores the original folder seeds |
 //! | workspace path reveal | resolve → expand the next ancestor ⇢ await its admitted scan → repeat → select and `scroll_to` ⇢ await the slice bin's settle → terminal | in `reveal_execution`'s one poll source, at **two** resumption points: once the section's child scans settle (only then are `not-found` and `beyond-entry-cap` decided, from the listing the scan produced), and on the first frame the row is mapped inside the viewport with no forwarded request pending in the bin. A newer reveal or disposal ends it `superseded`; the outer scroller is moved only by the bin |
@@ -108,7 +109,8 @@ use seams::SidebarFileRowStateSnapshot;
 
 #[cfg(feature = "test-utils")]
 pub use test_policy::{
-    set_sidebar_directory_retained_bytes_for_test, set_workspace_load_worker_delay_for_test,
+    WorkspaceMembershipWorkerDelayGuard, set_sidebar_directory_retained_bytes_for_test,
+    set_workspace_load_worker_delay_for_test, set_workspace_membership_worker_delay,
     set_workspace_placeholder_cleanup_delay_for_test, set_workspace_rename_worker_delay_for_test,
 };
 

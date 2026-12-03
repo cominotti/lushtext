@@ -4,9 +4,16 @@
   "data": {
     "drafts": [
       {
-        "draft_id": "deb09d05810ef629",
+        "draft_id": "923e82eb674b3aac3a2c14e33d32267c",
         "original_path": "/tmp/project/src/main.rs",
-        "original_mtime_secs": 1780720800,
+        "backing_freshness": {
+          "kind": "verified",
+          "mtime": {
+            "secs": 1780720800,
+            "nanos": 0
+          },
+          "byte_size": 12
+        },
         "saved_at_secs": 1780720810
       }
     ]

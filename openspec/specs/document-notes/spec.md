@@ -2,7 +2,9 @@
 
 ## Purpose
 TBD - created by archiving change rich-document-notes. Update Purpose after archive.
+
 ## Requirements
+
 ### Requirement: Users can create and manage one document note for each saved document
 The system SHALL allow users to create, edit, view, and clear one document note for a saved file without modifying the underlying file text. Document notes MUST require a stable saved path and MUST NOT be created for untitled buffers.
 
@@ -170,21 +172,23 @@ The system SHALL isolate malformed document-note sidecars from valid document-no
 - **THEN** the malformed sidecar is quarantined or otherwise preserved before replacement
 
 ### Requirement: Document-note migrations are retryable after in-app renames
-The system SHALL record pending document-note sidecar migrations before or as part of the post-rename sidecar migration workflow. If migration or cleanup fails, the pending state MUST survive restart and be retried during startup reconciliation.
+Document-note migrations SHALL participate in the 2-phase write-ahead rename ledger (`PreRename` -> `Committed`), execute in the single unified post-rename critical section, and hold `TargetWriteGuard` across target note read-merge-write cycles.
 
 #### Scenario: Pending document-note migration survives restart
-- **WHEN** an in-app rename succeeds but document-note migration fails before completion
-- **THEN** a pending migration record remains in app data
-- **AND** restarting LushText retries the document-note migration
+- **WHEN** a rename commits on disk before document-note migration finishes
+- **THEN** startup recovery resumes and completes the pending document-note migration
 
 #### Scenario: Completed document-note migration clears pending state
-- **WHEN** document-note migration succeeds and obsolete sidecars are cleaned up or safely reconciled
-- **THEN** the pending document-note migration record is removed durably
+- **WHEN** document-note migration finishes for a renamed file or directory
+- **THEN** its kind state is marked completed and retired once all kinds succeed
 
 #### Scenario: Migration failure warns without losing note text
-- **WHEN** document-note migration fails after the source file rename succeeded
-- **THEN** the user receives warning feedback
-- **AND** the existing note sidecar remains preserved for retry or inspection
+- **WHEN** document-note migration encounters a failure or conflict
+- **THEN** the warning surfaces without deleting either source or target note content
+
+#### Scenario: Target write guard protects note sidecar merges
+- **WHEN** document-note or folder-note migration merges into an existing target sidecar
+- **THEN** `TargetWriteGuard` spans the entire read, merge, and durable write sequence
 
 ### Requirement: Document-note reconciliation preserves the newest durable note body
 The system SHALL reconcile duplicate old and new document-note sidecars conservatively. It MUST preserve the newest durable note body when timestamps or deterministic identity evidence make that choice safe, and MUST preserve evidence instead of guessing when the conflict is ambiguous.
@@ -250,3 +254,21 @@ The system SHALL present document-note entries in the workspace-scoped `Browse N
 - **THEN** document-note sidebar items match by title, saved file metadata, workspace metadata, primary folder metadata, or note body text
 - **AND** non-matching document-note items are hidden without changing the stored note data
 
+### Requirement: Unsaved document-note prose prompts before Escape or dialog dismissal
+Pressing `Escape` or dismissing the document-note editor while `NoteEditorPresentation` reports unsaved changes SHALL prompt before discarding typed prose, while dismissing an unmodified note SHALL close immediately.
+
+#### Scenario: Escape on dirty document note prompts before discarding
+- **WHEN** the user types changes into a document-note dialog and presses `Escape` or clicks Cancel
+- **THEN** a confirmation prompt asks whether to discard unsaved note changes
+- **AND** choosing Keep Editing returns to the editor with the typed prose intact while Discard closes without saving
+
+#### Scenario: Escape on clean document note closes immediately
+- **WHEN** the user opens a document-note dialog and presses `Escape` without meaningful edits
+- **THEN** the dialog closes immediately with no confirmation prompt
+
+### Requirement: Orphaned document-note sidecars support manual relink and confirmed deletion
+Users SHALL be able to inspect orphaned document-note sidecars in `Preferences > Data` and explicitly relink them to a saved file or confirm deletion, preserving both notes on timestamp conflict.
+
+#### Scenario: Manual relink migrates an orphaned document note cleanly
+- **WHEN** the user confirms relinking an orphaned document note to an existing file without a conflicting newer note
+- **THEN** the document note is rehomed to that file's canonical sidecar identity under `TargetWriteGuard`

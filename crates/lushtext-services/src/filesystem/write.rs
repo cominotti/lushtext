@@ -237,6 +237,16 @@ pub fn move_durable(from: &Path, to: &Path, label: WriteLabel) -> std::io::Resul
     durable_write::move_durable(from, to, label)
 }
 
+/// Move a file durably without overwriting an existing destination.
+///
+/// # Errors
+///
+/// Returns `AlreadyExists` when the destination is present at the exclusive
+/// rename step, or any underlying copy, remove, or sync error.
+pub fn move_durable_no_replace(from: &Path, to: &Path, label: WriteLabel) -> std::io::Result<()> {
+    durable_write::move_durable_no_replace(from, to, label)
+}
+
 /// Create an empty file only when the destination is absent, then sync its parent.
 ///
 /// # Errors

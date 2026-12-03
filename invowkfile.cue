@@ -64,6 +64,7 @@ _env_allow_base: [
 	"WIDGET_SHARD", "WIDGET_MEASURE", "WIDGET_BUILD_MEMORY_MAX", "WIDGET_SHARD_MEMORY_MAX",
 	"KANI_SHARD", "KANI_TARGET_DIR", "KANI_MEASURE", "KANI_MEMORY_MAX", "KANI_BUILD_JOBS",
 	"MIRI_SCOPE", "MIRI_BORROWS", "MIRI_TARGET_DIR", "MIRI_TOOLCHAIN", "MIRI_MEMORY_MAX",
+	"FORMAL_MODELS_FULL", "FORMAL_MODELS_WORKERS", "FORMAL_MODELS_TARGET_DIR", "FORMAL_MODELS_MEMORY_MAX",
 	"GTK_LUSH_MSRV", "GTK_LUSH_PUBLIC_API_TOOLCHAIN", "GTK_LUSH_PUBLIC_API_OUT_DIR",
 	"GTK_LUSH_AXIOMS_INCLUDE_SLOW", "GTK_AXIOMS_ONLY", "GTK_AXIOMS_RUNTIMES", "AXIOM",
 	"CHECK", "PKG", "FILTER", "CRANELIFT_TOOLCHAIN", "PROPTEST_DEEP_CASES",
@@ -157,9 +158,12 @@ _policy_only_checks: [
 	{name: "font-zoom-registration", description: "Check monospace widgets register with ui/font_zoom.rs"},
 	{name: "signal-connections", description: "Check string-named signals go through ui/signal_connect.rs"},
 	{name: "thresholds", description: "Check integer threshold inventory and power-of-two discipline"},
+	{name: "json-schemas", description: "Validate persistent v1 JSON schemas and fixtures with pinned cue"},
 	{name: "responsiveness-lane", description: "Self-test responsiveness lane fixtures and derivation"},
 	{name: "kani-shards", description: "Check Kani shard and oracle tables plus proof-strength self-test"},
 	{name: "miri-lane", description: "Lint and self-test the surgical Miri UB driver offline"},
+	{name: "formal-models-policy", description: "Check formal/models isolation and non-shipping formal-models feature gating"},
+	{name: "formal-models-lane", description: "Lint and self-test the formal/models driver offline"},
 	{name: "widget-shards", description: "Check widget shard table completeness and budgets"},
 	{name: "gtk-axioms", description: "Check GTK axiom ledger, catalogue, probes, and samples agree"},
 	{name: "blueprint", description: "Check Blueprint template drift and generated UI contract"},
@@ -946,6 +950,41 @@ cmds: [
 		]
 		implementations: [{
 			script: {content: "./scripts/run-miri.sh"}
+			runtimes:  _rt_native
+			platforms: _plat_linux
+		}]
+	},
+	{
+		name:        "formal stateright"
+		category:    "formal"
+		description: "Run stateright state-space and liveness checks over real journal_model"
+		flags: [
+			{name: "full", type: "bool", default_value: "false", description: "Include exhaustive 8-step SingleWindowScope check"},
+			{name: "workers", type: "string", validation: "^[1-4]$", description: "Bounded worker threads 1..4 (default: 4)"},
+			{name: "target-dir", type: "string", description: "Isolated Cargo target dir (default: target/formal-models)"},
+		]
+		depends_on: tools: [
+			{alternatives: ["cargo"]},
+		]
+		implementations: [{
+			script: {content: "./scripts/formal-models.sh stateright"}
+			runtimes:  _rt_native
+			platforms: _plat_linux
+		}]
+	},
+	{
+		name:        "formal loom"
+		category:    "formal"
+		description: "Run stateright scheduler and loom weak-memory concurrency checks over gtk-lush-tasks"
+		flags: [
+			{name: "workers", type: "string", validation: "^[1-4]$", description: "Bounded worker threads 1..4 (default: 4)"},
+			{name: "target-dir", type: "string", description: "Isolated Cargo target dir (default: target/formal-models)"},
+		]
+		depends_on: tools: [
+			{alternatives: ["cargo"]},
+		]
+		implementations: [{
+			script: {content: "./scripts/formal-models.sh loom"}
 			runtimes:  _rt_native
 			platforms: _plat_linux
 		}]

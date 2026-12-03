@@ -419,12 +419,11 @@ fn facts_unchanged(before: &FileFacts, path: &Path) -> bool {
 
 fn target_identity(facts: &FileFacts) -> TargetIdentity {
     TargetIdentity {
-        dev: facts.identity().map_or(0, |identity| identity.device),
-        ino: facts.identity().map_or(0, |identity| identity.inode),
-        size: facts.byte_size,
-        mtime_ns: facts.modified_at().map_or(0, |ts| {
-            u64::try_from(ts.as_unix_nanos()).unwrap_or(u64::MAX)
-        }),
+        file_identity: facts.identity().unwrap_or_default(),
+        byte_size: lushtext_model::values::Bytes::from_bytes(facts.byte_size),
+        modified_at: facts
+            .modified_at()
+            .unwrap_or(lushtext_model::values::FileTimestamp::ZERO),
     }
 }
 

@@ -1,6 +1,6 @@
 ---
 name: rust-hex-arch
-description: "Architecture review for LushText Rust: the ui, services, model dependency direction, domain purity, command-query separation, preview/apply, value objects, ports and module splits. Use when creating, moving, splitting or reviewing Rust modules, adding a service, port or value object, or deciding where a responsibility belongs."
+description: "Architecture review for LushText Rust under lushtext-model/, lushtext-services/, lushtext-ui/ or lushtext/: dependency direction, domain value types, algebraic boundaries, CQS, preview-apply splits, Two-Zone Rust, ports, AST policy and module splits. Use when creating, editing, moving, splitting or reviewing Rust modules, adding a service, port or value object, or deciding where a responsibility belongs."
 ---
 
 # Rust Hexagonal Architecture Review
@@ -53,6 +53,25 @@ mechanical parameter grouping with no semantic identity.
 Move a rule toward the domain when multiple callers must enforce the same
 invariant. Keep toolkit timing, focus, animation, and widget lifecycle rules in
 the adapter.
+
+### Enforce Wave 3/4 value types, algebraic states, Two-Zone, and thresholds
+
+- **Value types (`lushtext_model::values`):** Use domain newtypes (`Bytes`, `Sp`,
+  `Micros`, `CharCount`, `LineIndex`, `LineNumber`, `TabWidth`, `UnixSecs`,
+  `UnixMillis`, `MonotonicMicros`, `SharedPath`, `SharedStr`, `SharedPaths`,
+  `*Generation`, `*Id`, `#[repr(transparent)]`, RAII guards) instead of raw
+  integers, paths, or strings at crate and workflow boundaries.
+- **Algebraic boundaries & AST ceilings:** Replace loose `bool`, `Option<bool>`,
+  `Result<bool, _>`, and magic integer sentinels with semantic enums and typed
+  `thiserror::Error` contracts enforced by `scripts/rust-ast-policy.toml`
+  (`boundary_primitive_units`, `boundary_option_result_bool`, `kind_tagged_union`,
+  `gtk_lush_state_sentinels`, `imp_boxed_callbacks`, `ungated_test_seams`,
+  `raw_widget_ptr_cast`, `mutable_state_bag`).
+- **Two-Zone Rust & filesystem/threshold boundaries:** Keep Kani-verified pure
+  cores free of heap `Arc` cloning (`SharedPath`/`SharedStr` at cold/shared
+  seams, `DisposalOwned` for off-thread drop), route production filesystem I/O
+  through `services::filesystem` (`services::filesystem::sys`), and register
+  every bounded cap constant with its `Kind:` in `docs/thresholds.md`.
 
 ### Apply CQS from the caller's perspective
 
@@ -204,9 +223,10 @@ filenames unless the diff makes the ownership unambiguous.
 
 ## Verification and Coordination
 
-After architecture edits, run the repository-prescribed formatter, compile or
-lint surface, affected tests, and `git diff --check`. Reinspect dependency edges
-and call sites rather than assuming compilation proves ownership.
+After architecture edits, run `invowk cmd check policy`, the repository-prescribed
+formatter, compile or lint surface, affected tests, and `git diff --check`.
+Reinspect dependency edges and call sites rather than assuming compilation proves
+ownership.
 
 Use `rust-comments` only for changed code that retains non-obvious contracts or
 rationale; do not demand comment density. Use data-safety and performance skills

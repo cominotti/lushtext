@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk_lush_settle::SupersedingTimer;
+use gtk_lush_signals::SignalSlot;
 use gtk4::prelude::*;
 use gtk4::{gdk, gio, glib};
 
@@ -81,12 +82,14 @@ pub struct ZoomState {
     pub(super) timers: ZoomTimers,
     pub(super) menu: RefCell<Option<ZoomMenuControls>>,
     pub(super) last_announcement: RefCell<Option<String>>,
+    pub(super) focus_column_after_paint: SignalSlot,
 }
 
 impl ZoomState {
     /// Cancel all pending zoom timers and release hamburger menu widget handles.
     pub(crate) fn dispose(&self) {
         self.timers.invalidate_all();
+        self.focus_column_after_paint.clear();
         self.menu.borrow_mut().take();
         let mut runtime = self.runtime.get();
         runtime.status = StatusZoomPhase::Hidden;
@@ -324,6 +327,9 @@ pub(super) fn on_focus_mode_changed(window: &LushtextWindow, active: bool) {
     if cancel_pill {
         let _ = imp.zoom.timers.focus_pill.invalidate();
     }
+    if !active {
+        imp.zoom.focus_column_after_paint.clear();
+    }
     let mut updated = current;
     updated.status = next_status;
     updated.pill = next_pill;
@@ -430,6 +436,32 @@ fn refresh_focus_mode_columns_after_zoom(window: &LushtextWindow) {
             refresh_focus_mode_columns_after_zoom_now(&window);
         }
     });
+    if let Some(clock) = window.frame_clock() {
+        let weak = window.downgrade();
+        let id = clock.connect_after_paint(move |_| {
+            let Some(window) = weak.upgrade() else {
+                return;
+            };
+            window.imp().zoom.focus_column_after_paint.clear();
+            if window.imp().shell_flags().is_disposing() || !window.is_focus_mode_active() {
+                return;
+            }
+            let weak_idle = window.downgrade();
+            glib::idle_add_local_once(move || {
+                let Some(window) = weak_idle.upgrade() else {
+                    return;
+                };
+                if !window.imp().shell_flags().is_disposing() && window.is_focus_mode_active() {
+                    refresh_focus_mode_columns_after_zoom_now(&window);
+                }
+            });
+        });
+        window
+            .imp()
+            .zoom
+            .focus_column_after_paint
+            .replace(&clock, id);
+    }
 }
 
 fn announce_zoom_change(window: &LushtextWindow, zoom: u32) {

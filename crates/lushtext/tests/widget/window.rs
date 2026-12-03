@@ -832,10 +832,7 @@ fn seed_file_backed_draft(window: &LushtextWindow, path: &Path, content: &str) -
     let entry = DraftEntry::file_backed(
         draft_id.clone(),
         path.to_path_buf(),
-        editor_io::mtime_secs(path).map_or(
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-            lushtext_model::persistence::draft::BackingMtime::Known,
-        ),
+        draft_service::capture_backing_freshness(path),
         UnixSecs::now(),
     );
     draft_service::fixture::write_body(&data_dir, &draft_id, content).expect("seed draft bytes");
@@ -5834,7 +5831,7 @@ fn test_failed_file_retry_reads_durable_draft_after_preload_release() {
     let entry = DraftEntry::file_backed(
         draft_id.clone(),
         path.clone(),
-        lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+        lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
         UnixSecs::new(1),
     );
     draft_service::fixture::write_body(&data_dir, &draft_id, "durable recovered content\n")
@@ -8907,10 +8904,7 @@ fn seed_registered_recovery_draft(
     let entry = DraftEntry::file_backed(
         draft_id.clone(),
         path.to_path_buf(),
-        editor_io::mtime_secs(path).map_or(
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-            lushtext_model::persistence::draft::BackingMtime::Known,
-        ),
+        draft_service::capture_backing_freshness(path),
         UnixSecs::new(saved_at_secs),
     );
     draft_service::update_manifest(
@@ -9056,10 +9050,7 @@ fn test_file_restore_rejects_reload_and_path_change() {
         let entry = DraftEntry::file_backed(
             draft_id.clone(),
             path.clone(),
-            editor_io::mtime_secs(&path).map_or(
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                lushtext_model::persistence::draft::BackingMtime::Known,
-            ),
+            draft_service::capture_backing_freshness(&path),
             UnixSecs::new(1),
         );
         let data_dir = json_store::data_dir();
@@ -9113,10 +9104,7 @@ fn test_file_restore_rejects_manifest_replacement_and_closed_editor() {
         let entry = DraftEntry::file_backed(
             draft_id.clone(),
             path.clone(),
-            editor_io::mtime_secs(&path).map_or(
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                lushtext_model::persistence::draft::BackingMtime::Known,
-            ),
+            draft_service::capture_backing_freshness(&path),
             UnixSecs::new(1),
         );
         let data_dir = json_store::data_dir();
@@ -9595,8 +9583,8 @@ fn test_new_file_backed_drafts_are_registered_before_their_first_body_write() {
             .unwrap_or_else(|| panic!("{} was written without a registered entry", path.display()));
         assert_eq!(entry.original_path(), Some(path.as_path()));
         assert!(matches!(
-            entry.backing_mtime(),
-            Some(lushtext_model::persistence::draft::BackingMtime::Known(_))
+            entry.backing_freshness(),
+            Some(lushtext_model::persistence::draft::BackingFreshness::Verified { .. })
         ));
         let name = path
             .file_name()
@@ -14200,14 +14188,13 @@ fn test_a_recovered_draft_is_not_rewritten_before_an_edit() {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&file_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, "draft content").expect("seed draft");
-    let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -18328,6 +18315,244 @@ fn test_empty_folder_note_first_render_keeps_modal_geometry_after_typing() {
 }
 
 #[test]
+fn test_document_note_escape_and_cancel_prompt_when_dirty_and_close_immediately_when_clean() {
+    ensure_gtk_init();
+    let (_folders_dir, left_folder, _right_folder) = seed_scoped_workspaces(WorkspaceScope::All);
+    let path = left_folder.join("discard-document-note.md");
+    fixture::write_text(&path, "# Source\n\nBody\n");
+
+    let window = test_window();
+    present_window(&window);
+    wait_for_workspace_folders(&window, 2);
+    wait_for_workspace_consumers(&window, 2, 3);
+
+    window.open_document(&path);
+    wait_until(Duration::from_secs(2), || {
+        active_editor(&window).file_path() == Some(path.clone())
+            && action_enabled(&window, "open-document-note")
+    });
+
+    // Clean empty note closes immediately on Escape / close without prompting.
+    activate_action(&window, "open-document-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    visible_alert_dialog(&window)
+        .expect("clean document note dialog")
+        .close();
+    flush_events();
+    flush_after_delay(Duration::from_millis(120));
+    assert!(
+        visible_alert_dialog(&window).is_none(),
+        "clean document note should close immediately without a discard confirmation"
+    );
+
+    // Dirty new note prompts before discarding on Escape / close, preserves text on Keep Editing,
+    // and discards without saving when confirmed.
+    activate_action(&window, "open-document-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    let dialog = visible_alert_dialog(&window).expect("dirty document note dialog");
+    let extra = dialog.extra_child().expect("document note extra child");
+    let (edit, _) = note_editor_text_views(&extra);
+    let typed_note = "  Unsaved document prose\n\nKeep me intact  ";
+    edit.buffer().set_text(typed_note);
+    flush_events();
+    dialog.close();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+
+    let confirm = visible_alert_dialog(&window).expect("document note discard confirmation");
+    alert_response_button(&confirm, "keep-editing").emit_clicked();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    let reopened = visible_alert_dialog(&window).expect("reopened document note dialog");
+    let reopened_extra = reopened.extra_child().expect("reopened extra child");
+    let reopened_stack = find_note_editor_stack(&reopened_extra).expect("reopened stack");
+    assert_eq!(reopened_stack.visible_child_name().as_deref(), Some("edit"));
+    let (reopened_edit, _) = note_editor_text_views(&reopened_extra);
+    let reopened_buf = reopened_edit.buffer();
+    assert_eq!(
+        reopened_buf.text(&reopened_buf.start_iter(), &reopened_buf.end_iter(), true),
+        typed_note
+    );
+    wait_for_note_save_response_sensitive(&reopened, true);
+
+    alert_response_button(&reopened, "cancel").emit_clicked();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+    let confirm = visible_alert_dialog(&window).expect("second document note discard confirmation");
+    alert_response_button(&confirm, "discard").emit_clicked();
+    flush_events();
+    assert!(visible_alert_dialog(&window).is_none());
+    let data_dir = json_store::data_dir();
+    assert!(
+        document_note_service::load_for_path(&data_dir, &path)
+            .expect("load document note after discard")
+            .is_none(),
+        "discarded document note must not be persisted"
+    );
+
+    // Existing saved note: clean Escape closes immediately, clearing buffer to whitespace prompts.
+    document_note_service::save_for_path(&data_dir, &path, &RichNoteBody::new("Existing note"))
+        .expect("save existing document note");
+    activate_action(&window, "open-document-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    visible_alert_dialog(&window)
+        .expect("clean existing document note dialog")
+        .close();
+    flush_events();
+    flush_after_delay(Duration::from_millis(120));
+    assert!(visible_alert_dialog(&window).is_none());
+
+    activate_action(&window, "open-document-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Document Note")
+    });
+    let dialog = visible_alert_dialog(&window).expect("existing document note dialog");
+    let extra = dialog.extra_child().expect("existing note extra child");
+    let (edit, _) = note_editor_text_views(&extra);
+    edit.buffer().set_text("   ");
+    flush_events();
+    dialog.close();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+    alert_response_button(
+        &visible_alert_dialog(&window).expect("cleared note discard confirm"),
+        "discard",
+    )
+    .emit_clicked();
+    flush_events();
+    assert!(visible_alert_dialog(&window).is_none());
+}
+
+#[test]
+fn test_folder_note_escape_and_cancel_prompt_when_dirty_and_close_immediately_when_clean() {
+    ensure_gtk_init();
+    let (_folders_dir, _left_folder, right_folder) =
+        seed_scoped_workspaces(WorkspaceScope::workspace(WorkspaceId::new("ws-right")));
+
+    let window = test_window();
+    present_window(&window);
+    wait_for_workspace_folders(&window, 2);
+    wait_for_workspace_consumers(&window, 1, 1);
+
+    // Clean empty folder note closes immediately on Escape / close.
+    activate_action(&window, "open-folder-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Folder Note")
+    });
+    visible_alert_dialog(&window)
+        .expect("clean folder note dialog")
+        .close();
+    flush_events();
+    flush_after_delay(Duration::from_millis(120));
+    assert!(
+        visible_alert_dialog(&window).is_none(),
+        "clean folder note should close immediately without a discard confirmation"
+    );
+
+    // Dirty folder note prompts before discarding, preserves typed text on Keep Editing,
+    // and discards without saving when confirmed.
+    activate_action(&window, "open-folder-note");
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Folder Note")
+    });
+    let dialog = visible_alert_dialog(&window).expect("dirty folder note dialog");
+    let extra = dialog.extra_child().expect("folder note extra child");
+    let (edit, _) = note_editor_text_views(&extra);
+    let typed_note = "Unsaved folder note prose";
+    edit.buffer().set_text(typed_note);
+    flush_events();
+    dialog.close();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+
+    let confirm = visible_alert_dialog(&window).expect("folder note discard confirmation");
+    alert_response_button(&confirm, "keep-editing").emit_clicked();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Folder Note")
+    });
+    let reopened = visible_alert_dialog(&window).expect("reopened folder note dialog");
+    let reopened_extra = reopened.extra_child().expect("reopened folder extra child");
+    let reopened_stack = find_note_editor_stack(&reopened_extra).expect("reopened folder stack");
+    assert_eq!(reopened_stack.visible_child_name().as_deref(), Some("edit"));
+    let (reopened_edit, _) = note_editor_text_views(&reopened_extra);
+    let reopened_buf = reopened_edit.buffer();
+    assert_eq!(
+        reopened_buf.text(&reopened_buf.start_iter(), &reopened_buf.end_iter(), true),
+        typed_note
+    );
+    wait_for_note_save_response_sensitive(&reopened, true);
+
+    alert_response_button(&reopened, "cancel").emit_clicked();
+    wait_until(Duration::from_secs(2), || {
+        visible_alert_dialog(&window)
+            .and_then(|dialog| dialog.heading())
+            .as_deref()
+            == Some("Discard Unsaved Note Changes?")
+    });
+    alert_response_button(
+        &visible_alert_dialog(&window).expect("second folder note discard confirmation"),
+        "discard",
+    )
+    .emit_clicked();
+    flush_events();
+    assert!(visible_alert_dialog(&window).is_none());
+    let data_dir = json_store::data_dir();
+    assert!(
+        folder_note_service::load_for_folder(&data_dir, &right_folder)
+            .expect("load folder note after discard")
+            .is_none(),
+        "discarded folder note must not be persisted"
+    );
+}
+
+#[test]
 fn test_browse_notes_opens_document_note_for_selected_row() {
     ensure_gtk_init();
     let (_folders_dir, left_folder, _right_folder) = seed_scoped_workspaces(WorkspaceScope::All);
@@ -21157,7 +21382,7 @@ fn test_startup_format_gate_blocks_future_session_and_resumes_after_start_fresh(
   "data": {{ "tabs": [], "active_tab_index": null }}
 }}"#,
             json_format::KIND_SESSION,
-            json_format::SUPPORTED_JSON_VERSION + 1
+            json_format::supported_version(json_format::KIND_SESSION).unwrap_or(1) + 1
         ),
     );
     let activation_dir = tempfile::tempdir().expect("activation tempdir");
@@ -21257,7 +21482,7 @@ fn convert_session_v0_fixture_to_v1(
         .unwrap_or_else(|| serde_json::json!({"tabs": [], "active_tab_index": null}));
     Ok(serde_json::to_vec_pretty(&serde_json::json!({
         "kind": json_format::KIND_SESSION,
-        "version": json_format::SUPPORTED_JSON_VERSION,
+        "version": json_format::supported_version(json_format::KIND_SESSION).unwrap_or(1),
         "data": data,
     }))?)
 }
@@ -21279,7 +21504,7 @@ fn test_startup_format_gate_offers_convert_for_upgradeable_older_session() {
     let registry = format_upgrade::test_support::ConverterRegistry::production().with_converter(
         json_format::KIND_SESSION,
         0,
-        json_format::SUPPORTED_JSON_VERSION,
+        json_format::supported_version(json_format::KIND_SESSION).unwrap_or(1),
         convert_session_v0_fixture_to_v1,
     );
     let _registry_override =
@@ -21431,14 +21656,13 @@ fn test_local_history_startup_restore_uses_restored_draft_as_baseline() {
     let draft_id = draft_service::draft_id_for_path(&file_path);
     let draft_content = "draft content";
     draft_service::fixture::write_body(&data_dir, &draft_id, draft_content).expect("seed draft");
-    let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -21483,7 +21707,7 @@ fn test_local_history_startup_restore_uses_restored_draft_as_baseline() {
         snapshots[0].origin,
         lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin::Baseline
     );
-    assert_eq!(snapshots[0].byte_len, draft_content.len() as u64);
+    assert_eq!(snapshots[0].byte_len.as_bytes(), draft_content.len() as u64);
 
     let loaded = local_history_service::load_snapshot_for_path(
         &data_dir,
@@ -21524,14 +21748,13 @@ fn test_startup_restore_applies_matching_file_backed_draft() {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&file_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, "draft content").expect("seed draft");
-    let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -21595,14 +21818,13 @@ fn test_restored_large_draft_marks_every_minimap_row_modified() {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&file_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, &body).expect("seed draft");
-    let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -21764,7 +21986,12 @@ fn assert_draft_not_restored_survives_eviction_reload(disk_content: &str) {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 stale_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                lushtext_model::persistence::draft::BackingFreshness::Verified {
+                    mtime: lushtext_model::values::FileTimestamp::new(stale_mtime, 0),
+                    byte_size: lushtext_model::values::Bytes::from_bytes(0),
+                    file_identity: None,
+                    backing_sha256: None,
+                },
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -22142,7 +22369,12 @@ fn test_startup_restore_skips_stale_file_backed_draft_once() {
             drafts: vec![DraftEntry::file_backed(
                 draft_id.clone(),
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                lushtext_model::persistence::draft::BackingFreshness::Verified {
+                    mtime: lushtext_model::values::FileTimestamp::new(stale_mtime, 0),
+                    byte_size: lushtext_model::values::Bytes::from_bytes(0),
+                    file_identity: None,
+                    backing_sha256: None,
+                },
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -22257,9 +22489,15 @@ fn test_lazily_opened_stale_draft_is_kept_in_local_history_before_retirement() {
     let stale_entry = DraftEntry::file_backed(
         draft_id.clone(),
         file_path.clone(),
-        lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(
-            current_mtime.get().saturating_sub(1),
-        )),
+        lushtext_model::persistence::draft::BackingFreshness::Verified {
+            mtime: lushtext_model::values::FileTimestamp::new(
+                UnixSecs::new(current_mtime.get().saturating_sub(1)),
+                0,
+            ),
+            byte_size: lushtext_model::values::Bytes::from_bytes(0),
+            file_identity: None,
+            backing_sha256: None,
+        },
         UnixSecs::new(1_700_000_030),
     );
     draft_service::update_manifest(
@@ -22820,5 +23058,108 @@ fn test_local_history_restore_of_a_large_markdown_body_installs_it_highlighted_i
             .all(|chars| u64::try_from(*chars).expect("positive") <= HIGHLIGHT_CHUNK_BYTES),
         "every attach met at most one chunk: {attaches:?}"
     );
+}
+
+#[test]
+fn test_external_edit_after_rename_triggers_changed_on_disk_alert() {
+    let (window, dir, old_path) = open_temp_document("original\n");
+    let editor = active_editor(&window);
+    wait_until(Duration::from_secs(5), || {
+        editor.imp().monitor.file_monitor.borrow().is_some()
+    });
+
+    let new_path = dir.path().join("renamed.txt");
+    fixture::rename(&old_path, &new_path);
+    window.update_tab_path(&old_path, &new_path);
+    flush_events();
+
+    write_external_change_after_mtime_tick(&new_path, &editor, "external edit after rename\n");
+    wait_for_external_change_warning(&editor);
+}
+
+#[test]
+fn test_external_edit_after_save_as_triggers_changed_on_disk_alert_without_self_alert() {
+    let (window, dir, _old_path) = open_temp_document("original\n");
+    let editor = active_editor(&window);
+    let save_as_path = dir.path().join("saved-as.txt");
+
+    window.select_save_as_destination_for_test(&save_as_path);
+    wait_until(Duration::from_secs(10), || {
+        fs_metadata::exists(&save_as_path)
+            && editor.file_path() == Some(save_as_path.clone())
+            && !editor.is_modified()
+    });
+    flush_after_delay(Duration::from_millis(650));
+
+    assert!(
+        !editor.info_bar().imp().alert_revealer.reveals_child(),
+        "own Save As write must not trigger a false changed-on-disk alert"
+    );
+
+    write_external_change_after_mtime_tick(&save_as_path, &editor, "external edit after save as\n");
+    wait_for_external_change_warning(&editor);
+}
+
+#[test]
+fn test_external_edit_after_directory_rename_triggers_changed_on_disk_alert() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let old_dir = dir.path().join("folder_a");
+    let new_dir = dir.path().join("folder_b");
+    fixture::create_dir_all(&old_dir);
+    let old_path = old_dir.join("note.txt");
+    fixture::write_text(&old_path, "initial\n");
+
+    let window = test_window();
+    window.open_document(&old_path);
+    wait_until(Duration::from_secs(5), || {
+        active_editor(&window).load_state() == lushtext_ui::ui::editor_page::EditorLoadState::Loaded
+    });
+    let editor = active_editor(&window);
+    wait_until(Duration::from_secs(5), || {
+        editor.imp().monitor.file_monitor.borrow().is_some()
+    });
+
+    fixture::rename(&old_dir, &new_dir);
+    let new_path = new_dir.join("note.txt");
+    window.update_tab_path(&old_dir, &new_dir);
+    flush_events();
+
+    write_external_change_after_mtime_tick(
+        &new_path,
+        &editor,
+        "external edit after directory rename\n",
+    );
+    wait_for_external_change_warning(&editor);
+}
+
+#[test]
+fn test_startup_reconcile_warns_to_preferences_when_migration_needs_attention() {
+    let window = test_window();
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let data_dir = lushtext_services::persistence::json_store::data_dir();
+    let old_path = dir.path().join("ambig_a.txt");
+    let new_path = dir.path().join("ambig_b.txt");
+    fixture::write_text(&old_path, "a");
+    fixture::write_text(&new_path, "b");
+
+    lushtext_services::persistence::migration_ledger::begin_pre_rename(
+        &data_dir,
+        &old_path,
+        &new_path,
+        None,
+        &[lushtext_model::persistence::migration_ledger::MigrationKind::Bookmarks],
+    )
+    .expect("begin pre-rename");
+
+    window.reconcile_pending_migrations_on_startup();
+    wait_until(Duration::from_secs(5), || {
+        window
+            .imp()
+            .status_bar
+            .imp()
+            .message_label
+            .text()
+            .contains("Preferences → Data")
+    });
 }
 // Measurement-only (bound-notes-browser-by-budget task 1.1, baseline on main).

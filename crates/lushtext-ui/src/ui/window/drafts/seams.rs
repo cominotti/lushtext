@@ -902,9 +902,15 @@ mod tests {
         DraftEntry::file_backed(
             DraftId::from(id),
             format!("/{id}.rs"),
-            lushtext_model::persistence::draft::BackingMtime::Known(
-                lushtext_model::values::UnixSecs::new(saved_at_secs),
-            ),
+            lushtext_model::persistence::draft::BackingFreshness::Verified {
+                mtime: lushtext_model::values::FileTimestamp::new(
+                    lushtext_model::values::UnixSecs::new(saved_at_secs),
+                    0,
+                ),
+                byte_size: lushtext_model::values::Bytes::from_bytes(0),
+                file_identity: None,
+                backing_sha256: None,
+            },
             lushtext_model::values::UnixSecs::new(saved_at_secs),
         )
     }

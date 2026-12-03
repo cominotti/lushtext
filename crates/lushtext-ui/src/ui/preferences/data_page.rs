@@ -30,6 +30,12 @@ const DATA_DETAILS_MAX_ROWS_PER_GROUP: usize = 32;
 /// staying short enough that genuinely slow scans are not delayed further.
 const DATA_SCAN_MINIMUM_VISIBLE_DURATION: Duration = Duration::from_secs(1);
 
+/// Last failed conversion attempt shown in the Preferences Data page.
+struct DataPageAttemptFailure<'a> {
+    detail: &'a str,
+    backup_manifest_path: Option<&'a format_upgrade::FormatItemPath>,
+}
+
 /// Background conversion result returned to the Preferences Data page on the GTK main thread.
 enum DataConvertWorkerResult {
     NoConvert(format_upgrade::FormatPlan),
@@ -42,16 +48,39 @@ enum DataConvertWorkerResult {
 /// Presentation policy for a Data page scan result.
 #[derive(Clone, Copy)]
 enum DataScanPresentation {
-    /// Initial and post-convert scans should reveal actionable state as soon as it is ready.
-    Immediate,
+    /// Initial scan on dialog open; companion groups already run their own startup scans.
+    Initial,
+    /// Post-conversion scan should reveal updated state and refresh companion groups immediately.
+    PostConvert,
     /// Manual Refresh keeps the checking state visible long enough to prove the click did work.
     VisibleDwell,
 }
 
+impl DataScanPresentation {
+    fn minimum_visible_duration(self) -> Duration {
+        match self {
+            Self::Initial | Self::PostConvert => Duration::ZERO,
+            Self::VisibleDwell => DATA_SCAN_MINIMUM_VISIBLE_DURATION,
+        }
+    }
+
+    const fn refreshes_companions(self) -> bool {
+        match self {
+            Self::Initial => false,
+            Self::PostConvert | Self::VisibleDwell => true,
+        }
+    }
+}
+
 impl LushtextPreferences {
-    /// Run the startup or post-conversion scan without extra visible dwell.
-    pub(super) fn run_data_scan_immediate(&self) {
-        self.run_data_scan(DataScanPresentation::Immediate);
+    /// Run the initial startup Data-page scan without extra dwell or duplicate companion scans.
+    pub(super) fn run_data_scan_initial(&self) {
+        self.run_data_scan(DataScanPresentation::Initial);
+    }
+
+    /// Run a post-conversion Data-page scan and refresh companion diagnostics/orphan groups.
+    pub(super) fn run_data_scan_post_convert(&self) {
+        self.run_data_scan(DataScanPresentation::PostConvert);
     }
 
     /// Run a manual scan that keeps the checking state visible for a short dwell.
@@ -69,10 +98,8 @@ impl LushtextPreferences {
 
         let prefs = self.clone();
         let scan_started_at = Instant::now();
-        let minimum_visible_duration = match presentation {
-            DataScanPresentation::Immediate => Duration::ZERO,
-            DataScanPresentation::VisibleDwell => DATA_SCAN_MINIMUM_VISIBLE_DURATION,
-        };
+        let minimum_visible_duration = presentation.minimum_visible_duration();
+        let refresh_companions = presentation.refreshes_companions();
         spawn_blocking_then_weak(
             &prefs,
             || {
@@ -83,7 +110,7 @@ impl LushtextPreferences {
             move |prefs, plan| {
                 let remaining = minimum_visible_duration.saturating_sub(scan_started_at.elapsed());
                 if remaining.is_zero() {
-                    prefs.complete_data_scan(&plan);
+                    prefs.complete_data_scan(&plan, refresh_companions);
                 } else {
                     let prefs_weak = prefs.downgrade();
                     // GLib timeout callbacks run on the GTK main loop; the
@@ -91,7 +118,7 @@ impl LushtextPreferences {
                     // from keeping a closed Preferences dialog alive.
                     glib::timeout_add_local_once(remaining, move || {
                         if let Some(prefs) = prefs_weak.upgrade() {
-                            prefs.complete_data_scan(&plan);
+                            prefs.complete_data_scan(&plan, refresh_companions);
                         }
                     });
                 }
@@ -136,26 +163,40 @@ impl LushtextPreferences {
                         } else {
                             Some("No supported conversion is available for the current scan")
                         };
-                        prefs.render_data_plan(&plan, detail);
+                        let attempt_failure = detail.map(|detail| DataPageAttemptFailure {
+                            detail,
+                            backup_manifest_path: None,
+                        });
+                        prefs.render_data_plan(&plan, attempt_failure.as_ref());
                     }
                     DataConvertWorkerResult::Applied {
                         result: Ok(outcome),
                         ..
-                    } if outcome.is_success() => prefs.run_data_scan_immediate(),
+                    } if outcome.is_success() => prefs.run_data_scan_post_convert(),
                     DataConvertWorkerResult::Applied {
                         plan,
                         result: Ok(outcome),
                     } => {
-                        let detail = outcome.failures.first().map(|failure| {
-                            format!("{}: {}", failure.path.display(), failure.detail)
-                        });
-                        prefs.render_data_plan(&plan, detail.as_deref());
+                        let detail = outcome.failures.first().map_or_else(
+                            || "The data update did not complete.".to_string(),
+                            |failure| format!("{}: {}", failure.path.display(), failure.detail),
+                        );
+                        let attempt_failure = DataPageAttemptFailure {
+                            detail: &detail,
+                            backup_manifest_path: outcome.backup_manifest_path.as_ref(),
+                        };
+                        prefs.render_data_plan(&plan, Some(&attempt_failure));
                     }
                     DataConvertWorkerResult::Applied {
                         plan,
                         result: Err(error),
                     } => {
-                        prefs.render_data_plan(&plan, Some(&error.to_string()));
+                        let detail = error.to_string();
+                        let attempt_failure = DataPageAttemptFailure {
+                            detail: &detail,
+                            backup_manifest_path: None,
+                        };
+                        prefs.render_data_plan(&plan, Some(&attempt_failure));
                     }
                 }
             },
@@ -163,11 +204,15 @@ impl LushtextPreferences {
     }
 
     /// Render one scanned format plan into Data page status, details, and action state.
-    fn render_data_plan(&self, plan: &format_upgrade::FormatPlan, failure: Option<&str>) {
+    fn render_data_plan(
+        &self,
+        plan: &format_upgrade::FormatPlan,
+        failure: Option<&DataPageAttemptFailure<'_>>,
+    ) {
         let imp = self.imp();
         let status = data_plan_status(plan, failure);
         let offers_convert = plan.offers_convert();
-        let verified_current = failure.is_none() && plan.has_no_action();
+        let verified_current = failure.is_none() && plan.is_clean();
         imp.data_status_row.set_subtitle(&status);
         imp.data_current_indicator.set_visible(verified_current);
         imp.data_actions_group.set_visible(offers_convert);
@@ -181,7 +226,7 @@ impl LushtextPreferences {
         imp.update_data_flags(|f| f.last_scan_offers_convert = offers_convert);
         self.render_data_details(plan, failure);
         self.refresh_data_accessibility_state();
-        self.announce_data_plan_status(&status, failure);
+        self.announce_data_plan_status(&status, failure.is_some());
     }
 
     /// Present an active Data-page operation before its background result lands.
@@ -195,22 +240,30 @@ impl LushtextPreferences {
     }
 
     /// Accept a completed scan after any visible verification dwell has elapsed.
-    fn complete_data_scan(&self, plan: &format_upgrade::FormatPlan) {
+    fn complete_data_scan(&self, plan: &format_upgrade::FormatPlan, refresh_companions: bool) {
         let imp = self.imp();
         imp.update_data_flags(|f| f.operation_inflight = false);
         imp.data_scan_button.set_sensitive(true);
         self.render_data_plan(plan, None);
+        if refresh_companions {
+            if let Some(diagnostics) = imp.data_groups.migration_diagnostics.get() {
+                diagnostics.refresh();
+            }
+            if let Some(orphan_relink) = imp.data_groups.orphan_relink.get() {
+                orphan_relink.refresh();
+            }
+        }
     }
 
     /// Announce the compact Data-page result row after a scan or apply attempt.
-    fn announce_data_plan_status(&self, status: &str, failure: Option<&str>) {
+    fn announce_data_plan_status(&self, status: &str, has_failure: bool) {
         let imp = self.imp();
-        let lane = if failure.is_some() {
+        let lane = if has_failure {
             accessibility::AnnouncementLane::Alert
         } else {
             accessibility::AnnouncementLane::StatusUpdate
         };
-        let key = if failure.is_some() {
+        let key = if has_failure {
             "app-data-format-failed"
         } else {
             "app-data-format-scan"
@@ -224,26 +277,44 @@ impl LushtextPreferences {
     }
 
     /// Rebuild the bounded per-file detail list for the current Data page plan.
-    fn render_data_details(&self, plan: &format_upgrade::FormatPlan, failure: Option<&str>) {
+    fn render_data_details(
+        &self,
+        plan: &format_upgrade::FormatPlan,
+        failure: Option<&DataPageAttemptFailure<'_>>,
+    ) {
         let imp = self.imp();
         while let Some(child) = imp.data_details_list.first_child() {
             imp.data_details_list.remove(&child);
         }
 
-        if let Some(detail) = failure {
+        if let Some(attempt_failure) = failure {
             let row = libadwaita::ActionRow::builder()
                 .title("Last Attempt Failed")
-                .subtitle(detail)
+                .subtitle(attempt_failure.detail)
                 .build();
             accessibility::apply_row_accessibility(
                 &row,
                 accessibility::RowAccessibility::new("Last app data update attempt failed")
-                    .description(detail),
+                    .description(attempt_failure.detail),
             );
             imp.data_details_list.append(&row);
+
+            if let Some(manifest_path) = attempt_failure.backup_manifest_path {
+                let manifest_display = manifest_path.display();
+                let row = libadwaita::ActionRow::builder()
+                    .title("Backup Manifest")
+                    .subtitle(&manifest_display)
+                    .build();
+                accessibility::apply_row_accessibility(
+                    &row,
+                    accessibility::RowAccessibility::new("Backup Manifest")
+                        .description(&manifest_display),
+                );
+                imp.data_details_list.append(&row);
+            }
         }
 
-        if plan.has_no_action() {
+        if plan.is_clean() {
             let row = libadwaita::ActionRow::builder()
                 .title("Current")
                 .subtitle("No app data files require a format update")
@@ -259,6 +330,46 @@ impl LushtextPreferences {
 
         let mut position = 1i32;
         let total_rows = data_details_row_count(plan, failure);
+        for diagnostic in plan
+            .diagnostics
+            .iter()
+            .take(DATA_DETAILS_MAX_ROWS_PER_GROUP)
+        {
+            let title = format!("Scan Warning: {}", diagnostic.directory().display());
+            let subtitle = diagnostic.summary();
+            let row = libadwaita::ActionRow::builder()
+                .title(&title)
+                .subtitle(&subtitle)
+                .build();
+            accessibility::apply_row_accessibility(
+                &row,
+                accessibility::RowAccessibility::new(&title)
+                    .description(&subtitle)
+                    .position(position, total_rows),
+            );
+            imp.data_details_list.append(&row);
+            position += 1;
+        }
+        let omitted_diagnostics = plan
+            .diagnostics
+            .len()
+            .saturating_sub(DATA_DETAILS_MAX_ROWS_PER_GROUP);
+        if omitted_diagnostics > 0 {
+            let title = format!("Scan Warnings: {omitted_diagnostics} more item(s)");
+            let subtitle = "Additional directories reported scan errors";
+            let row = libadwaita::ActionRow::builder()
+                .title(&title)
+                .subtitle(subtitle)
+                .build();
+            accessibility::apply_row_accessibility(
+                &row,
+                accessibility::RowAccessibility::new(&title)
+                    .description(subtitle)
+                    .position(position, total_rows),
+            );
+            imp.data_details_list.append(&row);
+            position += 1;
+        }
         for group in &plan.groups {
             for planned in group.actions.iter().take(DATA_DETAILS_MAX_ROWS_PER_GROUP) {
                 let title = format!(
@@ -328,34 +439,47 @@ impl LushtextPreferences {
 }
 
 /// Summarize a scan/apply result in the compact Data page status row.
-fn data_plan_status(plan: &format_upgrade::FormatPlan, failure: Option<&str>) -> String {
-    if let Some(detail) = failure {
-        return format!("Data update failed: {detail}");
+fn data_plan_status(
+    plan: &format_upgrade::FormatPlan,
+    failure: Option<&DataPageAttemptFailure<'_>>,
+) -> String {
+    if let Some(attempt_failure) = failure {
+        return format!("Data update failed: {}", attempt_failure.detail);
     }
-    if plan.has_no_action() {
+    if plan.is_clean() {
         "Data format is current".to_string()
     } else if plan.has_future_version_blocker() {
         "Some app data was created by a newer LushText".to_string()
     } else if plan.offers_convert() {
         "Supported older app data can be updated".to_string()
+    } else if plan.has_diagnostics() && !plan.has_planned_actions() {
+        "App data format scan reported warnings".to_string()
     } else {
         "Some app data needs preservation or recovery".to_string()
     }
 }
 
 /// Count the rows rendered into the Data-page details list for position metadata.
-fn data_details_row_count(plan: &format_upgrade::FormatPlan, failure: Option<&str>) -> i32 {
-    let failure_rows = i32::from(failure.is_some());
-    if plan.has_no_action() {
+fn data_details_row_count(
+    plan: &format_upgrade::FormatPlan,
+    failure: Option<&DataPageAttemptFailure<'_>>,
+) -> i32 {
+    let failure_rows = match failure {
+        Some(attempt_failure) => 1 + i32::from(attempt_failure.backup_manifest_path.is_some()),
+        None => 0,
+    };
+    if plan.is_clean() {
         return failure_rows + 1;
     }
 
+    let diagnostic_visible = plan.diagnostics.len().min(DATA_DETAILS_MAX_ROWS_PER_GROUP);
+    let diagnostic_omitted = usize::from(plan.diagnostics.len() > DATA_DETAILS_MAX_ROWS_PER_GROUP);
     let planned_rows = plan.groups.iter().fold(0usize, |count, group| {
         let visible = group.actions.len().min(DATA_DETAILS_MAX_ROWS_PER_GROUP);
         let omitted = usize::from(group.actions.len() > DATA_DETAILS_MAX_ROWS_PER_GROUP);
         count + visible + omitted
     });
-    i32::try_from(planned_rows)
+    i32::try_from(diagnostic_visible + diagnostic_omitted + planned_rows)
         .unwrap_or(i32::MAX - failure_rows)
         .saturating_add(failure_rows)
 }

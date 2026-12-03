@@ -2497,7 +2497,11 @@ fn prepare_open_popover_recents(
     fs::create_dir_all(data_dir)
         .map_err(|error| format!("cannot create {}: {error}", data_dir.display()))?;
     let recent_path = data_dir.join("recent-documents.json");
-    let document = serde_json::json!({ "entries": entries });
+    let document = serde_json::json!({
+        "kind": "dev.cominotti.lushtext.recent-documents",
+        "version": 1,
+        "data": { "entries": entries }
+    });
     let bytes = serde_json::to_vec_pretty(&document)
         .map_err(|error| format!("cannot serialize recent documents: {error}"))?;
     fs::write(&recent_path, bytes)

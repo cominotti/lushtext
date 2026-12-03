@@ -22,6 +22,8 @@ mod palette;
 mod path_rebasing;
 #[path = "properties/recovery_metadata.rs"]
 mod recovery_metadata;
+#[path = "properties/recovery_upgrade.rs"]
+mod recovery_upgrade;
 #[path = "properties/replace_journal_recovery.rs"]
 mod replace_journal_recovery;
 #[path = "properties/replace_undo.rs"]
@@ -32,6 +34,8 @@ mod search_replacement;
 mod shell_conformance_drafts;
 #[path = "properties/shell_conformance_local_history.rs"]
 mod shell_conformance_local_history;
+#[path = "properties/shell_conformance_migration_ledger.rs"]
+mod shell_conformance_migration_ledger;
 #[path = "properties/shell_conformance_replace.rs"]
 mod shell_conformance_replace;
 #[path = "properties/shell_conformance_write.rs"]

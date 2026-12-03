@@ -6,9 +6,15 @@
 //! background workers. This service records that follow-up work before it runs
 //! and retries incomplete kinds on later startup without a tight retry loop.
 
+#[path = "migration_ledger/tracked_move.rs"]
+mod tracked_move;
+#[path = "migration_ledger/tracked_rename.rs"]
+mod tracked_rename;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
+use crate::filesystem::metadata as fs_metadata;
 use crate::persistence::app_data_layout::{AppDataLayout, AppDataLocation};
 use crate::persistence::json_format::KIND_MIGRATION_LEDGER;
 use crate::persistence::recovery_metadata::{
@@ -17,12 +23,16 @@ use crate::persistence::recovery_metadata::{
 };
 use crate::{
     notes::bookmark_service, notes::document_note_service, notes::folder_note_service,
-    persistence::local_history_service,
+    persistence::draft_service, persistence::local_history_service, persistence::recent_documents,
 };
 use lushtext_model::persistence::migration_ledger::{
-    MigrationEntry, MigrationKind, MigrationKindState, MigrationLedgerDocument,
+    MigrationEntry, MigrationKind, MigrationKindState, MigrationLedgerDocument, MigrationStage,
+    protocol::{
+        self, KindFailureTransition, KindRetryDisposition, PreRenamePathObservation,
+        PreRenameResolution,
+    },
 };
-use lushtext_model::values::{MigrationGeneration, UnixSecs};
+use lushtext_model::values::{FileIdentity, MigrationGeneration, SharedPath, SharedStr, UnixSecs};
 
 /// Typed errors returned by migration-ledger tracking, update, and reconciliation operations.
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +75,35 @@ enum ReconcileKindError {
     FolderNotes(#[from] folder_note_service::FolderNoteError),
     #[error(transparent)]
     LocalHistory(#[from] local_history_service::LocalHistoryError),
+    #[error(transparent)]
+    ClosedDrafts(#[from] draft_service::DraftPathMigrationError),
+    #[error(transparent)]
+    RecentDocuments(#[from] recent_documents::RecentDocumentsError),
+}
+
+pub use tracked_move::{
+    MoveTargetKind, TrackedMoveError, TrackedMoveRequest, execute_tracked_move,
+};
+pub use tracked_rename::{
+    TrackedRenameDurability, TrackedRenameError, TrackedRenameOutcome, TrackedRenameRequest,
+    execute_tracked_rename,
+};
+
+/// Summary of an unresolved ledger entry requiring explicit Retry or Dismiss in Preferences.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActionableMigrationEntry {
+    /// Unique ledger generation for Retry / Dismiss commands.
+    pub generation: MigrationGeneration,
+    /// Source path recorded before the rename.
+    pub old_path: SharedPath,
+    /// Destination path recorded for the rename.
+    pub new_path: SharedPath,
+    /// Current entry stage (`NeedsAttention` or `Committed` with exhausted kinds).
+    pub stage: MigrationStage,
+    /// Incomplete kinds (`Pending` or `Exhausted`) attached to this entry.
+    pub incomplete_kinds: Vec<MigrationKindState>,
+    /// Last modification timestamp in Unix seconds.
+    pub updated_at_secs: UnixSecs,
 }
 
 /// Stop automatic startup retry after this many failures for one kind.
@@ -86,30 +125,9 @@ fn ledger_lock() -> &'static Mutex<()> {
 /// `ledger_lock` protects the ledger's own load/mutate/save cycle, which is a
 /// different and much shorter critical section than the migration itself.
 ///
-/// **Per-kind granularity is not enough, and is in fact worse than none.**
-/// Consider rename A→B on worker W1 and B→C on worker W2, each moving bookmarks,
-/// document notes, and folder notes. With the lock taken once per kind, W2 can
-/// slip between two of W1's kinds: W2's document-note scan under `B` finds
-/// nothing, because W1 has not moved document notes yet, so
-/// `rebase_identity_paths` returns `None`, the kind completes with `Ok(0)`, and
-/// its ledger entry is retired. W1 then moves the document-note sidecar A→B. The
-/// file now lives at `C`, its only sidecar sits at `B`, **both ledger entries are
-/// retired**, and startup reconcile has nothing left to retry — the note is
-/// permanently invisible from every UI surface. Holding the lock per kind makes
-/// that window *more* reachable than not locking at all, because it guarantees a
-/// release point between kinds.
-///
-/// The critical section therefore spans [`run_tracked_rename`]: `record_pending`
-/// plus every [`TrackedRename::run_kind`] call, so a second rename of the same
-/// tree observes either none of the first rename's moves or all of them.
-///
-/// This is deliberately **serialization, not supersession**: a superseding
-/// coordinator would drop the first hop and strand the sidecar at A. Renames are
-/// a human-rate operation, so serializing them costs nothing measurable.
-///
 /// Lock ordering is always **operation → ledger**, never the reverse: nothing
 /// holding `ledger_lock` acquires this one.
-fn migration_operation_lock() -> &'static Mutex<()> {
+pub(crate) fn migration_operation_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -147,6 +165,14 @@ pub struct MigrationReconcileReport {
     pub completed: usize,
     /// Number of kinds skipped because their failure budget is exhausted.
     pub skipped: usize,
+    /// Number of interrupted `PreRename` entries aborted because the disk rename never ran.
+    pub aborted_pre_rename: usize,
+    /// Number of interrupted `PreRename` entries promoted to `Committed` because disk rename completed.
+    pub promoted_pre_rename: usize,
+    /// Number of entries in `NeedsAttention` awaiting manual Retry/Dismiss.
+    pub needs_attention: usize,
+    /// Number of kinds currently in `Exhausted` awaiting manual Retry/Dismiss.
+    pub exhausted_kinds: usize,
     /// Retry failures and skipped-kind summaries.
     pub diagnostics: Vec<MigrationDiagnostic>,
 }
@@ -167,10 +193,139 @@ pub fn load_recovering(data_dir: &Path) -> RecoveryLoad<MigrationLedgerDocument>
     )
 }
 
-/// Record or extend a pending rename migration entry.
+/// Record a 2-phase `PreRename` ledger entry *before* executing the filesystem rename.
 ///
-/// Returns the entry generation that callers should use when reporting kind
-/// completion or failure.
+/// # Errors
+///
+/// Returns an error if the ledger is unsafe to replace or cannot be written.
+pub fn begin_pre_rename(
+    data_dir: &Path,
+    old_path: &Path,
+    new_path: &Path,
+    expected_identity: Option<FileIdentity>,
+    kinds: &[MigrationKind],
+) -> Result<MigrationGeneration, MigrationLedgerError> {
+    let _guard = ledger_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::LockPoisoned)?;
+    let now = UnixSecs::now();
+    let mut ledger = load_for_update(data_dir)?;
+    ledger.remove_completed();
+
+    let generation = ledger.allocate_generation();
+    ledger.entries.push(MigrationEntry::pre_rename(
+        generation,
+        old_path.to_path_buf(),
+        new_path.to_path_buf(),
+        expected_identity,
+        kinds,
+        now,
+    ));
+    save(data_dir, &ledger)?;
+    Ok(generation)
+}
+
+/// Outcome of removing an unstarted `PreRename` entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreRenameAbortOutcome {
+    /// The `PreRename` entry was removed before touching sidecars.
+    Aborted,
+    /// The generation was missing or no longer in `PreRename`.
+    Skipped,
+}
+
+/// Outcome of dismissing an actionable ledger entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryDismissOutcome {
+    /// The entry was permanently removed from the ledger.
+    Dismissed,
+    /// No matching entry existed for the generation.
+    EntryMissing,
+}
+
+/// Remove an unstarted `PreRename` ledger entry when the disk rename refused or failed before moving.
+///
+/// # Errors
+///
+/// Returns an error if the ledger cannot be loaded or saved.
+pub fn abort_pre_rename(
+    data_dir: &Path,
+    generation: MigrationGeneration,
+) -> Result<PreRenameAbortOutcome, MigrationLedgerError> {
+    let _guard = ledger_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::LockPoisoned)?;
+    let mut ledger = load_for_update(data_dir)?;
+    let Some(entry) = ledger.entry_mut(generation) else {
+        return Ok(PreRenameAbortOutcome::Skipped);
+    };
+    if !entry.is_pre_rename() {
+        return Ok(PreRenameAbortOutcome::Skipped);
+    }
+    ledger.remove_entry(generation);
+    save(data_dir, &ledger)?;
+    Ok(PreRenameAbortOutcome::Aborted)
+}
+
+/// Promote a `PreRename` entry to `Committed` after the disk rename succeeded.
+///
+/// # Errors
+///
+/// Returns an error if the ledger cannot be loaded or saved.
+pub fn commit_rename(
+    data_dir: &Path,
+    generation: MigrationGeneration,
+) -> Result<LedgerUpdateOutcome, MigrationLedgerError> {
+    let _guard = ledger_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::LockPoisoned)?;
+    let now = UnixSecs::now();
+    let mut ledger = load_for_update(data_dir)?;
+    let Some(entry) = ledger.entry_mut(generation) else {
+        return Ok(LedgerUpdateOutcome::EntryMissing);
+    };
+    if entry.is_pre_rename() {
+        entry.stage = MigrationStage::Committed;
+        entry.updated_at_secs = now;
+        ledger.remove_completed();
+        save(data_dir, &ledger)?;
+    }
+    Ok(LedgerUpdateOutcome::Updated)
+}
+
+fn mark_needs_attention(
+    data_dir: &Path,
+    generation: MigrationGeneration,
+    reason: SharedStr,
+) -> Result<LedgerUpdateOutcome, MigrationLedgerError> {
+    let _guard = ledger_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::LockPoisoned)?;
+    let now = UnixSecs::now();
+    let mut ledger = load_for_update(data_dir)?;
+    let Some(entry) = ledger.entry_mut(generation) else {
+        return Ok(LedgerUpdateOutcome::EntryMissing);
+    };
+    let expected_identity = match &entry.stage {
+        MigrationStage::PreRename { expected_identity }
+        | MigrationStage::NeedsAttention {
+            expected_identity, ..
+        } => *expected_identity,
+        MigrationStage::Committed => None,
+    };
+    entry.stage = MigrationStage::NeedsAttention {
+        reason,
+        expected_identity,
+    };
+    entry.updated_at_secs = now;
+    save(data_dir, &ledger)?;
+    Ok(LedgerUpdateOutcome::Updated)
+}
+
+/// Record or extend a committed pending rename migration entry.
+///
+/// Prefer [`execute_tracked_rename`] for live user renames; this helper remains
+/// for already-renamed integration fixtures and recovery tests.
 ///
 /// # Errors
 ///
@@ -191,7 +346,7 @@ pub fn record_pending(
     if let Some(entry) = ledger
         .entries
         .iter_mut()
-        .find(|entry| entry.matches_paths(old_path, new_path))
+        .find(|entry| entry.matches_paths(old_path, new_path) && entry.is_committed())
     {
         entry.ensure_kinds(kinds, now);
         let generation = entry.generation;
@@ -226,7 +381,8 @@ pub fn mark_kind_completed(
     })
 }
 
-/// Mark one migration kind as failed and increment its attempt count.
+/// Mark one migration kind as failed and increment its attempt count, transitioning
+/// to `Exhausted` once `MAX_MIGRATION_ATTEMPTS` is reached.
 ///
 /// # Errors
 ///
@@ -239,15 +395,43 @@ pub fn mark_kind_failed(
 ) -> Result<LedgerUpdateOutcome, MigrationLedgerError> {
     let detail = error.to_string();
     update_kind_state(data_dir, generation, kind, move |state, now| {
-        state.record_failure(now, detail);
+        state.record_failure_with_limit(now, detail, MAX_MIGRATION_ATTEMPTS);
+    })
+}
+
+fn mark_kind_failed_at_limit(
+    data_dir: &Path,
+    generation: MigrationGeneration,
+    kind: MigrationKind,
+    error: &(impl std::fmt::Display + ?Sized),
+) -> Result<Option<KindFailureTransition>, MigrationLedgerError> {
+    let detail = error.to_string();
+    let mut transition = None;
+    let outcome = update_kind_state(data_dir, generation, kind, |state, now| {
+        transition = Some(protocol::next_kind_failure_transition(
+            state.attempts(),
+            MAX_MIGRATION_ATTEMPTS,
+        ));
+        state.record_failure_with_limit(now, detail, MAX_MIGRATION_ATTEMPTS);
+    })?;
+    if outcome == LedgerUpdateOutcome::Updated {
+        Ok(transition)
+    } else {
+        Ok(None)
+    }
+}
+
+fn mark_kind_exhausted(
+    data_dir: &Path,
+    generation: MigrationGeneration,
+    kind: MigrationKind,
+) -> Result<LedgerUpdateOutcome, MigrationLedgerError> {
+    update_kind_state(data_dir, generation, kind, |state, now| {
+        state.mark_exhausted(now);
     })
 }
 
 /// A rename whose ledger entry and every kind run inside one critical section.
-///
-/// Held for the whole rename, so a concurrent rename of the same tree cannot
-/// observe a half-migrated sidecar set. See `migration_operation_lock` for the
-/// data-loss scenario per-kind locking leaves open.
 pub struct TrackedRename {
     /// Live operation-lock guard. Dropping this ends the rename's exclusivity.
     _guard: MutexGuard<'static, ()>,
@@ -263,9 +447,6 @@ impl TrackedRename {
     }
 
     /// Run one migration kind and record its result against this rename.
-    ///
-    /// Takes no lock: the caller already holds it for the whole rename, and this
-    /// process's operation mutex is not reentrant.
     ///
     /// # Errors
     ///
@@ -298,11 +479,6 @@ impl TrackedRename {
 
 /// Record a rename's pending kinds and run all of them under one lock.
 ///
-/// This is the only supported way to run a tracked rename. `record_pending` and
-/// every [`TrackedRename::run_kind`] call share one critical section, which is
-/// what closes the interleaving window documented on
-/// `migration_operation_lock`.
-///
 /// # Errors
 ///
 /// Returns an error if the ledger entry cannot be recorded, or whatever `body`
@@ -314,11 +490,6 @@ pub fn run_tracked_rename<T, E: std::error::Error + Send + Sync + 'static>(
     kinds: &[MigrationKind],
     body: impl FnOnce(&TrackedRename) -> Result<T, E>,
 ) -> Result<T, MigrationLedgerError> {
-    // The guard moves straight into `TrackedRename`, which owns it for the whole
-    // rename. It is deliberately not bound to a named local first: a local would
-    // be a temporary with a significant `Drop` that Clippy asks to be dropped
-    // early, and dropping it early is precisely the bug this function exists to
-    // prevent.
     let rename = TrackedRename {
         _guard: migration_operation_lock()
             .lock()
@@ -328,28 +499,236 @@ pub fn run_tracked_rename<T, E: std::error::Error + Send + Sync + 'static>(
     body(&rename).map_err(|error| MigrationLedgerError::Operation(Box::new(error)))
 }
 
-/// Retry all pending migration kinds that are still below the attempt cap.
+/// Retry all recoverable migration entries and resolve interrupted `PreRename` entries.
 ///
 /// # Errors
 ///
 /// Returns an error if the ledger cannot be loaded or updated. Individual
-/// migration failures are reported in the returned diagnostics and left pending.
+/// migration failures are reported in the returned diagnostics and left pending
+/// (or transitioned to `Exhausted` at `MAX_MIGRATION_ATTEMPTS`).
 pub fn reconcile_pending(
     data_dir: &Path,
 ) -> Result<MigrationReconcileReport, MigrationLedgerError> {
+    let operation_guard = migration_operation_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::OperationLockPoisoned)?;
     let load = load_recovering(data_dir);
     ensure_replacement_allowed(data_dir, &load)?;
 
     let mut report = MigrationReconcileReport::default();
-    // Take a ledger snapshot, run filesystem migrations without holding the
-    // ledger lock, then mark by generation so slow I/O does not block unrelated
-    // updates and stale completions are ignored.
-    let entries = load.value.entries;
-    for entry in entries {
-        for state in entry.kinds.iter().filter(|state| !state.is_completed()) {
-            report.considered += 1;
-            if state.attempts() >= MAX_MIGRATION_ATTEMPTS {
+    let generations: Vec<MigrationGeneration> =
+        load.value.entries.iter().map(|e| e.generation).collect();
+
+    for generation in generations {
+        reconcile_entry_locked(data_dir, generation, &mut report, &operation_guard)?;
+    }
+
+    Ok(report)
+}
+
+/// List ledger entries requiring user action (`NeedsAttention` or `Exhausted` kinds).
+///
+/// # Errors
+///
+/// Returns an error if the ledger lock is poisoned or replacement is unsafe.
+pub fn list_actionable_entries(
+    data_dir: &Path,
+) -> Result<Vec<ActionableMigrationEntry>, MigrationLedgerError> {
+    let _guard = ledger_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::LockPoisoned)?;
+    let ledger = load_for_update(data_dir)?;
+    Ok(ledger
+        .entries
+        .into_iter()
+        .filter(MigrationEntry::is_actionable)
+        .map(|entry| ActionableMigrationEntry {
+            generation: entry.generation,
+            old_path: entry.old_path,
+            new_path: entry.new_path,
+            stage: entry.stage,
+            incomplete_kinds: entry
+                .kinds
+                .into_iter()
+                .filter(|state| !state.is_completed())
+                .collect(),
+            updated_at_secs: entry.updated_at_secs,
+        })
+        .collect())
+}
+
+/// Explicitly retry an `Exhausted` or `NeedsAttention` entry by generation.
+///
+/// # Errors
+///
+/// Returns an error if the ledger cannot be loaded, reset, or updated.
+pub fn retry_entry(
+    data_dir: &Path,
+    generation: MigrationGeneration,
+) -> Result<MigrationReconcileReport, MigrationLedgerError> {
+    let operation_guard = migration_operation_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::OperationLockPoisoned)?;
+
+    {
+        let _ledger_guard = ledger_lock()
+            .lock()
+            .map_err(|_| MigrationLedgerError::LockPoisoned)?;
+        let now = UnixSecs::now();
+        let mut ledger = load_for_update(data_dir)?;
+        let Some(entry) = ledger.entry_mut(generation) else {
+            return Ok(MigrationReconcileReport::default());
+        };
+        if let MigrationStage::NeedsAttention {
+            expected_identity, ..
+        } = entry.stage
+        {
+            entry.stage = MigrationStage::PreRename { expected_identity };
+        }
+        for state in &mut entry.kinds {
+            if state.is_exhausted() {
+                state.reset_for_retry(now);
+            }
+        }
+        entry.updated_at_secs = now;
+        save(data_dir, &ledger)?;
+    }
+
+    let mut report = MigrationReconcileReport::default();
+    reconcile_entry_locked(data_dir, generation, &mut report, &operation_guard)?;
+    Ok(report)
+}
+
+/// Dismiss an unresolved entry permanently from `migration-ledger.json`.
+///
+/// # Errors
+///
+/// Returns an error if the ledger lock is poisoned or saving fails.
+pub fn dismiss_entry(
+    data_dir: &Path,
+    generation: MigrationGeneration,
+) -> Result<EntryDismissOutcome, MigrationLedgerError> {
+    let _operation_guard = migration_operation_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::OperationLockPoisoned)?;
+    let _ledger_guard = ledger_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::LockPoisoned)?;
+    let mut ledger = load_for_update(data_dir)?;
+    let removed = ledger.remove_entry(generation);
+    if removed {
+        save(data_dir, &ledger)?;
+        Ok(EntryDismissOutcome::Dismissed)
+    } else {
+        Ok(EntryDismissOutcome::EntryMissing)
+    }
+}
+
+fn observe_path_for_pre_rename(path: &Path) -> PreRenamePathObservation {
+    match fs_metadata::link_identity(path) {
+        Ok(id) => PreRenamePathObservation::Present(id),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => PreRenamePathObservation::Missing,
+        Err(_) => PreRenamePathObservation::Unreadable,
+    }
+}
+
+fn reconcile_entry_locked(
+    data_dir: &Path,
+    generation: MigrationGeneration,
+    report: &mut MigrationReconcileReport,
+    _operation_guard: &MutexGuard<'static, ()>,
+) -> Result<(), MigrationLedgerError> {
+    let entry = {
+        let _ledger_guard = ledger_lock()
+            .lock()
+            .map_err(|_| MigrationLedgerError::LockPoisoned)?;
+        let ledger = load_for_update(data_dir)?;
+        let Some(entry) = ledger
+            .entries
+            .into_iter()
+            .find(|entry| entry.generation == generation)
+        else {
+            return Ok(());
+        };
+        entry
+    };
+
+    match &entry.stage {
+        MigrationStage::PreRename { expected_identity } => {
+            let old_obs = observe_path_for_pre_rename(&entry.old_path);
+            let new_obs = observe_path_for_pre_rename(&entry.new_path);
+            match protocol::resolve_pre_rename_disk_state(*expected_identity, old_obs, new_obs) {
+                PreRenameResolution::AbortUnstarted => {
+                    abort_pre_rename(data_dir, entry.generation)?;
+                    report.aborted_pre_rename += 1;
+                    return Ok(());
+                }
+                PreRenameResolution::PromoteToCommitted => {
+                    commit_rename(data_dir, entry.generation)?;
+                    report.promoted_pre_rename += 1;
+                }
+                PreRenameResolution::MarkNeedsAttention => {
+                    let reason = SharedStr::from(format!(
+                        "Ambiguous disk state for rename {} -> {}: manual verification required",
+                        entry.old_path.as_path().display(),
+                        entry.new_path.as_path().display()
+                    ));
+                    mark_needs_attention(data_dir, entry.generation, reason.clone())?;
+                    report.needs_attention += 1;
+                    let diag_kind = entry
+                        .kinds
+                        .first()
+                        .map_or(MigrationKind::Bookmarks, |s| s.kind);
+                    report.diagnostics.push(MigrationDiagnostic {
+                        generation: entry.generation,
+                        kind: diag_kind,
+                        message: reason.to_string(),
+                    });
+                    return Ok(());
+                }
+            }
+        }
+        MigrationStage::NeedsAttention { reason, .. } => {
+            report.needs_attention += 1;
+            let diag_kind = entry
+                .kinds
+                .first()
+                .map_or(MigrationKind::Bookmarks, |s| s.kind);
+            report.diagnostics.push(MigrationDiagnostic {
+                generation: entry.generation,
+                kind: diag_kind,
+                message: reason.to_string(),
+            });
+            return Ok(());
+        }
+        MigrationStage::Committed => {}
+    }
+
+    for state in entry.kinds.iter().filter(|state| !state.is_completed()) {
+        report.considered += 1;
+        match protocol::classify_kind_for_reconcile(
+            state.proto_status(),
+            state.attempts(),
+            MAX_MIGRATION_ATTEMPTS,
+        ) {
+            KindRetryDisposition::AlreadyCompleted => {}
+            KindRetryDisposition::AlreadyExhausted => {
                 report.skipped += 1;
+                report.exhausted_kinds += 1;
+                report.diagnostics.push(MigrationDiagnostic {
+                    generation: entry.generation,
+                    kind: state.kind,
+                    message: format!(
+                        "{} migration exhausted retries after {} attempts",
+                        state.kind.label(),
+                        state.attempts()
+                    ),
+                });
+            }
+            KindRetryDisposition::SkipAndMarkExhausted => {
+                mark_kind_exhausted(data_dir, entry.generation, state.kind)?;
+                report.skipped += 1;
+                report.exhausted_kinds += 1;
                 report.diagnostics.push(MigrationDiagnostic {
                     generation: entry.generation,
                     kind: state.kind,
@@ -359,39 +738,39 @@ pub fn reconcile_pending(
                         state.attempts()
                     ),
                 });
-                continue;
             }
-
-            report.attempted += 1;
-            // Startup reconcile runs the same operations as a live rename and
-            // must share their serialization, or a reconcile scan can interleave
-            // with an in-flight rename exactly as two renames could.
-            let migration_result = {
-                let _operation_guard = migration_operation_lock()
-                    .lock()
-                    .map_err(|_| MigrationLedgerError::OperationLockPoisoned)?;
-                run_migration_kind(data_dir, &entry, state.kind)
-            };
-            match migration_result {
-                Ok(()) => {
-                    let outcome = mark_kind_completed(data_dir, entry.generation, state.kind)?;
-                    if outcome == LedgerUpdateOutcome::Updated {
-                        report.completed += 1;
+            KindRetryDisposition::AttemptRetry => {
+                report.attempted += 1;
+                match run_migration_kind(data_dir, &entry, state.kind) {
+                    Ok(()) => {
+                        let outcome = mark_kind_completed(data_dir, entry.generation, state.kind)?;
+                        if outcome == LedgerUpdateOutcome::Updated {
+                            report.completed += 1;
+                        }
                     }
-                }
-                Err(error) => {
-                    mark_kind_failed(data_dir, entry.generation, state.kind, &error)?;
-                    report.diagnostics.push(MigrationDiagnostic {
-                        generation: entry.generation,
-                        kind: state.kind,
-                        message: error.to_string(),
-                    });
+                    Err(error) => {
+                        if let Some(KindFailureTransition::BecomeExhausted { .. }) =
+                            mark_kind_failed_at_limit(
+                                data_dir,
+                                entry.generation,
+                                state.kind,
+                                &error,
+                            )?
+                        {
+                            report.exhausted_kinds += 1;
+                        }
+                        report.diagnostics.push(MigrationDiagnostic {
+                            generation: entry.generation,
+                            kind: state.kind,
+                            message: error.to_string(),
+                        });
+                    }
                 }
             }
         }
     }
 
-    Ok(report)
+    Ok(())
 }
 
 fn ensure_replacement_allowed(
@@ -460,18 +839,26 @@ fn run_migration_kind(
     entry: &MigrationEntry,
     kind: MigrationKind,
 ) -> Result<(), ReconcileKindError> {
+    let old_path = entry.old_path.as_path();
+    let new_path = entry.new_path.as_path();
     match kind {
         MigrationKind::Bookmarks => {
-            bookmark_service::move_path_tree(data_dir, &entry.old_path, &entry.new_path)?;
+            bookmark_service::move_path_tree(data_dir, old_path, new_path)?;
         }
         MigrationKind::DocumentNotes => {
-            document_note_service::move_path_tree(data_dir, &entry.old_path, &entry.new_path)?;
+            document_note_service::move_path_tree(data_dir, old_path, new_path)?;
         }
         MigrationKind::FolderNotes => {
-            folder_note_service::move_folder_tree(data_dir, &entry.old_path, &entry.new_path)?;
+            folder_note_service::move_folder_tree(data_dir, old_path, new_path)?;
         }
         MigrationKind::LocalHistory => {
-            local_history_service::move_path_tree(data_dir, &entry.old_path, &entry.new_path)?;
+            local_history_service::move_path_tree(data_dir, old_path, new_path)?;
+        }
+        MigrationKind::ClosedDrafts => {
+            draft_service::move_path_tree(data_dir, old_path, new_path)?;
+        }
+        MigrationKind::RecentDocuments => {
+            recent_documents::move_path_tree(data_dir, old_path, new_path)?;
         }
     }
     Ok(())
@@ -829,6 +1216,299 @@ mod tests {
         assert_eq!(
             ledger.entries[0].kinds[0].last_error(),
             Some("typed rename failure")
+        );
+    }
+
+    #[test]
+    fn execute_tracked_rename_refuses_before_touching_file_when_ledger_unwritable() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        fixture::create_dir_all(&data_dir);
+        let old_path = seed_file(dir.path(), "ws/source.txt");
+        let new_path = dir.path().join("ws/dest.txt");
+
+        // Poison the ledger with blocked quarantine so pre-rename recording refuses.
+        fixture::write_text(&ledger_path(&data_dir), "corrupt ledger json");
+        fixture::write_text(
+            &data_dir.join(crate::persistence::recovery_metadata::QUARANTINE_DIR),
+            "blocks quarantine directory creation",
+        );
+
+        let err = execute_tracked_rename(TrackedRenameRequest {
+            data_dir: &data_dir,
+            old_path: &old_path,
+            new_path: &new_path,
+            kinds: &MigrationKind::ALL,
+        })
+        .expect_err("must refuse rename before touching disk when PreRename ledger cannot save");
+
+        assert!(matches!(err, TrackedRenameError::PreRenameLedger(_)));
+        assert!(fs_metadata::exists(&old_path));
+        assert!(!fs_metadata::exists(&new_path));
+    }
+
+    #[test]
+    fn execute_tracked_rename_aborts_pre_rename_when_destination_exists() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let old_path = seed_file(dir.path(), "ws/a.txt");
+        let new_path = seed_file(dir.path(), "ws/b.txt");
+
+        let err = execute_tracked_rename(TrackedRenameRequest {
+            data_dir: &data_dir,
+            old_path: &old_path,
+            new_path: &new_path,
+            kinds: &MigrationKind::ALL,
+        })
+        .expect_err("existing destination must abort PreRename and refuse rename");
+
+        assert!(matches!(err, TrackedRenameError::DestinationExists { .. }));
+        assert!(fs_metadata::exists(&old_path));
+        assert!(fs_metadata::exists(&new_path));
+        assert!(load_recovering(&data_dir).value.entries.is_empty());
+    }
+
+    #[test]
+    fn execute_tracked_rename_migrates_all_six_kinds_sequentially_across_a_to_b_to_c() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let path_a = seed_file(dir.path(), "ws/a.txt");
+        let path_b = dir.path().join("ws/b.txt");
+        let path_c = dir.path().join("ws/c.txt");
+
+        bookmark_service::save_for_path(
+            &data_dir,
+            &path_a,
+            &[BookmarkRecord::new(
+                lushtext_model::values::LineIndex::new(2),
+                Some("bm".to_string()),
+            )],
+        )
+        .expect("seed bookmark");
+        document_note_service::save_for_path(
+            &data_dir,
+            &path_a,
+            &lushtext_model::persistence::note::RichNoteBody::new("doc note"),
+        )
+        .expect("seed doc note");
+        recent_documents::save(
+            &data_dir,
+            &[
+                lushtext_model::persistence::recent_document::RecentDocumentEntry::new(
+                    path_a.clone(),
+                    Some(path_a.clone()),
+                    UnixSecs::new(42),
+                ),
+            ],
+        )
+        .expect("seed recent");
+        let draft_id_a = draft_service::draft_id_for_path(&path_a);
+        draft_service::fixture::write_body(&data_dir, &draft_id_a, "closed draft text")
+            .expect("seed draft body");
+        draft_service::save_manifest(
+            &data_dir,
+            &lushtext_model::persistence::draft::DraftManifest {
+                drafts: vec![lushtext_model::persistence::draft::DraftEntry::file_backed(
+                    draft_id_a,
+                    &path_a,
+                    lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
+                    UnixSecs::new(50),
+                )],
+                cleanup_continuation: None,
+            },
+        )
+        .expect("seed draft manifest");
+
+        let outcome_ab = execute_tracked_rename(TrackedRenameRequest {
+            data_dir: &data_dir,
+            old_path: &path_a,
+            new_path: &path_b,
+            kinds: &MigrationKind::ALL,
+        })
+        .expect("A -> B rename");
+        assert!(outcome_ab.kind_failures.is_empty());
+
+        let outcome_bc = execute_tracked_rename(TrackedRenameRequest {
+            data_dir: &data_dir,
+            old_path: &path_b,
+            new_path: &path_c,
+            kinds: &MigrationKind::ALL,
+        })
+        .expect("B -> C rename");
+        assert!(outcome_bc.kind_failures.is_empty());
+        assert!(load_recovering(&data_dir).value.entries.is_empty());
+
+        assert_eq!(
+            bookmark_service::load_for_path(&data_dir, &path_c)
+                .expect("bookmarks at C")
+                .bookmarks
+                .len(),
+            1
+        );
+        assert_eq!(
+            document_note_service::load_for_path(&data_dir, &path_c)
+                .expect("doc note at C")
+                .expect("doc note present")
+                .note,
+            lushtext_model::persistence::note::RichNoteBody::new("doc note")
+        );
+        let recents = recent_documents::load(&data_dir);
+        assert_eq!(recents.entries.len(), 1);
+        assert_eq!(recents.entries[0].path, path_c);
+        let draft_id_c = draft_service::draft_id_for_path(&path_c);
+        assert_eq!(
+            draft_service::read_draft(&data_dir, &draft_id_c)
+                .expect("read draft at C")
+                .as_deref(),
+            Some("closed draft text")
+        );
+    }
+
+    #[test]
+    fn reconcile_pre_rename_aborts_unstarted_and_promotes_completed_and_flags_ambiguous() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let old_path = seed_file(dir.path(), "ws/file_a.txt");
+        let new_path = dir.path().join("ws/file_b.txt");
+        let expected_id = fs_metadata::link_identity(&old_path)
+            .expect("lstat")
+            .expect("unix identity");
+
+        bookmark_service::save_for_path(
+            &data_dir,
+            &old_path,
+            &[BookmarkRecord::new(
+                lushtext_model::values::LineIndex::new(5),
+                None,
+            )],
+        )
+        .expect("seed bookmark");
+
+        // Case 1: Crash BEFORE disk rename (`old_path` exists with same inode, `new_path` absent).
+        begin_pre_rename(
+            &data_dir,
+            &old_path,
+            &new_path,
+            Some(expected_id),
+            &[MigrationKind::Bookmarks],
+        )
+        .expect("begin PreRename");
+        let abort_report = reconcile_pending(&data_dir).expect("reconcile unstarted PreRename");
+        assert_eq!(abort_report.aborted_pre_rename, 1);
+        assert!(load_recovering(&data_dir).value.entries.is_empty());
+        assert_eq!(
+            bookmark_service::load_for_path(&data_dir, &old_path)
+                .expect("bookmark stays at A")
+                .bookmarks
+                .len(),
+            1
+        );
+
+        // Case 2: Crash AFTER disk rename (`old_path` missing, `new_path` has `expected_id`).
+        begin_pre_rename(
+            &data_dir,
+            &old_path,
+            &new_path,
+            Some(expected_id),
+            &[MigrationKind::Bookmarks],
+        )
+        .expect("begin PreRename 2");
+        fixture::rename(&old_path, &new_path);
+        let promote_report = reconcile_pending(&data_dir).expect("reconcile completed PreRename");
+        assert_eq!(promote_report.promoted_pre_rename, 1);
+        assert_eq!(promote_report.completed, 1);
+        assert!(load_recovering(&data_dir).value.entries.is_empty());
+        assert_eq!(
+            bookmark_service::load_for_path(&data_dir, &new_path)
+                .expect("bookmark moved to B")
+                .bookmarks
+                .len(),
+            1
+        );
+
+        // Case 3: Ambiguous disk state (`old_path` replaced with new file while `new_path` also exists).
+        let other = seed_file(dir.path(), "ws/file_c.txt");
+        let wrong_id = fs_metadata::link_identity(&other)
+            .expect("lstat file_c")
+            .expect("unix identity");
+        let ambig_old = seed_file(dir.path(), "ws/ambig_a.txt");
+        let ambig_new = seed_file(dir.path(), "ws/ambig_b.txt");
+        begin_pre_rename(
+            &data_dir,
+            &ambig_old,
+            &ambig_new,
+            Some(wrong_id),
+            &[MigrationKind::Bookmarks],
+        )
+        .expect("begin ambiguous PreRename");
+        let ambig_report = reconcile_pending(&data_dir).expect("reconcile ambiguous");
+        assert_eq!(ambig_report.needs_attention, 1);
+        let actionable = list_actionable_entries(&data_dir).expect("actionable");
+        assert_eq!(actionable.len(), 1);
+        assert!(matches!(
+            actionable[0].stage,
+            MigrationStage::NeedsAttention { .. }
+        ));
+        assert_eq!(
+            dismiss_entry(&data_dir, actionable[0].generation).expect("dismiss"),
+            EntryDismissOutcome::Dismissed
+        );
+        assert!(
+            list_actionable_entries(&data_dir)
+                .expect("empty")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn exhausted_kind_surfaces_for_retry_and_dismiss() {
+        let dir = TempDir::new().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let old_path = seed_file(dir.path(), "ws/a.txt");
+        let new_path = dir.path().join("ws/b.txt");
+        bookmark_service::save_for_path(
+            &data_dir,
+            &old_path,
+            &[BookmarkRecord::new(
+                lushtext_model::values::LineIndex::new(1),
+                None,
+            )],
+        )
+        .expect("seed bookmark");
+        fixture::rename(&old_path, &new_path);
+
+        let generation =
+            record_pending(&data_dir, &old_path, &new_path, &[MigrationKind::Bookmarks])
+                .expect("record pending");
+
+        #[derive(Debug, thiserror::Error)]
+        #[error("persistent failure")]
+        struct PersistentFailure;
+
+        for _ in 0..MAX_MIGRATION_ATTEMPTS {
+            mark_kind_failed(
+                &data_dir,
+                generation,
+                MigrationKind::Bookmarks,
+                &PersistentFailure,
+            )
+            .expect("fail attempt");
+        }
+
+        let actionable = list_actionable_entries(&data_dir).expect("list actionable");
+        assert_eq!(actionable.len(), 1);
+        assert!(actionable[0].incomplete_kinds[0].is_exhausted());
+
+        let skipped = reconcile_pending(&data_dir).expect("reconcile skips exhausted");
+        assert_eq!(skipped.skipped, 1);
+        assert_eq!(skipped.exhausted_kinds, 1);
+
+        let retried = retry_entry(&data_dir, generation).expect("retry exhausted entry");
+        assert_eq!(retried.completed, 1);
+        assert!(
+            list_actionable_entries(&data_dir)
+                .expect("cleared")
+                .is_empty()
         );
     }
 }

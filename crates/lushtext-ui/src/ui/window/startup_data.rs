@@ -116,9 +116,15 @@ const RESPONSE_START_FRESH: &str = "start-fresh";
 /// Stable response id that exits without changing app data.
 const RESPONSE_QUIT: &str = "quit";
 
+/// Last failed startup format-upgrade attempt shown on the re-presented dialog.
+struct StartupFormatAttemptFailure {
+    detail: String,
+    backup_manifest_path: Option<format_upgrade::FormatItemPath>,
+}
+
 /// Result carried from startup-format background work back to the GTK main thread.
 enum StartupFormatApplyWorkerResult {
-    NoDecisionNeeded,
+    NoDecisionNeeded(format_upgrade::FormatPlan),
     Applied {
         plan: format_upgrade::FormatPlan,
         result: Result<format_upgrade::FormatApplyOutcome, format_upgrade::FormatApplyError>,
@@ -150,6 +156,7 @@ impl LushtextWindow {
                     window.present_startup_format_dialog(&plan, None);
                 } else {
                     window.continue_startup_data_flow();
+                    window.publish_startup_scan_diagnostics(&plan);
                 }
             },
         );
@@ -213,10 +220,23 @@ impl LushtextWindow {
         }
     }
 
+    fn publish_startup_scan_diagnostics(&self, plan: &format_upgrade::FormatPlan) {
+        let Some(first) = plan.diagnostics.first() else {
+            return;
+        };
+        let extra = plan.diagnostics.len().saturating_sub(1);
+        let message = if extra == 0 {
+            format!("App data scan warning: {}", first.summary())
+        } else {
+            format!("App data scan warning ({extra} more): {}", first.summary())
+        };
+        self.publish_status_message(&message, MessageKind::Warning);
+    }
+
     fn present_startup_format_dialog(
         &self,
         plan: &format_upgrade::FormatPlan,
-        previous_error: Option<&str>,
+        previous_error: Option<&StartupFormatAttemptFailure>,
     ) {
         let future = plan.has_future_version_blocker();
         // Any future-version blocker makes Convert unsafe for the whole
@@ -295,7 +315,7 @@ impl LushtextWindow {
                 let inventory = format_upgrade::scan(&data_dir);
                 let plan = format_upgrade::build_plan(&inventory);
                 if !plan.requires_startup_decision() {
-                    return StartupFormatApplyWorkerResult::NoDecisionNeeded;
+                    return StartupFormatApplyWorkerResult::NoDecisionNeeded(plan);
                 }
                 let result = match mode {
                     format_upgrade::FormatApplyMode::Convert => {
@@ -308,12 +328,13 @@ impl LushtextWindow {
                 StartupFormatApplyWorkerResult::Applied { plan, result }
             },
             |window, result| match result {
-                StartupFormatApplyWorkerResult::NoDecisionNeeded => {
+                StartupFormatApplyWorkerResult::NoDecisionNeeded(plan) => {
                     window.continue_startup_data_flow();
+                    window.publish_startup_scan_diagnostics(&plan);
                 }
                 StartupFormatApplyWorkerResult::Applied {
+                    plan,
                     result: Ok(outcome),
-                    ..
                 } if outcome.is_success() => {
                     match outcome.action {
                         format_upgrade::FormatApplyAction::Convert { converted_count } => window
@@ -329,24 +350,33 @@ impl LushtextWindow {
                         }
                     }
                     window.continue_startup_data_flow();
+                    if plan.has_diagnostics() {
+                        window.publish_startup_scan_diagnostics(&plan);
+                    }
                 }
                 StartupFormatApplyWorkerResult::Applied {
                     plan,
                     result: Ok(outcome),
-                    ..
                 } => {
                     let detail = outcome.failures.first().map_or_else(
                         || "The data update did not complete.".to_string(),
                         |failure| format!("{}: {}", failure.path.display(), failure.detail),
                     );
-                    window.present_startup_format_dialog(&plan, Some(&detail));
+                    let attempt_failure = StartupFormatAttemptFailure {
+                        detail,
+                        backup_manifest_path: outcome.backup_manifest_path,
+                    };
+                    window.present_startup_format_dialog(&plan, Some(&attempt_failure));
                 }
                 StartupFormatApplyWorkerResult::Applied {
                     plan,
                     result: Err(error),
-                    ..
                 } => {
-                    window.present_startup_format_dialog(&plan, Some(&error.to_string()));
+                    let attempt_failure = StartupFormatAttemptFailure {
+                        detail: error.to_string(),
+                        backup_manifest_path: None,
+                    };
+                    window.present_startup_format_dialog(&plan, Some(&attempt_failure));
                 }
             },
         );
@@ -370,7 +400,7 @@ fn startup_dialog_text(future: bool) -> (&'static str, &'static str) {
 /// Build the dialog's scannable grouped content instead of crowding the body text.
 fn startup_dialog_details(
     plan: &format_upgrade::FormatPlan,
-    previous_error: Option<&str>,
+    previous_error: Option<&StartupFormatAttemptFailure>,
     future: bool,
 ) -> gtk4::Box {
     let content = gtk4::Box::builder()
@@ -405,12 +435,31 @@ fn startup_dialog_details(
     }
     content.append(&options_group);
 
-    if let Some(detail) = previous_error {
+    if let Some(attempt_failure) = previous_error {
         let error_group = libadwaita::PreferencesGroup::builder()
             .title("Last Attempt")
             .build();
-        error_group.add(&startup_dialog_row("Failed", detail));
+        error_group.add(&startup_dialog_row("Failed", &attempt_failure.detail));
+        if let Some(manifest_path) = &attempt_failure.backup_manifest_path {
+            error_group.add(&startup_dialog_row(
+                "Backup Manifest",
+                manifest_path.display(),
+            ));
+        }
         content.append(&error_group);
+    }
+
+    if !plan.diagnostics.is_empty() {
+        let warnings_group = libadwaita::PreferencesGroup::builder()
+            .title("Scan Warnings")
+            .build();
+        for diagnostic in &plan.diagnostics {
+            warnings_group.add(&startup_dialog_row(
+                diagnostic.directory().display(),
+                diagnostic.summary(),
+            ));
+        }
+        content.append(&warnings_group);
     }
 
     let affected_group = libadwaita::PreferencesGroup::builder()

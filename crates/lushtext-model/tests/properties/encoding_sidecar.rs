@@ -8,7 +8,7 @@
 use std::path::{Path, PathBuf};
 
 use lushtext_model::document::encoding::{DetectedLineEnding, DocumentEncoding, SaveLineEnding};
-use lushtext_model::persistence::sidecar_identity::{stable_bytes_hash, stable_path_hash};
+use lushtext_model::persistence::sidecar_identity::{sha256_digest, stable_path_hash};
 use proptest::prelude::*;
 
 use crate::support;
@@ -58,18 +58,33 @@ proptest! {
         let mut changed = bytes.clone();
         changed.push(extra);
 
-        prop_assert_eq!(stable_bytes_hash(&bytes), stable_bytes_hash(&bytes));
-        prop_assert_ne!(stable_bytes_hash(&bytes), stable_bytes_hash(&changed));
+        prop_assert_eq!(sha256_digest(&bytes), sha256_digest(&bytes));
+        prop_assert_ne!(sha256_digest(&bytes), sha256_digest(&changed));
     }
 
     #[test]
-    fn path_hash_matches_lossy_path_bytes(suffix in support::path_suffix()) {
+    fn path_hash_uses_lossless_sha256_prefix(suffix in support::path_suffix()) {
         let path = append_suffix(Path::new("/workspace/folder"), &suffix);
+        let expected = sha256_digest(path.as_os_str().as_encoded_bytes()).to_hex();
 
-        prop_assert_eq!(
-            stable_path_hash(&path),
-            stable_bytes_hash(path.to_string_lossy().as_bytes())
-        );
+        prop_assert_eq!(stable_path_hash(&path), &expected[..32]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_paths_with_identical_lossy_form_have_distinct_hashes(
+        a in 0x80u8..=0xfeu8,
+        b in 0x80u8..=0xfeu8,
+    ) {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        prop_assume!(a != b);
+        let bytes_a = [b'/', b'w', b'/', a];
+        let bytes_b = [b'/', b'w', b'/', b];
+        let path_a = Path::new(OsStr::from_bytes(&bytes_a));
+        let path_b = Path::new(OsStr::from_bytes(&bytes_b));
+
+        prop_assert_ne!(stable_path_hash(path_a), stable_path_hash(path_b));
     }
 }
 

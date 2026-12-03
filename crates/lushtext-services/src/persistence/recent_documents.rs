@@ -9,15 +9,20 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-#[cfg(any(test, feature = "test-utils"))]
 use std::sync::{Mutex, OnceLock};
 
 use crate::filesystem::metadata as fs_metadata;
 use crate::filesystem::read as fs_read;
 use crate::filesystem::types::PathStatus;
+#[cfg(test)]
+use crate::filesystem::write as fs_write;
 use crate::palette::fuzzy_query::FuzzyQuery;
 use crate::persistence::app_data_layout::AppDataLocation;
-use crate::persistence::json_store::{self, JsonStoreError};
+use crate::persistence::json_format::{self, KIND_RECENT_DOCUMENTS};
+use crate::persistence::json_store::JsonStoreError;
+use crate::persistence::recovery_metadata::{
+    RecoveryLoadConfig, RecoveryMetadataClass, RecoveryMetadataError, save_enveloped_json_path_as,
+};
 use lushtext_model::persistence::recent_document::{
     RecentDocumentEntry, RecentDocumentFile, RecentDocumentRow,
 };
@@ -29,6 +34,9 @@ pub enum RecentDocumentsError {
     /// Underlying JSON store operation failed.
     #[error(transparent)]
     Store(#[from] JsonStoreError),
+    /// Enveloped metadata write or preservation failed.
+    #[error(transparent)]
+    Recovery(#[from] RecoveryMetadataError),
 }
 
 /// Recent-document storage filename under the app data directory.
@@ -135,21 +143,44 @@ pub fn load(data_dir: &Path) -> RecentDocumentsLoad {
     }
 }
 
-/// Save recent documents to disk.
+fn recent_documents_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// Save recent documents to disk inside the `KIND_RECENT_DOCUMENTS` v1 envelope.
 ///
 /// # Errors
 ///
-/// Returns an error if the JSON file cannot be serialized or written.
+/// Returns an error if pre-existing damaged data cannot be quarantined or the
+/// envelope file cannot be serialized or written.
 pub fn save(data_dir: &Path, entries: &[RecentDocumentEntry]) -> Result<(), RecentDocumentsError> {
+    let _lock = recent_documents_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = data_dir.join(RECENT_DOCUMENTS_FILE);
+    let _guard = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&path)?;
+    save_locked(data_dir, &path, entries)
+}
+
+fn save_locked(
+    data_dir: &Path,
+    path: &Path,
+    entries: &[RecentDocumentEntry],
+) -> Result<(), RecentDocumentsError> {
     #[derive(serde::Serialize)]
     struct RecentDocumentFileRef<'a> {
         entries: &'a [RecentDocumentEntry],
     }
-    json_store::save(
-        data_dir,
-        RECENT_DOCUMENTS_FILE,
+    let config = RecoveryLoadConfig::new(data_dir, path, RecoveryMetadataClass::RecentDocuments);
+    let diagnostics = save_enveloped_json_path_as::<RecentDocumentFile, _>(
+        &config,
+        KIND_RECENT_DOCUMENTS,
         &RecentDocumentFileRef { entries },
     )?;
+    for diagnostic in diagnostics {
+        tracing::warn!("{}", diagnostic.summary());
+    }
     Ok(())
 }
 
@@ -170,6 +201,107 @@ pub fn add_or_update(
 /// Remove one recent entry by display or canonical path.
 pub fn remove(entries: &mut Vec<RecentDocumentEntry>, path: &Path) {
     entries.retain(|entry| !entry.matches_path(path));
+}
+
+fn rebase_path_candidate(candidate: &Path, old_path: &Path, new_path: &Path) -> Option<PathBuf> {
+    if candidate == old_path {
+        return Some(new_path.to_path_buf());
+    }
+    let rel = candidate.strip_prefix(old_path).ok()?;
+    if rel.as_os_str().is_empty() {
+        Some(new_path.to_path_buf())
+    } else {
+        Some(new_path.join(rel))
+    }
+}
+
+/// Rebase in-memory recent entries across an in-app file or directory rename.
+///
+/// Returns the number of entries whose display or canonical path updated.
+pub fn rebase_entries(
+    entries: &mut Vec<RecentDocumentEntry>,
+    old_path: &Path,
+    new_path: &Path,
+) -> usize {
+    if old_path == new_path {
+        return 0;
+    }
+
+    let mut rebased_count = 0usize;
+    for entry in entries.iter_mut() {
+        let mut changed = false;
+        if let Some(rebased) = rebase_path_candidate(&entry.path, old_path, new_path) {
+            entry.path = rebased;
+            changed = true;
+        }
+        if let Some(canonical) = entry.canonical_path.as_ref()
+            && let Some(rebased) = rebase_path_candidate(canonical, old_path, new_path)
+        {
+            entry.canonical_path = Some(rebased);
+            changed = true;
+        } else if changed {
+            entry.canonical_path = fs_metadata::canonical_path(&entry.path).ok();
+        }
+        if changed {
+            rebased_count += 1;
+        }
+    }
+
+    if rebased_count > 0 {
+        entries.sort_by(sort_newest_first);
+        let mut deduped: Vec<RecentDocumentEntry> = Vec::with_capacity(entries.len());
+        for entry in entries.drain(..) {
+            if !deduped
+                .iter()
+                .any(|existing| existing.shares_identity_with(&entry))
+            {
+                deduped.push(entry);
+            }
+        }
+        deduped.truncate(MAX_RECENTS);
+        *entries = deduped;
+    }
+
+    rebased_count
+}
+
+/// Migrate persisted `recent-documents.json` entries across an in-app rename of
+/// `old_path` to `new_path` without pruning entries whose source path already moved.
+///
+/// # Errors
+///
+/// Returns an error if saving the updated recent-documents envelope fails.
+pub fn move_path_tree(
+    data_dir: &Path,
+    old_path: &Path,
+    new_path: &Path,
+) -> Result<usize, RecentDocumentsError> {
+    if old_path == new_path {
+        return Ok(0);
+    }
+
+    let _lock = recent_documents_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let path = data_dir.join(RECENT_DOCUMENTS_FILE);
+    let Some(_guard) =
+        crate::persistence::recovery_metadata::acquire_existing_parent_target_guard(&path)?
+    else {
+        return Ok(0);
+    };
+    let mut diagnostics = Vec::new();
+    let (mut file, _pruned) = load_recent_file(&path, &mut diagnostics);
+    for diagnostic in &diagnostics {
+        tracing::warn!("{diagnostic}");
+    }
+
+    let moved = rebase_entries(&mut file.entries, old_path, new_path);
+    if moved == 0 {
+        return Ok(0);
+    }
+
+    save_locked(data_dir, &path, &file.entries)?;
+    Ok(moved)
 }
 
 /// Convert recent entries into visible rows excluding already-open identities.
@@ -344,13 +476,13 @@ fn load_recent_file(path: &Path, diagnostics: &mut Vec<String>) -> (RecentDocume
             }
         };
 
-    match serde_json::from_slice::<RecentDocumentFile>(&bytes) {
+    match json_format::parse_v1_payload::<RecentDocumentFile>(&bytes, KIND_RECENT_DOCUMENTS) {
         Ok(file) => (file, false),
         Err(error) => {
             push_diagnostic(
                 diagnostics,
                 format!(
-                    "recent documents reset: failed to parse {}: {error}",
+                    "recent documents reset: failed to parse {}: {error:?}",
                     path.display()
                 ),
             );
@@ -687,10 +819,13 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        json_store::save(
+        crate::persistence::json_store::save(
             dir.path(),
             RECENT_DOCUMENTS_FILE,
-            &RecentDocumentFile { entries },
+            &json_format::JsonEnvelopeRef::new(
+                KIND_RECENT_DOCUMENTS,
+                &RecentDocumentFile { entries },
+            ),
         )
         .expect("seed oversized recent list");
 
@@ -726,7 +861,12 @@ mod tests {
                 RecentDocumentEntry::new(folder, None, UnixSecs::new(10)),
             ],
         };
-        json_store::save(dir.path(), RECENT_DOCUMENTS_FILE, &entries).expect("seed recents");
+        crate::persistence::json_store::save(
+            dir.path(),
+            RECENT_DOCUMENTS_FILE,
+            &json_format::JsonEnvelopeRef::new(KIND_RECENT_DOCUMENTS, &entries),
+        )
+        .expect("seed recents");
 
         let loaded = load(dir.path());
 
@@ -747,8 +887,12 @@ mod tests {
                 RecentDocumentEntry::new(path.clone(), None, UnixSecs::new(30)),
             ],
         };
-        json_store::save(dir.path(), RECENT_DOCUMENTS_FILE, &entries)
-            .expect("seed duplicate recents");
+        crate::persistence::json_store::save(
+            dir.path(),
+            RECENT_DOCUMENTS_FILE,
+            &json_format::JsonEnvelopeRef::new(KIND_RECENT_DOCUMENTS, &entries),
+        )
+        .expect("seed duplicate recents");
 
         let loaded = load(dir.path());
 
@@ -1291,5 +1435,76 @@ mod tests {
         fixture::write_text(&opened, "recent");
         add_or_update(&mut entries, opened, None, UnixSecs::new(1_000));
         assert_eq!(entries.len(), 201);
+    }
+
+    #[test]
+    fn bare_recent_documents_json_without_envelope_is_rejected_and_reset() {
+        let dir = TempDir::new().expect("recent tempdir");
+        let path = dir.path().join("kept.txt");
+        fixture::write_text(&path, "content");
+        let bare = serde_json::json!({
+            "entries": [{
+                "path": path,
+                "canonical_path": null,
+                "last_opened_secs": 123
+            }]
+        });
+        fixture::write_text(
+            &dir.path().join(RECENT_DOCUMENTS_FILE),
+            &serde_json::to_string_pretty(&bare).expect("json"),
+        );
+
+        let loaded = load(dir.path());
+
+        assert!(
+            loaded.entries.is_empty(),
+            "bare JSON without v1 envelope must not load"
+        );
+        assert!(loaded.pruned);
+        assert!(!loaded.diagnostics.is_empty());
+    }
+
+    #[test]
+    fn move_path_tree_rebases_closed_recent_entries_without_pruning_moved_source() {
+        let dir = TempDir::new().expect("recent tempdir");
+        let data_dir = dir.path().join("data");
+        let ws = dir.path().join("ws");
+        let old_dir = ws.join("old_dir");
+        let new_dir = ws.join("new_dir");
+        fixture::create_dir_all(&old_dir);
+        let old_file = old_dir.join("notes.md");
+        let new_file = new_dir.join("notes.md");
+        let unrelated = ws.join("other.md");
+        fixture::write_text(&old_file, "hello");
+        fixture::write_text(&unrelated, "world");
+
+        save(
+            &data_dir,
+            &[
+                RecentDocumentEntry::new(
+                    old_file.clone(),
+                    Some(old_file.clone()),
+                    UnixSecs::new(200),
+                ),
+                RecentDocumentEntry::new(
+                    unrelated.clone(),
+                    Some(unrelated.clone()),
+                    UnixSecs::new(150),
+                ),
+            ],
+        )
+        .expect("save recents");
+
+        // Simulate filesystem directory rename before running recent-documents migration.
+        fs_write::rename_durable(&old_dir, &new_dir).expect("rename dir");
+        assert!(!crate::filesystem::metadata::exists(&old_file));
+
+        let moved = move_path_tree(&data_dir, &old_dir, &new_dir).expect("move recents");
+        assert_eq!(moved, 1);
+
+        let loaded = load(&data_dir);
+        assert_eq!(loaded.entries.len(), 2);
+        assert_eq!(loaded.entries[0].path, new_file);
+        assert_eq!(loaded.entries[1].path, unrelated);
     }
 }

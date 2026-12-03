@@ -4,8 +4,8 @@
 //! harnesses (`kani_proofs`) and the draft-service conformance driver
 //! (`services::conformance::draft_service`).
 //!
-//! It is verification code, compiled only under `cfg(kani)`, `cfg(test)` and
-//! the `test-utils` feature, and never in a shipping build. The model below is
+//! It is verification code, compiled only under `cfg(kani)`, `cfg(test)`,
+//! `feature = "test-utils"`, and `feature = "formal-models"`, and never in a shipping build. The model below is
 //! the journal's **environment** — disk, editors, each window's in-memory
 //! state, the per-application journal coordinator, and crashes — as
 //! fixed-size arrays; every **decision** it takes is a call to the production
@@ -82,7 +82,7 @@ use lushtext_model::persistence::draft::DraftManifestCompleteness;
 /// `kani_proofs`), which is exactly the nondeterminism the model used to take
 /// inline; the conformance driver answers with what the script or the real
 /// service decided.
-pub(crate) trait Choices {
+pub trait Choices {
     /// One previous-session layout bit (an entry, a body, a moved file).
     fn flag(&mut self) -> bool;
     /// The ending of a restore whose body is current, among those `admits`
@@ -93,27 +93,28 @@ pub(crate) trait Choices {
 /// The most draft ids any harness uses.
 ///
 /// Kind: out: tool; a verification model scope.
-pub(crate) const MAX_IDS: usize = 3;
+pub const MAX_IDS: usize = 3;
 /// Edits the model admits.
 ///
 /// Kind: out: tool; a verification model scope.
-pub(crate) const MAX_EDITS: usize = 3;
+pub const MAX_EDITS: usize = 3;
 /// Content ids: 0 plus one per pre-existing body and one per edit.
 ///
 /// Kind: out: tool; a verification model scope.
-pub(crate) const CONTENTS: usize = 1 + MAX_IDS + MAX_EDITS;
+pub const CONTENTS: usize = 1 + MAX_IDS + MAX_EDITS;
 
-pub(crate) type ContentId = u8;
-pub(crate) type ContentSet = u16;
+pub type ContentId = u8;
+pub type ContentSet = u16;
 
-pub(crate) const fn bit(content: ContentId) -> ContentSet {
+#[must_use]
+pub const fn bit(content: ContentId) -> ContentSet {
     1 << content
 }
 
 /// What a harness models, beyond its actor counts. A trait of associated
 /// constants rather than a value, so every scope branch folds at compile time
 /// and costs the solver nothing.
-pub(crate) trait Scope {
+pub trait Scope {
     /// Design D2 of `verify-multi-window-draft-journal`: the journal lane that
     /// keeps orphan cleanup out of a registration → write → commit pass and
     /// out of a deletion, missing-body entry removal in cleanup, a window's
@@ -141,7 +142,8 @@ pub(crate) trait Scope {
 /// I/O fault outcome for one journal step (`verify-shell-conformance-against-proven-cores` D6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
-pub(crate) enum Fault {
+#[cfg_attr(feature = "formal-models", derive(Hash))]
+pub enum Fault {
     /// Every filesystem and directory-sync call succeeded.
     None,
     /// A call failed before the step's durable effect took place on disk.
@@ -154,14 +156,8 @@ pub(crate) enum Fault {
 
 /// Whether `fault` is meaningful for `action` (harnesses `kani::assume` away
 /// `AfterEffect` on actions with no directory-sync-failure rename outcome).
-#[cfg_attr(
-    not(kani),
-    expect(
-        dead_code,
-        reason = "called by Kani harnesses to prune redundant fault states"
-    )
-)]
-pub(crate) const fn fault_admitted(action: Action, fault: Fault) -> bool {
+#[must_use]
+pub const fn fault_admitted(action: Action, fault: Fault) -> bool {
     match fault {
         Fault::None | Fault::BeforeEffect => true,
         Fault::AfterEffect => matches!(
@@ -178,40 +174,42 @@ pub(crate) const fn fault_admitted(action: Action, fault: Fault) -> bool {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DiskEntry {
-    pub(crate) present: bool,
+#[cfg_attr(feature = "formal-models", derive(Debug, Hash, PartialEq, Eq))]
+pub struct DiskEntry {
+    pub present: bool,
     /// Backing-file version the entry's body was written against.
-    pub(crate) backing: u8,
+    pub backing: u8,
     /// Changes on every write of the entry: the fingerprint cleanup compares.
-    pub(crate) stamp: u8,
+    pub stamp: u8,
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(feature = "formal-models", derive(Debug, Hash, PartialEq, Eq))]
 #[expect(
     clippy::struct_excessive_bools,
     reason = "Kani two-window draft-journal model facts"
 )]
-pub(crate) struct Editor {
-    pub(crate) open: bool,
-    pub(crate) content: ContentId,
+pub struct Editor {
+    pub open: bool,
+    pub content: ContentId,
     /// `draft_dirty`: the buffer is ahead of the recovery body.
-    pub(crate) dirty: bool,
+    pub dirty: bool,
     /// A body-write token minted by this pass's registration step.
-    pub(crate) token: bool,
+    pub token: bool,
     /// Content written as a body and awaiting its manifest commit.
-    pub(crate) written: Option<ContentId>,
+    pub written: Option<ContentId>,
     /// A restore of this id's body is pending: the user has not seen it.
-    pub(crate) restore_pending: bool,
+    pub restore_pending: bool,
     /// Tombstone plus the next step of an in-progress deletion.
-    pub(crate) deletion: Option<DeletionStep>,
+    pub deletion: Option<DeletionStep>,
     /// The deletion must preserve the body first (queued preservation).
-    pub(crate) preserve_queued: bool,
+    pub preserve_queued: bool,
     /// Startup repaired this entry from the session after failing to read the
     /// persisted manifest, so its in-memory copy records an unproven mtime.
-    pub(crate) unverified_mtime: bool,
+    pub unverified_mtime: bool,
 }
 
-pub(crate) const CLOSED: Editor = Editor {
+pub const CLOSED: Editor = Editor {
     open: false,
     content: 0,
     dirty: false,
@@ -225,7 +223,8 @@ pub(crate) const CLOSED: Editor = Editor {
 
 /// What holds a journal lane.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LaneUse {
+#[cfg_attr(feature = "formal-models", derive(Debug, Hash))]
+pub enum LaneUse {
     /// A registration → body write → commit pass for one id.
     Pass(u8),
     /// A serialized deletion of one id.
@@ -235,34 +234,37 @@ pub(crate) enum LaneUse {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LaneHolder {
+#[cfg_attr(feature = "formal-models", derive(Debug, Hash))]
+pub struct LaneHolder {
     /// The holder's stable window identity.
-    pub(crate) window: u8,
-    pub(crate) lane_use: LaneUse,
+    pub window: u8,
+    pub lane_use: LaneUse,
 }
 
 /// One window's in-memory journal state.
 #[derive(Clone, Copy)]
-pub(crate) struct Window<const IDS: usize> {
+#[cfg_attr(feature = "formal-models", derive(Debug, Hash, PartialEq, Eq))]
+pub struct Window<const IDS: usize> {
     /// Stable identity inside its process (swaps move it with the window).
-    pub(crate) id: u8,
-    pub(crate) running: bool,
-    pub(crate) editors: [Editor; IDS],
+    pub id: u8,
+    pub running: bool,
+    pub editors: [Editor; IDS],
     /// The window's manifest copy: the stamp of the entry it lists per id.
-    pub(crate) known: [Option<u8>; IDS],
-    pub(crate) trusted: bool,
+    pub known: [Option<u8>; IDS],
+    pub trusted: bool,
     /// Ghost: the last reconciliation that set `trusted` was complete.
-    pub(crate) last_reconciliation_complete: bool,
+    pub last_reconciliation_complete: bool,
     /// The window's own lane (the baseline scope).
-    pub(crate) lane: Option<LaneUse>,
+    pub lane: Option<LaneUse>,
     /// Orphan bodies an inspection nominated, by the content it saw.
-    pub(crate) orphan_candidate: [Option<ContentId>; IDS],
+    pub orphan_candidate: [Option<ContentId>; IDS],
     /// Missing-body entries an inspection nominated, by fingerprint.
-    pub(crate) missing_candidate: [Option<u8>; IDS],
+    pub missing_candidate: [Option<u8>; IDS],
 }
 
 impl<const IDS: usize> Window<IDS> {
-    pub(crate) const fn stopped(id: u8) -> Self {
+    #[must_use]
+    pub const fn stopped(id: u8) -> Self {
         Self {
             id,
             running: false,
@@ -276,25 +278,27 @@ impl<const IDS: usize> Window<IDS> {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         *self = Self::stopped(self.id);
     }
 }
 
 /// One LushText process: its windows and its journal coordinator.
 #[derive(Clone, Copy)]
-pub(crate) struct Process<const IDS: usize, const W: usize> {
-    pub(crate) windows: [Window<IDS>; W],
+#[cfg_attr(feature = "formal-models", derive(Debug, Hash, PartialEq, Eq))]
+pub struct Process<const IDS: usize, const W: usize> {
+    pub windows: [Window<IDS>; W],
     /// The process-wide lane (the process-journal scope).
-    pub(crate) lane: Option<LaneHolder>,
+    pub lane: Option<LaneHolder>,
     /// The process already ran its startup restore (the process-journal scope).
-    pub(crate) restored: bool,
+    pub restored: bool,
     /// The window that schedules orphan cleanup (the process-journal scope).
-    pub(crate) cleanup_owner: Option<u8>,
+    pub cleanup_owner: Option<u8>,
 }
 
 impl<const IDS: usize, const W: usize> Process<IDS, W> {
-    pub(crate) fn stopped() -> Self {
+    #[must_use]
+    pub fn stopped() -> Self {
         let mut windows = [Window::stopped(0); W];
         for (index, window) in windows.iter_mut().enumerate() {
             window.id = index as u8;
@@ -307,7 +311,7 @@ impl<const IDS: usize, const W: usize> Process<IDS, W> {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         for window in &mut self.windows {
             window.reset();
         }
@@ -316,7 +320,8 @@ impl<const IDS: usize, const W: usize> Process<IDS, W> {
         self.cleanup_owner = None;
     }
 
-    pub(crate) fn running(&self) -> bool {
+    #[must_use]
+    pub fn running(&self) -> bool {
         let mut running = false;
         for index in 0..W {
             running |= self.windows[index].running;
@@ -325,45 +330,47 @@ impl<const IDS: usize, const W: usize> Process<IDS, W> {
     }
 }
 
-pub(crate) struct Journal<S: Scope, const IDS: usize, const W: usize, const P: usize> {
-    pub(crate) scope: core::marker::PhantomData<S>,
-    pub(crate) processes: [Process<IDS, W>; P],
-    pub(crate) entry: [DiskEntry; IDS],
+#[cfg_attr(feature = "formal-models", derive(Clone, Debug, Hash, PartialEq, Eq))]
+pub struct Journal<S: Scope, const IDS: usize, const W: usize, const P: usize> {
+    pub scope: core::marker::PhantomData<S>,
+    pub processes: [Process<IDS, W>; P],
+    pub entry: [DiskEntry; IDS],
     /// Last durably confirmed manifest entry array (what an unconfirmed
     /// manifest write reverts to on crash).
-    pub(crate) confirmed_entry: [DiskEntry; IDS],
-    pub(crate) manifest_unconfirmed: bool,
-    pub(crate) body: [Option<ContentId>; IDS],
+    pub confirmed_entry: [DiskEntry; IDS],
+    pub manifest_unconfirmed: bool,
+    pub body: [Option<ContentId>; IDS],
     /// Last durably confirmed body per slot (what an unconfirmed write or
     /// unsynced unlink reverts to on crash).
-    pub(crate) confirmed_body: [Option<ContentId>; IDS],
-    pub(crate) body_unconfirmed: [bool; IDS],
-    pub(crate) backing: [u8; IDS],
+    pub confirmed_body: [Option<ContentId>; IDS],
+    pub body_unconfirmed: [bool; IDS],
+    pub backing: [u8; IDS],
     /// Content ids currently visible as preserved in the set-aside area.
-    pub(crate) preserved: ContentSet,
+    pub preserved: ContentSet,
     /// Set-aside placements confirmed by a successful `set-aside/` sync.
-    pub(crate) confirmed_preserved: ContentSet,
+    pub confirmed_preserved: ContentSet,
     /// Set-aside copies whose `set-aside/` sync failed (`AfterEffect`): live
     /// on disk, not counted as preserved until confirmed or kept at crash.
-    pub(crate) unconfirmed_copy: [Option<ContentId>; IDS],
+    pub unconfirmed_copy: [Option<ContentId>; IDS],
     /// Set-aside moves whose `set-aside/` sync may be unconfirmed: counted as
     /// placed, and if reverted on crash they return to `drafts/`.
-    pub(crate) unconfirmed_move: [Option<ContentId>; IDS],
+    pub unconfirmed_move: [Option<ContentId>; IDS],
     /// Ghost: content the user was told is protected (accepted by a commit, or
     /// found on disk at the first startup).
-    pub(crate) accepted: ContentSet,
+    pub accepted: ContentSet,
     /// Ghost: content the user resolved (saved to its file, or discarded).
-    pub(crate) resolved: ContentSet,
+    pub resolved: ContentSet,
     /// Ancestor sets: `ancestors[c]` holds every content `c` contains.
-    pub(crate) ancestors: [ContentSet; CONTENTS],
-    pub(crate) next_content: ContentId,
-    pub(crate) edits: usize,
+    pub ancestors: [ContentSet; CONTENTS],
+    pub next_content: ContentId,
+    pub edits: usize,
 }
 
 /// One nondeterministic action of the environment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(kani, derive(kani::Arbitrary))]
-pub(crate) enum Action {
+#[cfg_attr(feature = "formal-models", derive(Hash))]
+pub enum Action {
     Edit,
     Open,
     Register,
@@ -377,10 +384,6 @@ pub(crate) enum Action {
     RestoreApply,
     ExternalMtime,
     CloseWindow,
-    #[cfg_attr(
-        not(any(test, kani)),
-        expect(dead_code, reason = "only Kani and unit tests construct OpenWindow")
-    )]
     OpenWindow,
     Crash,
     Startup,
@@ -389,14 +392,7 @@ pub(crate) enum Action {
 impl Action {
     /// Every action, in declaration order: the conformance driver picks
     /// among the enabled ones by index.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read only by unit tests; property driver queries enabled_steps"
-        )
-    )]
-    pub(crate) const ALL: [Self; 16] = [
+    pub const ALL: [Self; 16] = [
         Self::Edit,
         Self::Open,
         Self::Register,
@@ -419,7 +415,8 @@ impl Action {
 impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS, W, P> {
     /// A previous session's disk, chosen nondeterministically: any id may have
     /// an entry, a body, both, or neither, and its file may have moved on.
-    pub(crate) fn previous_session(choices: &mut impl Choices) -> Self {
+    #[must_use]
+    pub fn previous_session(choices: &mut impl Choices) -> Self {
         let empty_entry = DiskEntry {
             present: false,
             backing: 0,
@@ -517,7 +514,8 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
     }
 
     /// The acting window (slot 0 of the acting process, which is slot 0).
-    pub(crate) fn me(&self) -> &Window<IDS> {
+    #[must_use]
+    pub fn me(&self) -> &Window<IDS> {
         &self.processes[0].windows[0]
     }
 
@@ -622,7 +620,8 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
     // --- the journal lane --------------------------------------------------
 
     /// What holds the lane the acting window uses, as it sees it.
-    pub(crate) fn lane_holder(&self) -> Option<LaneHolder> {
+    #[must_use]
+    pub fn lane_holder(&self) -> Option<LaneHolder> {
         if !S::EXTENDED {
             return None;
         }
@@ -722,7 +721,7 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
 
     /// One action by window `w` of process `p` (`Crash` and `Startup` act on
     /// the whole process). At most two processes and two windows.
-    pub(crate) fn step(
+    pub fn step(
         &mut self,
         choices: &mut impl Choices,
         p: usize,
@@ -1612,7 +1611,8 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
 
     /// S1: every accepted, unresolved content is recoverable — from a body on
     /// disk, a preserved copy, or an open editor's buffer in a running window.
-    pub(crate) fn acceptance_is_durable(&self) -> bool {
+    #[must_use]
+    pub fn acceptance_is_durable(&self) -> bool {
         // Everything some holder contains: a preserved copy, a body on disk, or
         // an open editor's buffer in a running window. A content is
         // recoverable exactly when it is in this set (the ancestor sets make
@@ -1649,7 +1649,8 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
 
     /// S3: delete intent never coexists with a present file-backed body and a
     /// missing entry.
-    pub(crate) fn delete_ordering_holds(&self) -> bool {
+    #[must_use]
+    pub fn delete_ordering_holds(&self) -> bool {
         let mut holds = true;
         for process in 0..P {
             for window in 0..W {
@@ -1666,7 +1667,8 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
 
     /// S4: a trusted window follows a complete reconciliation, and the journal
     /// it trusts holds no file-backed body without an entry.
-    pub(crate) fn trust_is_founded(&self) -> (bool, bool) {
+    #[must_use]
+    pub fn trust_is_founded(&self) -> (bool, bool) {
         let mut reconciled = true;
         let mut explained = true;
         for process in 0..P {
@@ -1683,7 +1685,8 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
 
     /// One owner per draft id: no id is open in two windows of one process.
     /// Checked only for the process journal, whose claims promise it.
-    pub(crate) fn single_owner_holds(&self) -> bool {
+    #[must_use]
+    pub fn single_owner_holds(&self) -> bool {
         if !S::PROCESS_JOURNAL || W < 2 {
             return true;
         }
@@ -1707,6 +1710,7 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
     /// The Kani harnesses call this after every step; the conformance driver
     /// calls it as a cross-check that the lockstep stayed inside the proved
     /// envelope. S2 is asserted where it applies, in `exec_cleanup_one`.
+    #[cfg(any(kani, test, feature = "test-utils"))]
     pub(crate) fn assert_invariants(&self) {
         assert!(
             self.acceptance_is_durable(),
@@ -1728,7 +1732,11 @@ impl<S: Scope, const IDS: usize, const W: usize, const P: usize> Journal<S, IDS,
 
 /// The single-window scope: two file-backed ids and one untitled id (id 2),
 /// with the journal lane, missing-body entry removal, and the window actions.
-pub(crate) struct SingleWindowScope;
+#[cfg_attr(
+    feature = "formal-models",
+    derive(Clone, Copy, Debug, Hash, PartialEq, Eq)
+)]
+pub struct SingleWindowScope;
 
 impl Scope for SingleWindowScope {
     const EXTENDED: bool = true;

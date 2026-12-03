@@ -439,32 +439,74 @@ def lens_trigger_errors(
     """
 
     errors: list[str] = []
-    data_policy = policy.get("data_safety") or {}
-    data_skill = data_policy.get("skill")
-    if isinstance(data_skill, str):
-        description = descriptions.get(data_skill, "")
-        named_paths = set(DESCRIPTION_PATH_RE.findall(description))
-        selected_paths = {_suffix_name(s) for s in data_policy.get("path_suffixes", ())}
-        for name in sorted(named_paths - selected_paths):
-            errors.append(f"{data_skill}: the description names {name}/, which is not in [data_safety].path_suffixes")
-        for name in sorted(selected_paths - named_paths):
-            errors.append(f"{data_skill}: [data_safety] path suffix {name}/ is not named in the description")
-        clause = DATA_KEYWORD_CLAUSE_RE.search(description)
-        keywords = {entry["keyword"] for entry in data_policy.get("content_patterns", ())}
-        if clause is None:
-            errors.append(f"{data_skill}: the description has no \"touching ...;\" trigger clause to check the keywords against")
+    data_policy = policy.get("data_safety")
+    if not isinstance(data_policy, dict) or not isinstance(data_policy.get("skill"), str) or not data_policy["skill"].strip():
+        errors.append("skill-policy.toml: [data_safety] must define a non-empty skill")
+    else:
+        data_skill = data_policy["skill"]
+        raw_suffixes = data_policy.get("path_suffixes")
+        raw_patterns = data_policy.get("content_patterns")
+        if (
+            not isinstance(raw_suffixes, list)
+            or not raw_suffixes
+            or any(not isinstance(s, str) or not s.strip() for s in raw_suffixes)
+        ):
+            errors.append(f"{data_skill}: [data_safety].path_suffixes must be a non-empty list of strings")
+        elif (
+            not isinstance(raw_patterns, list)
+            or not raw_patterns
+            or any(
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("keyword"), str)
+                or not entry["keyword"].strip()
+                for entry in raw_patterns
+            )
+        ):
+            errors.append(f"{data_skill}: [data_safety].content_patterns must be a non-empty list of keyword tables")
         else:
-            # Keywords may contain the list words themselves ("tab or window
-            # close"), so take each keyword out of the clause whole, then
-            # whatever is left between separators is an unselected trigger.
-            remainder = clause.group("items")
-            for keyword in sorted(keywords, key=len, reverse=True):
-                if keyword in remainder:
-                    remainder = remainder.replace(keyword, ",")
-                else:
-                    errors.append(f"{data_skill}: [data_safety] keyword {keyword!r} is not named in the description's trigger clause")
-            for item in sorted(_list_items(remainder)):
-                errors.append(f"{data_skill}: the description's trigger {item!r} has no content pattern in [data_safety]")
+            description = descriptions.get(data_skill, "")
+            named_paths = set(DESCRIPTION_PATH_RE.findall(description))
+            selected_paths = {_suffix_name(s) for s in raw_suffixes}
+            for name in sorted(named_paths - selected_paths):
+                errors.append(f"{data_skill}: the description names {name}/, which is not in [data_safety].path_suffixes")
+            for name in sorted(selected_paths - named_paths):
+                errors.append(f"{data_skill}: [data_safety] path suffix {name}/ is not named in the description")
+            clause = DATA_KEYWORD_CLAUSE_RE.search(description)
+            keywords = {entry["keyword"] for entry in raw_patterns}
+            if clause is None:
+                errors.append(f"{data_skill}: the description has no \"touching ...;\" trigger clause to check the keywords against")
+            else:
+                # Keywords may contain the list words themselves ("tab or window
+                # close"), so take each keyword out of the clause whole, then
+                # whatever is left between separators is an unselected trigger.
+                remainder = clause.group("items")
+                for keyword in sorted(keywords, key=len, reverse=True):
+                    if keyword in remainder:
+                        remainder = remainder.replace(keyword, ",")
+                    else:
+                        errors.append(f"{data_skill}: [data_safety] keyword {keyword!r} is not named in the description's trigger clause")
+                for item in sorted(_list_items(remainder)):
+                    errors.append(f"{data_skill}: the description's trigger {item!r} has no content pattern in [data_safety]")
+    architecture = policy.get("architecture")
+    if not isinstance(architecture, dict) or not isinstance(architecture.get("skill"), str) or not architecture["skill"].strip():
+        errors.append("skill-policy.toml: [architecture] must define a non-empty skill")
+    else:
+        arch_skill = architecture["skill"]
+        raw_arch_suffixes = architecture.get("path_suffixes")
+        if (
+            not isinstance(raw_arch_suffixes, list)
+            or not raw_arch_suffixes
+            or any(not isinstance(s, str) or not s.strip() for s in raw_arch_suffixes)
+        ):
+            errors.append(f"{arch_skill}: [architecture].path_suffixes must be a non-empty list of strings")
+        else:
+            description = descriptions.get(arch_skill, "")
+            named_paths = set(DESCRIPTION_PATH_RE.findall(description))
+            selected_paths = {_suffix_name(s) for s in raw_arch_suffixes}
+            for name in sorted(named_paths - selected_paths):
+                errors.append(f"{arch_skill}: the description names {name}/, which is not in [architecture].path_suffixes")
+            for name in sorted(selected_paths - named_paths):
+                errors.append(f"{arch_skill}: [architecture] path suffix {name}/ is not named in the description")
     performance = policy.get("performance") or {}
     umbrella = performance.get("umbrella")
     if isinstance(umbrella, str):
@@ -542,6 +584,7 @@ def review_lenses(
 ) -> dict[str, object]:
     """Which review lenses a change needs, from the triggers the skills declare.
 
+    - `architecture`: a Rust path under one of `[architecture].path_suffixes`;
     - `data`: a Rust path under one of `[data_safety].path_suffixes`, or a
       changed Rust line matching one of its `content_patterns` (the machine
       form of the data-safety skill's description);
@@ -549,22 +592,60 @@ def review_lenses(
     - `modules_moved`: an added, deleted, renamed or copied `.rs` file under
       a `src/` tree.
 
-    Raises ValueError when the policy has no `[data_safety]` table or the
-    table has no path suffixes or no content patterns: a branch whose policy
-    predates the table would otherwise read as "no data lens owed".
+    Raises ValueError when `[data_safety]` or `[architecture]` is missing or
+    incomplete: a branch whose policy predates the tables would otherwise read as
+    "no domain lens owed".
     """
+
+    def _require_non_empty_str(table: dict[str, object], section: str, key: str) -> str:
+        value = table.get(key)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"the skill policy's [{section}] table has no valid {key}")
+        return value
+
+    def _require_suffixes(table: dict[str, object], section: str) -> tuple[str, ...]:
+        raw = table.get("path_suffixes")
+        if (
+            not isinstance(raw, list)
+            or not raw
+            or any(
+                not isinstance(s, str) or not s.strip() or s.startswith("/") or s.endswith("/")
+                for s in raw
+            )
+        ):
+            raise ValueError(
+                f"the skill policy's [{section}] table must have a non-empty list of path_suffixes strings without leading/trailing '/'"
+            )
+        return tuple(raw)
 
     data_policy = policy.get("data_safety")
     if not isinstance(data_policy, dict):
         raise ValueError("the skill policy has no [data_safety] table; merge origin/main first")
-    for key in ("path_suffixes", "content_patterns"):
-        if not data_policy.get(key):
-            raise ValueError(f"the skill policy's [data_safety] table has no {key}")
-    suffixes = tuple(data_policy["path_suffixes"])
-    patterns = [
-        (entry["keyword"], re.compile(entry["pattern"]))
-        for entry in data_policy["content_patterns"]
-    ]
+    _require_non_empty_str(data_policy, "data_safety", "skill")
+    suffixes = _require_suffixes(data_policy, "data_safety")
+    raw_patterns = data_policy.get("content_patterns")
+    if not isinstance(raw_patterns, list) or not raw_patterns:
+        raise ValueError("the skill policy's [data_safety] table has no content_patterns")
+    patterns: list[tuple[str, re.Pattern[str]]] = []
+    for entry in raw_patterns:
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("keyword"), str)
+            or not entry["keyword"].strip()
+            or not isinstance(entry.get("pattern"), str)
+            or not entry["pattern"]
+        ):
+            raise ValueError(
+                "the skill policy's [data_safety].content_patterns entries need keyword and pattern strings"
+            )
+        patterns.append((entry["keyword"], re.compile(entry["pattern"])))
+
+    arch_policy = policy.get("architecture")
+    if not isinstance(arch_policy, dict):
+        raise ValueError("the skill policy has no [architecture] table; merge origin/main first")
+    _require_non_empty_str(arch_policy, "architecture", "skill")
+    arch_suffixes = _require_suffixes(arch_policy, "architecture")
+    architecture_paths: list[str] = []
     data_paths: list[str] = []
     data_hits: dict[str, list[str]] = {}
     performance_paths: list[str] = []
@@ -577,6 +658,8 @@ def review_lenses(
             continue
         if change.status in {"A", "C", "D", "R"} and "src" in PurePosixPath(path).parts[:-1]:
             moved.append(path)
+        if any(f"/{suffix}/" in f"/{path}" for suffix in arch_suffixes):
+            architecture_paths.append(path)
         if any(f"/{suffix}/" in f"/{path}" for suffix in suffixes):
             data_paths.append(path)
             continue
@@ -586,10 +669,12 @@ def review_lenses(
             data_paths.append(path)
             data_hits[path] = keywords
     return {
+        "architecture": bool(architecture_paths),
         "data": bool(data_paths),
         "performance": bool(performance_paths),
         "modules_moved": bool(moved),
         "paths": [change.path for change in changes],
+        "architecture_paths": architecture_paths,
         "data_paths": data_paths,
         "data_content_hits": data_hits,
         "performance_paths": performance_paths,
@@ -598,10 +683,13 @@ def review_lenses(
 
 
 def flags_line(lenses: dict[str, object]) -> str:
-    """The three lens flags as one compact JSON line (`review-lenses --flags-only`)."""
+    """The four lens flags as one compact JSON line (`review-lenses --flags-only`)."""
 
-    return json.dumps({key: lenses[key] for key in ("data", "modules_moved", "performance")},
-                      sort_keys=True, separators=(",", ":"))
+    return json.dumps(
+        {key: lenses[key] for key in ("architecture", "data", "modules_moved", "performance")},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -619,8 +707,11 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers.add_parser("validate")
     lenses = subparsers.add_parser("review-lenses")
     lenses.add_argument("--base", required=True)
-    lenses.add_argument("--flags-only", action="store_true",
-                        help="print only the data, performance and modules_moved flags, on one line")
+    lenses.add_argument(
+        "--flags-only",
+        action="store_true",
+        help="print only the architecture, data, performance and modules_moved flags, on one line",
+    )
     return parser
 
 
@@ -647,6 +738,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "validate":
         errors = topology.validation_errors()
         skills_root = repo_root / ".agents" / "skills"
+        arch_policy = policy.get("architecture")
+        data_policy = policy.get("data_safety")
+        perf_policy = policy.get("performance")
         errors.extend(
             lens_trigger_errors(
                 topology,
@@ -654,10 +748,11 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     name: read_skill_description(skills_root, name)
                     for name in (
-                        (policy.get("data_safety") or {}).get("skill"),
-                        policy["performance"].get("umbrella"),
+                        arch_policy.get("skill") if isinstance(arch_policy, dict) else None,
+                        data_policy.get("skill") if isinstance(data_policy, dict) else None,
+                        perf_policy.get("umbrella") if isinstance(perf_policy, dict) else None,
                     )
-                    if isinstance(name, str)
+                    if isinstance(name, str) and name.strip()
                 },
             )
         )

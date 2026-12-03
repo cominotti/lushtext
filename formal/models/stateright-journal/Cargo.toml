@@ -1,0 +1,12 @@
+[package]
+name = "stateright-journal"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lushtext-model = { path = "../../../crates/lushtext-model" }
+lushtext-services = { path = "../../../crates/lushtext-services", features = ["formal-models"] }
+stateright = "0.31.0"

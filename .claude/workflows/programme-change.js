@@ -132,18 +132,21 @@ function selectLenses(flags) {
   const lenses = ['code-review']
   if (flags.data) lenses.push('data-safety')
   if (flags.performance) lenses.push(...PERF_LEAVES)
-  if (flags.modules_moved && (flags.data || flags.performance)) lenses.push('rust-hex-arch')
+  if (flags.architecture || flags.modules_moved) lenses.push('rust-hex-arch')
   return lenses
 }
-const LENS_CASES = [
-  [{ data: false, performance: false, modules_moved: false }, ['code-review']],
-  [{ data: false, performance: false, modules_moved: true }, ['code-review']],
-  [{ data: true, performance: false, modules_moved: false }, ['code-review', 'data-safety']],
-  [{ data: false, performance: true, modules_moved: false }, ['code-review', ...PERF_LEAVES]],
-  [{ data: true, performance: true, modules_moved: false }, ['code-review', 'data-safety', ...PERF_LEAVES]],
-  [{ data: true, performance: true, modules_moved: true }, ['code-review', 'data-safety', ...PERF_LEAVES, 'rust-hex-arch']],
-  [{ data: false, performance: true, modules_moved: true }, ['code-review', ...PERF_LEAVES, 'rust-hex-arch']],
-]
+const LENS_CASES = [false, true].flatMap(architecture =>
+  [false, true].flatMap(data =>
+    [false, true].flatMap(performance =>
+      [false, true].map(modules_moved => [
+        { architecture, data, performance, modules_moved },
+        [
+          'code-review',
+          ...(data ? ['data-safety'] : []),
+          ...(performance ? PERF_LEAVES : []),
+          ...(architecture || modules_moved ? ['rust-hex-arch'] : []),
+        ],
+      ]))))
 for (const [flags, want] of LENS_CASES) {
   const got = selectLenses(flags)
   if (JSON.stringify(got) !== JSON.stringify(want)) {
@@ -409,7 +412,7 @@ ${common('spec')}`, { label: `spec:${CHANGE}`, phase: 'Spec', schema: SPEC_SCHEM
   } else {
     phase('Spec review')
     const gr = await guarded('spec-review', job(`Stage 2 (spec review) of the OpenSpec change ${spec.change_name}, worktree ${spec.worktree}, branch ${spec.branch}. Another agent wrote it${A.mode === 'revise' ? ' (a design revision)' : ''}; review it independently against the code, the rules in .agents/rules/, the Kani shards and the GTK behaviour it relies on. The author's evidence: ${spec.evidence}
-Check that the baseline is measured or reproducible, the approach sound and complete, the requirements testable failing-first, budgets and exceptions explicit, the verdict class stated for a timed path, the tasks complete and ordered so UI-prefix edits land together, no MODIFIED scenario renamed, and, for an edit of the change-delivery rules, the floor table (parallel-agent-work.md "Running a change"). openspec validate --strict must pass. Fix every confirmed issue in the artifacts in one commit and push. If the change is fundamentally unsound, return unsound with the reason rather than rewriting it into another change.
+Check that the baseline is measured or reproducible, the approach sound and complete, crate layering, domain value types, algebraic states, CQS, and policy checks addressed, the requirements testable failing-first, budgets and exceptions explicit, the verdict class stated for a timed path, the tasks complete and ordered so UI-prefix edits land together, no MODIFIED scenario renamed, and, for an edit of the change-delivery rules, the floor table (parallel-agent-work.md "Running a change"). openspec validate --strict must pass. Fix every confirmed issue in the artifacts in one commit and push. If the change is fundamentally unsound, return unsound with the reason rather than rewriting it into another change.
 ${common('spec-review')}`, { label: `spec-review:${CHANGE}`, phase: 'Spec review', schema: REVIEW_SCHEMA }))
     if (gr.stopped) return { ...out, ...gr }
     review = gr.result
@@ -550,9 +553,9 @@ if (scope.lenses_exit !== 0) {
 }
 let flags = null
 try { flags = JSON.parse(scope.lenses_stdout) } catch (e) { flags = null }
-const FLAG_KEYS = ['data', 'performance', 'modules_moved']
+const FLAG_KEYS = ['architecture', 'data', 'performance', 'modules_moved']
 if (!flags || FLAG_KEYS.some(k => typeof flags[k] !== 'boolean')) {
-  return { ...out, stopped: `review-lenses flags malformed or missing: ${String(scope.lenses_stdout).slice(0, 400)}. ${LEFTOVERS}` }
+  return { ...out, stopped: `review-lenses flags malformed or missing: ${String(scope.lenses_stdout).slice(0, 400)}. Merge origin/main if the helper predates all four flags. ${LEFTOVERS}` }
 }
 if (scope.same_head !== true || !HEX40.test(scope.head || '')) {
   return { ...out, stopped: `the worktree HEAD ${scope.head} is not both the PR head and its upstream: the code-review lens would not review the committed work; rerun from prepare. ${LEFTOVERS}` }
@@ -563,7 +566,7 @@ if (committedCount <= 0 || uncommittedCount < 0) return { ...out, stopped: `scop
 const LENS_HEAD = scope.head
 const lenses = selectLenses(flags)
 out.lenses = lenses
-out.lens_flags = { data: flags.data, performance: flags.performance, modules_moved: flags.modules_moved }
+out.lens_flags = { architecture: flags.architecture, data: flags.data, performance: flags.performance, modules_moved: flags.modules_moved }
 log(`review lenses: ${lenses.join(', ')}`)
 
 // The code-review lens: high <PR> covers the committed work (probes C2/C3),
@@ -657,7 +660,7 @@ function domainPrompt(lens) {
   const how = lens === 'data-safety'
     ? 'Run the data-safety skill by name for its full audit (explicit $data-safety), over the change\'s paths.'
     : lens === 'rust-hex-arch'
-      ? 'Run the rust-hex-arch skill as a review of the modules this change adds, moves or splits.'
+      ? 'Run the rust-hex-arch skill over the changed Rust boundaries: layering, domain value types, algebraic states, CQS, Two-Zone constraints, AST policy, and module splits.'
       : `Run the ${lens} leaf checklist by name (gtk-perf-review assigns it; you cannot delegate), over the paths in the gtk-perf-review scope.`
   return `Findings-only lens "${lens}"${LENS_ROUND > 1 ? ` (lens round ${LENS_ROUND})` : ''} for the change ${spec.change_name}, PR #${PR}, worktree ${WT}. ${how}
 The diff is git -C ${WT} diff origin/main...HEAD plus the uncommitted edits (git -C ${WT} diff HEAD); list the paths with git -C ${WT} diff --name-only origin/main...HEAD and git -C ${WT} status --porcelain --untracked-files=all. Read files with absolute paths under ${WT}. Edit nothing. Write the findings to $H/${CHANGE}/review-findings-${lens}.md.
@@ -723,7 +726,7 @@ const APPLY_SCHEMA = {
 }
 const lensDigest = lensResults.map(r => `--- ${r.lens} ---\n${r.text || JSON.stringify(r.result)}`).join('\n')
 const gapply = await guarded('apply', job(`Apply stage for the change ${spec.change_name}, PR #${PR}, worktree ${WT}. You wrote none of its code and none of the /simplify edits. You are the last agent that edits code before the merge.
-The lenses reviewed HEAD ${LENS_HEAD} with /simplify's uncommitted edits ($H/${CHANGE}/simplify.patch), under the lens flags data=${flags.data}, performance=${flags.performance}, modules_moved=${flags.modules_moved}. First run ${WT}/scripts/agent-topology.py review-lenses --base origin/main yourself and read its exit status: return blocked when it fails or any of those three flags differs.
+The lenses reviewed HEAD ${LENS_HEAD} with /simplify's uncommitted edits ($H/${CHANGE}/simplify.patch), under the lens flags architecture=${flags.architecture}, data=${flags.data}, performance=${flags.performance}, modules_moved=${flags.modules_moved}. First run ${WT}/scripts/agent-topology.py review-lenses --base origin/main yourself and read its exit status: return blocked when it fails or any of those four flags differs.
 The lens findings (also in $H/${CHANGE}/review-findings-*.md):
 ${lensDigest}
 Dedupe them, check each against the code, apply the confirmed ones in the worktree (failing-first where behaviour changes), and record each rejected one with its reason in $H/${CHANGE}/review-findings-applied.md, marking the ones a lens raised as correctness bugs. Commit /simplify's edits and yours together, locally, before any long gate, so a stopped gate leaves nothing uncommitted. Next classify scripts/precommit-scope.py verify-scope-range origin/main HEAD: run invowk cmd verify pre-commit-docs on docs-only, invowk cmd verify pre-commit-tooling on tooling-only, or invowk cmd check and the full invowk cmd test on full, each recorded via scripts/gate-trees.sh record --change ${CHANGE} (parallel-agent-work.md "Merging"; ${GATE_STRINGS}). On full, after your commit or before your final gates, run ${smokeCheck(WT)}: run the owed lane(s) it prints (a11y -> invowk cmd smoke accessibility + invowk cmd smoke visual; vg -> invowk cmd smoke visual-geometry; both or anything else except none -> all three), each recorded via scripts/gate-trees.sh record. Push at the end, and update the PR body.
@@ -818,7 +821,7 @@ Apply stage: ${applied.summary}; gates: ${applied.gates}
 First check that git -C ${WT} rev-parse HEAD is ${verified.head} and HEAD^{tree} is ${verified.tree}, the tree the apply stage gated; otherwise return blocked.
 Review exactly the apply stage's work, git -C ${WT} log -p ${APPLY_RANGE} (the /simplify edits, the applied fixes and any merge commit in that range); the lenses reviewed everything up to ${LENS_HEAD}. Then read $H/${CHANGE}/review-findings-applied.md and re-check every finding a lens raised as a correctness bug that the apply stage rejected: a wrong rejection is a confirmed defect.
 "No findings" is not the merge test, since a review pass always returns unverified findings: block only on a confirmed defect the apply range introduced, a wrongly rejected correctness finding, or a defect in the push path, the protection of main or the guard of the main checkout (parallel-agent-work.md "Stages after implementation"). For any of those, return blocked with the defect and fix nothing: the coordinator reruns the review stages.
-Check what the skills do not: every tasks.md box is checked; no verdict this change waits on is still queued (if one is, return measurement-pending); if the change declared a zero-cost structural 'Timing: none' exemption in design.md, verify the implemented diff introduces no new allocation, clone, lock, or dispatch change; the data-safety audit ran when the lens flags owed it (${lenses.includes('data-safety') ? 'owed' : 'not owed'}); the docs follow documentation.md "Mandatory Updates on Code Changes".
+Check what the skills do not: every tasks.md box is checked; no verdict this change waits on is still queued (if one is, return measurement-pending); if the change declared a zero-cost structural 'Timing: none' exemption in design.md, verify the implemented diff introduces no new allocation, clone, lock, or dispatch change; the data-safety audit ran when the lens flags owed it (${lenses.includes('data-safety') ? 'owed' : 'not owed'}); the rust-hex-arch audit ran when owed (${lenses.includes('rust-hex-arch') ? 'owed' : 'not owed'}); the docs follow documentation.md "Mandatory Updates on Code Changes".
 ${mergeNote}
 Return one verdict of: ${MERGE_VERDICTS.join(', ')}; with its reason.
 ${A.review_extra || ''}

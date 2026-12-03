@@ -6,9 +6,10 @@
 //! the expectation at dispatch, a `*Facts` captures observed live state at
 //! completion, and one predicate validates them together.
 
-use lushtext_model::values::SharedPath;
+use lushtext_model::values::{ScanGeneration, SharedPath, TargetGeneration};
+use lushtext_model::workspace::WorkspaceId;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Identity of the row an inline file operation was issued for.
 ///
@@ -295,6 +296,190 @@ impl WorkspaceWatchFacts {
             lifetime_generation,
         }
     }
+}
+
+/// Identity carried by one admitted or pending directory scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceScanTicket {
+    /// Section lifetime that admitted the request.
+    pub lifetime: u64,
+    /// Latest target generation for this store at submission time.
+    pub target_generation: TargetGeneration,
+    /// Unique scan generation within this store flight.
+    pub scan_generation: ScanGeneration,
+}
+
+/// Result of submitting one new compact request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceScanSubmission {
+    /// No scan was active, so this ticket receives worker admission now.
+    Start(WorkspaceScanTicket),
+    /// One scan remains active while this ticket replaces the pending request.
+    QueueLatest {
+        /// Latest ticket retained as the sole pending request.
+        ticket: WorkspaceScanTicket,
+        /// Active ticket whose cooperative cancellation should be requested.
+        cancel_active: WorkspaceScanTicket,
+        /// Whether this submission displaced an older pending ticket.
+        replaced_pending: bool,
+    },
+}
+
+/// Result of releasing one active ticket.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceScanFinish {
+    /// The completion was stale or already released.
+    Stale,
+    /// The latest pending ticket now receives worker admission.
+    StartLatest(WorkspaceScanTicket),
+    /// The current flight reached terminal idle state.
+    Terminal,
+}
+
+/// Why a reveal was refused before any directory was expanded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceRevealRefusal {
+    /// The path is relative, not normal, or under no configured folder.
+    NotInWorkspace,
+    /// Every folder containing the path belongs to a workspace outside the scope.
+    OutsideScope,
+    /// A component below the folder is not admitted by the visibility rule.
+    HiddenByVisibility,
+}
+
+/// Where a reveal goes: the workspace and folder that own the target, and the
+/// directories to expand on the way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceRevealPlan {
+    /// Workspace whose section shows the target.
+    pub workspace_id: WorkspaceId,
+    /// Configured folder the target lies under (a top-level row).
+    pub folder: PathBuf,
+    /// Directories to expand, in order: the folder itself, then each directory
+    /// down to the target's parent. Empty when the target is the folder.
+    pub ancestors: Vec<PathBuf>,
+    /// The path to select.
+    pub target: PathBuf,
+}
+
+impl WorkspaceRevealPlan {
+    /// Tree depth of the target row: `0` for a folder row, one more per
+    /// directory below it.
+    #[must_use]
+    pub fn depth(&self) -> u32 {
+        u32::try_from(self.ancestors.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// Why a scanned directory did not contain the next component of a reveal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspaceRevealMiss {
+    /// The component does not exist (or would have been kept had it existed).
+    NotFound,
+    /// The directory was truncated and the component may lie past the cap.
+    BeyondEntryCap,
+}
+
+/// Whether a sidebar entry scheduled for `Move to Folder…` is a top-level
+/// configured workspace folder or a nested workspace item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MoveSourceScope {
+    /// Mounted top-level workspace folder (never movable as a filesystem child).
+    TopLevelFolder,
+    /// Non-root file or subdirectory inside a workspace folder.
+    NestedWorkspaceItem,
+}
+
+/// Kind of filesystem entry targeted by `Move to Folder…`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MoveEntryKind {
+    /// Regular file or symlink entry.
+    File,
+    /// Directory subtree entry.
+    Directory,
+}
+
+/// Structural path relation between the moving item and the chosen folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DestinationRelation {
+    /// Target folder differs from the current parent and is outside the moved subtree.
+    DistinctFolder,
+    /// Target folder is already the item's parent directory (no-op).
+    SameParent,
+    /// Target folder is the moved folder itself or one of its descendants.
+    SelfOrDescendant,
+}
+
+/// Destination entry occupancy and filesystem locality at `destination_dir/<name>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DestinationTargetState {
+    /// Destination path does not exist yet and shares the source filesystem.
+    FreeSameFilesystem,
+    /// Destination path does not exist yet and lies on another filesystem (`EXDEV`).
+    FreeCrossDevice,
+    /// An entry already exists at `destination_dir/<name>`.
+    Occupied,
+}
+
+/// Pure seam facts needed to authorize or refuse an in-app `Move to Folder…` request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MoveTargetFacts {
+    /// Whether the source item is a top-level workspace folder or nested entry.
+    pub source_scope: MoveSourceScope,
+    /// Whether the source entry is a file or directory.
+    pub entry_kind: MoveEntryKind,
+    /// Path containment relationship with the destination folder.
+    pub relation: DestinationRelation,
+    /// Destination slot occupancy and filesystem locality.
+    pub target_state: DestinationTargetState,
+}
+
+/// User-facing refusal reason for an invalid `Move to Folder…` target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MoveRefusal {
+    /// Top-level workspace folders must be managed via folder membership, not moved.
+    TopLevelFolderCannotMove,
+    /// Moving into the item's existing parent folder is a no-op.
+    SameParentFolder,
+    /// Moving a directory into itself or a descendant would create a cycle.
+    SelfOrDescendantTarget,
+    /// Destination already contains an entry with the same name.
+    DestinationAlreadyExists,
+    /// Directory moves across filesystems are refused rather than half-copied.
+    CrossDeviceDirectoryUnsupported,
+}
+
+impl MoveRefusal {
+    /// Concise user-facing explanation shown inline or in status toast feedback.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::TopLevelFolderCannotMove => {
+                "Top-level workspace folders cannot be moved from the sidebar."
+            }
+            Self::SameParentFolder => "Item is already in the selected folder.",
+            Self::SelfOrDescendantTarget => {
+                "Cannot move a folder into itself or one of its subfolders."
+            }
+            Self::DestinationAlreadyExists => {
+                "An item with the same name already exists in that folder."
+            }
+            Self::CrossDeviceDirectoryUnsupported => {
+                "Moving a folder across different filesystems is not supported."
+            }
+        }
+    }
+}
+
+/// Authorization outcome for `Move to Folder…`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MoveTargetVerdict {
+    /// Same-filesystem move/rename can proceed atomically.
+    AllowSameFilesystem,
+    /// Single-file move across filesystems can use `move_durable`.
+    AllowCrossDeviceFile,
+    /// Request must be refused before any filesystem mutation.
+    Refuse(MoveRefusal),
 }
 
 #[cfg(test)]

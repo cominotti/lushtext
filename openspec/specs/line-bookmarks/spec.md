@@ -2,7 +2,9 @@
 
 ## Purpose
 Let users persist lightweight, non-text bookmarks on saved files so they can label important lines, revisit them quickly, and keep them stable across restarts and in-app renames.
+
 ## Requirements
+
 ### Requirement: Users can toggle bookmarks on file-backed lines
 The system SHALL allow users to add or remove a bookmark on the active line of a file-backed document without modifying the document text. The system MUST block bookmark creation for documents that do not yet have a stable file path.
 
@@ -248,21 +250,23 @@ The system SHALL isolate malformed bookmark sidecars from valid bookmark state. 
 - **THEN** the malformed sidecar is quarantined or otherwise preserved before a replacement sidecar is written
 
 ### Requirement: Bookmark migrations are retryable after in-app renames
-The system SHALL record pending bookmark sidecar migrations before or as part of the post-rename sidecar migration workflow. If migration or cleanup fails, the pending state MUST survive restart and be retried during startup reconciliation.
+Bookmark migrations SHALL run inside the unified single-worker 2-phase rename ledger, hold `TargetWriteGuard` across target read-merge-write cycles (`S5B-3`), and surface an explicit user-actionable `Exhausted` state after `MAX_MIGRATION_ATTEMPTS` instead of abandoning entries in logs (`M-9`).
 
 #### Scenario: Pending bookmark migration survives restart
-- **WHEN** an in-app rename succeeds but bookmark sidecar migration fails before completion
-- **THEN** a pending migration record remains in app data
-- **AND** restarting LushText retries the bookmark migration
+- **WHEN** an in-app rename commits on disk and the app restarts before bookmark migration completes
+- **THEN** startup recovery retries and completes the pending bookmark migration using the persisted ledger generation
 
 #### Scenario: Completed bookmark migration clears pending state
-- **WHEN** bookmark sidecar migration succeeds and obsolete sidecars are cleaned up or safely reconciled
-- **THEN** the pending bookmark migration record is removed durably
+- **WHEN** bookmark migration finishes for a renamed path or subtree
+- **THEN** the completed kind is recorded and cleared from pending retry state
 
 #### Scenario: Repeated migration failure is bounded
-- **WHEN** the same bookmark migration fails repeatedly
-- **THEN** the system reports the persistent failure without blocking startup
-- **AND** it does not retry in an unbounded tight loop
+- **WHEN** bookmark migration fails `MAX_MIGRATION_ATTEMPTS` times
+- **THEN** automatic startup retries stop and transition the entry to an explicit `Exhausted` state offering Retry and Dismiss
+
+#### Scenario: Target write guard protects bookmark sidecar merges
+- **WHEN** bookmark migration merges a source sidecar into an existing target sidecar
+- **THEN** `TargetWriteGuard` covers the entire read, merge, and durable write sequence
 
 ### Requirement: Bookmark reconciliation never deletes the only non-empty bookmark copy
 The system SHALL reconcile duplicate old and new bookmark sidecars conservatively. It MUST NOT delete the only non-empty bookmark sidecar unless a merged or migrated replacement has already been durably written.
@@ -307,3 +311,9 @@ In Protected View, existing bookmarks SHALL render in the gutter. Activating one
 - **WHEN** the user presses the toggle-bookmark shortcut in a protected document
 - **THEN** no bookmark is added or removed and the notice is shown
 
+### Requirement: Orphaned bookmark sidecars support manual relink and confirmed deletion
+Users SHALL be able to inspect orphaned bookmark sidecars in `Preferences > Data` and explicitly relink them to a saved file (merging bookmarks under `TargetWriteGuard`) or delete them after confirmation.
+
+#### Scenario: Manual relink merges orphaned bookmarks into a target file
+- **WHEN** the user confirms relinking an orphaned bookmark sidecar to an existing file
+- **THEN** its bookmarks merge under `TargetWriteGuard` into the target file's canonical bookmark sidecar

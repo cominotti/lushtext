@@ -6,6 +6,7 @@ pub mod folder_note;
 pub mod local_history;
 pub mod migration_ledger;
 pub mod note;
+pub mod orphan_relink;
 pub mod recent_document;
 pub mod session;
 pub mod settings_write_batch;

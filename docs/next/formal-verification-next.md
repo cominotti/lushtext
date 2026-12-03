@@ -54,14 +54,14 @@ change adopts it.
 | 10 | `expand-kani-coverage-and-multi-window-admission` (**implemented 2026-11-30**) | `held_input`, `single_flight/core`, `gtk-lush-{settle,viewport}` Kani coverage (`core-held-input`, `core-single-flight`, `gtk-lush-primitives`), `journal_core` claim/cleanup unification consumed by `journal_model.rs` and `ui/window/drafts/admission.rs`, `0` Kani survivors across all 4 oracle modules, dual `kani.yml` CI runs (`41/41`) | 3, 9 |
 | 11 | `add-surgical-miri-ub-lane` (**implemented 2026-11-30**) | Pinned `nightly-2026-08-21` Miri UB lane (`scripts/run-miri.sh`, `invowk cmd formal miri`, `.github/workflows/miri.yml`) verifying `health_avx2.rs` AVX2 kernel + pure `lushtext-model`/`lushtext-services` scopes under Stacked and Tree Borrows | — |
 | 12 | `extend-shell-conformance-replace-and-history` (**implemented 2026-11-30**) | Shared `replace/protocol/env_model.rs`, lockstep `replace_shell` and `local_history` conformance drivers (`512`-case properties + mutant calibrations), four failing-first `local_history_service.rs` fixes | 9 |
-| — | `evaluate-complementary-verification-lanes` (**Phase B implemented 2026-12-01**) | Empirical evaluation of ESBMC (`v8.8`) on Kani `0.68.0` GOTO binaries (Track B1), `stateright` over shared `journal_model.rs` plus `stateright`+`loom` over `gtk-lush-tasks` (Track B2), and ASan/LSan on GTK/GLib C/FFI boundaries (Track B3). Evaluation only. **Recorded**: [`formal-verification-complementary-lanes.md`](./formal-verification-complementary-lanes.md) — **Reject/Defer** ESBMC (calibration timeouts); **Adopt-in-follow-up** `stateright-shared`, `tasks-concurrency`, and optional/nightly ASan/LSan probes | — |
+| — | `evaluate-complementary-verification-lanes` (**Phase B implemented 2026-12-01**) | Empirical evaluation of ESBMC (`v8.8`) on Kani `0.68.0` GOTO binaries (Track B1), `stateright` over shared `journal_model.rs` plus `stateright`+`loom` over `gtk-lush-tasks` (Track B2), and ASan/LSan on GTK/GLib C/FFI boundaries (Track B3). Evaluation only. **Recorded**: [`formal-verification-complementary-lanes.md`](./formal-verification-complementary-lanes.md) — **Reject/Defer** ESBMC (calibration timeouts); **Adopt-in-follow-up** `stateright-shared`, `tasks-concurrency` (promoted by `adopt-stateright-and-tasks-concurrency-lanes`), and optional/nightly ASan/LSan probes | — |
+| 13 | `adopt-stateright-and-tasks-concurrency-lanes` (**implemented 2026-12-02**) | Promotes Track B2 out of `formal/evaluation/` into an isolated excluded workspace `formal/models/` (`stateright-journal` via non-shipping `lushtext-services` feature `formal-models` + `tasks-concurrency` over `gtk-lush-tasks`), bounded `invowk cmd formal stateright` (`--full`) and `invowk cmd formal loom`, `.github/workflows/formal-concurrency.yml`, and non-shipping `formal-models` policy gates | — |
 | — | Desktop exploration: Aeneas + Lean 4 (**recorded 2026-12-01, not adopted**) | Assessment of `Charon` + `Aeneas` + `Lean 4` (`v4.36.0`) and four PoC sketches (`Utf8Carry`, `SettingsWriteBatch`, `clamped_preview_width`, `protected_install` vs. Draft Journal V2) against Kani, Verus, and Phase B lanes. Exploration only (no OpenSpec change). **Recorded**: [`formal-verification-aeneas-exploration.md`](./formal-verification-aeneas-exploration.md) — keep Kani alone; revisit Aeneas only as a disposable spike if an unbounded proof of a pure integer/slice algorithm is needed without `vstd` | — |
 | — | `evaluate-verus-for-unbounded-proofs` (**implemented 2026-11-15**; merged as `11769e02` (PR #107) and archived 2026-11-15) | The Verus deductive verifier on claims Kani holds only for bounded scopes, after the two Kani-first attempts. Evaluation only. **Done**: [`formal-verification-verus.md`](./formal-verification-verus.md) recommended keeping Kani alone, which the maintainer accepted on 2026-11-15, closing the evaluation without V2 and without a Kani follow-up; V1 reproduced its known answers, the Kani inductive step was not proved within budget, and V2 was not completed | — |
 | — | `evaluate-quint-and-tlaplus-empirically` (**implemented 2026-09-24**) | An empirical Quint vs TLA+ comparison, with open exploration. Evaluation only. **Done**: [`formal-verification-quint-vs-tlaplus.md`](./formal-verification-quint-vs-tlaplus.md) decided Kani only for maintained properties, TLA+ with TLC for the disposable N6 sketch, and no Quint; its E1 run found a set-aside defect, fixed first in change 6 | — |
 
-Only two candidates wait for a trigger, and neither has a proposal. N6
-(inter-process lock) waits for axiom A6 to be breached. N7 (slice-bin
-residuals) waits for a variable-height consumer.
+Only N7 (slice-bin residuals) waits for a trigger (a variable-height consumer);
+N6 (inter-process lock) landed in `harden-persistence-v1-baseline-and-identity`.
 
 Lean is re-discussed only if **both** in-Kani attempts in change 4 fail **and**
 an unbounded claim is actually needed, by a recorded maintainer decision. Change
@@ -157,13 +157,18 @@ compiled into every build. Gate it behind a `test-utils` or bench feature, as
 the rest of the test surface is. After that, "no body without an entry" is
 enforced by the compiler everywhere, not only by convention.
 
-### N6. An inter-process data-directory lock (only if A6 is ever breached)
+### N6. An inter-process data-directory lock
 
-This is the follow-up K8 named. Take a `flock` on a lock file in the data
-directory, and give a second instance read-only mode or refuse to start it.
-Keep it deferred unless someone reports two graphical sessions of one user
-running LushText, or the product adds a supported multi-instance mode. The
-day it lands, the K8 `should_panic` harness becomes a proof.
+**Done** by `harden-persistence-v1-baseline-and-identity`: `filesystem::lock` and
+`persistence::instance_lock` acquire a non-blocking exclusive `flock(LOCK_EX |
+LOCK_NB)` on `.instance.lock` (`AppDataLocation::InstanceLock`, `NotSwept`,
+`NotInventoried`) inside `app.rs::startup()` after D-Bus primary ownership,
+failing closed with a non-zero exit before any persistence read/write or window
+creation while sharing one in-process handle across multi-application widget
+tests targeting the same `data_dir`. Pure admission policy is Kani-proved in
+`persistence::instance_lock::policy::kani_proofs` (`core-persistence-policies`). K8's
+`should_panic` harness in `journal_core` stays as the negative pin demonstrating
+why OS-level `.instance.lock` mutual exclusion is required.
 
 ### N7. Fix the slice-bin residuals when a variable-height consumer arrives
 
@@ -347,11 +352,12 @@ measured them on T1 (the durable write), T2 (the two-process journal), and T3
     Calibration harnesses (`slice_covers_the_visible_intersection_on_whole_pixels`,
     `an_apply_run_keeps_every_target_recoverable`) and CBMC-ceiling loop targets
     timed out at 180 s or hit the 14 GiB RSS watchdog where CBMC 6.11.0 succeeds.
-  - **`stateright-shared` + `tasks-concurrency` (Track B2): Adopt-in-follow-up.**
-    Driving real `journal_model.rs` in an ephemeral scratch worktree eliminates
-    `env.rs` drift (`0.1 s`–`3.4 s` for L1, K8, and `TwoWindowScope`);
-    `tasks-concurrency` verifies `gtk-lush-tasks` wakeup, slab, and unwind
-    invariants under `stateright` (`0.31.0`) and `loom` (`0.7.3`) in `<1 s`.
+  - **`stateright-shared` + `tasks-concurrency` (Track B2): Adopted (`adopt-stateright-and-tasks-concurrency-lanes`, 2026-12-02).**
+    Promoted from `formal/evaluation/` to the standalone excluded workspace
+    `formal/models/` (`stateright-journal` via non-shipping `lushtext-services`
+    feature `formal-models`, and `tasks-concurrency` over `gtk-lush-tasks` using
+    `stateright 0.31.0` + `loom 0.7.3`) with `invowk cmd formal stateright`
+    (`--full`), `invowk cmd formal loom`, and `.github/workflows/formal-concurrency.yml`.
   - **ASan/LSan on C/FFI boundaries (Track B3): Adopt-in-follow-up (local /
     nightly).** Catches heap OOB/UAF probes and runs targeted GTK/GLib C/FFI
     tests cleanly under `nightly-2026-08-21` without `RLIMIT_AS` using minimal
@@ -390,7 +396,7 @@ oscillate" within stated per-bin bounds. Lean therefore stays dormant.
 N1 ✓ measured, geometry shard PR-gated ─► N2 ✓ more pure policies ─► N3 breakpoint loop
 N5 ✓ token airtight ─► N4 ✓ multi-window + ✓ two-bin requests
 N9 mutation × proofs (done 2026-10-10)
-N11 ✓ shell conformance against proven cores (done 2026-11-26; GTK drafts coordination deferred); N6, N7 only on their triggers; N8 ✓, N10 ✓
+N11 ✓ shell conformance against proven cores (done 2026-11-26; GTK drafts coordination deferred); N6 ✓ (`harden-persistence-v1-baseline-and-identity`); N7 only on its trigger; N8 ✓, N10 ✓
 ```
 
 N1 and N5 landed together in `harden-kani-lane-and-draft-token`, and N2

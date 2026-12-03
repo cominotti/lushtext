@@ -81,7 +81,12 @@ fn manifest_persist_and_restore() {
     let entry = DraftEntry::file_backed(
         "abc123",
         PathBuf::from("/project/main.rs"),
-        lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1_700_000_000)),
+        lushtext_model::persistence::draft::BackingFreshness::Verified {
+            mtime: lushtext_model::values::FileTimestamp::new(UnixSecs::new(1_700_000_000), 0),
+            byte_size: lushtext_model::values::Bytes::from_bytes(0),
+            file_identity: None,
+            backing_sha256: None,
+        },
         UnixSecs::new(1_700_000_030),
     );
 
@@ -103,7 +108,12 @@ fn manifest_upsert_updates_existing() {
     let entry1 = DraftEntry::file_backed(
         "abc",
         PathBuf::from("/a.rs"),
-        lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1000)),
+        lushtext_model::persistence::draft::BackingFreshness::Verified {
+            mtime: lushtext_model::values::FileTimestamp::new(UnixSecs::new(1000), 0),
+            byte_size: lushtext_model::values::Bytes::from_bytes(0),
+            file_identity: None,
+            backing_sha256: None,
+        },
         UnixSecs::new(2000),
     );
 
@@ -113,7 +123,12 @@ fn manifest_upsert_updates_existing() {
     let entry2 = DraftEntry::file_backed(
         "abc",
         PathBuf::from("/a.rs"),
-        lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(3000)),
+        lushtext_model::persistence::draft::BackingFreshness::Verified {
+            mtime: lushtext_model::values::FileTimestamp::new(UnixSecs::new(3000), 0),
+            byte_size: lushtext_model::values::Bytes::from_bytes(0),
+            file_identity: None,
+            backing_sha256: None,
+        },
         UnixSecs::new(4000),
     );
     manifest.upsert(entry2);
@@ -136,7 +151,7 @@ fn cleanup_removes_manifest_entries_without_draft_files() {
         drafts: vec![DraftEntry::file_backed(
             "ghost",
             PathBuf::from("/gone.rs"),
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
             UnixSecs::new(1000),
         )],
         cleanup_continuation: None,
@@ -191,7 +206,7 @@ fn cleanup_preserves_valid_drafts() {
         drafts: vec![DraftEntry::file_backed(
             valid.clone(),
             PathBuf::from("/a.rs"),
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
             UnixSecs::new(1000),
         )],
         cleanup_continuation: None,
@@ -250,13 +265,13 @@ fn manifest_find_by_path_with_multiple_entries() {
             DraftEntry::file_backed(
                 "id1",
                 PathBuf::from("/a.rs"),
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
                 UnixSecs::new(1000),
             ),
             DraftEntry::file_backed(
                 "id2",
                 PathBuf::from("/b.rs"),
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
                 UnixSecs::new(2000),
             ),
             DraftEntry::untitled("id3", UnixSecs::new(3000)),
@@ -285,13 +300,13 @@ fn manifest_remove_by_path_leaves_others_intact() {
             DraftEntry::file_backed(
                 "id1",
                 PathBuf::from("/a.rs"),
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
                 UnixSecs::new(1000),
             ),
             DraftEntry::file_backed(
                 "id2",
                 PathBuf::from("/b.rs"),
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
                 UnixSecs::new(2000),
             ),
         ],
@@ -323,7 +338,7 @@ fn cleanup_preserves_body_when_manifest_entry_appears_after_inspection() {
     let new_entry = DraftEntry::file_backed(
         orphan.clone(),
         PathBuf::from("/new.rs"),
-        lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+        lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
         UnixSecs::new(2000),
     );
     draft_service::save_manifest(
@@ -407,13 +422,23 @@ fn cleanup_preserves_newer_same_id_generation() {
     let old = DraftEntry::file_backed(
         "same",
         PathBuf::from("/old.rs"),
-        lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1)),
+        lushtext_model::persistence::draft::BackingFreshness::Verified {
+            mtime: lushtext_model::values::FileTimestamp::new(UnixSecs::new(1), 0),
+            byte_size: lushtext_model::values::Bytes::from_bytes(0),
+            file_identity: None,
+            backing_sha256: None,
+        },
         UnixSecs::new(1),
     );
     let newer = DraftEntry::file_backed(
         "same",
         PathBuf::from("/new.rs"),
-        lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(2)),
+        lushtext_model::persistence::draft::BackingFreshness::Verified {
+            mtime: lushtext_model::values::FileTimestamp::new(UnixSecs::new(2), 0),
+            byte_size: lushtext_model::values::Bytes::from_bytes(0),
+            file_identity: None,
+            backing_sha256: None,
+        },
         UnixSecs::new(2),
     );
     let old_manifest = DraftManifest {
@@ -564,13 +589,13 @@ fn batch_preload_reads_matching_drafts() {
             DraftEntry::file_backed(
                 id_a.clone(),
                 path_a,
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
                 UnixSecs::new(1000),
             ),
             DraftEntry::file_backed(
                 id_b.clone(),
                 path_b,
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
                 UnixSecs::new(1000),
             ),
         ],
@@ -602,7 +627,7 @@ fn batch_preload_skips_missing_draft_files() {
         drafts: vec![DraftEntry::file_backed(
             id,
             path,
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
             UnixSecs::new(1000),
         )],
         cleanup_continuation: None,
@@ -762,8 +787,8 @@ fn unregistered_path_hash_body_is_attributed_from_session_and_journal_stays_trus
         .expect("reconciliation attributes the body to the session tab");
     assert_eq!(entry.original_path(), Some(file_path.as_path()));
     assert_eq!(
-        entry.backing_mtime(),
-        Some(lushtext_model::persistence::draft::BackingMtime::UnprovenLeftover)
+        entry.backing_freshness(),
+        Some(lushtext_model::persistence::draft::BackingFreshness::UnprovenLeftover)
     );
 
     // Unprovable freshness never restores over the file; the edits are kept in
@@ -860,9 +885,15 @@ fn stale_file_draft_is_preserved_as_periodic_local_history_snapshot() {
             drafts: vec![DraftEntry::file_backed(
                 draft_id.clone(),
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(
-                    current_mtime.get().saturating_sub(1),
-                )),
+                lushtext_model::persistence::draft::BackingFreshness::Verified {
+                    mtime: lushtext_model::values::FileTimestamp::new(
+                        UnixSecs::new(current_mtime.get().saturating_sub(1)),
+                        0,
+                    ),
+                    byte_size: lushtext_model::values::Bytes::from_bytes(0),
+                    file_identity: None,
+                    backing_sha256: None,
+                },
                 saved_at_secs,
             )],
             cleanup_continuation: None,
@@ -926,9 +957,15 @@ fn stale_draft_for_file_outside_local_history_policy_is_set_aside() {
             drafts: vec![DraftEntry::file_backed(
                 draft_id.clone(),
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(
-                    current_mtime.get().saturating_sub(1),
-                )),
+                lushtext_model::persistence::draft::BackingFreshness::Verified {
+                    mtime: lushtext_model::values::FileTimestamp::new(
+                        UnixSecs::new(current_mtime.get().saturating_sub(1)),
+                        0,
+                    ),
+                    byte_size: lushtext_model::values::Bytes::from_bytes(0),
+                    file_identity: None,
+                    backing_sha256: None,
+                },
                 UnixSecs::new(1_700_000_030),
             )],
             cleanup_continuation: None,

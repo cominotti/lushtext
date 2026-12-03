@@ -7,9 +7,12 @@
 //! The manifest maps draft IDs to original file paths and metadata.
 
 use crate::document::paragraph_boundary::DocumentProfile;
-use crate::values::{DraftId, UnixSecs};
+use crate::values::{Bytes, ContentSha256, DraftId, FileIdentity, FileTimestamp, UnixSecs};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::path::{Path, PathBuf};
+
+#[cfg(kani)]
+mod kani_proofs;
 
 /// Whether a manifest inventory was proven complete during the current workflow.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,16 +61,147 @@ impl Default for DraftManifestAuthority {
     }
 }
 
-/// Backing-file mtime state captured for a file-backed draft entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BackingMtime {
-    /// Captured `mtime` (seconds since Unix epoch) when the draft was saved.
-    Known(UnixSecs),
+/// Tagged backing-file freshness metadata captured for a file-backed draft entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum BackingFreshness {
+    /// Metadata captured from the backing file when the draft was saved.
+    Verified {
+        /// Subsecond modification timestamp on disk when the draft was saved.
+        mtime: FileTimestamp,
+        /// Byte size on disk when the draft was saved.
+        byte_size: Bytes,
+        /// Optional POSIX `(device_id, inode)` identity at save time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file_identity: Option<FileIdentity>,
+        /// Optional bounded SHA-256 digest of the backing file bytes at save time.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        backing_sha256: Option<ContentSha256>,
+    },
     /// Backing file metadata was unavailable at save time (still eligible for restore).
     UnknownAtSave,
-    /// Rebuilt from an unregistered crash-leftover body whose backing mtime is
+    /// Rebuilt from an unregistered crash-leftover body whose backing freshness is
     /// unprovable; restore preserves it as stale instead of overwriting disk.
     UnprovenLeftover,
+}
+
+/// Backing-file state currently observed on disk when validating a draft restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum ObservedBackingState {
+    /// Backing file does not exist or cannot be stated on disk.
+    Missing,
+    /// Backing file metadata (and optional bounded content digest) observed on disk.
+    Present {
+        /// Current subsecond modification timestamp on disk.
+        mtime: FileTimestamp,
+        /// Current byte size on disk.
+        byte_size: Bytes,
+        /// Optional POSIX `(device_id, inode)` currently observed on disk.
+        file_identity: Option<FileIdentity>,
+        /// Bounded SHA-256 digest of the current backing file, when computed by a worker.
+        content_sha256: Option<ContentSha256>,
+    },
+}
+
+/// Pure freshness classification returned by [`freshness_policy`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackingFreshnessVerdict {
+    /// Backing file is proven unchanged; the draft is safe to restore.
+    Fresh,
+    /// Metadata drifted on matching byte size and a saved digest is available;
+    /// the worker must hash the bounded backing bytes and re-evaluate [`freshness_policy`].
+    NeedsContentDigest,
+    /// Backing file diverged or freshness is unprovable; restore as stale.
+    Stale,
+    /// Backing file could not be observed on disk.
+    Unavailable,
+}
+
+const fn identities_compatible(left: Option<FileIdentity>, right: Option<FileIdentity>) -> bool {
+    match (left, right) {
+        (Some(left), Some(right)) => left.device == right.device && left.inode == right.inode,
+        _ => true,
+    }
+}
+
+const fn timestamps_equal(left: FileTimestamp, right: FileTimestamp) -> bool {
+    left.secs.get() == right.secs.get() && left.nanos == right.nanos
+}
+
+const fn bytes_equal(left: Bytes, right: Bytes) -> bool {
+    left.get() == right.get()
+}
+
+const fn sha256_equal(left: ContentSha256, right: ContentSha256) -> bool {
+    let left_bytes = left.as_bytes();
+    let right_bytes = right.as_bytes();
+    let mut index = 0usize;
+    while index < 32 {
+        if left_bytes[index] != right_bytes[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Classify whether a recorded [`BackingFreshness`] remains fresh against `observed`.
+///
+/// Pure and I/O-free:
+/// 1. [`BackingFreshness::UnprovenLeftover`] is always `Stale`.
+/// 2. [`BackingFreshness::UnknownAtSave`] remains eligible (`Fresh`).
+/// 3. [`BackingFreshness::Verified`] against [`ObservedBackingState::Missing`] is `Unavailable`.
+/// 4. If `byte_size` changed, the backing file is `Stale` without reading file bytes.
+/// 5. If `mtime`, `byte_size`, and compatible `file_identity` match, the backing file is `Fresh`
+///    without reading file bytes.
+/// 6. Otherwise (`mtime` or `file_identity` drifted while `byte_size` matches), a recorded
+///    `backing_sha256` resolves to `Fresh`/`Stale` once `content_sha256` is supplied, or asks the
+///    worker via `NeedsContentDigest`; without a recorded digest, drift is conservatively `Stale`.
+#[must_use]
+pub const fn freshness_policy(
+    recorded: &BackingFreshness,
+    observed: ObservedBackingState,
+) -> BackingFreshnessVerdict {
+    match recorded {
+        BackingFreshness::UnprovenLeftover => BackingFreshnessVerdict::Stale,
+        BackingFreshness::UnknownAtSave => BackingFreshnessVerdict::Fresh,
+        BackingFreshness::Verified {
+            mtime,
+            byte_size,
+            file_identity,
+            backing_sha256,
+        } => match observed {
+            ObservedBackingState::Missing => BackingFreshnessVerdict::Unavailable,
+            ObservedBackingState::Present {
+                mtime: observed_mtime,
+                byte_size: observed_size,
+                file_identity: observed_identity,
+                content_sha256,
+            } => {
+                if !bytes_equal(*byte_size, observed_size) {
+                    return BackingFreshnessVerdict::Stale;
+                }
+                if timestamps_equal(*mtime, observed_mtime)
+                    && identities_compatible(*file_identity, observed_identity)
+                {
+                    return BackingFreshnessVerdict::Fresh;
+                }
+                match (backing_sha256, content_sha256) {
+                    (Some(recorded_digest), Some(observed_digest)) => {
+                        if sha256_equal(*recorded_digest, observed_digest) {
+                            BackingFreshnessVerdict::Fresh
+                        } else {
+                            BackingFreshnessVerdict::Stale
+                        }
+                    }
+                    (Some(_), None) => BackingFreshnessVerdict::NeedsContentDigest,
+                    (None, _) => BackingFreshnessVerdict::Stale,
+                }
+            }
+        },
+    }
 }
 
 /// Document origin metadata recorded inside a [`DraftEntry`].
@@ -75,12 +209,12 @@ pub enum BackingMtime {
 pub enum DraftOrigin {
     /// Untitled buffer with no original path on disk.
     Untitled,
-    /// File-backed buffer together with its backing-file modification state.
+    /// File-backed buffer together with its backing-file freshness metadata.
     FileBacked {
         /// Original file path on disk.
         original_path: PathBuf,
-        /// Recorded modification state for stale detection.
-        backing_mtime: BackingMtime,
+        /// Recorded freshness metadata for stale detection.
+        backing_freshness: BackingFreshness,
     },
 }
 
@@ -114,14 +248,14 @@ impl DraftEntry {
     pub fn file_backed(
         draft_id: impl Into<DraftId>,
         original_path: impl Into<PathBuf>,
-        backing_mtime: BackingMtime,
+        backing_freshness: BackingFreshness,
         saved_at_secs: UnixSecs,
     ) -> Self {
         Self {
             draft_id: draft_id.into(),
             origin: DraftOrigin::FileBacked {
                 original_path: original_path.into(),
-                backing_mtime,
+                backing_freshness,
             },
             saved_at_secs,
         }
@@ -136,12 +270,14 @@ impl DraftEntry {
         }
     }
 
-    /// Backing mtime state when this entry is file-backed.
+    /// Backing freshness metadata when this entry is file-backed.
     #[must_use]
-    pub const fn backing_mtime(&self) -> Option<BackingMtime> {
+    pub const fn backing_freshness(&self) -> Option<BackingFreshness> {
         match &self.origin {
             DraftOrigin::Untitled => None,
-            DraftOrigin::FileBacked { backing_mtime, .. } => Some(*backing_mtime),
+            DraftOrigin::FileBacked {
+                backing_freshness, ..
+            } => Some(*backing_freshness),
         }
     }
 
@@ -151,13 +287,13 @@ impl DraftEntry {
         matches!(self.origin, DraftOrigin::FileBacked { .. })
     }
 
-    /// Return whether this entry was reconstructed with an unprovable mtime.
+    /// Return whether this entry was reconstructed with unprovable freshness.
     #[must_use]
     pub const fn is_unproven_leftover(&self) -> bool {
         matches!(
             self.origin,
             DraftOrigin::FileBacked {
-                backing_mtime: BackingMtime::UnprovenLeftover,
+                backing_freshness: BackingFreshness::UnprovenLeftover,
                 ..
             }
         )
@@ -168,7 +304,8 @@ impl DraftEntry {
 struct RawDraftEntry {
     draft_id: DraftId,
     original_path: Option<PathBuf>,
-    original_mtime_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backing_freshness: Option<BackingFreshness>,
     saved_at_secs: UnixSecs,
 }
 
@@ -177,24 +314,17 @@ impl Serialize for DraftEntry {
     where
         S: Serializer,
     {
-        let (original_path, original_mtime_secs) = match &self.origin {
+        let (original_path, backing_freshness) = match &self.origin {
             DraftOrigin::Untitled => (None, None),
             DraftOrigin::FileBacked {
                 original_path,
-                backing_mtime,
-            } => (
-                Some(original_path.clone()),
-                match backing_mtime {
-                    BackingMtime::Known(secs) => Some(secs.get()),
-                    BackingMtime::UnknownAtSave => None,
-                    BackingMtime::UnprovenLeftover => Some(u64::MAX),
-                },
-            ),
+                backing_freshness,
+            } => (Some(original_path.clone()), Some(*backing_freshness)),
         };
         RawDraftEntry {
             draft_id: self.draft_id.clone(),
             original_path,
-            original_mtime_secs,
+            backing_freshness,
             saved_at_secs: self.saved_at_secs,
         }
         .serialize(serializer)
@@ -207,20 +337,21 @@ impl<'de> Deserialize<'de> for DraftEntry {
         D: Deserializer<'de>,
     {
         let raw = RawDraftEntry::deserialize(deserializer)?;
-        let origin = match (raw.original_path, raw.original_mtime_secs) {
+        let origin = match (raw.original_path, raw.backing_freshness) {
             (None, None) => DraftOrigin::Untitled,
             (None, Some(_)) => {
                 return Err(serde::de::Error::custom(
-                    "untitled draft entry cannot carry original_mtime_secs",
+                    "untitled draft entry cannot carry backing_freshness",
                 ));
             }
-            (Some(original_path), mtime) => DraftOrigin::FileBacked {
+            (Some(_), None) => {
+                return Err(serde::de::Error::custom(
+                    "file-backed draft entry must carry backing_freshness",
+                ));
+            }
+            (Some(original_path), Some(backing_freshness)) => DraftOrigin::FileBacked {
                 original_path,
-                backing_mtime: match mtime {
-                    None => BackingMtime::UnknownAtSave,
-                    Some(u64::MAX) => BackingMtime::UnprovenLeftover,
-                    Some(secs) => BackingMtime::Known(UnixSecs::new(secs)),
-                },
+                backing_freshness,
             },
         };
         Ok(Self {
@@ -359,8 +490,8 @@ impl FileDraftRestoreResolution {
 /// cannot represent a body by construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileDraftRestoreSkip {
-    /// The backing file's mtime changed, or could never be proven
-    /// ([`BackingMtime::UnprovenLeftover`]), so restoring could overwrite newer data.
+    /// The backing file changed, could not be proven unchanged, or was rebuilt
+    /// as [`BackingFreshness::UnprovenLeftover`], so restoring could overwrite newer data.
     Stale,
     /// The draft is too large to read into a GTK buffer automatically.
     Oversized,
@@ -431,7 +562,15 @@ mod tests {
             Some(path) => DraftEntry::file_backed(
                 id,
                 path,
-                BackingMtime::Known(UnixSecs::new(1000)),
+                BackingFreshness::Verified {
+                    mtime: FileTimestamp::new(UnixSecs::new(1000), 250),
+                    byte_size: Bytes::from_bytes(42),
+                    file_identity: Some(FileIdentity {
+                        device: 7,
+                        inode: 99,
+                    }),
+                    backing_sha256: None,
+                },
                 UnixSecs::new(2000),
             ),
             None => DraftEntry::untitled(id, UnixSecs::new(2000)),
@@ -544,7 +683,12 @@ mod tests {
         let updated = DraftEntry::file_backed(
             "abc",
             "/a.rs",
-            BackingMtime::Known(UnixSecs::new(9999)),
+            BackingFreshness::Verified {
+                mtime: FileTimestamp::new(UnixSecs::new(9999), 0),
+                byte_size: Bytes::from_bytes(10),
+                file_identity: None,
+                backing_sha256: None,
+            },
             UnixSecs::new(9999),
         );
         manifest.upsert(updated);
@@ -625,22 +769,157 @@ mod tests {
     }
 
     #[test]
-    fn draft_entry_legacy_json_roundtrips_unproven_leftover_and_rejects_untitled_mtime() {
-        let legacy_json = format!(
-            r#"{{"draft_id":"abc","original_path":"/a.rs","original_mtime_secs":{},"saved_at_secs":42}}"#,
-            u64::MAX
-        );
-        let parsed: DraftEntry =
-            serde_json::from_str(&legacy_json).expect("legacy u64::MAX mtime should parse");
+    fn draft_entry_tagged_json_roundtrips_unproven_leftover_and_rejects_mismatched_origins() {
+        let leftover_json = r#"{"draft_id":"abc","original_path":"/a.rs","backing_freshness":{"kind":"unproven_leftover"},"saved_at_secs":42}"#;
+        let parsed: DraftEntry = serde_json::from_str(leftover_json)
+            .expect("tagged unproven_leftover freshness should parse");
         assert!(parsed.is_unproven_leftover());
-        assert_eq!(parsed.backing_mtime(), Some(BackingMtime::UnprovenLeftover));
+        assert_eq!(
+            parsed.backing_freshness(),
+            Some(BackingFreshness::UnprovenLeftover)
+        );
         let reserialized = serde_json::to_string(&parsed).expect("serialize DraftEntry");
-        assert_eq!(reserialized, legacy_json);
+        assert_eq!(reserialized, leftover_json);
 
-        let untitled_with_mtime = r#"{"draft_id":"untitled-1","original_path":null,"original_mtime_secs":123,"saved_at_secs":42}"#;
+        let untitled_with_freshness = r#"{"draft_id":"untitled-1","original_path":null,"backing_freshness":{"kind":"unknown_at_save"},"saved_at_secs":42}"#;
         assert!(
-            serde_json::from_str::<DraftEntry>(untitled_with_mtime).is_err(),
-            "untitled draft carrying an mtime must be rejected on deserialize"
+            serde_json::from_str::<DraftEntry>(untitled_with_freshness).is_err(),
+            "untitled draft carrying backing_freshness must be rejected on deserialize"
+        );
+
+        let file_without_freshness =
+            r#"{"draft_id":"abc","original_path":"/a.rs","saved_at_secs":42}"#;
+        assert!(
+            serde_json::from_str::<DraftEntry>(file_without_freshness).is_err(),
+            "file-backed draft missing backing_freshness must be rejected on deserialize"
+        );
+    }
+
+    #[test]
+    fn freshness_policy_handles_subsecond_drift_and_portal_identity_drift() {
+        let digest = ContentSha256::from_bytes([0xAB; 32]);
+        let other_digest = ContentSha256::from_bytes([0xCD; 32]);
+        let mtime = FileTimestamp::new(UnixSecs::new(1_700_000_000), 123_456_789);
+        let identity = FileIdentity {
+            device: 10,
+            inode: 20,
+        };
+        let recorded = BackingFreshness::Verified {
+            mtime,
+            byte_size: Bytes::from_bytes(64),
+            file_identity: Some(identity),
+            backing_sha256: Some(digest),
+        };
+
+        // Fast path: matching subsecond mtime, size, and identity -> Fresh with zero digest check.
+        assert_eq!(
+            freshness_policy(
+                &recorded,
+                ObservedBackingState::Present {
+                    mtime,
+                    byte_size: Bytes::from_bytes(64),
+                    file_identity: Some(identity),
+                    content_sha256: None,
+                },
+            ),
+            BackingFreshnessVerdict::Fresh
+        );
+
+        // Byte-size change is Stale immediately with no digest needed.
+        assert_eq!(
+            freshness_policy(
+                &recorded,
+                ObservedBackingState::Present {
+                    mtime,
+                    byte_size: Bytes::from_bytes(65),
+                    file_identity: Some(identity),
+                    content_sha256: None,
+                },
+            ),
+            BackingFreshnessVerdict::Stale
+        );
+
+        // Same whole-second mtime, changed nanoseconds -> NeedsContentDigest -> Stale on mismatch.
+        let subsecond_mtime = FileTimestamp::new(UnixSecs::new(1_700_000_000), 999_999_999);
+        assert_eq!(
+            freshness_policy(
+                &recorded,
+                ObservedBackingState::Present {
+                    mtime: subsecond_mtime,
+                    byte_size: Bytes::from_bytes(64),
+                    file_identity: Some(identity),
+                    content_sha256: None,
+                },
+            ),
+            BackingFreshnessVerdict::NeedsContentDigest
+        );
+        assert_eq!(
+            freshness_policy(
+                &recorded,
+                ObservedBackingState::Present {
+                    mtime: subsecond_mtime,
+                    byte_size: Bytes::from_bytes(64),
+                    file_identity: Some(identity),
+                    content_sha256: Some(other_digest),
+                },
+            ),
+            BackingFreshnessVerdict::Stale
+        );
+
+        // Portal `(dev, ino)` drift with identical SHA-256 -> Fresh.
+        assert_eq!(
+            freshness_policy(
+                &recorded,
+                ObservedBackingState::Present {
+                    mtime,
+                    byte_size: Bytes::from_bytes(64),
+                    file_identity: Some(FileIdentity {
+                        device: 99,
+                        inode: 100,
+                    }),
+                    content_sha256: Some(digest),
+                },
+            ),
+            BackingFreshnessVerdict::Fresh
+        );
+
+        // Conservative fallback when no backing digest was captured (e.g. oversized backing file).
+        let undigested = BackingFreshness::Verified {
+            mtime,
+            byte_size: Bytes::from_bytes(64),
+            file_identity: Some(identity),
+            backing_sha256: None,
+        };
+        assert_eq!(
+            freshness_policy(
+                &undigested,
+                ObservedBackingState::Present {
+                    mtime: subsecond_mtime,
+                    byte_size: Bytes::from_bytes(64),
+                    file_identity: Some(identity),
+                    content_sha256: None,
+                },
+            ),
+            BackingFreshnessVerdict::Stale
+        );
+
+        assert_eq!(
+            freshness_policy(&recorded, ObservedBackingState::Missing),
+            BackingFreshnessVerdict::Unavailable
+        );
+        assert_eq!(
+            freshness_policy(
+                &BackingFreshness::UnprovenLeftover,
+                ObservedBackingState::Missing,
+            ),
+            BackingFreshnessVerdict::Stale
+        );
+        assert_eq!(
+            freshness_policy(
+                &BackingFreshness::UnknownAtSave,
+                ObservedBackingState::Missing,
+            ),
+            BackingFreshnessVerdict::Fresh
         );
     }
 

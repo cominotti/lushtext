@@ -585,26 +585,25 @@ prepare_local_history_capture_state() {
     local fixture="$2"
 
     /usr/bin/python3 - "$capture_dir" "$fixture" <<'PY'
+import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 
-FNV_OFFSET = 0xCBF29CE484222325
-FNV_PRIME = 0x100000001B3
+
+def stable_path_hash(path: Path) -> str:
+    return hashlib.sha256(os.fsencode(path)).hexdigest()[:32]
 
 
-def stable_hash(data: bytes) -> str:
-    value = FNV_OFFSET
-    for byte in data:
-        value ^= byte
-        value = (value * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
-    return f"{value:016x}"
+def content_sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
 
 
 capture_dir = Path(sys.argv[1])
 display_path = Path(sys.argv[2]).resolve()
 data_dir = capture_dir / "data" / "lushtext"
-sidecar_id = stable_hash(str(display_path).encode("utf-8"))
+sidecar_id = stable_path_hash(display_path)
 document_dir = data_dir / "local-history" / sidecar_id
 document_dir.mkdir(parents=True, exist_ok=True)
 
@@ -627,7 +626,7 @@ index = {
                 "captured_at_millis": 1_700_000_001_000,
                 "origin": "Save",
                 "byte_len": len(body),
-                "content_hash": stable_hash(body),
+                "content_sha256": content_sha256(body),
             }
         ],
     },
@@ -889,15 +888,9 @@ workspace = capture_dir / "notes-fixtures" / "workspace"
 data_dir.mkdir(parents=True, exist_ok=True)
 workspace.mkdir(parents=True, exist_ok=True)
 
-FNV_OFFSET = 0xCBF29CE484222325
-FNV_PRIME = 0x100000001B3
-
 def stable_path_hash(path: Path) -> str:
-    value = FNV_OFFSET
-    for byte in str(path.resolve()).encode("utf-8"):
-        value ^= byte
-        value = (value * FNV_PRIME) & 0xFFFFFFFFFFFFFFFF
-    return f"{value:016x}"
+    import hashlib, os
+    return hashlib.sha256(os.fsencode(path.resolve())).hexdigest()[:32]
 
 def write_file(path: Path, text: str) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)

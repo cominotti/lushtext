@@ -686,8 +686,7 @@ fn recover_draft(
     use lushtext_model::persistence::session::{SessionData, SessionTab};
     use lushtext_model::values::{LineIndex, UnixSecs};
     use lushtext_services::{
-        editor_io, persistence::draft_service, persistence::json_store,
-        persistence::session_service,
+        persistence::draft_service, persistence::json_store, persistence::session_service,
     };
 
     ensure_gtk_init();
@@ -697,14 +696,13 @@ fn recover_draft(
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&file_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, draft).expect("seed draft");
-    let mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,

@@ -9,6 +9,8 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use crate::filesystem::write as fs_write;
 use crate::filesystem::{
     DirectoryScanPolicy, metadata as fs_metadata, mutate as fs_mutate, tree as fs_tree,
 };
@@ -199,16 +201,29 @@ pub fn save_document(
     data_dir: &Path,
     document: &DocumentNoteDocument,
 ) -> Result<(), DocumentNoteError> {
+    let path = document_notes_dir(data_dir).join(note_storage::sidecar_filename(
+        &document.identity.sidecar_id,
+    ));
+    let _guard = if document.note.is_empty() {
+        crate::persistence::recovery_metadata::acquire_existing_parent_target_guard(&path)?
+    } else {
+        Some(crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&path)?)
+    };
+    save_document_guarded(data_dir, &path, document)
+}
+
+fn save_document_guarded(
+    data_dir: &Path,
+    path: &Path,
+    document: &DocumentNoteDocument,
+) -> Result<(), DocumentNoteError> {
     if document.note.is_empty() {
         return delete_sidecar_file(data_dir, &document.identity);
     }
 
-    let path = document_notes_dir(data_dir).join(note_storage::sidecar_filename(
-        &document.identity.sidecar_id,
-    ));
     Ok(note_storage::save_json_file_recovering(
         data_dir,
-        &path,
+        path,
         RecoveryMetadataClass::DocumentNoteSidecar,
         document,
     )?)
@@ -222,6 +237,10 @@ pub fn save_document(
 /// sidecar cannot be deleted.
 pub fn delete_for_path(data_dir: &Path, path: &Path) -> Result<(), DocumentNoteError> {
     let identity = note_storage::resolve_document_identity(path)?;
+    let sidecar_path =
+        document_notes_dir(data_dir).join(note_storage::sidecar_filename(&identity.sidecar_id));
+    let _guard =
+        crate::persistence::recovery_metadata::acquire_existing_parent_target_guard(&sidecar_path)?;
     delete_sidecar_file(data_dir, &identity)
 }
 
@@ -234,6 +253,105 @@ fn delete_sidecar_file(
     fs_mutate::remove_file_if_exists(&path)
         .map_err(|source| DocumentNoteError::DeleteSidecar { path, source })?;
     Ok(())
+}
+
+/// Delete one orphaned document-note sidecar file directly by `sidecar_id`.
+pub(crate) fn delete_sidecar_by_id(
+    data_dir: &Path,
+    sidecar_id: &lushtext_model::values::SidecarId,
+) -> Result<(), DocumentNoteError> {
+    let path = document_notes_dir(data_dir).join(note_storage::sidecar_filename(sidecar_id));
+    fs_mutate::remove_file_if_exists(&path)
+        .map_err(|source| DocumentNoteError::DeleteSidecar { path, source })?;
+    Ok(())
+}
+
+/// Explicitly relink one orphaned document-note sidecar to `new_path`, preserving
+/// both sides if `new_path` already holds another distinct non-empty note.
+pub(crate) fn relink_sidecar_by_id(
+    data_dir: &Path,
+    source_sidecar_id: &lushtext_model::values::SidecarId,
+    new_path: &Path,
+) -> Result<note_storage::NoteRelinkOutcome, DocumentNoteError> {
+    let dir = document_notes_dir(data_dir);
+    let source_path = dir.join(note_storage::sidecar_filename(source_sidecar_id));
+    let load = note_storage::load_json_file_recovering::<DocumentNoteDocument>(
+        data_dir,
+        &source_path,
+        RecoveryMetadataClass::DocumentNoteSidecar,
+    );
+    note_storage::trace_recovery_diagnostics(&load.diagnostics);
+    let Some(doc) = load.value else {
+        return Err(DocumentNoteError::DeleteSidecar {
+            path: source_path,
+            source: std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "orphaned document-note sidecar missing",
+            ),
+        });
+    };
+
+    let new_identity = note_storage::resolve_document_identity(new_path)?;
+    let new_sidecar_path = dir.join(note_storage::sidecar_filename(&new_identity.sidecar_id));
+    let _guard = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(
+        &new_sidecar_path,
+    )?;
+
+    let target_load = note_storage::load_json_file_recovering::<DocumentNoteDocument>(
+        data_dir,
+        &new_sidecar_path,
+        RecoveryMetadataClass::DocumentNoteSidecar,
+    );
+    note_storage::trace_recovery_diagnostics(&target_load.diagnostics);
+    let existing_text = target_load
+        .value
+        .as_ref()
+        .map(|existing| existing.note.text.as_str());
+    let decision = note_storage::note_relink_conflict_decision(
+        lushtext_model::persistence::orphan_relink::policy::RelinkKind::DocumentNote,
+        source_path == new_sidecar_path,
+        existing_text,
+        doc.note.text.as_str(),
+    );
+    if matches!(
+        decision,
+        lushtext_model::persistence::orphan_relink::policy::RelinkConflictDecision::KeepTargetRejectOverwrite
+    ) {
+        return Ok(note_storage::NoteRelinkOutcome::ConflictPreserved);
+    }
+    if target_load
+        .value
+        .as_ref()
+        .is_some_and(|existing| existing.note.text == doc.note.text)
+        && source_path != new_sidecar_path
+    {
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            DocumentNoteError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+        return Ok(note_storage::NoteRelinkOutcome::Relinked(
+            new_identity.sidecar_id,
+        ));
+    }
+
+    let updated = DocumentNoteDocument {
+        identity: new_identity.clone(),
+        note: doc.note,
+    };
+    save_document_guarded(data_dir, &new_sidecar_path, &updated)?;
+    if source_path != new_sidecar_path {
+        fs_mutate::remove_file_if_exists(&source_path).map_err(|source| {
+            DocumentNoteError::DeleteSidecar {
+                path: source_path,
+                source,
+            }
+        })?;
+    }
+    Ok(note_storage::NoteRelinkOutcome::Relinked(
+        new_identity.sidecar_id,
+    ))
 }
 
 /// Move document-note sidecars after an in-app rename of a file or directory tree.
@@ -287,20 +405,27 @@ pub fn move_path_tree(
             continue;
         };
 
-        let new_identity = DocumentSidecarIdentity::from_paths(display_path, canonical_path);
+        let new_identity = note_storage::document_identity_from_paths(display_path, canonical_path);
         let new_sidecar_path = dir.join(note_storage::sidecar_filename(&new_identity.sidecar_id));
         // Per-item isolation; `SidecarMigrationTally` documents the failure mode
         // a `?` on any of these three steps used to cause.
-        let outcome =
+        // Hold TargetWriteGuard across target read -> merge -> write so a
+        // concurrent save on `new_path` cannot be overwritten.
+        let outcome = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(
+            &new_sidecar_path,
+        )
+        .map_err(DocumentNoteError::from)
+        .and_then(|_guard| {
             merge_document_note_target(data_dir, &new_sidecar_path, document, new_identity)
-                .and_then(|document| save_document(data_dir, &document))
+                .and_then(|document| save_document_guarded(data_dir, &new_sidecar_path, &document))
                 .and_then(|()| {
                     if sidecar_path == new_sidecar_path {
                         Ok(())
                     } else {
                         remove_obsolete_sidecar(&sidecar_path)
                     }
-                });
+                })
+        });
         tally.record(&sidecar_path, outcome);
     }
 
@@ -927,5 +1052,92 @@ mod tests {
             !fs_metadata::exists(&corrupt_sidecar),
             "corrupt sidecar should be moved out of normal browse path"
         );
+    }
+
+    #[test]
+    fn move_path_tree_holds_target_write_guard_across_read_merge_write() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let dir = TempDir::new().expect("tempdir");
+        let old_file = dir.path().join("workspace/old.rs");
+        let new_file = dir.path().join("workspace/new.rs");
+        write_file(&old_file, "fn old() {}\n");
+        write_file(&new_file, "fn new() {}\n");
+
+        let old_identity =
+            note_storage::resolve_document_identity(&old_file).expect("old identity");
+        let new_identity =
+            note_storage::resolve_document_identity(&new_file).expect("new identity");
+        let new_sidecar_path = document_notes_dir(dir.path())
+            .join(note_storage::sidecar_filename(&new_identity.sidecar_id));
+
+        save_document(
+            dir.path(),
+            &DocumentNoteDocument {
+                identity: old_identity,
+                note: RichNoteBody {
+                    text: "older source note".to_string(),
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(15),
+                },
+            },
+        )
+        .expect("save old note");
+        save_document(
+            dir.path(),
+            &DocumentNoteDocument {
+                identity: new_identity.clone(),
+                note: RichNoteBody {
+                    text: "stale target note".to_string(),
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(10),
+                },
+            },
+        )
+        .expect("save initial target note");
+
+        let guard = fs_write::TargetWriteGuard::acquire(&new_sidecar_path).expect("target guard");
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_bg = Arc::clone(&finished);
+        let data_dir = dir.path().to_path_buf();
+        let old_bg = old_file;
+        let new_bg = new_file.clone();
+        let handle = std::thread::spawn(move || {
+            let result = move_path_tree(&data_dir, &old_bg, &new_bg);
+            finished_bg.store(true, Ordering::SeqCst);
+            result
+        });
+
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "move_path_tree must block on TargetWriteGuard before reading target sidecar"
+        );
+
+        note_storage::save_json_file_recovering(
+            dir.path(),
+            &new_sidecar_path,
+            RecoveryMetadataClass::DocumentNoteSidecar,
+            &DocumentNoteDocument {
+                identity: new_identity,
+                note: RichNoteBody {
+                    text: "concurrent newer target note".to_string(),
+                    created_at_secs: UnixSecs::new(1),
+                    updated_at_secs: UnixSecs::new(50),
+                },
+            },
+        )
+        .expect("write concurrent target update under guard");
+        drop(guard);
+
+        let migrated = handle.join().expect("thread").expect("move_path_tree");
+        assert_eq!(migrated, 1);
+
+        let loaded = load_for_path(dir.path(), &new_file)
+            .expect("load merged note")
+            .expect("merged note exists");
+        assert_eq!(loaded.note.text, "concurrent newer target note");
     }
 }

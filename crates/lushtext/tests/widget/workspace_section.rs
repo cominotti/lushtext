@@ -7487,3 +7487,285 @@ fn test_same_turn_expand_then_collapse_retires_pending_materialization_and_start
         "collapsed child entries must not materialize"
     );
 }
+
+fn find_popover_button_with_label(container: &gtk4::Box, target: &str) -> Option<gtk4::Button> {
+    let mut child = container.first_child();
+    while let Some(widget) = child {
+        if let Ok(button) = widget.clone().downcast::<gtk4::Button>()
+            && button.label().as_deref() == Some(target)
+        {
+            return Some(button);
+        }
+        if let Ok(inner_box) = widget.clone().downcast::<gtk4::Box>()
+            && let Some(found) = find_popover_button_with_label(&inner_box, target)
+        {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+#[test]
+fn test_file_tree_move_to_folder_menu_visibility_and_accessibility() {
+    ensure_gtk_init();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sub = dir.path().join("sub");
+    let nested = sub.join("notes.txt");
+    fixture::create_dir_all(&sub);
+    fixture::write_text(&nested, "hello\n");
+
+    let section = LushtextWorkspaceSection::new(WorkspaceId::new("ws-move-menu"));
+    section.load_workspace_folders(&[WorkspaceFolder::with_id(
+        WorkspaceFolderId::new("root"),
+        dir.path().to_path_buf(),
+    )]);
+    let _window = present_section_window(&section);
+    section.expand_folders();
+    wait_until(Duration::from_secs(5), || {
+        tree_contains_path(&section, &sub)
+    });
+    row_for_path(&section, &sub)
+        .expect("sub folder row")
+        .set_expanded(true);
+    wait_until(Duration::from_secs(5), || {
+        tree_contains_path(&section, &nested)
+    });
+
+    // Root row must not offer Move to Folder.
+    prepare_context_menu_for_path(&section, dir.path());
+    {
+        let tree = section.imp().tree_state.borrow();
+        let menu = tree
+            .context_menus
+            .file_menu
+            .as_ref()
+            .expect("file context menu");
+        assert!(
+            find_popover_button_with_label(&menu.menu_box, "Move to Folder…").is_none(),
+            "top-level workspace folder context menu must not expose Move to Folder…"
+        );
+    }
+
+    // Nested file and nested directory rows must expose an accessible Move to Folder… button.
+    for target in [&nested, &sub] {
+        prepare_context_menu_for_path(&section, target);
+        let button = {
+            let tree = section.imp().tree_state.borrow();
+            let menu = tree
+                .context_menus
+                .file_menu
+                .as_ref()
+                .expect("file context menu");
+            find_popover_button_with_label(&menu.menu_box, "Move to Folder…")
+                .expect("non-root row context menu must expose Move to Folder…")
+        };
+        assert!(button.is_sensitive());
+        AccessibleAudit::new()
+            .properties(&[
+                gtk4::AccessibleProperty::Label,
+                gtk4::AccessibleProperty::Description,
+            ])
+            .assert_on(&button);
+    }
+}
+
+#[test]
+fn test_move_to_folder_across_folders_updates_tree_open_tab_monitor_and_sidecars() {
+    let iso = crate::common::isolated_data_dir();
+    let ws_root = tempfile::tempdir().expect("ws root");
+    let src_dir = ws_root.path().join("src");
+    let dst_dir = ws_root.path().join("dst");
+    let src_file = src_dir.join("guide.md");
+    let dst_file = dst_dir.join("guide.md");
+    fixture::create_dir_all(&src_dir);
+    fixture::create_dir_all(&dst_dir);
+    fixture::write_text(&dst_dir.join("existing.txt"), "keep\n");
+    fixture::write_text(&src_file, "initial guide\n");
+    fixture::set_modified(
+        &src_file,
+        std::time::SystemTime::now() - Duration::from_secs(10),
+    );
+
+    let mut workspaces = lushtext_model::workspace::WorkspacesFile::default();
+    workspaces
+        .workspaces
+        .push(lushtext_model::workspace::WorkspaceConfig::with_one_folder(
+            WorkspaceId::new("ws-move-live"),
+            "MoveLive",
+            ws_root.path().to_path_buf(),
+        ));
+    lushtext_services::workspace::workspace_manager::save(iso.path(), &workspaces)
+        .expect("save workspaces.json");
+
+    // Seed bookmarks, document note, and local history on src_file before moving.
+    lushtext_services::notes::bookmark_service::save_for_path(
+        iso.path(),
+        &src_file,
+        &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
+            lushtext_model::values::LineIndex::new(0),
+            Some("Anchor".to_string()),
+        )],
+    )
+    .expect("save bookmark");
+    lushtext_services::notes::document_note_service::save_for_path(
+        iso.path(),
+        &src_file,
+        &lushtext_model::persistence::note::RichNoteBody::new("Guide note"),
+    )
+    .expect("save doc note");
+    lushtext_services::persistence::local_history_service::capture_snapshot_for_path(
+        iso.path(),
+        &src_file,
+        "initial guide\n",
+        lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin::Save,
+        lushtext_services::persistence::local_history_service::LocalHistoryCapturePolicy::PreserveDuplicate,
+    )
+    .expect("capture history");
+
+    let window = crate::common::test_window();
+    present_window(&window);
+    crate::common::wait_for_startup_data_flow(&window);
+    wait_until(Duration::from_secs(10), || {
+        window.imp().sidebar.imp().sections.borrow().len() == 1
+    });
+    let section = window.imp().sidebar.imp().sections.borrow()[0].clone();
+    section.expand_folders();
+    wait_until(Duration::from_secs(5), || {
+        tree_contains_path(&section, &src_dir) && tree_contains_path(&section, &dst_dir)
+    });
+    row_for_path(&section, &src_dir)
+        .expect("src folder row")
+        .set_expanded(true);
+    row_for_path(&section, &dst_dir)
+        .expect("dst folder row")
+        .set_expanded(true);
+    wait_until(Duration::from_secs(5), || {
+        tree_contains_path(&section, &src_file) && tree_contains_path(&section, &dst_dir)
+    });
+
+    window.select_open_file_for_test(&src_file);
+    wait_until(Duration::from_secs(5), || {
+        window
+            .imp()
+            .tab_view
+            .selected_page()
+            .and_then(|page| {
+                page.child()
+                    .downcast::<lushtext_ui::ui::editor_page::LushtextEditorPage>()
+                    .ok()
+            })
+            .is_some_and(|editor| {
+                editor.file_path().as_deref() == Some(src_file.as_path())
+                    && editor.load_state() == lushtext_ui::ui::editor_page::EditorLoadState::Loaded
+                    && editor.imp().monitor.last_known_mtime.get().is_some()
+            })
+    });
+
+    section.move_item_to_folder(&src_file, &dst_dir);
+
+    wait_until(Duration::from_secs(5), || {
+        !tree_contains_path(&section, &src_file)
+            && tree_contains_path(&section, &dst_file)
+            && fs_metadata::exists(&dst_file)
+            && !fs_metadata::exists(&src_file)
+    });
+
+    let active_editor = window
+        .imp()
+        .tab_view
+        .selected_page()
+        .and_then(|page| {
+            page.child()
+                .downcast::<lushtext_ui::ui::editor_page::LushtextEditorPage>()
+                .ok()
+        })
+        .expect("active editor should remain open");
+    assert_eq!(
+        active_editor.file_path().as_deref(),
+        Some(dst_file.as_path())
+    );
+    assert_eq!(
+        lushtext_services::notes::bookmark_service::load_for_path(iso.path(), &dst_file)
+            .expect("load moved bookmarks")
+            .bookmarks
+            .len(),
+        1
+    );
+    assert_eq!(
+        lushtext_services::notes::document_note_service::load_for_path(iso.path(), &dst_file)
+            .expect("load moved doc note")
+            .map(|doc| doc.note.text)
+            .as_deref(),
+        Some("Guide note")
+    );
+    assert_eq!(
+        lushtext_services::persistence::local_history_service::list_snapshots_for_path(
+            iso.path(),
+            &dst_file
+        )
+        .expect("list moved local history")
+        .len(),
+        1
+    );
+
+    // Verify file monitor re-armed on the moved destination path.
+    fixture::write_text(&dst_file, "externally updated after move\n");
+    wait_until(Duration::from_secs(5), || {
+        active_editor.info_bar().imp().alert_title.label() == "File Has Changed on Disk"
+    });
+}
+
+#[test]
+fn test_move_to_folder_refuses_invalid_targets_without_mutation() {
+    ensure_gtk_init();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src_dir = dir.path().join("src");
+    let sub_dir = src_dir.join("sub");
+    let sub_child = sub_dir.join("child");
+    let dst_dir = dir.path().join("dst");
+    let src_file = src_dir.join("item.txt");
+    let colliding = dst_dir.join("item.txt");
+    fixture::create_dir_all(&sub_child);
+    fixture::create_dir_all(&dst_dir);
+    fixture::write_text(&src_file, "original source\n");
+    fixture::write_text(&colliding, "existing destination\n");
+
+    let section = LushtextWorkspaceSection::new(WorkspaceId::new("ws-move-refuse"));
+    section.load_workspace_folders(&[WorkspaceFolder::with_id(
+        WorkspaceFolderId::new("root"),
+        dir.path().to_path_buf(),
+    )]);
+    let _window = present_section_window(&section);
+    section.expand_folders();
+    wait_until(Duration::from_secs(5), || {
+        tree_contains_path(&section, &src_dir) && tree_contains_path(&section, &dst_dir)
+    });
+    row_for_path(&section, &src_dir)
+        .expect("src folder row")
+        .set_expanded(true);
+    wait_until(Duration::from_secs(5), || {
+        tree_contains_path(&section, &src_file) && tree_contains_path(&section, &dst_dir)
+    });
+
+    let messages: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+    let messages_c = messages.clone();
+    section.connect_message(move |msg, _| {
+        messages_c.borrow_mut().push(msg.to_string());
+    });
+
+    // Root cannot move.
+    section.move_item_to_folder(dir.path(), &dst_dir);
+    // Same parent is a no-op refusal.
+    section.move_item_to_folder(&src_file, &src_dir);
+    // Self and descendant moves are refused before touching disk.
+    section.move_item_to_folder(&sub_dir, &sub_dir);
+    section.move_item_to_folder(&sub_dir, &sub_child);
+    // Collision on worker is refused cleanly.
+    section.move_item_to_folder(&src_file, &dst_dir);
+
+    wait_until(Duration::from_secs(5), || messages.borrow().len() >= 5);
+    assert_eq!(fixture::read_text(&src_file), "original source\n");
+    assert_eq!(fixture::read_text(&colliding), "existing destination\n");
+    assert!(fs_metadata::exists(&sub_child));
+}

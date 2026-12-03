@@ -34,11 +34,11 @@ use gtk4::prelude::*;
 
 use crate::ui::buffer_snapshot;
 use crate::ui::editor_page::LushtextEditorPage;
-use lushtext_model::persistence::draft::{BackingMtime, DraftEntry, DraftManifestAuthority};
+use lushtext_model::persistence::draft::{DraftEntry, DraftManifestAuthority};
 use lushtext_model::values::{Bytes, DraftId, UnixSecs};
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::persistence::draft_service::journal_core;
-use lushtext_services::{editor_io, persistence::draft_service, persistence::json_store};
+use lushtext_services::{persistence::draft_service, persistence::json_store};
 
 use super::policy;
 use super::policy::DraftPipelineFailures;
@@ -207,8 +207,7 @@ impl LushtextWindow {
                         let now = UnixSecs::now();
                         match original_path {
                             Some(path) => {
-                                let backing = editor_io::mtime_secs(&path)
-                                    .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known);
+                                let backing = draft_service::capture_backing_freshness(&path);
                                 DraftEntry::file_backed(draft_id, path, backing, now)
                             }
                             None => DraftEntry::untitled(draft_id, now),
@@ -466,8 +465,7 @@ impl LushtextWindow {
                             let now = UnixSecs::now();
                             let entry = match original_path {
                                 Some(path) => {
-                                    let backing = editor_io::mtime_secs(&path)
-                                        .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known);
+                                    let backing = draft_service::capture_backing_freshness(&path);
                                     DraftEntry::file_backed(draft_id, path, backing, now)
                                 }
                                 None => DraftEntry::untitled(draft_id, now),
@@ -719,10 +717,8 @@ impl LushtextWindow {
                                     let now = UnixSecs::now();
                                     match original_path {
                                         Some(path) => {
-                                            let backing = editor_io::mtime_secs(&path).map_or(
-                                                BackingMtime::UnknownAtSave,
-                                                BackingMtime::Known,
-                                            );
+                                            let backing =
+                                                draft_service::capture_backing_freshness(&path);
                                             DraftEntry::file_backed(draft_id, path, backing, now)
                                         }
                                         None => DraftEntry::untitled(draft_id, now),

@@ -8,7 +8,7 @@ This folder owns the multi-workspace sidebar adapter and its workspace-section s
 - Keep the top selector row responsible for editing the shared current workspace scope, not just local visibility.
 - Keep per-workspace header and tree behavior inside `workspace_section/`.
 - Keep dialog helpers and callback plumbing in sibling modules instead of re-inlining them into `mod.rs`.
-- **`mod.rs` is the workflow's narrative facade.** It narrates the thirteen stage orders and delegates every one; it must own no timer, no admission bookkeeping, no generation counter, and no widget mutation. Its normative ceiling is **370 physical lines**.
+- **`mod.rs` is the workflow's narrative facade.** It narrates the fourteen stage orders and delegates every one; it must own no timer, no admission bookkeeping, no generation counter, and no widget mutation. Its normative ceiling is **370 physical lines**.
 - Keep this workflow's **pure decisions** in `policy.rs` and its **seam value
   objects** in `seams.rs`, both at this directory (the workflow's canonical role
   home). `policy.rs` must import no `gtk4`, `glib`, `gio`, `libadwaita`, or
@@ -25,18 +25,18 @@ This folder owns the multi-workspace sidebar adapter and its workspace-section s
 ## Role Map
 
 This directory is the workspace tree workflow's **canonical role home**, and the role
-home is **nested**: `workspace_section/` holds the per-section coordination roles and
-its own module doc lists them.
+home is **nested**: `workspace_section/` holds the per-section coordination roles
+(including `move_execution.rs` for `Move to Folder…`) and its own module doc lists them.
 
 | Here | Role |
 | --- | --- |
 | `mod.rs` | narrative facade |
-| `policy.rs` | pure policy (the only one) — **must import no `gtk4`, `glib`, `gio`, `libadwaita`, or `sourceview5`**, which is what keeps it in the default mutation scope |
+| `policy.rs` | pure policy (the only one, with `policy/kani_proofs.rs`) — owns workspace close (`close_decision` / `in_flight_membership_ops`) and move-target (`move_target_disposition`, `classify_destination_relation`) decisions, and **must import no `gtk4`, `glib`, `gio`, `libadwaita`, or `sourceview5`**, which is what keeps it in the default mutation scope |
 | `evidence.rs` | evidence (the only one) |
-| `seams.rs` | seam value objects |
+| `seams.rs` | seam value objects (`WorkspaceWatchTicket`, `FileOperationTicket`, `MoveTargetFacts`/`MoveTargetVerdict`) |
 | `test_policy.rs` | **not a role and not a presentation surface** — the workflow's one test policy value, entirely behind `#[cfg(feature = "test-utils")]`. It is not a second `policy.rs` |
 | `list_execution.rs` | coordination `execution`: workspace-list load, add/rename/unlist |
-| `membership_execution.rs` | coordination `execution`: folder add/remove/reorder |
+| `membership_execution.rs` | coordination `execution`: folder add/remove/reorder (plus Kani-proved `in_flight_membership_ops` close guard) |
 | `filter_execution.rs` | coordination `execution`: scope filter and its fade |
 | `persist_execution.rs` | coordination `execution`: the `workspaces.json` pipeline |
 | `reveal_execution.rs` | coordination `execution`: the workspace path reveal (`win.reveal-workspace-path`) |

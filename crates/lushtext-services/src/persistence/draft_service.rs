@@ -15,7 +15,6 @@ use crate::persistence::recovery_metadata::{
     load_enveloped_json_or_default, load_enveloped_json_with_repair, save_enveloped_json_path,
 };
 use crate::{
-    editor_io,
     filesystem::{
         DirectoryScanPolicy, FileKind, MutationOutcome, PathStatus, WriteLabel,
         metadata as fs_metadata, mutate as fs_mutate, read as fs_read, tree as fs_tree,
@@ -26,9 +25,9 @@ use crate::{
 };
 use lushtext_model::document::document_scale::DocumentScale;
 use lushtext_model::persistence::draft::{
-    BackingMtime, DraftCleanupContinuation, DraftEntry, DraftManifest, DraftManifestAuthority,
-    DraftManifestCompleteness, FileDraftRestoreResolution, FileDraftRestoreSkip,
-    PreloadedDraftRestore, PreloadedDraftSkip, StaleDraftPreservation,
+    BackingFreshness, BackingFreshnessVerdict, DraftCleanupContinuation, DraftEntry, DraftManifest,
+    DraftManifestAuthority, DraftManifestCompleteness, FileDraftRestoreResolution,
+    FileDraftRestoreSkip, PreloadedDraftRestore, PreloadedDraftSkip, StaleDraftPreservation,
 };
 use lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin;
 use lushtext_model::persistence::session::SessionData;
@@ -103,11 +102,13 @@ mod cleanup_types;
 mod draft_error;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod fixture;
+pub(crate) mod freshness;
 pub mod journal_core;
-#[cfg(any(kani, test, feature = "test-utils"))]
-pub(crate) mod journal_model;
+#[cfg(any(kani, test, feature = "test-utils", feature = "formal-models"))]
+pub mod journal_model;
 #[cfg(kani)]
 mod kani_proofs;
+mod path_migration;
 pub mod set_aside;
 pub mod set_aside_retention;
 #[cfg(test)]
@@ -116,6 +117,8 @@ pub use cleanup_types::*;
 pub use draft_error::{
     DraftBodyWriteError, DraftDeleteError, DraftSetAsideError, PreserveStaleDraftError,
 };
+pub use freshness::capture_backing_freshness;
+pub use path_migration::{DraftPathMigrationError, move_path_tree};
 
 /// Deterministic cleanup failure selected by test builds.
 ///
@@ -328,8 +331,8 @@ pub fn list_set_aside_drafts(data_dir: &Path) -> Result<SetAsideDraftListing, Dr
 /// Generate a stable draft ID from an absolute file path.
 ///
 /// Draft IDs are persisted and may be derived again during session restore, so
-/// v1 uses the same explicit FNV-1a helper as sidecar identities instead of
-/// Rust's implementation-defined `DefaultHasher`.
+/// v1 uses the same lossless SHA-256 helper (`stable_path_hash`) as sidecar
+/// identities instead of Rust's implementation-defined `DefaultHasher`.
 #[must_use]
 pub fn draft_id_for_path(path: &Path) -> DraftId {
     DraftId::new(stable_path_hash(path))
@@ -577,7 +580,7 @@ pub fn register_draft_entries(
         };
         let owner = journal_core::ownership(journal_core::BodyFacts {
             body_present: fs_metadata::exists(&draft_body_path(data_dir, &entry.draft_id)),
-            entry: if existing.backing_mtime() == entry.backing_mtime() {
+            entry: if existing.backing_freshness() == entry.backing_freshness() {
                 journal_core::EntryState::Current
             } else {
                 journal_core::EntryState::Superseded
@@ -1593,7 +1596,7 @@ fn recoverable_draft_inventory_with_candidate(
                     Some(path) => DraftEntry::file_backed(
                         draft_id.clone(),
                         path,
-                        BackingMtime::UnprovenLeftover,
+                        BackingFreshness::UnprovenLeftover,
                         saved_at_secs,
                     ),
                     None => DraftEntry::untitled(draft_id.clone(), saved_at_secs),
@@ -1893,25 +1896,20 @@ pub fn resolve_file_draft_restore(
         ));
     };
 
-    match entry.backing_mtime() {
-        Some(BackingMtime::UnprovenLeftover) => {
-            return Ok(FileDraftRestoreResolution::Skip(
-                FileDraftRestoreSkip::Stale,
-            ));
-        }
-        Some(BackingMtime::Known(saved_mtime)) => {
-            let Some(current_mtime) = editor_io::mtime_secs(path) else {
-                return Ok(FileDraftRestoreResolution::Skip(
-                    FileDraftRestoreSkip::Unavailable,
-                ));
-            };
-            if current_mtime != saved_mtime {
+    if let Some(freshness) = entry.backing_freshness() {
+        match freshness::verify_backing_freshness(path, &freshness) {
+            BackingFreshnessVerdict::Fresh => {}
+            BackingFreshnessVerdict::Stale | BackingFreshnessVerdict::NeedsContentDigest => {
                 return Ok(FileDraftRestoreResolution::Skip(
                     FileDraftRestoreSkip::Stale,
                 ));
             }
+            BackingFreshnessVerdict::Unavailable => {
+                return Ok(FileDraftRestoreResolution::Skip(
+                    FileDraftRestoreSkip::Unavailable,
+                ));
+            }
         }
-        Some(BackingMtime::UnknownAtSave) | None => {}
     }
 
     if oversized_draft_size(data_dir, &entry.draft_id).is_some() {
@@ -2957,23 +2955,31 @@ mod tests {
     use crate::filesystem::fixture;
     use lushtext_model::persistence::draft::{DraftEntry, FileDraftRestoreResolution};
     use lushtext_model::persistence::session::{SessionData, SessionTab};
-    use lushtext_model::values::LineIndex;
+    use lushtext_model::values::{FileTimestamp, LineIndex};
     use tempfile::TempDir;
 
     fn file_entry_with_backing(
         id: impl AsRef<str>,
         path: &Path,
-        backing_mtime: BackingMtime,
+        backing_freshness: BackingFreshness,
     ) -> DraftEntry {
-        DraftEntry::file_backed(id.as_ref(), path, backing_mtime, UnixSecs::new(1))
+        DraftEntry::file_backed(id.as_ref(), path, backing_freshness, UnixSecs::new(1))
     }
 
     fn file_entry(
         id: impl AsRef<str>,
         path: &Path,
-        original_mtime_secs: Option<UnixSecs>,
+        verified_mtime_secs: Option<UnixSecs>,
     ) -> DraftEntry {
-        let backing = original_mtime_secs.map_or(BackingMtime::UnknownAtSave, BackingMtime::Known);
+        let backing = match verified_mtime_secs {
+            Some(secs) => BackingFreshness::Verified {
+                mtime: FileTimestamp::new(secs, 0),
+                byte_size: Bytes::from_bytes(0),
+                file_identity: None,
+                backing_sha256: None,
+            },
+            None => BackingFreshness::UnknownAtSave,
+        };
         file_entry_with_backing(id, path, backing)
     }
 
@@ -3010,7 +3016,7 @@ mod tests {
         let id1 = draft_id_for_path(path);
         let id2 = draft_id_for_path(path);
         assert_eq!(id1, id2);
-        assert_eq!(id1.as_str().len(), 16);
+        assert_eq!(id1.as_str().len(), 32);
         assert_eq!(id1.as_str(), stable_path_hash(path));
     }
 
@@ -3159,7 +3165,7 @@ mod tests {
         let entry = DraftEntry::file_backed(
             "stale-id".to_string(),
             dir2.path().join("notes.txt"),
-            lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1)),
+            BackingFreshness::UnknownAtSave,
             UnixSecs::new(2),
         );
         let preserve_err = preserve_stale_draft_body(dir2.path(), &entry)
@@ -3177,7 +3183,12 @@ mod tests {
             drafts: vec![DraftEntry::file_backed(
                 "abc",
                 PathBuf::from("/a.rs"),
-                lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1000)),
+                BackingFreshness::Verified {
+                    mtime: FileTimestamp::new(UnixSecs::new(1000), 123),
+                    byte_size: Bytes::from_bytes(55),
+                    file_identity: None,
+                    backing_sha256: None,
+                },
                 UnixSecs::new(2000),
             )],
             cleanup_continuation: None,
@@ -3761,6 +3772,71 @@ mod tests {
     }
 
     #[test]
+    fn same_second_external_edit_is_detected_as_stale() {
+        let dir = TempDir::new().expect("same-second stale tempdir");
+        let path = dir.path().join("notes.md");
+        fixture::write_text(&path, "v1");
+        let t0 = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(1_700_000_000)
+            + std::time::Duration::from_millis(100);
+        fixture::set_modified(&path, t0);
+        let draft_id = draft_id_for_path(&path);
+        super::fixture::write_body(dir.path(), &draft_id, "unsaved draft").expect("write body");
+        let entry = file_entry_with_backing(&draft_id, &path, capture_backing_freshness(&path));
+
+        // External edit within the exact same whole second (1_700_000_000s + 500ms).
+        fixture::write_text(&path, "v2");
+        let t1 = std::time::UNIX_EPOCH
+            + std::time::Duration::from_secs(1_700_000_000)
+            + std::time::Duration::from_millis(500);
+        fixture::set_modified(&path, t1);
+
+        let resolution = resolve_file_draft_restore(dir.path(), &entry).expect("resolve");
+        assert_eq!(
+            resolution,
+            FileDraftRestoreResolution::Skip(FileDraftRestoreSkip::Stale),
+            "same-second external edit must be classified as Stale"
+        );
+    }
+
+    #[test]
+    fn portal_identity_drift_with_identical_digest_restores_fresh() {
+        let dir = TempDir::new().expect("portal drift tempdir");
+        let path = dir.path().join("notes.md");
+        fixture::write_text(&path, "unchanged backing bytes");
+        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fixture::set_modified(&path, t0);
+        let draft_id = draft_id_for_path(&path);
+        super::fixture::write_body(dir.path(), &draft_id, "unsaved draft").expect("write body");
+        let captured = match capture_backing_freshness(&path) {
+            BackingFreshness::Verified {
+                mtime,
+                byte_size,
+                file_identity: _,
+                backing_sha256,
+            } => BackingFreshness::Verified {
+                mtime,
+                byte_size,
+                // Simulate a synthetic FUSE/portal `(dev, ino)` remount difference.
+                file_identity: Some(lushtext_model::values::FileIdentity {
+                    device: u64::MAX - 1,
+                    inode: u64::MAX - 2,
+                }),
+                backing_sha256,
+            },
+            other => panic!("expected Verified freshness, got {other:?}"),
+        };
+        let entry = file_entry_with_backing(&draft_id, &path, captured);
+
+        let resolution = resolve_file_draft_restore(dir.path(), &entry).expect("resolve");
+        assert_eq!(
+            resolution,
+            FileDraftRestoreResolution::restore("unsaved draft".to_string()),
+            "portal identity drift with identical backing SHA-256 must still restore"
+        );
+    }
+
+    #[test]
     fn registration_keeps_an_older_body_before_its_id_is_overwritten() {
         let dir = TempDir::new().expect("registration preserve tempdir");
         let path = dir.path().join("notes.md");
@@ -3779,8 +3855,7 @@ mod tests {
         let fresh = DraftEntry::file_backed(
             draft_id,
             &path,
-            crate::editor_io::mtime_secs(&path)
-                .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
+            capture_backing_freshness(&path),
             UnixSecs::new(9),
         );
 
@@ -3826,8 +3901,7 @@ mod tests {
         let fresh = DraftEntry::file_backed(
             draft_id,
             &path,
-            crate::editor_io::mtime_secs(&path)
-                .map_or(BackingMtime::UnknownAtSave, BackingMtime::Known),
+            capture_backing_freshness(&path),
             UnixSecs::new(9),
         );
 
@@ -3862,10 +3936,7 @@ mod tests {
         let entry = DraftEntry::file_backed(
             draft_id_for_path(&path),
             path.clone(),
-            crate::editor_io::mtime_secs(&path).map_or(
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                lushtext_model::persistence::draft::BackingMtime::Known,
-            ),
+            capture_backing_freshness(&path),
             UnixSecs::new(5),
         );
 
@@ -3927,7 +3998,7 @@ mod tests {
         let entry = DraftEntry::file_backed(
             draft_id.clone(),
             path,
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            BackingFreshness::UnknownAtSave,
             UnixSecs::new(2),
         );
         super::fixture::write_body(dir.path(), &draft_id, "c2").expect("body c2");
@@ -4096,7 +4167,7 @@ mod tests {
                     manifest.upsert(DraftEntry::file_backed(
                         "first",
                         PathBuf::from("/first.rs"),
-                        lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                        BackingFreshness::UnknownAtSave,
                         UnixSecs::new(1),
                     ));
                     entered_tx.send(()).expect("expected operation to succeed");
@@ -4121,7 +4192,7 @@ mod tests {
                     manifest.upsert(DraftEntry::file_backed(
                         "second",
                         PathBuf::from("/second.rs"),
-                        lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                        BackingFreshness::UnknownAtSave,
                         UnixSecs::new(2),
                     ));
                 },
@@ -4146,13 +4217,10 @@ mod tests {
         let draft_id = DraftId::from("draft");
         super::fixture::write_body(dir.path(), &draft_id, "restored content")
             .expect("expected operation to succeed");
-        let current_mtime = crate::editor_io::mtime_secs(&path).expect("expected mtime");
+        let entry = file_entry_with_backing(&draft_id, &path, capture_backing_freshness(&path));
 
-        let resolution = resolve_file_draft_restore(
-            dir.path(),
-            &file_entry(&draft_id, &path, Some(current_mtime)),
-        )
-        .expect("expected operation to succeed");
+        let resolution =
+            resolve_file_draft_restore(dir.path(), &entry).expect("expected operation to succeed");
 
         assert_eq!(
             resolution,
@@ -4219,7 +4287,7 @@ mod tests {
 
         let resolution = resolve_file_draft_restore(
             dir.path(),
-            &file_entry_with_backing(&draft_id, &path, BackingMtime::UnprovenLeftover),
+            &file_entry_with_backing(&draft_id, &path, BackingFreshness::UnprovenLeftover),
         )
         .expect("expected operation to succeed");
 
@@ -4254,14 +4322,11 @@ mod tests {
         let dir = TempDir::new().expect("expected operation to succeed");
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
-        let current_mtime = crate::editor_io::mtime_secs(&path).expect("expected mtime");
         let draft_id = DraftId::from("draft");
+        let entry = file_entry_with_backing(&draft_id, &path, capture_backing_freshness(&path));
 
-        let resolution = resolve_file_draft_restore(
-            dir.path(),
-            &file_entry(&draft_id, &path, Some(current_mtime)),
-        )
-        .expect("expected operation to succeed");
+        let resolution =
+            resolve_file_draft_restore(dir.path(), &entry).expect("expected operation to succeed");
 
         assert_eq!(
             resolution,
@@ -4274,19 +4339,16 @@ mod tests {
         let dir = TempDir::new().expect("expected operation to succeed");
         let path = dir.path().join("file.txt");
         fixture::write_text(&path, "disk content");
-        let current_mtime = crate::editor_io::mtime_secs(&path).expect("expected mtime");
         let draft_id = DraftId::from("draft");
+        let entry = file_entry_with_backing(&draft_id, &path, capture_backing_freshness(&path));
         fixture::create_dir_all(&drafts_dir(dir.path()));
         fixture::create_sparse_file(
             &draft_path(dir.path(), &draft_id),
             MAX_AUTOMATIC_DRAFT_BYTES + 1,
         );
 
-        let resolution = resolve_file_draft_restore(
-            dir.path(),
-            &file_entry(&draft_id, &path, Some(current_mtime)),
-        )
-        .expect("expected operation to succeed");
+        let resolution =
+            resolve_file_draft_restore(dir.path(), &entry).expect("expected operation to succeed");
 
         assert_eq!(
             resolution,
@@ -4747,13 +4809,13 @@ mod tests {
         let keep = DraftEntry::file_backed(
             keep_id.clone(),
             PathBuf::from("/keep.rs"),
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            BackingFreshness::UnknownAtSave,
             UnixSecs::new(2),
         );
         let stale = DraftEntry::file_backed(
             stale_id.clone(),
             PathBuf::from("/stale.rs"),
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+            BackingFreshness::UnknownAtSave,
             UnixSecs::new(1),
         );
         let mut manifest = DraftManifest {
@@ -4798,7 +4860,7 @@ mod tests {
             drafts: vec![DraftEntry::file_backed(
                 "ghost",
                 PathBuf::from("/gone.rs"),
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                BackingFreshness::UnknownAtSave,
                 UnixSecs::new(1000),
             )],
             cleanup_continuation: None,
@@ -4916,7 +4978,12 @@ mod tests {
                 DraftEntry::file_backed(
                     same_id.clone(),
                     PathBuf::from("/newer.rs"),
-                    lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(2)),
+                    BackingFreshness::Verified {
+                        mtime: FileTimestamp::new(UnixSecs::new(2), 0),
+                        byte_size: Bytes::from_bytes(0),
+                        file_identity: None,
+                        backing_sha256: None,
+                    },
                     UnixSecs::new(2),
                 ),
             ],
@@ -5234,7 +5301,12 @@ mod tests {
         drafts.push(DraftEntry::file_backed(
             duplicate_id.clone(),
             PathBuf::from("/newer.rs"),
-            lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(2)),
+            BackingFreshness::Verified {
+                mtime: FileTimestamp::new(UnixSecs::new(2), 0),
+                byte_size: Bytes::from_bytes(0),
+                file_identity: None,
+                backing_sha256: None,
+            },
             UnixSecs::new(2),
         ));
         let manifest = DraftManifest {
@@ -5303,7 +5375,7 @@ mod tests {
             drafts: vec![DraftEntry::file_backed(
                 "valid",
                 PathBuf::from("/a.rs"),
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                BackingFreshness::UnknownAtSave,
                 UnixSecs::new(1000),
             )],
             cleanup_continuation: None,

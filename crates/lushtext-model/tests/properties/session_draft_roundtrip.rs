@@ -8,8 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-use lushtext_model::persistence::draft::{BackingMtime, DraftEntry, DraftManifest};
+use lushtext_model::persistence::draft::{BackingFreshness, DraftEntry, DraftManifest};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
+use lushtext_model::values::{Bytes, ContentSha256, FileIdentity, FileTimestamp, UnixSecs};
 use proptest::prelude::*;
 use proptest::test_runner::TestCaseError;
 
@@ -117,12 +118,28 @@ fn draft_manifest() -> impl Strategy<Value = DraftManifest> {
     })
 }
 
-fn backing_mtime() -> impl Strategy<Value = BackingMtime> {
+fn backing_freshness() -> impl Strategy<Value = BackingFreshness> {
     prop_oneof![
-        (0u64..=MAX_DRAFT_TIMESTAMP)
-            .prop_map(|s| BackingMtime::Known(lushtext_model::values::UnixSecs::new(s))),
-        Just(BackingMtime::UnknownAtSave),
-        Just(BackingMtime::UnprovenLeftover),
+        (
+            0u64..=MAX_DRAFT_TIMESTAMP,
+            0u32..1_000_000_000,
+            any::<u64>(),
+            prop::option::of(
+                (any::<u64>(), any::<u64>())
+                    .prop_map(|(device, inode)| { FileIdentity { device, inode } })
+            ),
+            prop::option::of(any::<[u8; 32]>().prop_map(ContentSha256::from_bytes)),
+        )
+            .prop_map(|(secs, nanos, byte_size, file_identity, backing_sha256)| {
+                BackingFreshness::Verified {
+                    mtime: FileTimestamp::new(UnixSecs::new(secs), nanos),
+                    byte_size: Bytes::from_bytes(byte_size),
+                    file_identity,
+                    backing_sha256,
+                }
+            }),
+        Just(BackingFreshness::UnknownAtSave),
+        Just(BackingFreshness::UnprovenLeftover),
     ]
 }
 
@@ -130,25 +147,24 @@ fn backing_mtime() -> impl Strategy<Value = BackingMtime> {
 fn draft_entry() -> impl Strategy<Value = DraftEntry> {
     prop_oneof![
         (draft_id(), 0u64..=MAX_DRAFT_TIMESTAMP).prop_map(|(draft_id, saved_at_secs)| {
-            DraftEntry::untitled(
-                draft_id,
-                lushtext_model::values::UnixSecs::new(saved_at_secs),
-            )
+            DraftEntry::untitled(draft_id, UnixSecs::new(saved_at_secs))
         }),
         (
             draft_id(),
             generated_path(),
-            backing_mtime(),
+            backing_freshness(),
             0u64..=MAX_DRAFT_TIMESTAMP
         )
-            .prop_map(|(draft_id, original_path, backing_mtime, saved_at_secs)| {
-                DraftEntry::file_backed(
-                    draft_id,
-                    original_path,
-                    backing_mtime,
-                    lushtext_model::values::UnixSecs::new(saved_at_secs),
-                )
-            }),
+            .prop_map(
+                |(draft_id, original_path, backing_freshness, saved_at_secs)| {
+                    DraftEntry::file_backed(
+                        draft_id,
+                        original_path,
+                        backing_freshness,
+                        UnixSecs::new(saved_at_secs),
+                    )
+                }
+            ),
     ]
 }
 

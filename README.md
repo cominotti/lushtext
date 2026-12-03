@@ -317,6 +317,15 @@ panels never waits for the settings file to be synced.
   preserved draft on its own: past the suggested limit it shows one status
   message pointing to **Review Preserved Drafts** (command palette), which
   opens this group. The group is hidden when nothing is set aside.
+- **Orphaned History & Notes** lists saved local history, bookmarks, document
+  notes, and folder notes whose original path no longer exists on disk (hidden
+  when none exist). **Relink…** offers bounded advisory candidate matches when
+  available or lets you choose the relocated file or folder manually, while
+  preserving any existing destination note on conflict; **Delete** removes an
+  orphaned entry after confirmation.
+- **Pending Rename Migrations** lists interrupted or failed file/folder rename
+  and `Move to Folder…` metadata migrations (hidden when empty), offering
+  **Retry** and **Dismiss** per entry.
 
 Advanced users can inspect or reset settings with:
 
@@ -354,7 +363,7 @@ Stored state can include document text:
 | `folder-notes/` | Per-folder note sidecars |
 | `workspace-notes/` | Legacy-compatible folder-note sidecars from older releases |
 | `local-history/` | Local-history snapshots for saved files |
-| `migration-ledger.json` | Retryable sidecar and local-history migration work after in-app renames |
+| `migration-ledger.json` | Retryable sidecar and local-history migration work after in-app renames and moves |
 | `recovery-quarantine/` | Preserved malformed or unsupported app-owned recovery metadata |
 | `search-history.json` | Recent workspace search queries and options |
 | `saved-searches.json` | Named saved searches |
@@ -536,6 +545,7 @@ invowk cmd test              # Unit + integration + widget tests
 invowk cmd fmt               # Apply rustfmt everywhere, including widget tests cargo fmt cannot reach
 invowk cmd check             # fmt + all-feature Clippy + fast policy audits (+ clean-tree stamp)
 invowk cmd verify pre-commit        # repo static pre-commit gate
+invowk cmd check json-schemas      # validate all 18 persistent v1 KIND_* CUE schemas & fixtures
 invowk cmd smoke ui          # Pre-build once + run accessibility, visual, and visual-geometry smokes
 invowk cmd check smoke-proof # Verify branch-level live smoke freshness (zero-Cargo on non-visual diffs)
 invowk cmd verify fast # check + bins check + strict rustdoc + bench --no-run
@@ -622,13 +632,15 @@ Cargo workspace:
   home: `ui/sidebar/mod.rs` is its narrative facade, `policy.rs`, `evidence.rs`, and
   `seams.rs` sit beside it, and the per-section coordination roles
   (`scan_admission.rs`, `scan_execution.rs`, `refresh_execution.rs`,
-  `folder_execution.rs`, `file_execution.rs`, `peek_execution.rs`,
+  `folder_execution.rs`, `file_execution.rs`, `move_execution.rs`, `peek_execution.rs`,
   `reorder_execution.rs`, `watch.rs`) live in `workspace_section/`. Plain policy
   for weighted disposal and workspace search lives in
   `crates/lushtext-model/src/{workspace/workspace_search.rs,document/plain_disposal.rs}`, while the
   workspace tree workflow's own pure policy — per-store scan ownership,
-  workspace-save generations, inline-rename intent, and the confirmed-delete
-  identity verdict — lives beside that workflow in `ui/sidebar/policy.rs`.
+  workspace-save generations, close guards (`in_flight_membership_ops`),
+  inline-rename intent, `Move to Folder…` target validation, and the
+  confirmed-delete identity verdict — lives beside that workflow in
+  `ui/sidebar/policy.rs`.
   The Browse Notes and command palette rows draw their text with
   `ui/row_text/` (`LushtextRowText`, a label-role widget measured without
   shaping when its font covers the text), retire their rows in bounded turns
@@ -764,9 +776,9 @@ closed; its rationale, measured baseline, and deferred work are recorded in
 The formal-verification programme — its phases, GTK and POSIX axiom ledgers,
 draft-journal invariants, and deferral inventory — is recorded in
 [`docs/next/formal-verification.md`](docs/next/formal-verification.md). Its
-only tool is [Kani](https://github.com/model-checking/kani): `#[cfg(kani)]`
-harnesses beside the code they check prove the slice-bin geometry and feedback
-loop (`gtk-lush-widgets`), `GenerationGate` and `RestState`/`rests_at_lower`
+primary maintained verifier is [Kani](https://github.com/model-checking/kani):
+`#[cfg(kani)]` harnesses beside the code they check prove the slice-bin geometry
+and feedback loop (`gtk-lush-widgets`), `GenerationGate` and `RestState`/`rests_at_lower`
 primitives (`gtk-lush-settle`, `gtk-lush-viewport`), the held-typing buffer and
 dispositions (`held_input`), single-flight core transitions
 (`single_flight::core`), the draft journal's decision core under crashes and
@@ -778,24 +790,30 @@ minimap fit functions, the adaptive-shell layout and breakpoint, the
 workspace-sidebar width presets, the side-by-side preview-width clamp, and the
 document scale policy (its monotonicity, the GTK-matching paragraph-boundary
 function and slice choice, the paragraph profile's independence of slicing,
-and the edit-time paragraph watch against recomputation).
+and the edit-time paragraph watch against recomputation), and persistence
+v1 policies (draft backing freshness, local-history retention, legacy
+converter chains, and `.instance.lock` admission in `core-persistence-policies`).
 `invowk cmd kani` runs them with the pinned Kani version; ordinary builds and tests
 need no Kani install. CI runs every shard of the lane weekly and on dispatch,
 and the fast shards gated `pull-request` (among them `widgets-geometry` and
 `core-geometry-policies`) on every pull request, within per-shard wall-time and
 memory budgets measured on the CI runner and recorded in
 `scripts/kani-shards.py`. Three measured, local-only evaluations kept Kani as
-the only maintained formal verification tool: Quint vs TLA+
+the core bit-precise prover and motivated two promoted complementary lanes: Quint vs TLA+
 ([`docs/next/formal-verification-quint-vs-tlaplus.md`](docs/next/formal-verification-quint-vs-tlaplus.md)),
 Verus on unbounded claims
 ([`docs/next/formal-verification-verus.md`](docs/next/formal-verification-verus.md)),
 and complementary ESBMC / shared-model `stateright` + `loom` / ASan+LSan lanes
 ([`docs/next/formal-verification-complementary-lanes.md`](docs/next/formal-verification-complementary-lanes.md)),
-reproducible through `invowk cmd formal eval` (`invowk cmd kani formal-eval` alias)
+still reproducible for remaining evaluation targets through `invowk cmd formal eval` (`invowk cmd kani formal-eval` alias)
 over disposable models in `formal/evaluation/`. A surgical Miri UB lane
 (`invowk cmd formal miri`, `.github/workflows/miri.yml`) complements Kani on unsafe
 AVX2 scans (`+avx2,+popcnt` anti-false-green guard) and pure model/service cores
-under Stacked and Tree Borrows.
+under Stacked and Tree Borrows, and the promoted Track B2 lanes in `formal/models/`
+(`invowk cmd formal stateright`, `invowk cmd formal loom`, `.github/workflows/formal-concurrency.yml`)
+check the live `draft_service::journal_model` state space (`stateright 0.31.0` via the
+non-shipping `formal-models` feature) and `gtk-lush-tasks` wakeup/slab/unwind
+protocol (`stateright 0.31.0` + `loom 0.7.3`) inside an isolated excluded Cargo workspace.
 
 Kani proves the pure cores; shell conformance checks that the imperative code
 driving them obeys them. A test-only tap at the one protocol loop and at every

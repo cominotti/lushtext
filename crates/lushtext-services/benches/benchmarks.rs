@@ -29,7 +29,7 @@ use lushtext_model::persistence::migration_ledger::MigrationKind;
 use lushtext_model::persistence::recent_document::{RecentDocumentEntry, RecentDocumentRow};
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 use lushtext_model::persistence::sidecar_identity::{
-    next_record_id, now_epoch_millis, stable_bytes_hash,
+    next_record_id, now_epoch_millis, sha256_digest,
 };
 use lushtext_model::values::{
     Bytes, CharCount, DraftId, LineIndex, LineNumber, SharedPath, SharedPaths, SharedStr,
@@ -338,10 +338,7 @@ fn make_draft_fixtures(
             manifest.upsert(DraftEntry::file_backed(
                 draft_id,
                 path.clone(),
-                editor_io::mtime_secs(path).map_or(
-                    lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                    lushtext_model::persistence::draft::BackingMtime::Known,
-                ),
+                draft_service::capture_backing_freshness(path),
                 UnixSecs::new(2000),
             ));
         }
@@ -657,8 +654,8 @@ fn make_mismatched_local_history_lineages_fixture(lineage_count: usize) -> TempD
             snapshot_id: SnapshotId::from(next_record_id("history")),
             captured_at_millis: now_epoch_millis(),
             origin: LocalHistorySnapshotOrigin::Save,
-            byte_len: text.len() as u64,
-            content_hash: stable_bytes_hash(text.as_bytes()),
+            byte_len: Bytes::from_usize_saturating(text.len()),
+            content_sha256: sha256_digest(text.as_bytes()),
         };
         fixture::write_text(
             &lineage_dir.join(format!("{}.txt", meta.snapshot_id)),

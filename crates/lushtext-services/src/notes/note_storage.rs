@@ -22,6 +22,9 @@ use crate::persistence::recovery_metadata::{
     RecoveryMetadataError, load_enveloped_json_optional_accepting,
     save_enveloped_json_path_accepting,
 };
+use lushtext_model::persistence::orphan_relink::policy::{
+    RelinkConflictDecision, RelinkKind, TargetSidecarOccupancy, relink_conflict_decision,
+};
 use lushtext_model::persistence::sidecar_identity::DocumentSidecarIdentity;
 use lushtext_model::values::{Bytes, SidecarId};
 
@@ -91,10 +94,25 @@ pub fn resolve_document_identity(path: &Path) -> Result<DocumentSidecarIdentity,
             path: path.to_path_buf(),
             source,
         })?;
-    Ok(DocumentSidecarIdentity::from_paths(
+    Ok(document_identity_from_paths(display_path, canonical_path))
+}
+
+/// Build a [`DocumentSidecarIdentity`] from already-resolved paths, capturing
+/// advisory [`lushtext_model::values::FileIdentity`] when the canonical target
+/// can be statted.
+#[must_use]
+pub fn document_identity_from_paths(
+    display_path: PathBuf,
+    canonical_path: PathBuf,
+) -> DocumentSidecarIdentity {
+    let last_file_identity = fs_metadata::file_stat(&canonical_path)
+        .ok()
+        .and_then(|facts| facts.identity());
+    DocumentSidecarIdentity::from_paths_with_identity(
         display_path,
         canonical_path,
-    ))
+        last_file_identity,
+    )
 }
 
 /// Convert one sidecar identifier into the on-disk JSON filename.
@@ -187,6 +205,15 @@ pub fn rebase_display_and_canonical_paths(
 /// stopped at the same poisoned sidecar until `MAX_MIGRATION_ATTEMPTS` gave up —
 /// permanently abandoning every *unrelated* sidecar sorted after it. Recording
 /// each failure and continuing lets retries make monotonic progress, while
+/// Outcome of explicitly relinking an orphaned document or folder note sidecar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NoteRelinkOutcome {
+    /// Orphaned note moved to the destination sidecar ID cleanly.
+    Relinked(SidecarId),
+    /// Destination already held another non-empty note; both sides kept untouched.
+    ConflictPreserved,
+}
+
 /// [`SidecarMigrationTally::finish`] still reports the kind as incomplete so the
 /// migration ledger keeps it pending.
 ///
@@ -305,7 +332,7 @@ pub(crate) fn peek_json_file<T: DeserializeOwned>(
     path: &Path,
     class: RecoveryMetadataClass,
 ) -> Option<T> {
-    let facts = fs_metadata::file_facts(path).ok()?;
+    let facts = fs_metadata::file_stat(path).ok()?;
     let max_bytes = crate::persistence::recovery_metadata::DEFAULT_MAX_METADATA_BYTES;
     if facts.kind != crate::filesystem::FileKind::File || facts.byte_size > max_bytes {
         return None;
@@ -376,6 +403,25 @@ fn legacy_sidecar_document_kinds(class: RecoveryMetadataClass) -> &'static [&'st
             other.slug()
         ),
     }
+}
+
+/// Evaluate `relink_conflict_decision` for a note sidecar relink against an
+/// optional existing destination note.
+#[must_use]
+pub(crate) fn note_relink_conflict_decision(
+    kind: RelinkKind,
+    same_lineage: bool,
+    existing_note: Option<&str>,
+    source_note: &str,
+) -> RelinkConflictDecision {
+    let occupancy = match existing_note {
+        None => TargetSidecarOccupancy::Absent,
+        Some(existing) if existing.is_empty() || same_lineage || existing == source_note => {
+            TargetSidecarOccupancy::ResolvableOrSameLineage
+        }
+        Some(_) => TargetSidecarOccupancy::AmbiguousExistingNote,
+    };
+    relink_conflict_decision(kind, occupancy)
 }
 
 #[cfg(test)]
