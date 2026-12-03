@@ -22821,4 +22821,107 @@ fn test_local_history_restore_of_a_large_markdown_body_installs_it_highlighted_i
         "every attach met at most one chunk: {attaches:?}"
     );
 }
+
+#[test]
+fn test_external_edit_after_rename_triggers_changed_on_disk_alert() {
+    let (window, dir, old_path) = open_temp_document("original\n");
+    let editor = active_editor(&window);
+    wait_until(Duration::from_secs(5), || {
+        editor.imp().monitor.file_monitor.borrow().is_some()
+    });
+
+    let new_path = dir.path().join("renamed.txt");
+    fixture::rename(&old_path, &new_path);
+    window.update_tab_path(&old_path, &new_path);
+    flush_events();
+
+    write_external_change_after_mtime_tick(&new_path, &editor, "external edit after rename\n");
+    wait_for_external_change_warning(&editor);
+}
+
+#[test]
+fn test_external_edit_after_save_as_triggers_changed_on_disk_alert_without_self_alert() {
+    let (window, dir, _old_path) = open_temp_document("original\n");
+    let editor = active_editor(&window);
+    let save_as_path = dir.path().join("saved-as.txt");
+
+    window.select_save_as_destination_for_test(&save_as_path);
+    wait_until(Duration::from_secs(10), || {
+        fs_metadata::exists(&save_as_path)
+            && editor.file_path() == Some(save_as_path.clone())
+            && !editor.is_modified()
+    });
+    flush_after_delay(Duration::from_millis(650));
+
+    assert!(
+        !editor.info_bar().imp().alert_revealer.reveals_child(),
+        "own Save As write must not trigger a false changed-on-disk alert"
+    );
+
+    write_external_change_after_mtime_tick(&save_as_path, &editor, "external edit after save as\n");
+    wait_for_external_change_warning(&editor);
+}
+
+#[test]
+fn test_external_edit_after_directory_rename_triggers_changed_on_disk_alert() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let old_dir = dir.path().join("folder_a");
+    let new_dir = dir.path().join("folder_b");
+    fixture::create_dir_all(&old_dir);
+    let old_path = old_dir.join("note.txt");
+    fixture::write_text(&old_path, "initial\n");
+
+    let window = test_window();
+    window.open_document(&old_path);
+    wait_until(Duration::from_secs(5), || {
+        active_editor(&window).load_state() == lushtext_ui::ui::editor_page::EditorLoadState::Loaded
+    });
+    let editor = active_editor(&window);
+    wait_until(Duration::from_secs(5), || {
+        editor.imp().monitor.file_monitor.borrow().is_some()
+    });
+
+    fixture::rename(&old_dir, &new_dir);
+    let new_path = new_dir.join("note.txt");
+    window.update_tab_path(&old_dir, &new_dir);
+    flush_events();
+
+    write_external_change_after_mtime_tick(
+        &new_path,
+        &editor,
+        "external edit after directory rename\n",
+    );
+    wait_for_external_change_warning(&editor);
+}
+
+#[test]
+fn test_startup_reconcile_warns_to_preferences_when_migration_needs_attention() {
+    let window = test_window();
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let data_dir = lushtext_services::persistence::json_store::data_dir();
+    let old_path = dir.path().join("ambig_a.txt");
+    let new_path = dir.path().join("ambig_b.txt");
+    fixture::write_text(&old_path, "a");
+    fixture::write_text(&new_path, "b");
+
+    lushtext_services::persistence::migration_ledger::begin_pre_rename(
+        &data_dir,
+        &old_path,
+        &new_path,
+        None,
+        &[lushtext_model::persistence::migration_ledger::MigrationKind::Bookmarks],
+    )
+    .expect("begin pre-rename");
+
+    window.reconcile_pending_migrations_on_startup();
+    wait_until(Duration::from_secs(5), || {
+        window
+            .imp()
+            .status_bar
+            .imp()
+            .message_label
+            .text()
+            .contains("Preferences → Data")
+    });
+}
 // Measurement-only (bound-notes-browser-by-budget task 1.1, baseline on main).

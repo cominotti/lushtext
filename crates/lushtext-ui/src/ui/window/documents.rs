@@ -145,11 +145,10 @@ impl LushtextWindow {
             .announce_workflow_update(lane, key, message)
     }
 
-    /// Apply sidebar rename effects across tabs, sidecars, search indexes, and status.
+    /// Apply sidebar rename effects across tabs, in-memory recents, search indexes, and status.
     pub(super) fn handle_sidebar_file_renamed(&self, old_path: &Path, new_path: &Path) {
         self.update_tab_path(old_path, new_path);
-        self.migrate_note_sidecars_after_rename(old_path, new_path);
-        self.migrate_local_history_after_rename(old_path, new_path);
+        self.refresh_open_editor_notes_after_rename(old_path, new_path);
         self.imp()
             .command_palette
             .update_index_file_renamed(old_path, new_path);

@@ -818,6 +818,14 @@ SHARDS: dict[str, Shard] = {
             ),
         ),
     ),
+    "core-migration-protocol": Shard(
+        "lushtext-model",
+        ("persistence::migration_ledger::protocol::kani_proofs::",),
+        gate="scheduled",
+        ci_minutes=2.5,
+        ci_peak_gib=2.0,
+        measured_in="PENDING DISPATCH (owed by harden-rename-migration-and-sidecar-atomicity)",
+    ),
 }
 
 
@@ -931,6 +939,7 @@ _DRAFT_FRESHNESS = "persistence::draft::kani_proofs::"
 _LOCAL_HISTORY_RETENTION = "persistence::local_history::kani_proofs::"
 _LEGACY_CONVERTER = "persistence::format_upgrade::legacy::kani_proofs::"
 _INSTANCE_LOCK = "persistence::instance_lock::policy::kani_proofs::"
+_MIGRATION_PROTOCOL = "persistence::migration_ledger::protocol::kani_proofs::"
 _SHELL_POLICY_HARNESSES = (
     _h(_SHELL + "focus_mode_renders_no_secondary_surface", 0.11, "ci"),
     _h(_SHELL + "layout_never_renders_an_unrequested_surface", 0.2, "ci"),
@@ -1357,6 +1366,29 @@ ORACLES: dict[str, Oracle] = {
             "process_slot_action",
         ),
     ),
+    "crates/lushtext-model/src/persistence/migration_ledger/protocol.rs": Oracle(
+        _MODEL,
+        (
+            _h(_MIGRATION_PROTOCOL + "pre_rename_resolution_is_conservative_and_exact", 0.16, "ci"),
+            _h(_MIGRATION_PROTOCOL + "pre_rename_ambiguous_disk_state_marks_needs_attention_without_moving", 0.62, "ci"),
+            _h(_MIGRATION_PROTOCOL + "pre_rename_crash_before_disk_rename_aborts_without_moving_sidecars", 0.65, "ci"),
+            _h(_MIGRATION_PROTOCOL + "pre_rename_crash_after_disk_rename_promotes_and_migrates_all_kinds", 2.77, "ci"),
+            _h(_MIGRATION_PROTOCOL + "exhausted_kind_transitions_at_limit_and_recovers_on_retry_or_dismiss", 5.12, "ci"),
+            _h(_MIGRATION_PROTOCOL + "sequential_renames_a_to_b_to_c_never_strand_sidecars_at_b", 11.63, "ci"),
+        ),
+        functions=(
+            "resolve_pre_rename_disk_state",
+            "classify_kind_for_reconcile",
+            "next_kind_failure_transition",
+            "MigrationProtocolModel::begin_pre_rename",
+            "MigrationProtocolModel::execute_disk_rename",
+            "MigrationProtocolModel::commit_rename",
+            "MigrationProtocolModel::step_next_kind",
+            "MigrationProtocolModel::reconcile_entry",
+            "MigrationProtocolModel::retry_entry",
+            "MigrationProtocolModel::dismiss_entry",
+        ),
+    ),
 }
 
 # Harnesses deliberately outside every oracle list, each with its reason.
@@ -1392,6 +1424,10 @@ NOT_ORACLE_HARNESSES: dict[str, str] = {
     _GTK_SETTLE + "generation_gate_saturating_advance_collides_at_u32_max": (
         "pins why GenerationGate::advance must wrap rather than saturate at u32::MAX; "
         "models saturating_add inside the harness file, not the shipped function"
+    ),
+    _MIGRATION_PROTOCOL + "unconditional_pre_rename_promotion_strands_sidecars_on_pre_rename_crash": (
+        "pins why PreRename must inspect lstat before promoting; models a buggy direct "
+        "override of entry.stage inside the harness file, not the shipped function"
     ),
 }
 

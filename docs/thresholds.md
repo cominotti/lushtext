@@ -390,6 +390,12 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-model/src/document/surrounding_text.rs` | `SURROUNDING_WINDOW_CHARS` | 1,024 | presentation cap | up from 1,024: context an input method receives (D12) |
 | `crates/lushtext-model/src/document/surrounding_text.rs` | `SURROUNDING_MAX_SELECTION_CHARS` | 8,192 | presentation cap | up from 8,192: selection an input method receives (D12) |
 
+### `crates/lushtext-model/src/persistence/migration_ledger/protocol.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-model/src/persistence/migration_ledger/protocol.rs` | `PROTOCOL_KIND_COUNT` | 6 | out: tool | verification model scope (Kani harnesses and conformance driver; matches `MigrationKind::ALL.len()`) |
+
 ### `crates/lushtext-model/src/persistence/recent_document.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

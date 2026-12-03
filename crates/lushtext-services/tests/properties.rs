@@ -32,6 +32,8 @@ mod search_replacement;
 mod shell_conformance_drafts;
 #[path = "properties/shell_conformance_local_history.rs"]
 mod shell_conformance_local_history;
+#[path = "properties/shell_conformance_migration_ledger.rs"]
+mod shell_conformance_migration_ledger;
 #[path = "properties/shell_conformance_replace.rs"]
 mod shell_conformance_replace;
 #[path = "properties/shell_conformance_write.rs"]

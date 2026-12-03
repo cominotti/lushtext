@@ -1203,3 +1203,121 @@ fn seed_set_aside_bodies_from(data_dir: &std::path::Path, first: u64, count: u64
         seed_set_aside(data_dir, &format!("bcdef0123456789a.{stamp}.draft"), "x");
     }
 }
+
+fn find_button_by_widget_name(
+    root: &impl IsA<gtk4::Widget>,
+    target_name: &str,
+) -> Option<gtk4::Button> {
+    let mut stack = vec![root.as_ref().clone()];
+    while let Some(widget) = stack.pop() {
+        if widget.widget_name() == target_name
+            && let Ok(button) = widget.clone().downcast::<gtk4::Button>()
+        {
+            return Some(button);
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            stack.push(current.clone());
+            child = current.next_sibling();
+        }
+    }
+    None
+}
+
+#[test]
+fn test_migration_diagnostics_group_surfaces_exhausted_and_needs_attention_with_retry_and_dismiss()
+{
+    ensure_gtk_init();
+    let data_dir = isolated_data_dir();
+    let workspace = data_dir.path().join("ws");
+    fixture::create_dir_all(&workspace);
+
+    // Seed an Exhausted bookmark migration entry.
+    let old_file = workspace.join("exhausted_a.txt");
+    let new_file = workspace.join("exhausted_b.txt");
+    fixture::write_text(&old_file, "alpha");
+    lushtext_services::notes::bookmark_service::save_for_path(
+        data_dir.path(),
+        &old_file,
+        &[lushtext_model::persistence::bookmark::BookmarkRecord::new(
+            lushtext_model::values::LineIndex::new(2),
+            Some("bm".to_string()),
+        )],
+    )
+    .expect("seed bookmark");
+    fixture::rename(&old_file, &new_file);
+
+    let exhausted_gen = lushtext_services::persistence::migration_ledger::record_pending(
+        data_dir.path(),
+        &old_file,
+        &new_file,
+        &[lushtext_model::persistence::migration_ledger::MigrationKind::Bookmarks],
+    )
+    .expect("record exhausted entry");
+
+    for _ in 0..lushtext_services::persistence::migration_ledger::MAX_MIGRATION_ATTEMPTS {
+        lushtext_services::persistence::migration_ledger::mark_kind_failed(
+            data_dir.path(),
+            exhausted_gen,
+            lushtext_model::persistence::migration_ledger::MigrationKind::Bookmarks,
+            &"injected persistent failure",
+        )
+        .expect("fail attempt");
+    }
+
+    // Seed an ambiguous PreRename -> NeedsAttention entry.
+    let ambig_old = workspace.join("ambig_a.txt");
+    let ambig_new = workspace.join("ambig_b.txt");
+    fixture::write_text(&ambig_old, "a");
+    fixture::write_text(&ambig_new, "b");
+    let ambig_gen = lushtext_services::persistence::migration_ledger::begin_pre_rename(
+        data_dir.path(),
+        &ambig_old,
+        &ambig_new,
+        None,
+        &[lushtext_model::persistence::migration_ledger::MigrationKind::Bookmarks],
+    )
+    .expect("begin ambiguous entry");
+    let _ = lushtext_services::persistence::migration_ledger::reconcile_pending(data_dir.path())
+        .expect("reconcile marks needs attention");
+
+    let prefs = LushtextPreferences::new();
+    let group = prefs
+        .mount_migration_diagnostics()
+        .expect("mount migration diagnostics onto Data page");
+
+    let retry_name = format!("migration-retry-{}", exhausted_gen.get());
+    let dismiss_name = format!("migration-dismiss-{}", ambig_gen.get());
+    wait_until(Duration::from_secs(5), || {
+        group.widget().is_visible()
+            && find_button_by_widget_name(group.widget(), &retry_name).is_some()
+            && find_button_by_widget_name(group.widget(), &dismiss_name).is_some()
+    });
+
+    // Dismiss the NeedsAttention row.
+    find_button_by_widget_name(group.widget(), &dismiss_name)
+        .expect("dismiss button")
+        .emit_clicked();
+    wait_until(Duration::from_secs(5), || {
+        find_button_by_widget_name(group.widget(), &dismiss_name).is_none()
+            && find_button_by_widget_name(group.widget(), &retry_name).is_some()
+    });
+
+    // Retry the Exhausted row -> moves bookmark to `new_file` and hides the empty group.
+    find_button_by_widget_name(group.widget(), &retry_name)
+        .expect("retry button")
+        .emit_clicked();
+    wait_until(Duration::from_secs(5), || {
+        !group.widget().is_visible()
+            && lushtext_services::persistence::migration_ledger::list_actionable_entries(
+                data_dir.path(),
+            )
+            .expect("list actionable")
+            .is_empty()
+    });
+
+    let moved =
+        lushtext_services::notes::bookmark_service::load_for_path(data_dir.path(), &new_file)
+            .expect("load moved bookmark");
+    assert_eq!(moved.bookmarks.len(), 1);
+}

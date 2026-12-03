@@ -30,10 +30,15 @@ use glib::prelude::*;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
+use lushtext_model::persistence::migration_ledger::MigrationKind;
 use lushtext_model::values::SharedPath;
 use lushtext_services::coordination::notifications::NotificationSeverity;
 use lushtext_services::filesystem::{
     metadata as fs_metadata, mutate as fs_mutate, write as fs_write,
+};
+use lushtext_services::persistence::{
+    json_store,
+    migration_ledger::{self, TrackedRenameDurability, TrackedRenameError, TrackedRenameRequest},
 };
 use std::path::{Path, PathBuf};
 
@@ -358,7 +363,44 @@ impl super::LushtextWorkspaceSection {
             move || {
                 #[cfg(feature = "test-utils")]
                 crate::ui::sidebar::test_policy::delay_rename_worker();
-                let outcome = rename_target_guarded(worker_ticket.path(), &new_path);
+                let outcome = if worker_ticket.is_new() {
+                    rename_target_guarded(worker_ticket.path(), &new_path)
+                        .map(|durability| (durability, Vec::new(), None))
+                } else {
+                    let data_dir = json_store::data_dir();
+                    match migration_ledger::execute_tracked_rename(TrackedRenameRequest {
+                        data_dir: &data_dir,
+                        old_path: worker_ticket.path(),
+                        new_path: &new_path,
+                        kinds: &MigrationKind::ALL,
+                    }) {
+                        Ok(result) => {
+                            let durability = match result.durability {
+                                TrackedRenameDurability::Confirmed => RenameDurability::Confirmed,
+                                TrackedRenameDurability::Unconfirmed(error) => {
+                                    RenameDurability::Unconfirmed(error)
+                                }
+                            };
+                            Ok((
+                                durability,
+                                result.kind_failures,
+                                result.post_rename_commit_warning,
+                            ))
+                        }
+                        Err(TrackedRenameError::DestinationExists { name }) => {
+                            Err(RenameFailure::Refused(
+                                WorkspaceRenameRefusal::DestinationExists { name },
+                            ))
+                        }
+                        Err(TrackedRenameError::PreRenameLedger(error)) => {
+                            Err(RenameFailure::LedgerRefusal(error.to_string()))
+                        }
+                        Err(TrackedRenameError::RenameIo(error)) => Err(RenameFailure::Io(error)),
+                        Err(TrackedRenameError::OperationLockPoisoned) => Err(RenameFailure::Io(
+                            std::io::Error::other("migration-operation lock poisoned"),
+                        )),
+                    }
+                };
                 (SharedPath::from(new_path), outcome)
             },
             move |section, (new_path, outcome)| {
@@ -369,7 +411,7 @@ impl super::LushtextWorkspaceSection {
                     // sync failed has still happened, so it is projected exactly
                     // like a confirmed one (row, cache, watch, callbacks), and
                     // only then warned about.
-                    Ok(durability) => {
+                    Ok((durability, kind_failures, commit_warning)) => {
                         let facts = FileOperationFacts::new(
                             row.as_ref()
                                 .and_then(gtk4::TreeListRow::item)
@@ -444,6 +486,30 @@ impl super::LushtextWorkspaceSection {
                         {
                             section.emit_message(&warning, RENAME_DURABILITY_WARNING_SEVERITY);
                         }
+                        if !kind_failures.is_empty() || commit_warning.is_some() {
+                            if let Some(ref msg) = commit_warning {
+                                tracing::warn!(
+                                    "Post-rename ledger commit warning for {} -> {}: {}",
+                                    old_path.display(),
+                                    new_path.display(),
+                                    msg
+                                );
+                            }
+                            for diag in &kind_failures {
+                                tracing::warn!(
+                                    "Post-rename {} migration deferred (generation {}): {}",
+                                    diag.kind.label(),
+                                    diag.generation,
+                                    diag.message
+                                );
+                            }
+                            section.emit_message(
+                                &format!(
+                                    "Renamed to {new_name_owned}, but some app metadata could not move yet; check Preferences → Data."
+                                ),
+                                NotificationSeverity::Warning,
+                            );
+                        }
                     }
                     Err(RenameFailure::Refused(refusal)) => {
                         // Refusing is the whole point: the platform rename
@@ -458,6 +524,18 @@ impl super::LushtextWorkspaceSection {
                             spawn_temp_item_cleanup(old_path.clone(), ticket.is_dir());
                             let _ = section.remove_from_model(&old_path);
                         }
+                    }
+                    Err(RenameFailure::LedgerRefusal(detail)) => {
+                        tracing::warn!(
+                            "Refused rename {} -> {}: pre-rename migration journal failed: {}",
+                            old_path.display(),
+                            new_path.display(),
+                            detail
+                        );
+                        section.emit_message(
+                            "Rename refused: migration journal unavailable; file was left untouched.",
+                            NotificationSeverity::Warning,
+                        );
                     }
                     // Reached only when nothing moved: identity resolution or a
                     // before-rename failure of the rename step itself.
@@ -676,6 +754,8 @@ impl super::LushtextWorkspaceSection {
 enum RenameFailure {
     /// The workflow refused the rename; the user is told why.
     Refused(WorkspaceRenameRefusal),
+    /// Recording the pre-rename write-ahead ledger entry failed; file left untouched.
+    LedgerRefusal(String),
     /// Resolving the targets, or the rename step itself, failed; nothing moved.
     Io(std::io::Error),
 }
@@ -875,6 +955,9 @@ mod tests {
                 }
                 Err(RenameFailure::Refused(refusal)) => {
                     wrong.push(format!("{kind:?}: refused: {}", refusal.message()));
+                }
+                Err(RenameFailure::LedgerRefusal(detail)) => {
+                    wrong.push(format!("{kind:?}: ledger refusal: {detail}"));
                 }
                 Err(RenameFailure::Io(error)) => {
                     wrong.push(format!("{kind:?}: reported as failed: {error}"));

@@ -15,5 +15,6 @@
 
 pub mod draft_service;
 pub mod local_history;
+pub mod migration_ledger;
 pub mod replace_shell;
 pub mod write_shell;

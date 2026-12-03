@@ -595,6 +595,27 @@ pub(crate) fn link_inode(path: &Path) -> io::Result<u64> {
     })
 }
 
+/// Platform `(device, inode)` identity of the entry itself, without following
+/// a final symlink (`lstat`).
+#[cfg(unix)]
+pub(crate) fn link_identity(path: &Path) -> io::Result<Option<FileIdentity>> {
+    tap::call(Call::Stat, path, || {
+        rustix::fs::lstat(path)
+            .map(|stat| {
+                Some(FileIdentity {
+                    device: stat.st_dev,
+                    inode: stat.st_ino,
+                })
+            })
+            .map_err(io::Error::from)
+    })
+}
+
+#[cfg(not(unix))]
+pub(crate) fn link_identity(path: &Path) -> io::Result<Option<FileIdentity>> {
+    symlink_metadata(path).map(|m| file_identity(&m))
+}
+
 #[cfg(not(unix))]
 pub(crate) fn mode(_path: &Path) -> io::Result<u32> {
     Err(io::Error::new(

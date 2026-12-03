@@ -312,25 +312,28 @@ pub fn save_document(
     let path = bookmarks_dir(data_dir).join(note_storage::sidecar_filename(
         &document.identity.sidecar_id,
     ));
-    // The guard is short-lived and the payload is a small JSON document of line
-    // numbers and labels, never document text.
-    //
-    // The guard resolves a canonical identity, which requires the sidecar
-    // directory to exist. On the first write to a fresh profile that directory is
-    // created by the write itself, so resolution fails — and at that point there
-    // is no existing sidecar to lose, so the reversion this guard prevents cannot
-    // have happened yet. An unresolvable target is therefore proceeded past
-    // rather than turned into a save failure: refusing to save a bookmark because
-    // a coordination key could not be computed would be a worse outcome than the
-    // race it guards against.
+    if !document.bookmarks.is_empty()
+        && let Some(parent) = path.parent()
+    {
+        let _ = fs_write::create_dir_all_durable(parent);
+    }
     let _guard = fs_write::TargetWriteGuard::acquire(&path).ok();
+    save_document_guarded(data_dir, &path, document)
+}
+
+fn save_document_guarded(
+    data_dir: &Path,
+    path: &Path,
+    mut document: BookmarkDocument,
+) -> Result<(), BookmarkServiceError> {
+    document.sort_stable();
 
     #[cfg(feature = "test-utils")]
     {
         let mut faults = bookmark_save_faults_for_test()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(remaining) = faults.get_mut(&path)
+        if let Some(remaining) = faults.get_mut(path)
             && *remaining > 0
         {
             *remaining -= 1;
@@ -346,7 +349,7 @@ pub fn save_document(
 
     Ok(note_storage::save_json_file_recovering(
         data_dir,
-        &path,
+        path,
         RecoveryMetadataClass::BookmarkSidecar,
         &document,
     )?)
@@ -428,14 +431,22 @@ pub fn move_path_tree(
         let new_sidecar_path = dir.join(note_storage::sidecar_filename(&new_identity.sidecar_id));
         // Per-item isolation; `SidecarMigrationTally` documents the failure mode
         // this prevents (one poisoned sidecar abandoning every later one).
-        let merged = merge_bookmark_target(data_dir, &new_sidecar_path, document, new_identity);
-        let outcome = save_document(data_dir, merged).and_then(|()| {
-            if sidecar_path == new_sidecar_path {
-                Ok(())
-            } else {
-                remove_obsolete_sidecar(&sidecar_path)
+        // Hold TargetWriteGuard across the entire target read -> merge -> write
+        // so a concurrent bookmark save on `new_path` cannot be overwritten.
+        let outcome = {
+            if let Some(parent) = new_sidecar_path.parent() {
+                let _ = fs_write::create_dir_all_durable(parent);
             }
-        });
+            let _guard = fs_write::TargetWriteGuard::acquire(&new_sidecar_path).ok();
+            let merged = merge_bookmark_target(data_dir, &new_sidecar_path, document, new_identity);
+            save_document_guarded(data_dir, &new_sidecar_path, merged).and_then(|()| {
+                if sidecar_path == new_sidecar_path {
+                    Ok(())
+                } else {
+                    remove_obsolete_sidecar(&sidecar_path)
+                }
+            })
+        };
         tally.record(&sidecar_path, outcome);
     }
 
@@ -991,6 +1002,83 @@ mod tests {
         assert!(
             !fs_metadata::exists(&corrupt_sidecar),
             "corrupt sidecar should be moved out of normal browse path"
+        );
+    }
+
+    #[test]
+    fn move_path_tree_holds_target_write_guard_across_read_merge_write() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Duration;
+
+        let dir = TempDir::new().expect("tempdir");
+        let old_file = dir.path().join("workspace/old.rs");
+        let new_file = dir.path().join("workspace/new.rs");
+        write_file(&old_file, "fn old() {}\n");
+        write_file(&new_file, "fn new() {}\n");
+
+        let mut source_bookmark =
+            BookmarkRecord::new(LineIndex::new(1), Some("from-source".to_string()));
+        source_bookmark.id = BookmarkId("bookmark-source".to_string());
+        source_bookmark.updated_at_secs = UnixSecs::new(10);
+        save_for_path(dir.path(), &old_file, &[source_bookmark]).expect("save source bookmark");
+
+        let mut initial_target =
+            BookmarkRecord::new(LineIndex::new(2), Some("initial-target".to_string()));
+        initial_target.id = BookmarkId("bookmark-target".to_string());
+        initial_target.updated_at_secs = UnixSecs::new(10);
+        let new_identity =
+            save_for_path(dir.path(), &new_file, &[initial_target.clone()]).expect("save target");
+        let new_sidecar_path = sidecar_path_for_identity(dir.path(), &new_identity);
+
+        let guard = fs_write::TargetWriteGuard::acquire(&new_sidecar_path).expect("target guard");
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_bg = Arc::clone(&finished);
+        let data_dir = dir.path().to_path_buf();
+        let old_bg = old_file;
+        let new_bg = new_file.clone();
+        let handle = std::thread::spawn(move || {
+            let result = move_path_tree(&data_dir, &old_bg, &new_bg);
+            finished_bg.store(true, Ordering::SeqCst);
+            result
+        });
+
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "move_path_tree must block on TargetWriteGuard before reading target sidecar"
+        );
+
+        let mut concurrent_target =
+            BookmarkRecord::new(LineIndex::new(5), Some("concurrent-target".to_string()));
+        concurrent_target.id = BookmarkId("bookmark-concurrent".to_string());
+        concurrent_target.updated_at_secs = UnixSecs::new(20);
+        note_storage::save_json_file_recovering(
+            dir.path(),
+            &new_sidecar_path,
+            RecoveryMetadataClass::BookmarkSidecar,
+            &BookmarkDocument {
+                identity: new_identity,
+                bookmarks: vec![initial_target, concurrent_target],
+            },
+        )
+        .expect("write concurrent target update under guard");
+        drop(guard);
+
+        let migrated = handle.join().expect("thread").expect("move_path_tree");
+        assert_eq!(migrated, 1);
+
+        let loaded = load_for_path(dir.path(), &new_file).expect("load merged bookmarks");
+        assert!(
+            loaded
+                .bookmarks
+                .iter()
+                .any(|b| b.id.0 == "bookmark-concurrent"),
+            "concurrent bookmark written while TargetWriteGuard was held must survive merge"
+        );
+        assert!(
+            loaded.bookmarks.iter().any(|b| b.id.0 == "bookmark-source"),
+            "migrated source bookmark must also be present"
         );
     }
 }
