@@ -287,7 +287,7 @@ pub fn move_path_tree(
             continue;
         };
 
-        let new_identity = DocumentSidecarIdentity::from_paths(display_path, canonical_path);
+        let new_identity = note_storage::document_identity_from_paths(display_path, canonical_path);
         let new_sidecar_path = dir.join(note_storage::sidecar_filename(&new_identity.sidecar_id));
         // Per-item isolation; `SidecarMigrationTally` documents the failure mode
         // a `?` on any of these three steps used to cause.

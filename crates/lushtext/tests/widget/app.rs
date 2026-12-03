@@ -893,3 +893,76 @@ fn test_existing_window_receives_non_path_uri_feedback_without_losing_active_tab
     );
     assert_eq!(editor_text(&active_editor(&window)), "already open\n");
 }
+
+#[test]
+fn test_second_process_against_locked_data_dir_fails_closed_without_mutating_drafts() {
+    ensure_gtk_init();
+    let data_dir = json_store::data_dir();
+    let draft_id = lushtext_model::values::DraftId::from("untouched-draft");
+    let manifest = lushtext_model::persistence::draft::DraftManifest {
+        drafts: vec![lushtext_model::persistence::draft::DraftEntry::untitled(
+            draft_id.clone(),
+            lushtext_model::values::UnixSecs::new(1234),
+        )],
+        cleanup_continuation: None,
+    };
+    lushtext_services::persistence::draft_service::save_manifest(&data_dir, &manifest)
+        .expect("seed manifest");
+    lushtext_services::persistence::draft_service::fixture::write_body(
+        &data_dir,
+        &draft_id,
+        "keep-me-intact\n",
+    )
+    .expect("seed draft body");
+    let manifest_before = fs_read::bytes(&data_dir.join("drafts/manifest.json"))
+        .expect("read manifest before second process");
+    let body_before = fs_read::bytes(&data_dir.join("drafts/untouched-draft.draft"))
+        .expect("read draft body before second process");
+
+    // Primary instance starts in-process and acquires `.instance.lock`.
+    let _primary = test_lushtext_application();
+
+    // Competing binary process opens the same LUSHTEXT_DATA_DIR with its own D-Bus scope.
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_lushtext"))
+        .env("LUSHTEXT_DATA_DIR", &data_dir)
+        .env("XDG_DATA_HOME", &data_dir)
+        .env("GSETTINGS_BACKEND", "memory")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn competing lushtext process");
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll competing process") {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("competing process did not fail closed within 3s on locked data dir");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = std::io::Read::read_to_string(&mut pipe, &mut stderr);
+    }
+    assert!(
+        !status.success(),
+        "competing process must exit non-zero when data directory lock is held; stderr: {stderr}"
+    );
+    assert!(
+        stderr.contains(".instance.lock") || stderr.contains("already"),
+        "expected lock-held diagnostic on stderr, got: {stderr}"
+    );
+    assert_eq!(
+        fs_read::bytes(&data_dir.join("drafts/manifest.json")).expect("read manifest after"),
+        manifest_before
+    );
+    assert_eq!(
+        fs_read::bytes(&data_dir.join("drafts/untouched-draft.draft")).expect("read body after"),
+        body_before
+    );
+}

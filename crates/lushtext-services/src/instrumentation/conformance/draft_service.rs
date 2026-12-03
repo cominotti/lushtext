@@ -39,7 +39,8 @@ use crate::persistence::recovery_metadata::{
     RecoveryMetadataClass, RecoveryMetadataError, RecoveryProblem,
 };
 use crate::persistence::session_service::{self, SessionServiceError};
-use lushtext_model::values::{DraftId, LineIndex, UnixSecs};
+use lushtext_model::persistence::sidecar_identity::sha256_digest;
+use lushtext_model::values::{Bytes, DraftId, FileTimestamp, LineIndex, UnixSecs};
 
 /// Typed divergence or environment error returned by draft-service conformance checking.
 #[derive(Debug, thiserror::Error)]
@@ -188,8 +189,9 @@ pub enum DraftConformanceError {
 }
 
 use lushtext_model::persistence::draft::{
-    BackingMtime, DraftEntry, DraftManifest, DraftManifestAuthority, FileDraftRestoreResolution,
-    FileDraftRestoreSkip, PreloadedDraftRestore, PreloadedDraftSkip, StaleDraftPreservation,
+    BackingFreshness, DraftEntry, DraftManifest, DraftManifestAuthority,
+    FileDraftRestoreResolution, FileDraftRestoreSkip, PreloadedDraftRestore, PreloadedDraftSkip,
+    StaleDraftPreservation,
 };
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 
@@ -639,6 +641,11 @@ impl DriverEnv {
             let body = format!("saved-v{new_version}-offset-{mtime}\n");
             fs_write::atomic_replace(path, WriteLabel::SAVE, body.as_bytes())
                 .expect("conformance Save durable write");
+        } else {
+            // An external edit changes backing bytes alongside its mtime so
+            // content-digest-backed freshness verification observes divergence.
+            let body = format!("external-v{new_version}-offset-{mtime}\n");
+            fixture::write_text(path, &body);
         }
         fixture::set_modified(path, UNIX_EPOCH + Duration::from_secs(mtime_raw));
     }
@@ -662,14 +669,24 @@ impl DriverEnv {
             if model.entry[id].present {
                 let saved_at = self.next_saved_at_secs();
                 let entry = match &self.backing_paths[id] {
-                    Some(path) => DraftEntry::file_backed(
-                        self.draft_ids[id].clone(),
-                        path.clone(),
-                        BackingMtime::Known(UnixSecs::new(
-                            BASE_MTIME_SECS + u64::from(model.entry[id].backing),
-                        )),
-                        saved_at,
-                    ),
+                    Some(path) => {
+                        let expected_body = format!("initial-{id}-v{}\n", model.entry[id].backing);
+                        let mtime = FileTimestamp::new(
+                            UnixSecs::new(BASE_MTIME_SECS + u64::from(model.entry[id].backing)),
+                            0,
+                        );
+                        DraftEntry::file_backed(
+                            self.draft_ids[id].clone(),
+                            path.clone(),
+                            BackingFreshness::Verified {
+                                mtime,
+                                byte_size: Bytes::from_usize_saturating(expected_body.len()),
+                                file_identity: None,
+                                backing_sha256: Some(sha256_digest(expected_body.as_bytes())),
+                            },
+                            saved_at,
+                        )
+                    }
                     None => DraftEntry::untitled(self.draft_ids[id].clone(), saved_at),
                 };
                 entries.push(entry);
@@ -749,11 +766,15 @@ impl DriverEnv {
         let saved_at = self.next_saved_at_secs();
         match &self.backing_paths[id] {
             Some(path) => {
-                let mtime = editor_io::mtime_secs(path).expect("backing file mtime");
+                let freshness = draft_service::capture_backing_freshness(path);
+                assert!(
+                    matches!(freshness, BackingFreshness::Verified { .. }),
+                    "conformance backing file must yield verified freshness"
+                );
                 DraftEntry::file_backed(
                     self.draft_ids[id].clone(),
                     path.clone(),
-                    BackingMtime::Known(mtime),
+                    freshness,
                     saved_at,
                 )
             }
@@ -839,22 +860,22 @@ impl DriverEnv {
         for (id, entry_slot) in entry.iter_mut().enumerate() {
             if let Some(found) = manifest.find_by_id(&self.draft_ids[id]) {
                 let backing = if self.backing_paths[id].is_some() {
-                    let backing_mtime = found.backing_mtime().ok_or_else(|| {
+                    let backing_freshness = found.backing_freshness().ok_or_else(|| {
                         DraftConformanceError::MissingEntryMtime {
                             draft_id: self.draft_ids[id].clone(),
                         }
                     })?;
-                    match backing_mtime {
-                        BackingMtime::UnprovenLeftover => u8::MAX,
-                        BackingMtime::UnknownAtSave => {
+                    match backing_freshness {
+                        BackingFreshness::UnprovenLeftover => u8::MAX,
+                        BackingFreshness::UnknownAtSave => {
                             return Err(DraftConformanceError::MissingEntryMtime {
                                 draft_id: self.draft_ids[id].clone(),
                             });
                         }
-                        BackingMtime::Known(mtime) => *self.mtime_versions[id]
-                            .get(&mtime)
+                        BackingFreshness::Verified { mtime, .. } => *self.mtime_versions[id]
+                            .get(&mtime.secs)
                             .ok_or_else(|| DraftConformanceError::UnmappedEntryMtime {
-                                mtime,
+                                mtime: mtime.secs,
                                 id,
                                 draft_id: self.draft_ids[id].clone(),
                             })?,

@@ -133,17 +133,8 @@ impl DiskDigest {
 }
 
 /// The target's identity facts when its entry was written (design D3).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct TargetIdentity {
-    /// Device id.
-    pub dev: u64,
-    /// Inode number.
-    pub ino: u64,
-    /// Byte size.
-    pub size: u64,
-    /// Modification time in nanoseconds since the epoch.
-    pub mtime_ns: u64,
-}
+mod target_identity;
+pub use target_identity::TargetIdentity;
 
 /// A streamed entry (`replace-all-undo-stream-entry`): a descriptor whose
 /// original bytes are the raw body file `bodies/<body_file>`.

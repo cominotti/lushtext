@@ -398,13 +398,6 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-model/src/persistence/recent_document.rs` | `age_label::HOUR` | 3,600 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
 | `crates/lushtext-model/src/persistence/recent_document.rs` | `age_label::DAY` | 86,400 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
 
-### `crates/lushtext-model/src/persistence/sidecar_identity.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-model/src/persistence/sidecar_identity.rs` | `stable_bytes_hash::FNV_OFFSET` | 14,695,981,039,346,656,037 | out: code | exit code, errno or hash constant (D1) |
-| `crates/lushtext-model/src/persistence/sidecar_identity.rs` | `stable_bytes_hash::FNV_PRIME` | 1,099,511,628,211 | out: code | exit code, errno or hash constant (D1) |
-
 ### `crates/lushtext-model/src/workspace/content_search.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |
@@ -661,12 +654,6 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/lushtext-services/src/persistence/format_upgrade/diagnostics.rs` | `LOCAL_HISTORY_SCAN_MAX_LINEAGES` | 16,384 | presentation cap | up from 10,000: M12, with the sidecar scan (D12) |
 | `crates/lushtext-services/src/persistence/format_upgrade/diagnostics.rs` | `REPLACE_JOURNAL_SCAN_MAX_ENTRIES` | 16,384 | presentation cap | up from 10,000: equal to JOURNAL_SCAN_MAX_ENTRIES (asserted); M12 (D12) |
 | `crates/lushtext-services/src/persistence/format_upgrade/diagnostics.rs` | `DRAFT_BODY_SCAN_MAX_ENTRIES` | 2,048 | cap | power of two |
-
-### `crates/lushtext-services/src/persistence/json_format.rs`
-
-| File | Constant | Value | Kind | Rounding or reason |
-|---|---|---|---|---|
-| `crates/lushtext-services/src/persistence/json_format.rs` | `SUPPORTED_JSON_VERSION` | 1 | out: identifier | format version, discriminant or sentinel (D1) |
 
 ### `crates/lushtext-services/src/persistence/local_history_service.rs`
 

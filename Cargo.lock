@@ -1339,6 +1339,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2",
  "workspace-hack",
 ]
 
@@ -2546,6 +2547,7 @@ dependencies = [
  "glib",
  "glib-sys",
  "gobject-sys",
+ "libc",
  "log",
  "num-traits",
  "once_cell",

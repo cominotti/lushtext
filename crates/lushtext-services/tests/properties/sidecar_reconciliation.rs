@@ -17,9 +17,9 @@ use lushtext_model::persistence::local_history::{
 };
 use lushtext_model::persistence::note::RichNoteBody;
 use lushtext_model::persistence::sidecar_identity::{
-    DocumentSidecarIdentity, next_record_id, now_epoch_millis, stable_bytes_hash,
+    DocumentSidecarIdentity, next_record_id, now_epoch_millis, sha256_digest,
 };
-use lushtext_model::values::{LineIndex, SidecarId, SnapshotId, UnixSecs};
+use lushtext_model::values::{Bytes, LineIndex, SidecarId, SnapshotId, UnixSecs};
 use lushtext_services::{
     filesystem::{fixture, metadata as fs_metadata},
     notes::bookmark_service,
@@ -363,8 +363,8 @@ fn seed_local_history_lineage(
         snapshot_id: SnapshotId::from(next_record_id("history")),
         captured_at_millis: now_epoch_millis(),
         origin: LocalHistorySnapshotOrigin::Save,
-        byte_len: text.len() as u64,
-        content_hash: stable_bytes_hash(text.as_bytes()),
+        byte_len: Bytes::from_usize_saturating(text.len()),
+        content_sha256: sha256_digest(text.as_bytes()),
     };
     fixture::write_text(&lineage_dir.join(format!("{}.txt", meta.snapshot_id)), text);
     let document = LocalHistoryDocument {

@@ -277,7 +277,7 @@ fn test_startup_restore_load_preserves_temporarily_unavailable_file_tabs() {
             drafts: vec![DraftEntry::file_backed(
                 real_draft_id.clone(),
                 real_file.clone(),
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+                lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -325,7 +325,12 @@ fn test_startup_restore_load_marks_stale_file_backed_drafts_and_removes_them() {
             drafts: vec![DraftEntry::file_backed(
                 draft_id.clone(),
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                lushtext_model::persistence::draft::BackingFreshness::Verified {
+                    mtime: lushtext_model::values::FileTimestamp::new(stale_mtime, 0),
+                    byte_size: lushtext_model::values::Bytes::from_bytes(0),
+                    file_identity: None,
+                    backing_sha256: None,
+                },
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,

@@ -832,10 +832,7 @@ fn seed_file_backed_draft(window: &LushtextWindow, path: &Path, content: &str) -
     let entry = DraftEntry::file_backed(
         draft_id.clone(),
         path.to_path_buf(),
-        editor_io::mtime_secs(path).map_or(
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-            lushtext_model::persistence::draft::BackingMtime::Known,
-        ),
+        draft_service::capture_backing_freshness(path),
         UnixSecs::now(),
     );
     draft_service::fixture::write_body(&data_dir, &draft_id, content).expect("seed draft bytes");
@@ -5834,7 +5831,7 @@ fn test_failed_file_retry_reads_durable_draft_after_preload_release() {
     let entry = DraftEntry::file_backed(
         draft_id.clone(),
         path.clone(),
-        lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
+        lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave,
         UnixSecs::new(1),
     );
     draft_service::fixture::write_body(&data_dir, &draft_id, "durable recovered content\n")
@@ -8907,10 +8904,7 @@ fn seed_registered_recovery_draft(
     let entry = DraftEntry::file_backed(
         draft_id.clone(),
         path.to_path_buf(),
-        editor_io::mtime_secs(path).map_or(
-            lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-            lushtext_model::persistence::draft::BackingMtime::Known,
-        ),
+        draft_service::capture_backing_freshness(path),
         UnixSecs::new(saved_at_secs),
     );
     draft_service::update_manifest(
@@ -9056,10 +9050,7 @@ fn test_file_restore_rejects_reload_and_path_change() {
         let entry = DraftEntry::file_backed(
             draft_id.clone(),
             path.clone(),
-            editor_io::mtime_secs(&path).map_or(
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                lushtext_model::persistence::draft::BackingMtime::Known,
-            ),
+            draft_service::capture_backing_freshness(&path),
             UnixSecs::new(1),
         );
         let data_dir = json_store::data_dir();
@@ -9113,10 +9104,7 @@ fn test_file_restore_rejects_manifest_replacement_and_closed_editor() {
         let entry = DraftEntry::file_backed(
             draft_id.clone(),
             path.clone(),
-            editor_io::mtime_secs(&path).map_or(
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave,
-                lushtext_model::persistence::draft::BackingMtime::Known,
-            ),
+            draft_service::capture_backing_freshness(&path),
             UnixSecs::new(1),
         );
         let data_dir = json_store::data_dir();
@@ -9595,8 +9583,8 @@ fn test_new_file_backed_drafts_are_registered_before_their_first_body_write() {
             .unwrap_or_else(|| panic!("{} was written without a registered entry", path.display()));
         assert_eq!(entry.original_path(), Some(path.as_path()));
         assert!(matches!(
-            entry.backing_mtime(),
-            Some(lushtext_model::persistence::draft::BackingMtime::Known(_))
+            entry.backing_freshness(),
+            Some(lushtext_model::persistence::draft::BackingFreshness::Verified { .. })
         ));
         let name = path
             .file_name()
@@ -14200,14 +14188,13 @@ fn test_a_recovered_draft_is_not_rewritten_before_an_edit() {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&file_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, "draft content").expect("seed draft");
-    let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -21157,7 +21144,7 @@ fn test_startup_format_gate_blocks_future_session_and_resumes_after_start_fresh(
   "data": {{ "tabs": [], "active_tab_index": null }}
 }}"#,
             json_format::KIND_SESSION,
-            json_format::SUPPORTED_JSON_VERSION + 1
+            json_format::supported_version(json_format::KIND_SESSION).unwrap_or(1) + 1
         ),
     );
     let activation_dir = tempfile::tempdir().expect("activation tempdir");
@@ -21257,7 +21244,7 @@ fn convert_session_v0_fixture_to_v1(
         .unwrap_or_else(|| serde_json::json!({"tabs": [], "active_tab_index": null}));
     Ok(serde_json::to_vec_pretty(&serde_json::json!({
         "kind": json_format::KIND_SESSION,
-        "version": json_format::SUPPORTED_JSON_VERSION,
+        "version": json_format::supported_version(json_format::KIND_SESSION).unwrap_or(1),
         "data": data,
     }))?)
 }
@@ -21279,7 +21266,7 @@ fn test_startup_format_gate_offers_convert_for_upgradeable_older_session() {
     let registry = format_upgrade::test_support::ConverterRegistry::production().with_converter(
         json_format::KIND_SESSION,
         0,
-        json_format::SUPPORTED_JSON_VERSION,
+        json_format::supported_version(json_format::KIND_SESSION).unwrap_or(1),
         convert_session_v0_fixture_to_v1,
     );
     let _registry_override =
@@ -21431,14 +21418,13 @@ fn test_local_history_startup_restore_uses_restored_draft_as_baseline() {
     let draft_id = draft_service::draft_id_for_path(&file_path);
     let draft_content = "draft content";
     draft_service::fixture::write_body(&data_dir, &draft_id, draft_content).expect("seed draft");
-    let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -21483,7 +21469,7 @@ fn test_local_history_startup_restore_uses_restored_draft_as_baseline() {
         snapshots[0].origin,
         lushtext_model::persistence::local_history::LocalHistorySnapshotOrigin::Baseline
     );
-    assert_eq!(snapshots[0].byte_len, draft_content.len() as u64);
+    assert_eq!(snapshots[0].byte_len.as_bytes(), draft_content.len() as u64);
 
     let loaded = local_history_service::load_snapshot_for_path(
         &data_dir,
@@ -21524,14 +21510,13 @@ fn test_startup_restore_applies_matching_file_backed_draft() {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&file_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, "draft content").expect("seed draft");
-    let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -21595,14 +21580,13 @@ fn test_restored_large_draft_marks_every_minimap_row_modified() {
     let data_dir = json_store::data_dir();
     let draft_id = draft_service::draft_id_for_path(&file_path);
     draft_service::fixture::write_body(&data_dir, &draft_id, &body).expect("seed draft");
-    let current_mtime = editor_io::mtime_secs(&file_path).expect("file mtime");
     draft_service::save_manifest(
         &data_dir,
         &DraftManifest {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(current_mtime),
+                draft_service::capture_backing_freshness(&file_path),
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -21764,7 +21748,12 @@ fn assert_draft_not_restored_survives_eviction_reload(disk_content: &str) {
             drafts: vec![DraftEntry::file_backed(
                 draft_id,
                 stale_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                lushtext_model::persistence::draft::BackingFreshness::Verified {
+                    mtime: lushtext_model::values::FileTimestamp::new(stale_mtime, 0),
+                    byte_size: lushtext_model::values::Bytes::from_bytes(0),
+                    file_identity: None,
+                    backing_sha256: None,
+                },
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -22142,7 +22131,12 @@ fn test_startup_restore_skips_stale_file_backed_draft_once() {
             drafts: vec![DraftEntry::file_backed(
                 draft_id.clone(),
                 file_path.clone(),
-                lushtext_model::persistence::draft::BackingMtime::Known(stale_mtime),
+                lushtext_model::persistence::draft::BackingFreshness::Verified {
+                    mtime: lushtext_model::values::FileTimestamp::new(stale_mtime, 0),
+                    byte_size: lushtext_model::values::Bytes::from_bytes(0),
+                    file_identity: None,
+                    backing_sha256: None,
+                },
                 UnixSecs::new(1),
             )],
             cleanup_continuation: None,
@@ -22257,9 +22251,15 @@ fn test_lazily_opened_stale_draft_is_kept_in_local_history_before_retirement() {
     let stale_entry = DraftEntry::file_backed(
         draft_id.clone(),
         file_path.clone(),
-        lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(
-            current_mtime.get().saturating_sub(1),
-        )),
+        lushtext_model::persistence::draft::BackingFreshness::Verified {
+            mtime: lushtext_model::values::FileTimestamp::new(
+                UnixSecs::new(current_mtime.get().saturating_sub(1)),
+                0,
+            ),
+            byte_size: lushtext_model::values::Bytes::from_bytes(0),
+            file_identity: None,
+            backing_sha256: None,
+        },
         UnixSecs::new(1_700_000_030),
     );
     draft_service::update_manifest(

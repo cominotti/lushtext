@@ -15,11 +15,16 @@ introducing a database before the product needs database-shaped queries. The
 next hardening step is a clean public-era format contract for the JSON files we
 write from that point forward.
 
-Current implementation note: public-era app-owned JSON now uses v1 envelopes as
-the baseline. While v1 remains latest, format-upgrade scans are no-op for v1 and
-missing metadata. Future version steps should add converter fixtures under the
-sealed `services::format_upgrade::legacy` path, not latest-version runtime
-readers.
+Current implementation note: public-era app-owned JSON (including
+`recent-documents.json` under `KIND_RECENT_DOCUMENTS`) now uses per-kind v1
+envelopes as the baseline (`supported_version(kind)`). While v1 remains latest,
+format-upgrade scans are no-op for v1 and missing metadata. Future version steps
+should add converter fixtures under the sealed `services::format_upgrade::legacy`
+acyclic chained `ConverterRegistry`, not latest-version runtime readers. Sidecar
+and draft backing checks use lossless 32-hex SHA-256 path hashes, tagged
+`BackingFreshness` (`FileTimestamp` + `Bytes` + `Option<FileIdentity>` +
+bounded `Option<ContentSha256>`), `(Bytes, ContentSha256)` local-history
+deduplication, and a post-D-Bus-primary `.instance.lock` advisory `flock` guard.
 
 ## Current Format Fit
 
@@ -313,20 +318,15 @@ only if a `Damaged` startup-critical file is shown to reach a consumer that
 *rewrites* rather than refuses. Owner: `WFR-STARTUP-PREFLIGHT` (cross-cutting,
 terminal). Capability: **`persistent-format-compatibility`**.
 
-### S7B-2 — **LOW** — `load_recent_documents_async` has no re-entrancy guard
+### S7B-2 — **LOW** — `load_recent_documents_async` has no re-entrancy guard — **CLOSED**
 
-`ui/window/recent_documents_journal.rs`. The function clears
-`removed_while_loading` at entry. A second concurrent call would clear the list
-while the first load is still in flight, so a removal the user made against the
-first load would be lost and the removed entry would come back.
-
-**Cleared today on the call graph, not on the code**: there is exactly **one**
-call site, `ui/window/mod.rs`'s construction path, once per window. The guard is
-**absent rather than present**, which is why this is recorded instead of closed —
-a second caller added later reintroduces the defect with nothing to stop it, and
-the neighbouring startup gate (`startup_data_flow.running.replace(true)`) shows
-the shape a guard would take. Close: add the guard when a second caller appears,
-or now if that is cheaper than remembering. Owner: `WFR-RECENT-DOCUMENTS`
+**Fixed in `harden-persistence-v1-baseline-and-identity` (task 2.3).**
+`ui/window/recent_documents_journal.rs::RecentDocumentsState::begin_load` (called
+by `load_recent_documents_async`) now returns `false` without clearing
+`removed_while_loading` when `RecentDocumentsLoadPhase::Loading { .. }` is
+active. Verified by in-crate unit test
+`recent_documents_journal::tests::concurrent_begin_load_preserves_removed_while_loading_and_filters_completion`
+without adding an external `*_for_test` seam. Owner: `WFR-RECENT-DOCUMENTS`
 (migrated).
 
 ### S7B-3 — **INFORMATIONAL** — in-session recent entries are never re-checked for existence

@@ -6,12 +6,11 @@
 //! replaced after corruption. It stays GTK-free and depends on the shared
 //! filesystem boundary so callers can use it from background workers.
 
-use std::collections::hash_map::DefaultHasher;
-use std::ffi::OsStr;
-use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+
+mod quarantine;
+use quarantine::quarantine_file_name;
 
 use lushtext_model::values::Bytes;
 use serde::Serialize;
@@ -51,6 +50,8 @@ const MAX_QUARANTINE_NAME_ATTEMPTS: u32 = 64;
 pub enum RecoveryMetadataClass {
     /// Persisted workspace folders and current workspace scope.
     WorkspaceState,
+    /// Recently opened document history.
+    RecentDocuments,
     /// User-managed saved searches.
     SavedSearches,
     /// Low-stakes recent search history.
@@ -79,6 +80,7 @@ impl RecoveryMetadataClass {
     pub const fn slug(self) -> &'static str {
         match self {
             Self::WorkspaceState => "workspace-state",
+            Self::RecentDocuments => "recent-documents",
             Self::SavedSearches => "saved-searches",
             Self::SearchHistory => "search-history",
             Self::Session => "session",
@@ -97,6 +99,7 @@ impl RecoveryMetadataClass {
     pub const fn label(self) -> &'static str {
         match self {
             Self::WorkspaceState => "workspace state",
+            Self::RecentDocuments => "recent documents",
             Self::SavedSearches => "saved searches",
             Self::SearchHistory => "recent search history",
             Self::Session => "session",
@@ -1211,63 +1214,9 @@ fn next_quarantine_path(
     ))
 }
 
-/// Build the human-inspectable quarantine filename for one recovery problem.
-fn quarantine_file_name(
-    config: &RecoveryLoadConfig<'_>,
-    problem: &RecoveryProblem,
-    attempt: u32,
-) -> String {
-    let now_nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let hash = quarantine_hash(config, problem);
-    let extension = sanitized_extension(config.path);
-    let suffix = if attempt == 0 {
-        String::new()
-    } else {
-        format!("-{attempt}")
-    };
-    format!(
-        "{now_nanos}-{}-{}-{hash:016x}{suffix}.{extension}",
-        config.class.slug(),
-        problem.category()
-    )
-}
-
-fn quarantine_hash(config: &RecoveryLoadConfig<'_>, problem: &RecoveryProblem) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    config.path.hash(&mut hasher);
-    config.class.slug().hash(&mut hasher);
-    problem.category().hash(&mut hasher);
-    hasher.finish()
-}
-
-fn sanitized_extension(path: &Path) -> String {
-    let extension = path
-        .extension()
-        .and_then(OsStr::to_str)
-        .map(sanitize_component)
-        .filter(|extension| !extension.is_empty());
-
-    extension.unwrap_or_else(|| "metadata".to_string())
-}
-
-fn sanitize_component(component: &str) -> String {
-    component
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '-'
-            }
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use super::quarantine::{quarantine_hash, sanitize_component, sanitized_extension};
     use super::*;
     use crate::filesystem::fixture;
     use crate::persistence::json_format::KIND_SESSION;
@@ -1296,6 +1245,11 @@ mod tests {
                 RecoveryMetadataClass::WorkspaceState,
                 "workspace-state",
                 "workspace state",
+            ),
+            (
+                RecoveryMetadataClass::RecentDocuments,
+                "recent-documents",
+                "recent documents",
             ),
             (
                 RecoveryMetadataClass::SavedSearches,

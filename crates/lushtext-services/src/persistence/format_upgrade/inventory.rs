@@ -16,7 +16,7 @@ use crate::filesystem::{
 use crate::persistence::app_data_layout::{AppDataLayout, AppDataLocation};
 use crate::persistence::format_upgrade::diagnostics::{
     FormatClassification, FormatInventoryDiagnostic, FormatItemPath, FormatMetadataKind,
-    FormatScanBounds, latest_format_version,
+    FormatScanBounds, latest_format_version_for,
 };
 use crate::persistence::format_upgrade::legacy::ConverterRegistry;
 use lushtext_model::values::Bytes;
@@ -68,9 +68,7 @@ const fn inventory_decision(location: AppDataLocation) -> InventoryDecision {
         }
         L::RetiredReplaceBackup => D::FixedJson(K::RetiredReplaceUndoBackup),
         L::Root => D::NotInventoried("the data home itself; its files are locations of their own"),
-        L::RecentDocuments => D::NotInventoried(
-            "unversioned, with no envelope; its loader recovers a corrupt file as an empty list",
-        ),
+        L::RecentDocuments => D::FixedJson(K::RecentDocuments),
         L::StyleSchemes => {
             D::NotInventoried("user-installable GtkSourceView XML, not LushText JSON")
         }
@@ -79,14 +77,16 @@ const fn inventory_decision(location: AppDataLocation) -> InventoryDecision {
         L::FormatUpgradeBackups => {
             D::NotInventoried("the upgrade's own backups; inventorying them would be circular")
         }
+        L::InstanceLock => D::NotInventoried("process advisory lockfile managed by flock"),
     }
 }
 
 /// The order the inventory scans its locations in, which is the order its
 /// diagnostics are reported in.
-const INVENTORY_ORDER: [AppDataLocation; 14] = [
+const INVENTORY_ORDER: [AppDataLocation; 15] = [
     AppDataLocation::Workspaces,
     AppDataLocation::Session,
+    AppDataLocation::RecentDocuments,
     AppDataLocation::DraftManifest,
     AppDataLocation::DraftsDir,
     AppDataLocation::SavedSearches,
@@ -661,16 +661,22 @@ fn classify_json_bytes(
             detail: format!("missing envelope version for {expected_kind}"),
         };
     };
+    let Some(supported_version) = latest_format_version_for(expected_kind) else {
+        return FormatClassification::UnsupportedOld {
+            version: None,
+            detail: format!("unregistered envelope kind {expected_kind}"),
+        };
+    };
     // Check oversized/future version numbers before narrowing to `u32` so
     // versions > `u32::MAX` are preserved verbatim instead of becoming `u32::MAX`.
-    if raw_version > u64::from(latest_format_version()) {
+    if raw_version > u64::from(supported_version) {
         return FormatClassification::FutureVersion {
             version: raw_version,
-            supported_version: latest_format_version(),
+            supported_version,
         };
     }
-    let version = u32::try_from(raw_version).unwrap_or(latest_format_version());
-    if version == latest_format_version() {
+    let version = u32::try_from(raw_version).unwrap_or(supported_version);
+    if version == supported_version {
         if object.contains_key("data") {
             if let Err(error) = validate_latest_payload(bytes, kind) {
                 return FormatClassification::UnsupportedOld {

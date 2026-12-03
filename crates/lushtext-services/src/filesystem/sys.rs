@@ -779,6 +779,54 @@ fn get_xattr_with_name<Name: Copy + rustix::path::Arg>(
     Ok(value)
 }
 
+#[cfg(unix)]
+#[derive(Debug)]
+pub(crate) struct RawLockHandle(
+    #[expect(dead_code, reason = "held purely for RAII fd close on drop")] std::os::fd::OwnedFd,
+);
+
+#[cfg(not(unix))]
+#[derive(Debug)]
+pub(crate) struct RawLockHandle;
+
+pub(crate) enum RawLockError {
+    AlreadyLocked,
+    Io(io::Error),
+}
+
+#[cfg(unix)]
+pub(crate) fn try_lock_exclusive(path: &Path) -> Result<RawLockHandle, RawLockError> {
+    use rustix::fs::{CWD, FlockOperation, Mode, OFlags, flock, openat};
+    use rustix::io::Errno;
+
+    let fd = openat(
+        CWD,
+        path,
+        OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+        Mode::from_raw_mode(0o600),
+    )
+    .map_err(|err| RawLockError::Io(io::Error::from(err)))?;
+
+    loop {
+        match flock(&fd, FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(RawLockHandle(fd)),
+            Err(Errno::INTR) => continue,
+            Err(err) if err == Errno::WOULDBLOCK || err == Errno::AGAIN => {
+                return Err(RawLockError::AlreadyLocked);
+            }
+            Err(err) => return Err(RawLockError::Io(io::Error::from(err))),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn try_lock_exclusive(_path: &Path) -> Result<RawLockHandle, RawLockError> {
+    Err(RawLockError::Io(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "instance locking requires Unix",
+    )))
+}
+
 /// Raw writers and metadata setters that serve only `filesystem::fixture`,
 /// which is itself test-only. Gating them as one module keeps every shipping
 /// build free of a raw writer that bypasses the durable-write path.

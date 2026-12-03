@@ -5,7 +5,7 @@
     "identity": {
       "display_path": "/tmp/project/src/main.rs",
       "canonical_path": "/tmp/project/src/main.rs",
-      "sidecar_id": "deb09d05810ef629"
+      "sidecar_id": "923e82eb674b3aac3a2c14e33d32267c"
     },
     "snapshots": [
       {
@@ -13,7 +13,7 @@
         "captured_at_millis": 1780720800000,
         "origin": "Save",
         "byte_len": 12,
-        "content_hash": "77a42636bcda9076"
+        "content_sha256": "a948904f2f0f479b8f8197694b30184b0d2ed1c1cd2a1ec0fb85d299a192a447"
       }
     ]
   }

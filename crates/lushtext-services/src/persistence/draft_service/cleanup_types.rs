@@ -266,7 +266,8 @@ pub(super) const fn saturating_confirmed_cleanup_count(deleted: usize, removed: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lushtext_model::persistence::draft::BackingMtime;
+    use lushtext_model::persistence::draft::BackingFreshness;
+    use lushtext_model::values::{Bytes, FileTimestamp};
 
     /// Build a manifest entry whose generation fields all derive from
     /// `saved_at_secs`, so two entries sharing an ID differ in every field a
@@ -276,7 +277,12 @@ mod tests {
         DraftEntry::file_backed(
             DraftId::new(id),
             format!("/{id}.rs"),
-            BackingMtime::Known(secs),
+            BackingFreshness::Verified {
+                mtime: FileTimestamp::new(secs, 0),
+                byte_size: Bytes::from_bytes(0),
+                file_identity: None,
+                backing_sha256: None,
+            },
             secs,
         )
     }
@@ -347,7 +353,12 @@ mod tests {
                 let mut e = committed.clone();
                 e.origin = DraftOrigin::FileBacked {
                     original_path: PathBuf::from("/draft.rs"),
-                    backing_mtime: BackingMtime::Known(UnixSecs::new(99)),
+                    backing_freshness: BackingFreshness::Verified {
+                        mtime: FileTimestamp::new(UnixSecs::new(99), 0),
+                        byte_size: Bytes::from_bytes(0),
+                        file_identity: None,
+                        backing_sha256: None,
+                    },
                 };
                 e
             }),
@@ -355,7 +366,12 @@ mod tests {
                 let mut e = committed.clone();
                 e.origin = DraftOrigin::FileBacked {
                     original_path: PathBuf::from("/renamed.rs"),
-                    backing_mtime: BackingMtime::Known(UnixSecs::new(1)),
+                    backing_freshness: BackingFreshness::Verified {
+                        mtime: FileTimestamp::new(UnixSecs::new(1), 0),
+                        byte_size: Bytes::from_bytes(0),
+                        file_identity: None,
+                        backing_sha256: None,
+                    },
                 };
                 e
             }),

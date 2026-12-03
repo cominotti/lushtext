@@ -1,0 +1,13 @@
+{
+  "kind": "dev.cominotti.lushtext.recent-documents",
+  "version": 1,
+  "data": {
+    "entries": [
+      {
+        "path": "/tmp/project/src/main.rs",
+        "canonical_path": "/tmp/project/src/main.rs",
+        "last_opened_secs": 1780720800
+      }
+    ]
+  }
+}

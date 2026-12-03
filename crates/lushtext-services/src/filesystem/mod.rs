@@ -11,6 +11,7 @@ pub(crate) mod backend_tap;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod fixture;
 pub mod leftovers;
+pub mod lock;
 pub mod metadata;
 pub mod mutate;
 pub mod read;

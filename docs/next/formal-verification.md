@@ -3326,3 +3326,10 @@ Phase A delivered three coordinated OpenSpec changes alongside the Phase B evalu
   single steps, so split independence holds by construction and Kani proves
   the one-step machine. It is not queued; it becomes worth a change if the
   engine's line handling changes again.
+- `harden-persistence-v1-baseline-and-identity`: added shard
+  `core-persistence-policies` (`7` harnesses across
+  `persistence::draft::kani_proofs`, `persistence::local_history::kani_proofs`,
+  `persistence::format_upgrade::legacy::kani_proofs`, and
+  `persistence::instance_lock::policy::kani_proofs`: local verification `7.9 s` CBMC,
+  `1.6 GiB` peak RSS; CI runner dispatch pending) and registered their four
+  Kani mutation oracles in `scripts/kani-shards.py`.

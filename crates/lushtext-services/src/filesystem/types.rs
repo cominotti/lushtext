@@ -8,82 +8,7 @@
 
 use std::path::PathBuf;
 
-use lushtext_model::values::UnixSecs;
-
-/// Subsecond modification timestamp captured from a single filesystem metadata read.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-    serde::Deserialize,
-    serde::Serialize,
-)]
-pub struct FileTimestamp {
-    /// Whole seconds since the Unix epoch.
-    pub secs: UnixSecs,
-    /// Subsecond nanoseconds in `0..1_000_000_000`.
-    pub nanos: u32,
-}
-
-impl FileTimestamp {
-    /// Unix epoch timestamp (`0s, 0ns`).
-    pub const ZERO: Self = Self {
-        secs: UnixSecs::ZERO,
-        nanos: 0,
-    };
-
-    /// Construct a timestamp from Unix seconds and subsecond nanoseconds.
-    #[must_use]
-    pub const fn new(secs: UnixSecs, nanos: u32) -> Self {
-        Self { secs, nanos }
-    }
-
-    /// Convert a [`std::time::SystemTime`] when it is at or after the Unix epoch.
-    #[must_use]
-    pub fn from_system_time(time: std::time::SystemTime) -> Option<Self> {
-        let duration = time.duration_since(std::time::UNIX_EPOCH).ok()?;
-        Some(Self {
-            secs: UnixSecs::new(duration.as_secs()),
-            nanos: duration.subsec_nanos(),
-        })
-    }
-
-    /// Construct from total nanoseconds since the Unix epoch when representable.
-    #[must_use]
-    pub const fn from_unix_nanos(nanos: u128) -> Option<Self> {
-        let whole_secs = nanos / 1_000_000_000;
-        if whole_secs > u64::MAX as u128 {
-            return None;
-        }
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "whole_secs is bounded above by u64::MAX"
-        )]
-        let secs = whole_secs as u64;
-        Some(Self {
-            secs: UnixSecs::new(secs),
-            nanos: (nanos % 1_000_000_000) as u32,
-        })
-    }
-
-    /// Total nanoseconds since the Unix epoch.
-    #[must_use]
-    pub const fn as_unix_nanos(self) -> u128 {
-        (self.secs.get() as u128) * 1_000_000_000 + (self.nanos as u128)
-    }
-
-    /// Whole seconds since the Unix epoch.
-    #[must_use]
-    pub const fn secs(self) -> UnixSecs {
-        self.secs
-    }
-}
+pub use lushtext_model::values::{FileIdentity, FileTimestamp};
 
 /// Coarse filesystem kind used by callers that should not inspect raw metadata.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -169,15 +94,6 @@ impl FileFacts {
     pub const fn identity(&self) -> Option<FileIdentity> {
         self.stat.identity
     }
-}
-
-/// Stable identity for one concrete filesystem object.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct FileIdentity {
-    /// Filesystem device identifier.
-    pub device: u64,
-    /// Inode or equivalent object identifier within the device.
-    pub inode: u64,
 }
 
 /// Bytes plus metadata captured from one file read.

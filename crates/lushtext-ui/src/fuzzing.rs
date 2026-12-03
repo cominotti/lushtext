@@ -482,11 +482,19 @@ fn run_draft_operation(reader: &mut ScriptReader<'_>, report: &mut OperationScri
         let saved_at_secs = lushtext_model::values::UnixSecs::new(u64::from(reader.take_byte()));
         let entry = if reader.take_byte() & 1 == 1 {
             let backing = if reader.take_byte() & 1 == 1 {
-                lushtext_model::persistence::draft::BackingMtime::Known(
-                    lushtext_model::values::UnixSecs::new(u64::from(reader.take_byte())),
-                )
+                lushtext_model::persistence::draft::BackingFreshness::Verified {
+                    mtime: lushtext_model::values::FileTimestamp::new(
+                        lushtext_model::values::UnixSecs::new(u64::from(reader.take_byte())),
+                        0,
+                    ),
+                    byte_size: lushtext_model::values::Bytes::from_bytes(u64::from(
+                        reader.take_byte(),
+                    )),
+                    file_identity: None,
+                    backing_sha256: None,
+                }
             } else {
-                lushtext_model::persistence::draft::BackingMtime::UnknownAtSave
+                lushtext_model::persistence::draft::BackingFreshness::UnknownAtSave
             };
             DraftEntry::file_backed(draft_id, reader.take_path(), backing, saved_at_secs)
         } else {

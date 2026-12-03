@@ -70,7 +70,33 @@ mod imp {
     use gtk4::prelude::*;
     use libadwaita::subclass::prelude::*;
     use lushtext_model::automation::AutomationWorkflowEventLog;
+    use lushtext_services::persistence::instance_lock::{
+        self, InstanceLockError, ProcessInstanceLockGuard,
+        policy::{LockAttemptOutcome, StartupLockAction, StartupPhase, evaluate_startup_lock},
+    };
+    use lushtext_services::persistence::json_store;
     use std::cell::{Cell, RefCell};
+    use std::ops::ControlFlow;
+
+    /// Single-instance advisory lock lifecycle owned by the application singleton.
+    #[derive(Default)]
+    pub(crate) enum InstanceLockState {
+        #[default]
+        Unacquired,
+        Held(
+            #[expect(dead_code, reason = "held purely for RAII lock lifetime")]
+            ProcessInstanceLockGuard,
+        ),
+        Refused,
+    }
+
+    /// Primary-instance resources spanning `dbus_register` / `startup` / `shutdown`
+    /// / `dbus_unregister`.
+    #[derive(Default)]
+    pub(crate) struct PrimaryLifecycleState {
+        pub(crate) automation_registration: Option<AutomationRegistration>,
+        pub(crate) instance_lock: InstanceLockState,
+    }
 
     /// Private GObject implementation for the application singleton.
     ///
@@ -78,13 +104,9 @@ mod imp {
     /// the reference-counted application API used by the rest of the app.
     #[derive(Default)]
     pub struct LushtextApplication {
-        /// Active automation D-Bus object registration.
-        ///
-        /// The handle is cleared before the application bus name is released so
-        /// tools never see a stale child object under the app's object path.
-        /// `RefCell` is used because GApplication lifecycle hooks receive shared
-        /// `&self` while registration state changes over time.
-        pub automation_registration: RefCell<Option<AutomationRegistration>>,
+        /// Active automation D-Bus registration and exclusive `.instance.lock`
+        /// guard for the primary instance's lifetime.
+        pub(crate) primary: RefCell<PrimaryLifecycleState>,
         /// Bounded workflow events observed by the read-only automation adapter.
         ///
         /// The app owns this instead of individual windows so a D-Bus client can
@@ -100,6 +122,15 @@ mod imp {
         pub(crate) pending_window: RefCell<Option<PendingWindowRequest>>,
     }
 
+    impl LushtextApplication {
+        fn lock_refused(&self) -> bool {
+            matches!(
+                self.primary.borrow().instance_lock,
+                InstanceLockState::Refused
+            )
+        }
+    }
+
     // ObjectSubclass registers this Rust struct with GLib's runtime type
     // system. NAME becomes the GType identifier and ParentType declares that
     // this application extends Libadwaita's Application class.
@@ -113,10 +144,46 @@ mod imp {
     impl ObjectImpl for LushtextApplication {}
 
     impl ApplicationImpl for LushtextApplication {
+        fn local_command_line(
+            &self,
+            arguments: &mut gio::subclass::ArgumentList,
+        ) -> ControlFlow<glib::ExitCode> {
+            let flow = self.parent_local_command_line(arguments);
+            if self.lock_refused() {
+                return ControlFlow::Break(glib::ExitCode::FAILURE);
+            }
+            flow
+        }
+
         fn startup(&self) {
             let toolkit_start_us = crate::ui::construction_spans::now_us();
             self.parent_startup();
             let toolkit_end_us = crate::ui::construction_spans::now_us();
+
+            let data_dir = json_store::data_dir();
+            let (outcome, guard) = match instance_lock::acquire_for_process(&data_dir) {
+                Ok(guard) => (LockAttemptOutcome::Acquired, Some(guard)),
+                Err(err @ InstanceLockError::AlreadyLocked { .. }) => {
+                    tracing::error!("refusing startup: {err}");
+                    eprintln!("LushText cannot start: {err}");
+                    (LockAttemptOutcome::RefusedAlreadyLocked, None)
+                }
+                Err(err @ InstanceLockError::Io { .. }) => {
+                    tracing::error!("refusing startup: {err}");
+                    eprintln!("LushText cannot start: {err}");
+                    (LockAttemptOutcome::RefusedIoError, None)
+                }
+            };
+            if let (StartupLockAction::ProceedWithPersistence, Some(guard)) = (
+                evaluate_startup_lock(StartupPhase::PostDbusPrimary, Some(outcome)),
+                guard,
+            ) {
+                self.primary.borrow_mut().instance_lock = InstanceLockState::Held(guard);
+            } else {
+                self.primary.borrow_mut().instance_lock = InstanceLockState::Refused;
+                return;
+            }
+
             // Smoke-only instrumentation: an empty function in shipped builds.
             crate::ui::responsiveness_probe::install(&*self.obj());
             crate::ui::theme::load_css();
@@ -143,6 +210,10 @@ mod imp {
         }
 
         fn shutdown(&self) {
+            if self.lock_refused() {
+                self.parent_shutdown();
+                return;
+            }
             // A quit before stage C constructed the requested window drops the
             // request and its hold.
             self.obj().drop_pending_window_request();
@@ -151,6 +222,7 @@ mod imp {
             // writer's pending values before the process goes.
             crate::ui::settings_writes::flush_now();
             self.parent_shutdown();
+            self.primary.borrow_mut().instance_lock = InstanceLockState::Unacquired;
         }
 
         fn dbus_register(
@@ -164,20 +236,23 @@ mod imp {
             self.parent_dbus_register(connection, object_path)?;
             let registration =
                 crate::ui::automation::register(&self.obj(), connection, object_path)?;
-            self.automation_registration.replace(Some(registration));
+            self.primary.borrow_mut().automation_registration = Some(registration);
             Ok(())
         }
 
         fn dbus_unregister(&self, connection: &gio::DBusConnection, object_path: &str) {
             // Unregister the child object before the parent releases its D-Bus
             // object, keeping the exported object tree internally consistent.
-            if let Some(registration) = self.automation_registration.borrow_mut().take() {
+            if let Some(registration) = self.primary.borrow_mut().automation_registration.take() {
                 registration.unregister();
             }
             self.parent_dbus_unregister(connection, object_path);
         }
 
         fn activate(&self) {
+            if self.lock_refused() {
+                return;
+            }
             // Record the request and return: the window is composed in bounded
             // dispatches from the main loop (`ui/window/composition/`). With a
             // window already composed, it is presented.
@@ -185,6 +260,9 @@ mod imp {
         }
 
         fn open(&self, files: &[gio::File], _hint: &str) {
+            if self.lock_refused() {
+                return;
+            }
             // As `activate`, carrying the files; they open in bounded turns
             // once the window's content stage has run, or at once in a window
             // that already has.

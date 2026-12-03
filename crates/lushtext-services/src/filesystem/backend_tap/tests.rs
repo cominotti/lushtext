@@ -7,7 +7,7 @@ use crate::filesystem::{WriteLabel, fixture, write as fs_write};
 /// The `sys.rs` primitives that are fallible but deliberately make no tap
 /// call, each with its reason. Any other fallible primitive without a tap
 /// call fails [`every_fallible_backend_primitive_reports_to_the_tap`].
-const UNTAPPED_PRIMITIVES: [(&str, &str); 3] = [
+const UNTAPPED_PRIMITIVES: [(&str, &str); 4] = [
     (
         "open_append_create",
         "measurement evidence only (responsiveness probes), never a durable or draft path",
@@ -19,6 +19,10 @@ const UNTAPPED_PRIMITIVES: [(&str, &str); 3] = [
     (
         "path_exists",
         "a composite of metadata, which reports itself",
+    ),
+    (
+        "try_lock_exclusive",
+        "process-singleton advisory flock at app startup, never a durable-write or protocol-driver step",
     ),
 ];
 

@@ -82,8 +82,7 @@ pub(super) fn guard_local_history_preview_on_worker(
             let weight = u64::try_from(
                 std::mem::size_of::<LocalHistorySnapshot>()
                     .saturating_add(snapshot.text.capacity())
-                    .saturating_add(snapshot.meta.snapshot_id.capacity())
-                    .saturating_add(snapshot.meta.content_hash.capacity()),
+                    .saturating_add(snapshot.meta.snapshot_id.capacity()),
             )
             .unwrap_or(u64::MAX);
             debug_assert!(weight <= policy::PREVIEW_RESERVATION_BYTES);

@@ -9,13 +9,10 @@
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// Public JSON format version supported by the current runtime.
-///
-/// Keeping this as a single constant makes future v2 dispatch explicit instead
-/// of letting individual services invent slightly different version rules.
-pub const SUPPORTED_JSON_VERSION: u32 = 1;
 /// Stable document kind for `workspaces.json`.
 pub const KIND_WORKSPACE_STATE: &str = "dev.cominotti.lushtext.workspace-state";
+/// Stable document kind for `recent-documents.json`.
+pub const KIND_RECENT_DOCUMENTS: &str = "dev.cominotti.lushtext.recent-documents";
 /// Stable document kind for user-managed saved searches.
 pub const KIND_SAVED_SEARCHES: &str = "dev.cominotti.lushtext.saved-searches";
 /// Stable document kind for low-stakes recent search history.
@@ -55,24 +52,72 @@ pub const KIND_RETIRED_REPLACE_UNDO_BACKUP: &str =
 pub const KIND_FORMAT_UPGRADE_BACKUP_MANIFEST: &str =
     "dev.cominotti.lushtext.format-upgrade-backup-manifest";
 
-/// Borrowed representation used when writing a v1 JSON envelope.
+const fn str_eq(left: &str, right: &str) -> bool {
+    let left_bytes = left.as_bytes();
+    let right_bytes = right.as_bytes();
+    if left_bytes.len() != right_bytes.len() {
+        return false;
+    }
+    let mut index = 0usize;
+    while index < left_bytes.len() {
+        if left_bytes[index] != right_bytes[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
+
+/// Return the latest supported integer format version for `kind`, if registered.
+#[must_use]
+pub const fn supported_version(kind: &str) -> Option<u32> {
+    if str_eq(kind, KIND_WORKSPACE_STATE)
+        || str_eq(kind, KIND_RECENT_DOCUMENTS)
+        || str_eq(kind, KIND_SAVED_SEARCHES)
+        || str_eq(kind, KIND_SEARCH_HISTORY)
+        || str_eq(kind, KIND_SESSION)
+        || str_eq(kind, KIND_DRAFT_MANIFEST)
+        || str_eq(kind, KIND_BOOKMARK_SIDECAR)
+        || str_eq(kind, KIND_DOCUMENT_NOTE_SIDECAR)
+        || str_eq(kind, KIND_FOLDER_NOTE_SIDECAR)
+        || str_eq(kind, KIND_LEGACY_WORKSPACE_NOTE_SIDECAR)
+        || str_eq(kind, KIND_LOCAL_HISTORY_INDEX)
+        || str_eq(kind, KIND_MIGRATION_LEDGER)
+        || str_eq(kind, KIND_REPLACE_UNDO_MANIFEST)
+        || str_eq(kind, KIND_REPLACE_UNDO_ENTRY)
+        || str_eq(kind, KIND_REPLACE_UNDO_STREAM_ENTRY)
+        || str_eq(kind, KIND_REPLACE_UNDO_CLEANUP_MARKER)
+        || str_eq(kind, KIND_RETIRED_REPLACE_UNDO_BACKUP)
+        || str_eq(kind, KIND_FORMAT_UPGRADE_BACKUP_MANIFEST)
+    {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// Borrowed representation used when writing a versioned JSON envelope.
 #[derive(Serialize)]
 pub struct JsonEnvelopeRef<'a, T: ?Sized> {
     /// Stable document kind identifying which metadata class this file stores.
     pub kind: &'static str,
-    /// Integer format version. The current public contract supports v1 only.
+    /// Integer format version matching [`supported_version`].
     pub version: u32,
     /// Domain payload kept separate from envelope metadata.
     pub data: &'a T,
 }
 
 impl<'a, T: ?Sized> JsonEnvelopeRef<'a, T> {
-    /// Wrap one domain value in the current v1 envelope.
+    /// Wrap one domain value in its registered latest envelope version.
     #[must_use]
     pub const fn new(kind: &'static str, data: &'a T) -> Self {
+        let version = match supported_version(kind) {
+            Some(v) => v,
+            None => 1,
+        };
         Self {
             kind,
-            version: SUPPORTED_JSON_VERSION,
+            version,
             data,
         }
     }
@@ -158,15 +203,20 @@ where
             });
         }
 
+        let Some(expected_version) = supported_version(expected_kind) else {
+            return Err(JsonFormatError::UnsupportedFormat {
+                detail: format!("unregistered document kind {expected_kind}"),
+            });
+        };
         let Some(version) = object.get("version").and_then(serde_json::Value::as_u64) else {
             return Err(JsonFormatError::UnsupportedFormat {
                 detail: format!("missing integer version for {expected_kind}"),
             });
         };
-        if version != u64::from(SUPPORTED_JSON_VERSION) {
+        if version != u64::from(expected_version) {
             return Err(JsonFormatError::UnsupportedVersion {
                 version,
-                supported_versions: SUPPORTED_JSON_VERSION.to_string(),
+                supported_versions: expected_version.to_string(),
             });
         }
         version

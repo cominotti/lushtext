@@ -795,6 +795,29 @@ SHARDS: dict[str, Shard] = {
         measured_in=EXPAND_KANI_COVERAGE_MEASURED_IN,
         extra_packages=(("gtk-lush-viewport", ("kani_proofs::",)),),
     ),
+    "core-persistence-policies": Shard(
+        "lushtext-model",
+        (
+            "persistence::draft::kani_proofs::",
+            "persistence::local_history::kani_proofs::",
+        ),
+        gate="scheduled",
+        ci_minutes=3.0,
+        ci_peak_gib=2.0,
+        measured_in=(
+            "PENDING DISPATCH (owed by harden-persistence-v1-baseline-and-identity): "
+            "local invowk cmd kani --shard core-persistence-policies (7 harnesses, 7.9 s CBMC, 1.6 GiB peak)"
+        ),
+        extra_packages=(
+            (
+                "lushtext-services",
+                (
+                    "persistence::format_upgrade::legacy::kani_proofs::",
+                    "persistence::instance_lock::policy::kani_proofs::",
+                ),
+            ),
+        ),
+    ),
 }
 
 
@@ -904,6 +927,10 @@ _HELD_INPUT = "document::held_input::kani_proofs::"
 _SINGLE_FLIGHT = "coordination::single_flight::core::kani_proofs::"
 _GTK_SETTLE = "kani_proofs::"
 _GTK_VIEWPORT = "kani_proofs::"
+_DRAFT_FRESHNESS = "persistence::draft::kani_proofs::"
+_LOCAL_HISTORY_RETENTION = "persistence::local_history::kani_proofs::"
+_LEGACY_CONVERTER = "persistence::format_upgrade::legacy::kani_proofs::"
+_INSTANCE_LOCK = "persistence::instance_lock::policy::kani_proofs::"
 _SHELL_POLICY_HARNESSES = (
     _h(_SHELL + "focus_mode_renders_no_secondary_surface", 0.11, "ci"),
     _h(_SHELL + "layout_never_renders_an_unrequested_surface", 0.2, "ci"),
@@ -1291,6 +1318,45 @@ ORACLES: dict[str, Oracle] = {
             "accept_page_size_change",
         ),
     ),
+    "crates/lushtext-model/src/persistence/draft.rs": Oracle(
+        _MODEL,
+        (
+            _h(_DRAFT_FRESHNESS + "freshness_policy_non_verified_and_missing_states_are_total", 0.42, "ci"),
+            _h(_DRAFT_FRESHNESS + "freshness_policy_verified_byte_size_and_digest_invariants", 0.74, "ci"),
+        ),
+        functions=("identities_compatible", "timestamps_equal", "bytes_equal", "sha256_equal", "freshness_policy"),
+    ),
+    "crates/lushtext-model/src/persistence/local_history.rs": Oracle(
+        _MODEL,
+        (
+            _h(_LOCAL_HISTORY_RETENTION + "retention_policy_dedup_requires_exact_size_and_sha256", 0.30, "ci"),
+            _h(_LOCAL_HISTORY_RETENTION + "retention_policy_cap_and_collision_merge_invariants", 6.14, "ci"),
+        ),
+        functions=(
+            "retention_policy::sha256_equal",
+            "retention_policy::is_duplicate_latest",
+            "retention_policy::plan_retained_slots_fixed",
+        ),
+    ),
+    "crates/lushtext-services/src/persistence/format_upgrade/legacy/mod.rs": Oracle(
+        _SERVICES,
+        (
+            _h(_LEGACY_CONVERTER + "converter_chain_always_terminates_acyclic_and_strictly_increasing", 0.22, "ci"),
+        ),
+        functions=("plan_version_chain_fixed",),
+    ),
+    "crates/lushtext-services/src/persistence/instance_lock/policy.rs": Oracle(
+        _SERVICES,
+        (
+            _h(_INSTANCE_LOCK + "process_slot_policy_only_reuses_live_holder", 0.03, "ci"),
+            _h(_INSTANCE_LOCK + "startup_lock_policy_fails_closed_unless_post_dbus_primary_and_acquired", 0.05, "ci"),
+        ),
+        functions=(
+            "StartupLockAction::may_mutate_persistence",
+            "evaluate_startup_lock",
+            "process_slot_action",
+        ),
+    ),
 }
 
 # Harnesses deliberately outside every oracle list, each with its reason.
@@ -1335,10 +1401,6 @@ NOT_ORACLE_MODULES: dict[str, str] = {
         "harnesses import only thin domain value newtypes (Bytes, CharCount, Micros, "
         "EditorId, AccessGeneration, PolicyGeneration) re-exported here; their invariants "
         "are verified by property tests in tests/properties/values.rs"
-    ),
-    "crates/lushtext-model/src/persistence/draft.rs": (
-        "the journal harnesses import only the DraftManifestCompleteness enum from it; "
-        "no harness checks its behaviour"
     ),
     "crates/lushtext-services/src/persistence/draft_service/journal_model.rs": (
         "the journal harnesses' environment model, shared with the draft-service "

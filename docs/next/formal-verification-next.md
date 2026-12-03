@@ -59,9 +59,8 @@ change adopts it.
 | — | `evaluate-verus-for-unbounded-proofs` (**implemented 2026-11-15**; merged as `11769e02` (PR #107) and archived 2026-11-15) | The Verus deductive verifier on claims Kani holds only for bounded scopes, after the two Kani-first attempts. Evaluation only. **Done**: [`formal-verification-verus.md`](./formal-verification-verus.md) recommended keeping Kani alone, which the maintainer accepted on 2026-11-15, closing the evaluation without V2 and without a Kani follow-up; V1 reproduced its known answers, the Kani inductive step was not proved within budget, and V2 was not completed | — |
 | — | `evaluate-quint-and-tlaplus-empirically` (**implemented 2026-09-24**) | An empirical Quint vs TLA+ comparison, with open exploration. Evaluation only. **Done**: [`formal-verification-quint-vs-tlaplus.md`](./formal-verification-quint-vs-tlaplus.md) decided Kani only for maintained properties, TLA+ with TLC for the disposable N6 sketch, and no Quint; its E1 run found a set-aside defect, fixed first in change 6 | — |
 
-Only two candidates wait for a trigger, and neither has a proposal. N6
-(inter-process lock) waits for axiom A6 to be breached. N7 (slice-bin
-residuals) waits for a variable-height consumer.
+Only N7 (slice-bin residuals) waits for a trigger (a variable-height consumer);
+N6 (inter-process lock) landed in `harden-persistence-v1-baseline-and-identity`.
 
 Lean is re-discussed only if **both** in-Kani attempts in change 4 fail **and**
 an unbounded claim is actually needed, by a recorded maintainer decision. Change
@@ -157,13 +156,18 @@ compiled into every build. Gate it behind a `test-utils` or bench feature, as
 the rest of the test surface is. After that, "no body without an entry" is
 enforced by the compiler everywhere, not only by convention.
 
-### N6. An inter-process data-directory lock (only if A6 is ever breached)
+### N6. An inter-process data-directory lock
 
-This is the follow-up K8 named. Take a `flock` on a lock file in the data
-directory, and give a second instance read-only mode or refuse to start it.
-Keep it deferred unless someone reports two graphical sessions of one user
-running LushText, or the product adds a supported multi-instance mode. The
-day it lands, the K8 `should_panic` harness becomes a proof.
+**Done** by `harden-persistence-v1-baseline-and-identity`: `filesystem::lock` and
+`persistence::instance_lock` acquire a non-blocking exclusive `flock(LOCK_EX |
+LOCK_NB)` on `.instance.lock` (`AppDataLocation::InstanceLock`, `NotSwept`,
+`NotInventoried`) inside `app.rs::startup()` after D-Bus primary ownership,
+failing closed with a non-zero exit before any persistence read/write or window
+creation while sharing one in-process handle across multi-application widget
+tests targeting the same `data_dir`. Pure admission policy is Kani-proved in
+`persistence::instance_lock::policy::kani_proofs` (`core-persistence-policies`). K8's
+`should_panic` harness in `journal_core` stays as the negative pin demonstrating
+why OS-level `.instance.lock` mutual exclusion is required.
 
 ### N7. Fix the slice-bin residuals when a variable-height consumer arrives
 
@@ -390,7 +394,7 @@ oscillate" within stated per-bin bounds. Lean therefore stays dormant.
 N1 ✓ measured, geometry shard PR-gated ─► N2 ✓ more pure policies ─► N3 breakpoint loop
 N5 ✓ token airtight ─► N4 ✓ multi-window + ✓ two-bin requests
 N9 mutation × proofs (done 2026-10-10)
-N11 ✓ shell conformance against proven cores (done 2026-11-26; GTK drafts coordination deferred); N6, N7 only on their triggers; N8 ✓, N10 ✓
+N11 ✓ shell conformance against proven cores (done 2026-11-26; GTK drafts coordination deferred); N6 ✓ (`harden-persistence-v1-baseline-and-identity`); N7 only on its trigger; N8 ✓, N10 ✓
 ```
 
 N1 and N5 landed together in `harden-kani-lane-and-draft-token`, and N2

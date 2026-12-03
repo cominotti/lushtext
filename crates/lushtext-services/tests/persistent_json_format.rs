@@ -6,16 +6,17 @@ use std::path::Path;
 
 use lushtext_model::persistence::bookmark::{BookmarkDocument, BookmarkId, BookmarkRecord};
 use lushtext_model::persistence::document_note::DocumentNoteDocument;
-use lushtext_model::persistence::draft::{DraftEntry, DraftManifest};
+use lushtext_model::persistence::draft::{BackingFreshness, DraftEntry, DraftManifest};
 use lushtext_model::persistence::folder_note::{FolderNoteDocument, FolderNoteIdentity};
 use lushtext_model::persistence::local_history::{
     LocalHistoryDocument, LocalHistorySnapshotOrigin,
 };
 use lushtext_model::persistence::migration_ledger::{MigrationKind, MigrationLedgerDocument};
 use lushtext_model::persistence::note::RichNoteBody;
+use lushtext_model::persistence::recent_document::RecentDocumentFile;
 use lushtext_model::persistence::session::{SessionData, SessionTab};
 use lushtext_model::persistence::sidecar_identity::{DocumentSidecarIdentity, stable_path_hash};
-use lushtext_model::values::{DraftId, LineIndex, SidecarId, UnixSecs};
+use lushtext_model::values::{Bytes, DraftId, FileTimestamp, LineIndex, SidecarId, UnixSecs};
 use lushtext_model::workspace::content_search::{
     ContentSearchOptions, SavedSearch, SearchHistoryEntry, SearchQuerySpec,
 };
@@ -26,9 +27,9 @@ use lushtext_services::filesystem::fixture;
 use lushtext_services::persistence::json_format::{
     self, JsonFormatError, KIND_BOOKMARK_SIDECAR, KIND_DOCUMENT_NOTE_SIDECAR, KIND_DRAFT_MANIFEST,
     KIND_FOLDER_NOTE_SIDECAR, KIND_LEGACY_WORKSPACE_NOTE_SIDECAR, KIND_LOCAL_HISTORY_INDEX,
-    KIND_MIGRATION_LEDGER, KIND_REPLACE_UNDO_CLEANUP_MARKER, KIND_REPLACE_UNDO_ENTRY,
-    KIND_REPLACE_UNDO_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY, KIND_SAVED_SEARCHES,
-    KIND_SEARCH_HISTORY, KIND_SESSION, KIND_WORKSPACE_STATE,
+    KIND_MIGRATION_LEDGER, KIND_RECENT_DOCUMENTS, KIND_REPLACE_UNDO_CLEANUP_MARKER,
+    KIND_REPLACE_UNDO_ENTRY, KIND_REPLACE_UNDO_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY,
+    KIND_SAVED_SEARCHES, KIND_SEARCH_HISTORY, KIND_SESSION, KIND_WORKSPACE_STATE,
 };
 use lushtext_services::persistence::recovery_metadata::{
     RecoveryLoadConfig, RecoveryLoadOutcome, RecoveryMetadataClass, RecoveryProblem,
@@ -123,7 +124,16 @@ fn golden_v1_fixtures_parse_supported_payloads() {
         fixture_bytes!("draft-manifest-v1.json"),
         KIND_DRAFT_MANIFEST,
     );
-    assert_eq!(manifest.drafts[0].draft_id.as_str(), "deb09d05810ef629");
+    assert_eq!(
+        manifest.drafts[0].draft_id.as_str(),
+        "923e82eb674b3aac3a2c14e33d32267c"
+    );
+
+    let recent_documents: RecentDocumentFile = parse_fixture(
+        fixture_bytes!("recent-documents-v1.json"),
+        KIND_RECENT_DOCUMENTS,
+    );
+    assert_eq!(recent_documents.entries.len(), 1);
 
     let bookmark: BookmarkDocument = parse_fixture(
         fixture_bytes!("bookmark-sidecar-v1.json"),
@@ -176,7 +186,7 @@ fn golden_v1_fixtures_parse_supported_payloads() {
         fixture_bytes!("replace-undo-manifest-v1.json"),
         KIND_REPLACE_UNDO_MANIFEST,
         &["entries", "0", "entry_file"],
-        "deb09d05810ef629.json",
+        "923e82eb674b3aac3a2c14e33d32267c.json",
     );
     assert_json_value_field(
         fixture_bytes!("replace-undo-entry-v1.json"),
@@ -468,8 +478,16 @@ fn stream_journal_from_fixtures(data_dir: &Path, entry: &[u8], body: &[u8]) {
         &journal.join("manifest.json"),
         fixture_bytes!("replace-undo-manifest-launch-v1.json"),
     );
-    fixture::write_bytes(&journal.join("deb09d05810ef629.json"), entry);
-    fixture::write_bytes(&journal.join("bodies").join("deb09d05810ef629.body"), body);
+    fixture::write_bytes(
+        &journal.join("923e82eb674b3aac3a2c14e33d32267c.json"),
+        entry,
+    );
+    fixture::write_bytes(
+        &journal
+            .join("bodies")
+            .join("923e82eb674b3aac3a2c14e33d32267c.body"),
+        body,
+    );
 }
 
 #[test]
@@ -479,7 +497,7 @@ fn stream_entry_fixtures_load_as_descriptors_and_reject_a_wrong_body() {
         entry,
         KIND_REPLACE_UNDO_STREAM_ENTRY,
         &["body_file"],
-        "deb09d05810ef629.body",
+        "923e82eb674b3aac3a2c14e33d32267c.body",
     );
 
     // Valid, and with an unknown field: active, one descriptor.
@@ -634,7 +652,12 @@ fn sample_draft_manifest(path: &Path) -> DraftManifest {
         drafts: vec![DraftEntry::file_backed(
             stable_path_hash(path),
             path,
-            lushtext_model::persistence::draft::BackingMtime::Known(UnixSecs::new(1)),
+            BackingFreshness::Verified {
+                mtime: FileTimestamp::new(UnixSecs::new(1), 0),
+                byte_size: Bytes::from_bytes(0),
+                file_identity: None,
+                backing_sha256: None,
+            },
             UnixSecs::new(2),
         )],
         cleanup_continuation: None,
