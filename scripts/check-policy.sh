@@ -205,6 +205,15 @@ run_one() {
             ./scripts/check-threshold-kinds.py --self-test
             ./scripts/check-threshold-kinds.py
             ;;
+        json-schemas)
+            echo "Checking persistent v1 JSON schemas with CUE..."
+            PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/check-json-schemas.py --self-test
+            if [[ "${CHECK_POLICY_AGGREGATE:-0}" == "1" ]]; then
+                PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/check-json-schemas.py
+            else
+                PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/check-json-schemas.py --require-cue
+            fi
+            ;;
         responsiveness-policy-sync)
             echo "Checking responsiveness lane constant sync with load policy..."
             PYTHONDONTWRITEBYTECODE=1 python3 -B ./scripts/responsiveness-smoke-driver.py check-policy-sync
@@ -607,7 +616,7 @@ case "$mode" in
             filesystem-boundary domain-value-types error-contracts \
             idiomatic-state arc-safety precommit-scope python-hygiene \
             session-hygiene settings-writes font-zoom-registration \
-            signal-connections thresholds kani-shards widget-shards \
+            signal-connections thresholds json-schemas kani-shards widget-shards \
             gtk-axioms automation-docs flatpak-permissions \
             end-user-smoke-workflow workflow-timeouts flatpak-ci-builds \
             workflow-boundaries accessibility-policy gtk-lush-policy \
@@ -641,7 +650,7 @@ case "$mode" in
             filesystem-boundary domain-value-types error-contracts \
             idiomatic-state arc-safety precommit-scope python-hygiene \
             session-hygiene settings-writes font-zoom-registration \
-            signal-connections thresholds kani-shards widget-shards \
+            signal-connections thresholds json-schemas kani-shards widget-shards \
             gtk-axioms ui-template-contract automation-docs flatpak-permissions \
             end-user-smoke-workflow workflow-timeouts flatpak-ci-builds \
             workflow-boundaries accessibility-policy gtk-lush-policy \
