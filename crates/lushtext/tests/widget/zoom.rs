@@ -474,13 +474,13 @@ fn test_focus_mode_zoom_pill_and_column_recalculation() {
         .width_traversal_count;
     settings_writes::set_uint(keys::ZOOM_LEVEL, 250);
     flush_events();
+    assert!(zoom_evidence(&window).focus_pill_revealed);
+    assert_eq!(zoom_evidence(&window).focus_pill_label, "250%");
     wait_until(Duration::from_secs(2), || {
         wait_for_painted_frame(&window);
         window.imp().markdown_preview.content_margins().0 != preview_left_100
     });
     let (preview_left_250, _) = window.imp().markdown_preview.content_margins();
-    assert!(zoom_evidence(&window).focus_pill_revealed);
-    assert_eq!(zoom_evidence(&window).focus_pill_label, "250%");
     assert_ne!(
         preview_left_250, preview_left_100,
         "Focus Mode preview-only column margins must recalculate on zoom"
