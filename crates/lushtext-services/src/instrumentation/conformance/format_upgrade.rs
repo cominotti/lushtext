@@ -27,7 +27,8 @@ use crate::persistence::format_upgrade::{
     apply_plan_with_registry, build_plan_with_registry, scan_with_registry, start_fresh,
 };
 use crate::persistence::json_format::{
-    KIND_REPLACE_UNDO_STREAM_ENTRY, KIND_SAVED_SEARCHES, KIND_SESSION, KIND_WORKSPACE_STATE,
+    KIND_DRAFT_MANIFEST, KIND_REPLACE_UNDO_STREAM_ENTRY, KIND_SAVED_SEARCHES, KIND_SESSION,
+    KIND_WORKSPACE_STATE,
 };
 
 /// Typed divergence error returned by the format-upgrade conformance driver.
@@ -93,6 +94,18 @@ fn convert_stream_entry_v0(bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError
         "version": 1,
         "data": value["data"]
     }))?)
+}
+
+fn convert_session_v0(_bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+    Ok(serde_json::to_vec_pretty(&json!({
+        "kind": KIND_SESSION,
+        "version": 1,
+        "data": {"tabs": []}
+    }))?)
+}
+
+fn fail_draft_manifest_v0(_bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+    Err(std::io::Error::other("injected draft manifest error").into())
 }
 
 /// Run one format-upgrade conformance scenario inside `root`.
@@ -278,6 +291,48 @@ fn check_guarded_group_failure(
         return Err(FormatUpgradeConformanceError::PolicyDivergence {
             scenario: "GuardedGroupConversionFailure",
             detail: "missing backup_manifest_path after guarded conversion failure".to_string(),
+        });
+    }
+
+    // Also verify cross-kind dependent batching (`Session` + `DraftManifest`).
+    let cross_dir = data_dir.join("cross-kind");
+    let cross_drafts = cross_dir.join("drafts");
+    fixture::create_dir_all(&cross_drafts);
+    let session_path = cross_dir.join("session.json");
+    let manifest_path = cross_drafts.join("manifest.json");
+    fixture::write_text(
+        &session_path,
+        &serde_json::to_string_pretty(
+            &json!({"kind": KIND_SESSION, "version": 0, "data": {"tabs": []}}),
+        )
+        .expect("json"),
+    );
+    fixture::write_text(
+        &manifest_path,
+        &serde_json::to_string_pretty(
+            &json!({"kind": KIND_DRAFT_MANIFEST, "version": 0, "data": {"drafts": []}}),
+        )
+        .expect("json"),
+    );
+    let cross_registry = ConverterRegistry::production()
+        .with_converter(KIND_SESSION, 0, 1, convert_session_v0)
+        .with_converter(KIND_DRAFT_MANIFEST, 0, 1, fail_draft_manifest_v0);
+    let cross_inventory =
+        scan_with_registry(&cross_dir, FormatScanBounds::default(), &cross_registry);
+    let cross_plan = build_plan_with_registry(&cross_inventory, &cross_registry);
+    let cross_outcome = apply_plan_with_registry(&cross_dir, &cross_plan, &cross_registry)?;
+    if cross_outcome.converted_count() != 0
+        || cross_outcome.failures.len() != 1
+        || !fixture::read_text(&session_path).contains(r#""version": 0"#)
+        || !fixture::read_text(&manifest_path).contains(r#""version": 0"#)
+    {
+        return Err(FormatUpgradeConformanceError::PolicyDivergence {
+            scenario: "GuardedGroupConversionFailure",
+            detail: format!(
+                "cross-kind guarded failure leaked partial write: converted={} failures={}",
+                cross_outcome.converted_count(),
+                cross_outcome.failures.len()
+            ),
         });
     }
     Ok(())

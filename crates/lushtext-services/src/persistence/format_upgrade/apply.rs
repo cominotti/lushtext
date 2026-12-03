@@ -15,10 +15,12 @@ use crate::persistence::format_upgrade::backup::{
     BackupSession, FormatBackupError, FormatBackupManifest, read_preservable_item_bytes,
     remove_original_after_manifest_under_guard,
 };
-use crate::persistence::format_upgrade::diagnostics::{FormatClassification, FormatItemPath};
+use crate::persistence::format_upgrade::diagnostics::{
+    FormatClassification, FormatItemPath, FormatMetadataKind,
+};
 use crate::persistence::format_upgrade::legacy::{ConverterRegistry, FormatConverterError};
 use crate::persistence::format_upgrade::plan::{
-    self, FormatPlan, FormatPlanAction, FormatPlannedItem,
+    self, FormatPlan, FormatPlanAction, FormatPlanGroupKind, FormatPlannedItem,
 };
 
 /// Typed errors returned when applying a format-upgrade plan or Start Fresh action.
@@ -293,6 +295,33 @@ fn acquire_target_guards(items: &[&FormatPlannedItem]) -> AcquiredTargetGuards {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+enum ApplyBatchKey {
+    GuardedSessionAndDrafts,
+    GuardedReplaceUndo,
+    Independent(FormatMetadataKind),
+}
+
+fn apply_batch_key(kind: FormatPlanGroupKind, metadata_kind: FormatMetadataKind) -> ApplyBatchKey {
+    match (kind, metadata_kind) {
+        (
+            FormatPlanGroupKind::Guarded,
+            FormatMetadataKind::Session
+            | FormatMetadataKind::DraftManifest
+            | FormatMetadataKind::DraftBody,
+        ) => ApplyBatchKey::GuardedSessionAndDrafts,
+        (
+            FormatPlanGroupKind::Guarded,
+            FormatMetadataKind::ReplaceUndoManifest
+            | FormatMetadataKind::ReplaceUndoEntry
+            | FormatMetadataKind::ReplaceUndoStreamEntry
+            | FormatMetadataKind::ReplaceUndoBody
+            | FormatMetadataKind::ReplaceUndoCleanupMarker,
+        ) => ApplyBatchKey::GuardedReplaceUndo,
+        _ => ApplyBatchKey::Independent(metadata_kind),
+    }
+}
+
 fn apply_convert_impl(
     data_dir: &Path,
     plan: &FormatPlan,
@@ -352,16 +381,26 @@ fn apply_convert_impl(
     let backup_result = backup.finish(data_dir)?;
     let mut converted_count = 0;
 
+    // Coalesce dependent cross-kind Guarded items (e.g., Session + DraftManifest,
+    // ReplaceUndoManifest + entries) into cohesive atomic batches before any disk
+    // replacement write begins (`M-10`).
+    let mut batches: BTreeMap<ApplyBatchKey, (FormatPlanGroupKind, Vec<&FormatPlannedItem>)> =
+        BTreeMap::new();
     for group in &plan.groups {
-        let group_items: Vec<&FormatPlannedItem> = group
+        let key = apply_batch_key(group.kind, group.metadata_kind);
+        for planned in group
             .actions
             .iter()
             .filter(|planned| matches!(planned.action, FormatPlanAction::ConvertToLatest { .. }))
-            .collect();
-        if group_items.is_empty() {
-            continue;
+        {
+            let entry = batches
+                .entry(key)
+                .or_insert_with(|| (group.kind, Vec::new()));
+            entry.1.push(planned);
         }
+    }
 
+    for (batch_kind, group_items) in batches.into_values() {
         // Stage and validate every member in memory before any disk replacement
         // write runs for the group (`M-10`).
         let mut staged = Vec::with_capacity(group_items.len());
@@ -391,7 +430,7 @@ fn apply_convert_impl(
             } else {
                 plan::policy::ItemConversionStatus::Failed
             };
-            if plan::policy::staged_group_write_allowed(group.kind, group_status, item_status) {
+            if plan::policy::staged_group_write_allowed(batch_kind, group_status, item_status) {
                 let Ok(bytes) = result else {
                     continue;
                 };
@@ -1018,6 +1057,51 @@ mod tests {
         assert_eq!(outcome.converted_count(), 0);
         assert!(fixture::read_text(&entry1).contains(r#""version": 0"#));
         assert!(fixture::read_text(&entry2).contains(r#""version": 0"#));
+    }
+
+    #[test]
+    fn cross_kind_guarded_group_conversion_error_prevents_partial_writes() {
+        use crate::persistence::json_format::{KIND_DRAFT_MANIFEST, KIND_SESSION};
+
+        fn convert_session_v0(_bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+            Ok(serde_json::to_vec_pretty(&json!({
+                "kind": KIND_SESSION,
+                "version": 1,
+                "data": {"tabs": []}
+            }))?)
+        }
+
+        fn fail_draft_manifest_v0(_bytes: &[u8]) -> Result<Vec<u8>, FormatConverterError> {
+            Err(std::io::Error::other("synthetic draft manifest failure").into())
+        }
+
+        let dir = TempDir::new().expect("temp dir");
+        let session_path = dir.path().join("session.json");
+        let drafts_dir = dir.path().join("drafts");
+        fixture::create_dir_all(&drafts_dir);
+        let manifest_path = drafts_dir.join("manifest.json");
+        write_json(
+            &session_path,
+            &json!({"kind": KIND_SESSION, "version": 0, "data": {"tabs": []}}),
+        );
+        write_json(
+            &manifest_path,
+            &json!({"kind": KIND_DRAFT_MANIFEST, "version": 0, "data": {"drafts": []}}),
+        );
+
+        let registry = ConverterRegistry::production()
+            .with_converter(KIND_SESSION, 0, 1, convert_session_v0)
+            .with_converter(KIND_DRAFT_MANIFEST, 0, 1, fail_draft_manifest_v0);
+        let inventory = scan_with_registry(dir.path(), FormatScanBounds::default(), &registry);
+        let plan = build_plan_with_registry(&inventory, &registry);
+
+        let outcome = apply_plan_with_registry(dir.path(), &plan, &registry).expect("outcome");
+
+        assert!(!outcome.is_success());
+        assert_eq!(outcome.converted_count(), 0);
+        assert_eq!(outcome.failures.len(), 1);
+        assert!(fixture::read_text(&session_path).contains(r#""version": 0"#));
+        assert!(fixture::read_text(&manifest_path).contains(r#""version": 0"#));
     }
 
     #[test]

@@ -18,6 +18,7 @@ pub use policy::{
     ReplacementPermission, ShouldQuarantine, classify_version_problem, decide_recovery_action,
 };
 pub use quarantine::copy_into_quarantine;
+pub(crate) use save::{acquire_existing_parent_target_guard, acquire_guarded_parent_and_target};
 pub use save::{
     prepare_enveloped_json_replacement, prepare_enveloped_json_replacement_accepting,
     save_enveloped_json_path, save_enveloped_json_path_accepting, save_enveloped_json_path_as,

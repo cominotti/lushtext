@@ -19,6 +19,61 @@ use crate::filesystem::{
 };
 use crate::persistence::json_format::{self, JsonEnvelopeRef};
 
+/// Ensure `path`'s parent directory exists durably and acquire its in-process
+/// [`fs_write::TargetWriteGuard`].
+///
+/// # Errors
+///
+/// Returns `MissingParent`, `CreateDir`, or `Write` if parent creation or target
+/// canonicalization/locking fails rather than proceeding unguarded.
+pub(crate) fn acquire_guarded_parent_and_target(
+    path: &Path,
+) -> Result<fs_write::TargetWriteGuard, RecoveryMetadataError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| RecoveryMetadataError::MissingParent {
+            path: path.to_path_buf(),
+        })?;
+    fs_write::create_dir_all_durable(parent).map_err(|source| {
+        RecoveryMetadataError::CreateDir {
+            path: parent.to_path_buf(),
+            source,
+        }
+    })?;
+    fs_write::TargetWriteGuard::acquire(path).map_err(|source| RecoveryMetadataError::Write {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Acquire `TargetWriteGuard` when `path`'s parent directory already exists,
+/// returning `Ok(None)` when the directory does not exist yet.
+///
+/// # Errors
+///
+/// Returns `MissingParent` or `Write` if the path has no parent or target
+/// identity resolution fails inside an existing parent directory.
+pub(crate) fn acquire_existing_parent_target_guard(
+    path: &Path,
+) -> Result<Option<fs_write::TargetWriteGuard>, RecoveryMetadataError> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .ok_or_else(|| RecoveryMetadataError::MissingParent {
+            path: path.to_path_buf(),
+        })?;
+    if !fs_metadata::exists(parent) {
+        return Ok(None);
+    }
+    fs_write::TargetWriteGuard::acquire(path)
+        .map(Some)
+        .map_err(|source| RecoveryMetadataError::Write {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
 /// Write recovery metadata through the same durable JSON path as other state.
 ///
 /// Callers should only use this after checking `replacement_allowed()` on the

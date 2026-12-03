@@ -2502,7 +2502,7 @@ projection must stand down for either workflow's suspension.
 
 - facade: `ui/window/notes/mod.rs` (**185** physical lines of the 370 budget, re-derived by `bound-notes-browser-by-budget`, which named the sliced open-editor capture as a resumption point)
 - seam value objects: `ui/window/notes/seams.rs`
-- coordination: `ui/window/notes/journal.rs` (the migration ledger), `ui/window/notes/source_execution.rs` (bounded note-source construction for both the browser and the command palette), `ui/window/notes/query_execution.rs` (the browser query), `ui/window/notes/bookmark_execution.rs` (bookmark lifecycle and editor note resolution), `ui/window/notes/editor_execution.rs` (document and folder note editors), `ui/window/notes/install_execution.rs` (`execution`, stage-order-qualified: the note body's worker profile and sliced, folded install, and where its text is read; `protected-view-inspector-and-surfaces` review M3)
+- coordination: `ui/window/notes/journal.rs` (the migration ledger), `ui/window/notes/source_execution.rs` (bounded note-source construction for both the browser and the command palette), `ui/window/notes/query_execution.rs` (the browser query), `ui/window/notes/bookmark_execution.rs` (bookmark lifecycle and editor note resolution), `ui/window/notes/editor_execution.rs` (+ `editor_execution/discard.rs` dirty-note discard confirmation using `NoteDiscardDecision`), `ui/window/notes/install_execution.rs` (`execution`, stage-order-qualified: the note body's worker profile and sliced, folded install, and where its text is read; `protected-view-inspector-and-surfaces` review M3)
 - policy: `ui/window/notes/policy.rs`
 - evidence: `ui/window/notes/evidence.rs`
 - test policy: `ui/window/notes/test_policy.rs`
@@ -2546,7 +2546,7 @@ in their own module docs so the absence is not read as an oversight:
   `test-utils`-gated override store `.agents/rules/workflow-convention.md` requires a
   migrated workflow to own: "test-only timing and limit overrides live in the workflow's
   one `test_policy.rs`, and no override storage may compile without the test feature".
-  It compiles to nothing without the feature and is not a second `policy.rs`.
+  It compiles to nothing without the feature and is not a second `policy.rs` (also holds `membership_worker_delay_ms`, driving `Add Folder` worker close-race coverage without adding any `*_for_test` declaration; `WorkspaceTreeEvidence` carries `in_flight_membership_ops`).
 
 **Nine called presentation surfaces, which are not roles**, each classified in its own
 module doc: `ui/sidebar/callbacks.rs`, `ui/sidebar/dialogs.rs`, `ui/sidebar/imp.rs`, and

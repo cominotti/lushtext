@@ -4,7 +4,7 @@
 //! for unresolved (`NeedsAttention`) or retry-exhausted (`Exhausted`) entries
 //! in `migration-ledger.json` (`M-9`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -30,6 +30,7 @@ use super::LushtextPreferences;
 pub struct MigrationDiagnosticsGroup {
     group: libadwaita::PreferencesGroup,
     rows: Rc<RefCell<Vec<libadwaita::ActionRow>>>,
+    refresh_generation: Rc<Cell<u64>>,
 }
 
 impl Default for MigrationDiagnosticsGroup {
@@ -57,6 +58,7 @@ impl MigrationDiagnosticsGroup {
         Self {
             group,
             rows: Rc::new(RefCell::new(Vec::new())),
+            refresh_generation: Rc::new(Cell::new(0)),
         }
     }
 
@@ -68,15 +70,22 @@ impl MigrationDiagnosticsGroup {
 
     /// Reload unresolved entries off the GTK thread and rebuild the row list.
     pub fn refresh(&self) {
+        let generation = self.refresh_generation.get().wrapping_add(1);
+        self.refresh_generation.set(generation);
         let this = self.clone();
         spawn_blocking_then_weak(
             &self.group,
             || migration_ledger::list_actionable_entries(&json_store::data_dir()),
-            move |_group, result| match result {
-                Ok(entries) => this.render_entries(&entries),
-                Err(error) => {
-                    tracing::warn!("Could not load pending rename migrations: {error}");
-                    this.render_error(&error.to_string());
+            move |_group, result| {
+                if this.refresh_generation.get() != generation {
+                    return;
+                }
+                match result {
+                    Ok(entries) => this.render_entries(&entries),
+                    Err(error) => {
+                        tracing::warn!("Could not load pending rename migrations: {error}");
+                        this.render_error(&error.to_string());
+                    }
                 }
             },
         );

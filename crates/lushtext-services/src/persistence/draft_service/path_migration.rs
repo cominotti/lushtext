@@ -9,7 +9,7 @@ use lushtext_model::persistence::draft::{DraftEntry, DraftOrigin};
 use lushtext_model::values::DraftId;
 
 use super::{
-    DraftSetAsideError, draft_body_path, draft_id_for_path, drafts_dir, load_manifest_recovering,
+    DraftSetAsideError, draft_body_path, draft_id_for_path, load_manifest_recovering,
     manifest_write_lock, save_manifest_locked, set_aside,
 };
 use crate::filesystem::{
@@ -215,9 +215,8 @@ fn prepare_target_and_copy(
     new_body: &Path,
     new_id: &DraftId,
 ) -> Result<(), DraftPathMigrationError> {
-    let dir = drafts_dir(data_dir);
-    let _ = fs_write::create_dir_all_durable(&dir);
-    let _guard = fs_write::TargetWriteGuard::acquire(new_body).ok();
+    let _guard =
+        crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(new_body)?;
 
     if fs_metadata::exists(new_body) {
         let displaced_secs = existing_drafts

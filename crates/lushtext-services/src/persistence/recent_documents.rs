@@ -14,6 +14,7 @@ use std::sync::{Mutex, OnceLock};
 use crate::filesystem::metadata as fs_metadata;
 use crate::filesystem::read as fs_read;
 use crate::filesystem::types::PathStatus;
+#[cfg(test)]
 use crate::filesystem::write as fs_write;
 use crate::palette::fuzzy_query::FuzzyQuery;
 use crate::persistence::app_data_layout::AppDataLocation;
@@ -158,7 +159,7 @@ pub fn save(data_dir: &Path, entries: &[RecentDocumentEntry]) -> Result<(), Rece
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = data_dir.join(RECENT_DOCUMENTS_FILE);
-    let _guard = fs_write::TargetWriteGuard::acquire(&path).ok();
+    let _guard = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&path)?;
     save_locked(data_dir, &path, entries)
 }
 
@@ -283,7 +284,11 @@ pub fn move_path_tree(
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = data_dir.join(RECENT_DOCUMENTS_FILE);
-    let _guard = fs_write::TargetWriteGuard::acquire(&path).ok();
+    let Some(_guard) =
+        crate::persistence::recovery_metadata::acquire_existing_parent_target_guard(&path)?
+    else {
+        return Ok(0);
+    };
     let mut diagnostics = Vec::new();
     let (mut file, _pruned) = load_recent_file(&path, &mut diagnostics);
     for diagnostic in &diagnostics {

@@ -504,6 +504,9 @@ pub fn run_tracked_rename<T, E: std::error::Error + Send + Sync + 'static>(
 pub fn reconcile_pending(
     data_dir: &Path,
 ) -> Result<MigrationReconcileReport, MigrationLedgerError> {
+    let operation_guard = migration_operation_lock()
+        .lock()
+        .map_err(|_| MigrationLedgerError::OperationLockPoisoned)?;
     let load = load_recovering(data_dir);
     ensure_replacement_allowed(data_dir, &load)?;
 
@@ -512,9 +515,6 @@ pub fn reconcile_pending(
         load.value.entries.iter().map(|e| e.generation).collect();
 
     for generation in generations {
-        let operation_guard = migration_operation_lock()
-            .lock()
-            .map_err(|_| MigrationLedgerError::OperationLockPoisoned)?;
         reconcile_entry_locked(data_dir, generation, &mut report, &operation_guard)?;
     }
 

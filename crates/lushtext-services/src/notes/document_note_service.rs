@@ -9,9 +9,10 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use crate::filesystem::write as fs_write;
 use crate::filesystem::{
     DirectoryScanPolicy, metadata as fs_metadata, mutate as fs_mutate, tree as fs_tree,
-    write as fs_write,
 };
 use crate::persistence::app_data_layout::{AppDataLayout, AppDataLocation};
 use crate::persistence::recovery_metadata::{
@@ -203,12 +204,11 @@ pub fn save_document(
     let path = document_notes_dir(data_dir).join(note_storage::sidecar_filename(
         &document.identity.sidecar_id,
     ));
-    if !document.note.is_empty()
-        && let Some(parent) = path.parent()
-    {
-        let _ = fs_write::create_dir_all_durable(parent);
-    }
-    let _guard = fs_write::TargetWriteGuard::acquire(&path).ok();
+    let _guard = if document.note.is_empty() {
+        crate::persistence::recovery_metadata::acquire_existing_parent_target_guard(&path)?
+    } else {
+        Some(crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(&path)?)
+    };
     save_document_guarded(data_dir, &path, document)
 }
 
@@ -239,7 +239,8 @@ pub fn delete_for_path(data_dir: &Path, path: &Path) -> Result<(), DocumentNoteE
     let identity = note_storage::resolve_document_identity(path)?;
     let sidecar_path =
         document_notes_dir(data_dir).join(note_storage::sidecar_filename(&identity.sidecar_id));
-    let _guard = fs_write::TargetWriteGuard::acquire(&sidecar_path).ok();
+    let _guard =
+        crate::persistence::recovery_metadata::acquire_existing_parent_target_guard(&sidecar_path)?;
     delete_sidecar_file(data_dir, &identity)
 }
 
@@ -311,11 +312,11 @@ pub fn move_path_tree(
         // a `?` on any of these three steps used to cause.
         // Hold TargetWriteGuard across target read -> merge -> write so a
         // concurrent save on `new_path` cannot be overwritten.
-        let outcome = {
-            if let Some(parent) = new_sidecar_path.parent() {
-                let _ = fs_write::create_dir_all_durable(parent);
-            }
-            let _guard = fs_write::TargetWriteGuard::acquire(&new_sidecar_path).ok();
+        let outcome = crate::persistence::recovery_metadata::acquire_guarded_parent_and_target(
+            &new_sidecar_path,
+        )
+        .map_err(DocumentNoteError::from)
+        .and_then(|_guard| {
             merge_document_note_target(data_dir, &new_sidecar_path, document, new_identity)
                 .and_then(|document| save_document_guarded(data_dir, &new_sidecar_path, &document))
                 .and_then(|()| {
@@ -325,7 +326,7 @@ pub fn move_path_tree(
                         remove_obsolete_sidecar(&sidecar_path)
                     }
                 })
-        };
+        });
         tally.record(&sidecar_path, outcome);
     }
 
