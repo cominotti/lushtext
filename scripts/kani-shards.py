@@ -521,6 +521,9 @@ SHARDS: dict[str, Shard] = {
     # larger half when the shard is split. Every minimap fit harness that is not
     # one of core-minimap-fit's three is named here by its prefix; the marker
     # row binning harnesses have their own shard, core-minimap-binning.
+    # PENDING DISPATCH (owed by harden-zoom-minimap-and-glyph-rendering):
+    # ui::font_zoom::policy::kani_proofs:: added here; re-measure ci_minutes and
+    # ci_peak_gib across two real CI runs before removing this marker.
     "core-geometry-policies": Shard(
         "lushtext-ui",
         (
@@ -529,6 +532,7 @@ SHARDS: dict[str, Shard] = {
             "ui::editor_page::minimap::policy::kani_proofs::native_slider_fit_",
             "ui::editor_page::minimap::policy::kani_proofs::projected_",
             "ui::editor_page::minimap::policy::kani_proofs::skipped_line_",
+            "ui::font_zoom::policy::kani_proofs::",
             "ui::window::geometry::policy::kani_proofs::",
             "ui::sidebar::width_preset::kani_proofs::",
             "ui::markdown_preview::policy::kani_proofs::",
@@ -970,6 +974,7 @@ _SHELL_LOOP = "ui::window::geometry::kani_proofs::"
 _PRESET = "ui::sidebar::width_preset::kani_proofs::"
 _MINIMAP = "ui::editor_page::minimap::policy::kani_proofs::"
 _PREVIEW = "ui::markdown_preview::policy::kani_proofs::"
+_FONT_ZOOM = "ui::font_zoom::policy::kani_proofs::"
 _BUDGET = "budgets::responsiveness_budget::kani_proofs::"
 _WRITE_BATCH = "persistence::settings_write_batch::kani_proofs::"
 _REPLACE_PROTOCOL = "search::content_search::replace::protocol::kani_proofs::"
@@ -1176,6 +1181,24 @@ ORACLES: dict[str, Oracle] = {
             _h(_PREVIEW + "preview_width_is_monotone_in_preference", 0.15, "ci"),
         ),
         functions=("clamped_preview_width",),
+    ),
+    "crates/lushtext-ui/src/ui/font_zoom/policy.rs": Oracle(
+        _CORE,
+        (
+            _h(_FONT_ZOOM + "clamp_zoom_bounds_and_idempotence", 0.10, "ci"),
+            _h(_FONT_ZOOM + "lattice_and_carries_cover_every_step_on_grid_and_residue", 0.15, "ci"),
+            _h(_FONT_ZOOM + "monospace_surface_disposition_is_total_and_excludes_minimap", 0.10, "ci"),
+            _h(_FONT_ZOOM + "emission_predicates_match_system_and_default_zoom_contract", 0.10, "ci"),
+        ),
+        functions=(
+            "monospace_surface_disposition",
+            "should_emit_monospace_rule",
+            "should_emit_unzoomed_chrome_rule",
+            "should_emit_preview_rule",
+            "clamp_zoom",
+            "lattice_of",
+            "carries",
+        ),
     ),
     "crates/lushtext-model/src/budgets/responsiveness_budget.rs": Oracle(
         _MODEL,
