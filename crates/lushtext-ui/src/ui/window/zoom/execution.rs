@@ -83,6 +83,7 @@ pub struct ZoomState {
     pub(super) menu: RefCell<Option<ZoomMenuControls>>,
     pub(super) last_announcement: RefCell<Option<String>>,
     pub(super) focus_column_after_paint: SignalSlot,
+    pub(super) minimap_resync_after_paint: SignalSlot,
 }
 
 impl ZoomState {
@@ -90,6 +91,7 @@ impl ZoomState {
     pub(crate) fn dispose(&self) {
         self.timers.invalidate_all();
         self.focus_column_after_paint.clear();
+        self.minimap_resync_after_paint.clear();
         self.menu.borrow_mut().take();
         let mut runtime = self.runtime.get();
         runtime.status = StatusZoomPhase::Hidden;
@@ -164,6 +166,17 @@ pub(super) fn setup_zoom_controls(window: &LushtextWindow) {
     settings_writes::connect_changed_for(window, keys::ZOOM_LEVEL, |window, s| {
         on_zoom_level_changed(window, clamp_zoom(s.uint(keys::ZOOM_LEVEL)));
     });
+    let weak = window.downgrade();
+    crate::ui::font_zoom::register_after_swap_listener(Box::new(move || {
+        let Some(window) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if window.imp().shell_flags().is_disposing() {
+            return glib::ControlFlow::Break;
+        }
+        schedule_active_editor_geometry_resync_after_zoom(&window);
+        glib::ControlFlow::Continue
+    }));
 }
 
 /// Install `Ctrl+Scroll` (`PropagationPhase::Capture`, `BOTH_AXES`, non-kinetic)
@@ -280,6 +293,7 @@ pub(super) fn on_zoom_level_changed(window: &LushtextWindow, new_zoom: u32) {
     if focus_active {
         refresh_focus_mode_columns_after_zoom(window);
     }
+    schedule_active_editor_geometry_resync_after_zoom(window);
     if window.imp().preview().is_active() {
         window
             .imp()
@@ -462,6 +476,56 @@ fn refresh_focus_mode_columns_after_zoom(window: &LushtextWindow) {
             .focus_column_after_paint
             .replace(&clock, id);
     }
+}
+
+fn resync_active_editor_minimap_now(window: &LushtextWindow) {
+    if window.imp().shell_flags().is_disposing() {
+        return;
+    }
+    if let Some(editor) = window.active_editor()
+        && editor.is_mapped()
+        && editor.source_view().is_mapped()
+        && editor.view_shows_document()
+    {
+        editor.sync_minimap_view_geometry();
+        editor.schedule_dynamic_overscroll_update();
+        editor.arm_minimap_refresh();
+    }
+}
+
+fn schedule_active_editor_geometry_resync_after_zoom(window: &LushtextWindow) {
+    if window.imp().shell_flags().is_disposing() {
+        return;
+    }
+    resync_active_editor_minimap_now(window);
+    let Some(clock) = window.frame_clock() else {
+        return;
+    };
+    let weak = window.downgrade();
+    let id = clock.connect_after_paint(move |_| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        if window.imp().shell_flags().is_disposing() {
+            window.imp().zoom.minimap_resync_after_paint.clear();
+            return;
+        }
+        if crate::ui::font_zoom::swap_pending() {
+            return;
+        }
+        window.imp().zoom.minimap_resync_after_paint.clear();
+        let weak_idle = window.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(window) = weak_idle.upgrade() {
+                resync_active_editor_minimap_now(&window);
+            }
+        });
+    });
+    window
+        .imp()
+        .zoom
+        .minimap_resync_after_paint
+        .replace(&clock, id);
 }
 
 fn announce_zoom_change(window: &LushtextWindow, zoom: u32) {

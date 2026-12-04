@@ -873,3 +873,134 @@ fn test_minimap_marker_work_fits_the_budgets_at_131072_markers() {
         flush_events();
     }
 }
+
+#[test]
+fn test_minimap_width_stays_capped_across_zoom_and_custom_font() {
+    ensure_gtk_init();
+    let _app = test_application();
+    let settings = lushtext_ui::ui::settings_writes::shared();
+    let orig_show = settings.boolean(keys::SHOW_MINIMAP);
+    let orig_zoom = settings.uint(keys::ZOOM_LEVEL);
+    let orig_sys = settings.boolean(keys::USE_SYSTEM_FONT);
+    let orig_custom = settings.string(keys::CUSTOM_FONT);
+
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    let page = LushtextEditorPage::new();
+    let body: String = (0..400)
+        .map(|i| format!("line {i:03}: {}", "W".repeat(120)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    page.buffer().set_text(&body);
+    let window = present(&page, 600);
+
+    for zoom in [50, 110, 160, 260, 400] {
+        lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, zoom);
+        wait_until(Duration::from_secs(3), || {
+            !lushtext_ui::ui::font_zoom::swap_pending()
+        });
+        flush_events();
+        let map = page.minimap_source_map_widget().expect("source map");
+        let w = map.width();
+        assert!(
+            w > 0 && w <= 160,
+            "minimap width {w} must stay capped at <= 160 under zoom {zoom}%"
+        );
+        assert!(!lushtext_ui::ui::font_zoom::is_monospace_managed(&map));
+        assert!(
+            map.css_classes().iter().all(
+                |c| !c.starts_with("lushtext-font-") && !c.starts_with("lushtext-chrome-font-")
+            )
+        );
+    }
+
+    lushtext_ui::ui::settings_writes::set_boolean(keys::USE_SYSTEM_FONT, false);
+    lushtext_ui::ui::settings_writes::set_string(keys::CUSTOM_FONT, "Monospace 20");
+    wait_until(Duration::from_secs(3), || {
+        !lushtext_ui::ui::font_zoom::swap_pending()
+    });
+    flush_events();
+    let map = page.minimap_source_map_widget().expect("source map");
+    let w = map.width();
+    assert!(
+        w > 0 && w <= 160,
+        "minimap width {w} must stay capped at <= 160 under Monospace 20 @ 400%"
+    );
+
+    window.destroy();
+    flush_events();
+    lushtext_ui::ui::settings_writes::set_boolean(keys::USE_SYSTEM_FONT, orig_sys);
+    lushtext_ui::ui::settings_writes::set_string(keys::CUSTOM_FONT, orig_custom.as_str());
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, orig_zoom);
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, orig_show);
+    flush_events();
+}
+
+#[test]
+fn test_minimap_resyncs_geometry_after_zoom_steps() {
+    ensure_gtk_init();
+    let window = crate::common::test_window();
+    let settings = lushtext_ui::ui::settings_writes::shared();
+    let orig_show = settings.boolean(keys::SHOW_MINIMAP);
+    let orig_zoom = settings.uint(keys::ZOOM_LEVEL);
+
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+    window.new_tab();
+    window.set_default_size(1100, 760);
+    window.present();
+    flush_events();
+
+    let editor = crate::common::active_editor(&window);
+    let body: String = (0..500)
+        .map(|i| format!("line {i:03}: {}", "abc ".repeat(24)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    editor.buffer().set_text(&body);
+
+    wait_until(Duration::from_secs(5), || {
+        editor.is_mapped()
+            && editor.source_view().is_mapped()
+            && editor
+                .minimap_source_map_widget()
+                .is_some_and(|m| m.width() > 0)
+            && !editor.minimap_evidence().work_pending
+    });
+
+    if let Some(vadj) = editor.source_view().vadjustment() {
+        let mid = ((vadj.upper() - vadj.page_size()).max(0.0)) * 0.5;
+        vadj.set_value(mid);
+        flush_events();
+    }
+
+    let before_evidence = editor.minimap_evidence();
+    assert!(before_evidence.viewport_bounds.is_some());
+    assert!(before_evidence.source_map_bounds_in_shell.is_some());
+
+    for zoom in [115, 200, 100] {
+        lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, zoom);
+        wait_until(Duration::from_secs(3), || {
+            !lushtext_ui::ui::font_zoom::swap_pending()
+        });
+        wait_until(Duration::from_secs(3), || {
+            !editor.minimap_evidence().work_pending
+        });
+        flush_events();
+        let map = editor.minimap_source_map_widget().expect("source map");
+        let w = map.width();
+        assert!(
+            w > 0 && w <= 160,
+            "minimap width {w} exceeded cap 160 after zoom {zoom}%"
+        );
+        let ev = editor.minimap_evidence();
+        let vp = ev.viewport_bounds.expect("viewport bounds");
+        let sm = ev.source_map_bounds_in_shell.expect("source map bounds");
+        assert!(vp.y >= 0.0 && vp.y + vp.height <= sm.height + 1.0);
+        assert!(vp.x + vp.width <= sm.width + 16.0);
+    }
+
+    window.destroy();
+    flush_events();
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, orig_zoom);
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, orig_show);
+    flush_events();
+}

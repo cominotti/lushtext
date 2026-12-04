@@ -7616,7 +7616,7 @@ fn test_minimap_geometry_tracks_sidebar_width_reflow_with_word_wrap() {
     });
     let after = minimap_geometry_snapshot(&editor);
 
-    assert_eq!(after.editor_wrap_mode, gtk4::WrapMode::Word);
+    assert_eq!(after.editor_wrap_mode, gtk4::WrapMode::WordChar);
     assert_eq!(
         after.source_map_wrap_mode,
         gtk4::WrapMode::None,
@@ -7687,7 +7687,7 @@ fn run_minimap_top_anchor_sidebar_reflow_case(
     put_editor_at_top_left(&editor);
 
     let expected_wrap_mode = if word_wrap {
-        gtk4::WrapMode::Word
+        gtk4::WrapMode::WordChar
     } else {
         gtk4::WrapMode::None
     };

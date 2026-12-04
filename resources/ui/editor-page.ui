@@ -41,10 +41,17 @@ corresponding .blp file and regenerate this file with blueprint-compiler.
               </object>
             </child>
             <child>
-              <object class="GtkOverlay" id="minimap_overlay">
-                <property name="visible">false</property>
+              <object class="GtkLushClipBin" id="minimap_width_cap">
                 <property name="hexpand">false</property>
                 <property name="vexpand">true</property>
+                <property name="max-width">160</property>
+                <property name="child">
+                  <object class="GtkOverlay" id="minimap_overlay">
+                    <property name="visible">false</property>
+                    <property name="hexpand">false</property>
+                    <property name="vexpand">true</property>
+                  </object>
+                </property>
               </object>
             </child>
           </object>

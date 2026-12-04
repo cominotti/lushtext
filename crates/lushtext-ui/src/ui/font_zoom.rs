@@ -5,10 +5,13 @@
 //!
 //! **Cross-cutting coordination, no role** (`WFR-FONT-ZOOM`, cross-cutting). It serves the zoom actions, the
 //! font preferences (`ui/theme.rs`) and every surface that renders text in
-//! the editor font: each editor's source view, and every application widget
-//! carrying `.monospace` (search-result labels, the file peek, the minimap,
-//! Markdown code blocks and image fallbacks, the notes and local-history
-//! previews, the Line Inspector). Its pure half is [`policy`].
+//! the editor font: each editor's source view, zoomable monospace surfaces
+//! (Markdown code blocks and image fallbacks, notes and local-history previews,
+//! the Line Inspector, and the peek editor view) via [`follow_editor_font_monospace`],
+//! and unzoomed chrome monospace surfaces (search-result labels, peek path header)
+//! via [`apply_unzoomed_monospace`]. The minimap (`sourceview5::Map`) is
+//! excluded from both registries and keeps its fixed `BuilderBlocks` CSS
+//! (`ledger A139`). Its pure half is [`policy`].
 //!
 //! A reload of a display `GtkCssProvider` revalidates every widget of every
 //! window, even with unchanged text, and its cost grows with the widgets open
@@ -152,7 +155,10 @@ impl SwapPhase {
 struct State {
     phase: RegistryPhase,
     widgets: Vec<glib::WeakRef<gtk4::Widget>>,
+    chrome_widgets: Vec<glib::WeakRef<gtk4::Widget>>,
     pruned_len: usize,
+    chrome_pruned_len: usize,
+    after_swap_listeners: Vec<Box<dyn Fn() -> glib::ControlFlow>>,
     evidence: FontZoomEvidence,
 }
 
@@ -187,10 +193,14 @@ thread_local! {
 pub struct FontZoomEvidence {
     /// Registrations made.
     pub registered: u64,
-    /// Registered widgets still alive at the last count.
+    /// Registered zoomable widgets still alive at the last count.
     pub live: usize,
+    /// Registered unzoomed-chrome widgets still alive at the last count.
+    pub chrome_live: usize,
     /// Class swaps run (one per zoom step or generation change).
     pub swaps: u64,
+    /// Generation class swaps run on unzoomed-chrome widgets.
+    pub chrome_swaps: u64,
     /// Widgets whose class the last swap changed.
     pub last_swap_widgets: usize,
     /// How long the last swap's class changes took, µs (the re-layout runs in
@@ -202,8 +212,10 @@ pub struct FontZoomEvidence {
     pub generation: FontZoomGeneration,
     /// The generation loaded but not yet swapped in, if any.
     pub pending_generation: Option<FontZoomGeneration>,
-    /// The class every registered widget carries.
+    /// The class every registered zoomable widget carries.
     pub current_class: Option<String>,
+    /// The generation class every registered unzoomed-chrome widget carries.
+    pub current_chrome_class: Option<String>,
 }
 
 /// Create the two display providers, once per process. Later calls (another
@@ -275,9 +287,12 @@ pub fn follow_preview_zoom(widget: &impl IsA<gtk4::Widget>) {
 
 /// Give `widget` GTK's monospace font and make it follow the editor font and
 /// zoom: `gtk_text_view_set_monospace` for a text view, the `monospace` class
-/// otherwise. The only way application code adds `.monospace`.
+/// otherwise. Excludes `sourceview5::Map` (`ledger A139`).
 pub fn follow_editor_font_monospace(widget: &impl IsA<gtk4::Widget>) {
     let widget = widget.upcast_ref::<gtk4::Widget>();
+    if widget.is::<sourceview5::Map>() {
+        return;
+    }
     if let Some(view) = widget.downcast_ref::<gtk4::TextView>() {
         view.set_monospace(true);
     }
@@ -285,7 +300,36 @@ pub fn follow_editor_font_monospace(widget: &impl IsA<gtk4::Widget>) {
     follow_editor_font(widget);
 }
 
-/// Whether `widget` is registered.
+/// Give auxiliary chrome `widget` GTK's monospace font and the editor's
+/// unzoomed base font without subscribing to global zoom changes.
+///
+/// The widget receives `.monospace` and `lushtext-chrome-font-<g>`, swapping
+/// only when the configured base font generation changes (never on zoom steps).
+/// Excludes `sourceview5::Map` (`ledger A139`).
+pub fn apply_unzoomed_monospace(widget: &impl IsA<gtk4::Widget>) {
+    let widget = widget.upcast_ref::<gtk4::Widget>();
+    if widget.is::<sourceview5::Map>() {
+        return;
+    }
+    if let Some(view) = widget.downcast_ref::<gtk4::TextView>() {
+        view.set_monospace(true);
+    }
+    widget.add_css_class("monospace");
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        if let Some(class) = state.evidence.current_chrome_class.clone() {
+            widget.add_css_class(&class);
+        }
+        state.chrome_widgets.push(widget.downgrade());
+        state.evidence.registered = state.evidence.registered.saturating_add(1);
+        if state.chrome_widgets.len() >= state.chrome_pruned_len.max(PRUNE_FLOOR).saturating_mul(2)
+        {
+            prune_chrome(&mut state);
+        }
+    });
+}
+
+/// Whether `widget` is registered for zoomable font classes.
 #[must_use]
 pub fn is_registered(widget: &impl IsA<gtk4::Widget>) -> bool {
     let widget = widget.upcast_ref::<gtk4::Widget>();
@@ -298,6 +342,35 @@ pub fn is_registered(widget: &impl IsA<gtk4::Widget>) -> bool {
     })
 }
 
+/// Whether `widget` is registered for unzoomed chrome font classes.
+#[must_use]
+pub fn is_unzoomed_chrome_registered(widget: &impl IsA<gtk4::Widget>) -> bool {
+    let widget = widget.upcast_ref::<gtk4::Widget>();
+    STATE.with(|state| {
+        state
+            .borrow()
+            .chrome_widgets
+            .iter()
+            .any(|weak| weak.upgrade().as_ref() == Some(widget))
+    })
+}
+
+/// Whether `widget` is managed by either [`follow_editor_font`] /
+/// [`follow_editor_font_monospace`] or [`apply_unzoomed_monospace`].
+#[must_use]
+pub fn is_monospace_managed(widget: &impl IsA<gtk4::Widget>) -> bool {
+    is_registered(widget) || is_unzoomed_chrome_registered(widget)
+}
+
+/// Register a callback notified after each completed class/generation swap. Return
+/// `ControlFlow::Continue` to keep receiving notifications or
+/// `ControlFlow::Break` to unregister.
+pub fn register_after_swap_listener(callback: Box<dyn Fn() -> glib::ControlFlow>) {
+    STATE.with(|state| {
+        state.borrow_mut().after_swap_listeners.push(callback);
+    });
+}
+
 /// The registry's observable state (counts the live widgets; changes nothing).
 #[must_use]
 pub fn evidence() -> FontZoomEvidence {
@@ -306,6 +379,11 @@ pub fn evidence() -> FontZoomEvidence {
         let mut evidence = state.evidence.clone();
         evidence.live = state
             .widgets
+            .iter()
+            .filter(|weak| weak.upgrade().is_some())
+            .count();
+        evidence.chrome_live = state
+            .chrome_widgets
             .iter()
             .filter(|weak| weak.upgrade().is_some())
             .count();
@@ -372,7 +450,7 @@ pub(crate) fn apply(base: &BaseFont, zoom: u32) {
     match plan {
         Plan::Nothing | Plan::RetargetPending => {}
         Plan::Swap(from, to) => {
-            crate::ui::editor_page::restyle::restyle_everywhere(|| swap(&from, &to, zoom));
+            crate::ui::editor_page::restyle::restyle_everywhere(|| swap(&from, &to, zoom, None));
         }
         Plan::Load => load(base, zoom),
     }
@@ -443,15 +521,27 @@ fn load(base: &BaseFont, zoom: u32) {
         if let Some(number) = current_gen {
             state.evidence.generation = number;
             state.evidence.current_class = current_class;
+            state.evidence.current_chrome_class = Some(policy::unzoomed_chrome_class(number));
         }
         first
     });
     if first {
-        // Widgets registered before the first load take the class now.
-        let class = STATE.with(|state| state.borrow().evidence.current_class.clone());
+        // Widgets registered before the first load take their classes now.
+        let (class, chrome_class) = STATE.with(|state| {
+            let evidence = &state.borrow().evidence;
+            (
+                evidence.current_class.clone(),
+                evidence.current_chrome_class.clone(),
+            )
+        });
         if let Some(class) = class {
             for widget in live_widgets() {
                 widget.add_css_class(&class);
+            }
+        }
+        if let Some(chrome_class) = chrome_class {
+            for widget in live_chrome_widgets() {
+                widget.add_css_class(&chrome_class);
             }
         }
         return;
@@ -572,23 +662,28 @@ fn swap_pending_generation() {
         };
         let generation_number = generation.number;
         let to = policy::zoom_class(generation_number, target_zoom);
+        let to_chrome = policy::unzoomed_chrome_class(generation_number);
         *current = generation;
         *active_zoom = target_zoom;
         state.evidence.generation = generation_number;
-        Some((from, to, target_zoom))
+        Some((from, to, target_zoom, to_chrome))
     });
-    if let Some((from, to, zoom)) = swap_to {
-        crate::ui::editor_page::restyle::restyle_everywhere(|| swap(&from, &to, zoom));
+    if let Some((from, to, zoom, to_chrome)) = swap_to {
+        crate::ui::editor_page::restyle::restyle_everywhere(|| {
+            swap(&from, &to, zoom, Some(&to_chrome));
+        });
     }
 }
 
-/// Move every live registered widget from class `from` to `to`.
-fn swap(from: &str, to: &str, zoom: u32) {
+/// Move every live registered widget from class `from` to `to`, and update
+/// unzoomed chrome widgets when a new `FontZoomGeneration` swaps in.
+fn swap(from: &str, to: &str, zoom: u32, next_chrome_class: Option<&str>) {
     let _span = crate::ui::responsiveness_probe::PostOpenSpan::begin("post_open_font_swap");
     let started = std::time::Instant::now();
-    let widgets = STATE.with(|state| {
+    let (widgets, chrome_swap) = STATE.with(|state| {
         let mut state = state.borrow_mut();
         prune(&mut state);
+        prune_chrome(&mut state);
         state.evidence.current_class = Some(to.to_owned());
         if let RegistryPhase::Installed {
             active: ActiveFontPhase::Loaded { zoom: active, .. },
@@ -597,25 +692,83 @@ fn swap(from: &str, to: &str, zoom: u32) {
         {
             *active = zoom;
         }
-        state
+        let chrome_swap = next_chrome_class.and_then(|to_chrome| {
+            let from_chrome = state
+                .evidence
+                .current_chrome_class
+                .clone()
+                .unwrap_or_default();
+            if from_chrome == to_chrome {
+                return None;
+            }
+            state.evidence.current_chrome_class = Some(to_chrome.to_owned());
+            let targets = state
+                .chrome_widgets
+                .iter()
+                .filter_map(glib::WeakRef::upgrade)
+                .collect::<Vec<_>>();
+            Some((from_chrome, to_chrome.to_owned(), targets))
+        });
+        let widgets = state
             .widgets
             .iter()
             .filter_map(glib::WeakRef::upgrade)
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        (widgets, chrome_swap)
     });
     for widget in &widgets {
         if !from.is_empty() {
             widget.remove_css_class(from);
         }
         widget.add_css_class(to);
+        if widget.is_mapped()
+            && let Some(view) = widget.downcast_ref::<gtk4::TextView>()
+        {
+            // Keep GtkTextView line validation queued before paint (ledger A37).
+            view.queue_allocate();
+        }
     }
+    let chrome_swapped = if let Some((from_chrome, to_chrome, chrome_widgets)) = chrome_swap {
+        for widget in &chrome_widgets {
+            if !from_chrome.is_empty() {
+                widget.remove_css_class(&from_chrome);
+            }
+            widget.add_css_class(&to_chrome);
+            if widget.is_mapped()
+                && let Some(view) = widget.downcast_ref::<gtk4::TextView>()
+            {
+                view.queue_allocate();
+            }
+        }
+        true
+    } else {
+        false
+    };
     let micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
-    STATE.with(|state| {
-        let evidence = &mut state.borrow_mut().evidence;
-        evidence.swaps = evidence.swaps.saturating_add(1);
-        evidence.last_swap_widgets = widgets.len();
-        evidence.last_swap_us = micros;
+    let listeners = STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.evidence.swaps = state.evidence.swaps.saturating_add(1);
+        if chrome_swapped {
+            state.evidence.chrome_swaps = state.evidence.chrome_swaps.saturating_add(1);
+        }
+        state.evidence.last_swap_widgets = widgets.len();
+        state.evidence.last_swap_us = micros;
+        std::mem::take(&mut state.after_swap_listeners)
     });
+    if !listeners.is_empty() {
+        let kept: Vec<_> = listeners
+            .into_iter()
+            .filter(|cb| matches!(cb(), glib::ControlFlow::Continue))
+            .collect();
+        if !kept.is_empty() {
+            STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                let mut merged = kept;
+                merged.append(&mut state.after_swap_listeners);
+                state.after_swap_listeners = merged;
+            });
+        }
+    }
 }
 
 fn live_widgets() -> Vec<gtk4::Widget> {
@@ -629,7 +782,23 @@ fn live_widgets() -> Vec<gtk4::Widget> {
     })
 }
 
+fn live_chrome_widgets() -> Vec<gtk4::Widget> {
+    STATE.with(|state| {
+        state
+            .borrow()
+            .chrome_widgets
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .collect()
+    })
+}
+
 fn prune(state: &mut State) {
     state.widgets.retain(|weak| weak.upgrade().is_some());
     state.pruned_len = state.widgets.len();
+}
+
+fn prune_chrome(state: &mut State) {
+    state.chrome_widgets.retain(|weak| weak.upgrade().is_some());
+    state.chrome_pruned_len = state.chrome_widgets.len();
 }

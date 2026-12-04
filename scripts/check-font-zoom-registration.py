@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 RUST_ROOT = "crates/lushtext-ui/src"
 BLUEPRINT_ROOT = "resources/ui"
 REGISTRY = "crates/lushtext-ui/src/ui/font_zoom.rs"
+MINIMAP_PREFIX = "crates/lushtext-ui/src/ui/editor_page/minimap/"
 
 # (Blueprint file, widget id) -> the Rust file that registers it.
 BLUEPRINT_SITES = {
@@ -40,6 +41,16 @@ BLUEPRINT_SITES = {
         "crates/lushtext-ui/src/ui/editor_page/protected_view/inspector.rs"
     ),
 }
+
+FORBIDDEN_MINIMAP_HELPERS = (
+    (
+        re.compile(r"(?:follow_editor_font(?:_monospace)?|apply_unzoomed_monospace)\s*\([^)]*\)"),
+        "font_zoom registration helper in minimap directory",
+    ),
+)
+FORBIDDEN_SOURCE_MAP_CALL = re.compile(
+    r"(?:follow_editor_font(?:_monospace)?|apply_unzoomed_monospace)\s*\([^)]*\bsource_map\b[^)]*\)"
+)
 
 RUST_PATTERNS = (
     (re.compile(r"\.add_css_class\(\s*\"monospace\"\s*\)"), 'add_css_class("monospace")'),
@@ -110,8 +121,20 @@ def rust_findings(path: str, text: str) -> list[str]:
         for match in pattern.finditer(code):
             found.append(
                 f"{path}:{line_of(code, match.start())}: {label} outside ui/font_zoom.rs; "
-                "use font_zoom::follow_editor_font_monospace so the widget follows the zoom"
+                "use font_zoom::follow_editor_font_monospace or apply_unzoomed_monospace"
             )
+    if path.startswith(MINIMAP_PREFIX):
+        for pattern, label in FORBIDDEN_MINIMAP_HELPERS:
+            for match in pattern.finditer(code):
+                found.append(
+                    f"{path}:{line_of(code, match.start())}: {label}; "
+                    "sourceview5::Map keeps fixed BuilderBlocks CSS (ledger A139)"
+                )
+    for match in FORBIDDEN_SOURCE_MAP_CALL.finditer(code):
+        found.append(
+            f"{path}:{line_of(code, match.start())}: registering source_map with font_zoom "
+            "(ledger A139)"
+        )
     return found
 
 
@@ -134,7 +157,7 @@ def enclosing_object(code: str, offset: int) -> str | None:
 def registers(rust_text: str, widget_id: str) -> bool:
     code = strip_line_comments(rust_text)
     return re.search(
-        rf"follow_editor_font(?:_monospace)?\(\s*&\*?\s*(?:self|imp)\.{re.escape(widget_id)}\b",
+        rf"(?:follow_editor_font(?:_monospace)?|apply_unzoomed_monospace)\(\s*&\*?\s*(?:self|imp)\.{re.escape(widget_id)}\b",
         code,
     ) is not None
 
@@ -200,6 +223,22 @@ def self_test() -> int:
     expect("comment", {site: '// label.add_css_class("monospace");\n'}, False)
     expect("other class", {site: 'label.add_css_class("monospace-ish");\n'}, False)
     expect("helper", {site: "font_zoom::follow_editor_font_monospace(&label);\n"}, False)
+    expect("unzoomed chrome helper", {site: "font_zoom::apply_unzoomed_monospace(&label);\n"}, False)
+    expect(
+        "minimap helper banned",
+        {f"{MINIMAP_PREFIX}watch.rs": "font_zoom::follow_editor_font_monospace(&view);\n"},
+        True,
+    )
+    expect(
+        "minimap unzoomed banned",
+        {f"{MINIMAP_PREFIX}watch.rs": "font_zoom::apply_unzoomed_monospace(&view);\n"},
+        True,
+    )
+    expect(
+        "source_map argument banned",
+        {site: "font_zoom::apply_unzoomed_monospace(&source_map);\n"},
+        True,
+    )
     expect("registry", {REGISTRY: 'widget.add_css_class("monospace");\n'}, False)
     expect("set false", {site: "view.set_monospace(false);\n"}, False)
     expect("builder", {site: "gtk4::TextView::builder().monospace(true).build();\n"}, True)

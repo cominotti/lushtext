@@ -305,7 +305,7 @@ impl LushtextWorkspaceSection {
         path_label.set_xalign(0.0);
         path_label.set_wrap(true);
         path_label.add_css_class("dim-label");
-        crate::ui::font_zoom::follow_editor_font_monospace(&path_label);
+        crate::ui::font_zoom::apply_unzoomed_monospace(&path_label);
         accessibility::set_labelled_description(
             &path_label,
             "Peek file path",

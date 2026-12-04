@@ -363,7 +363,7 @@ impl LushtextEditorPage {
     }
 
     /// Debounce marker recomputation after search, edits, or viewport changes.
-    pub(super) fn arm_minimap_refresh(&self) {
+    pub(crate) fn arm_minimap_refresh(&self) {
         self.imp().minimap.refresh.pending.set(true);
 
         self.imp().minimap.refresh.debounce.schedule(

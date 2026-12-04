@@ -1038,7 +1038,7 @@ fn test_minimap_wrapped_classifier_uses_live_estimated_bytes_without_text_scan()
     page.source_view().set_wrap_mode(gtk4::WrapMode::None);
     page.set_memory_estimate_for_test(Some(u64::MAX));
     assert!(!page.minimap_evidence().wrapped_layout_analysis_required);
-    page.source_view().set_wrap_mode(gtk4::WrapMode::Word);
+    page.source_view().set_wrap_mode(gtk4::WrapMode::WordChar);
     page.set_memory_estimate_for_test(None);
 
     page.buffer()
@@ -3137,7 +3137,7 @@ fn test_minimap_source_map_stays_unwrapped_across_editor_wrap_mode_changes() {
     let page = LushtextEditorPage::new();
     let source_map = minimap_source_map(&page);
 
-    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::Word);
+    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::WordChar);
     assert_eq!(source_map.wrap_mode(), gtk4::WrapMode::None);
 
     settings
@@ -3152,7 +3152,7 @@ fn test_minimap_source_map_stays_unwrapped_across_editor_wrap_mode_changes() {
         .set_boolean(keys::WORD_WRAP, true)
         .expect("re-enable word wrap");
     wait_until(std::time::Duration::from_secs(2), || {
-        page.source_view().wrap_mode() == gtk4::WrapMode::Word
+        page.source_view().wrap_mode() == gtk4::WrapMode::WordChar
             && source_map.wrap_mode() == gtk4::WrapMode::None
     });
 }
@@ -4780,8 +4780,8 @@ fn test_search_show_hide_cycle() {
 fn test_settings_word_wrap_default_enabled() {
     ensure_gtk_init();
     let page = LushtextEditorPage::new();
-    // Schema default: word-wrap = true → WrapMode::Word
-    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::Word);
+    // Schema default: word-wrap = true → WrapMode::WordChar
+    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::WordChar);
 }
 
 #[test]

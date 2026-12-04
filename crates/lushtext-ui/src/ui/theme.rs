@@ -92,6 +92,14 @@ pub fn display_providers_added() -> usize {
 }
 
 /// Load the application CSS and set up the font customization provider.
+/// Align Pango glyph ink bounds with hinted rasterization on 1x GPU renderers
+/// (`ledger A138`).
+fn apply_hinted_glyph_metrics(display: &gdk4::Display) {
+    let gtk_settings = gtk4::Settings::for_display(display);
+    gtk_settings.set_gtk_font_rendering(gtk4::FontRendering::Manual);
+    gtk_settings.set_gtk_hint_font_metrics(true);
+}
+
 /// Must be called after GTK is initialized (i.e. during startup). The
 /// display-wide providers and their settings handlers are installed by the
 /// first call in the process; a later call (another application instance)
@@ -101,6 +109,7 @@ pub(crate) fn load_css() {
     let first_install = !crate::ui::font_zoom::is_installed();
 
     if first_install {
+        apply_hinted_glyph_metrics(&display);
         let css_provider = gtk4::CssProvider::new();
         css_provider.load_from_resource("/dev/cominotti/lushtext/style/style.css");
         add_display_provider(

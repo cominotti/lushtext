@@ -245,7 +245,7 @@ fn test_a_zoom_step_reloads_no_provider_and_swaps_exactly_the_registered_classes
     );
     let class = after.current_class.expect("class");
     assert!(class.ends_with("-zoom-110"), "{class}");
-    assert_eq!(zoom_classes(editor.source_view()), vec![class.clone()]);
+    assert_eq!(zoom_classes(editor.source_view()), vec![class]);
     for label in crate::common::every_widget()
         .into_iter()
         .filter(|widget| widget.is_ancestor(&other))
@@ -255,12 +255,12 @@ fn test_a_zoom_step_reloads_no_provider_and_swaps_exactly_the_registered_classes
             "unrelated widgets keep no class"
         );
     }
-    // The minimap (shown by default) follows too.
+    // The minimap keeps its fixed BuilderBlocks CSS (`ledger A139`).
     assert!(
         crate::common::every_widget()
             .iter()
-            .filter(|widget| widget.has_css_class("minimap-view"))
-            .all(|map| zoom_classes(map) == vec![class.clone()])
+            .filter(|widget| widget.has_css_class("minimap-view") || widget.is::<sourceview5::Map>())
+            .all(|map| zoom_classes(map).is_empty() && !font_zoom::is_monospace_managed(map))
     );
     activate_action(&window, "zoom-reset");
     other.destroy();
@@ -321,7 +321,7 @@ fn test_every_surface_computes_main_s_font_in_every_state() {
             .any(|widget| widget.has_css_class("markdown-code-block-view"))
     });
     let widgets = surfaces(&editor);
-    assert!(widgets.len() >= 3, "editor, minimap and preview widgets");
+    assert!(widgets.len() >= 2, "editor and preview monospace widgets");
 
     assert_matches_legacy(&window, &widgets, "100 % system font");
     settings_writes::set_boolean(keys::USE_SYSTEM_FONT, false);
@@ -500,5 +500,101 @@ fn test_two_windows_font_change_and_an_off_grid_zoom() {
     assert!(stepped.current_class.expect("class").ends_with("-zoom-75"));
     assert_eq!(settings_writes::shared().uint(keys::ZOOM_LEVEL), 75);
     second.destroy();
+    reset_font_settings();
+}
+
+#[test]
+fn test_minimap_exclusion_unzoomed_chrome_and_manual_hint_metrics() {
+    ensure_gtk_init();
+    let window = test_window();
+    present_window(&window);
+    reset_font_settings();
+
+    let display = gtk4::gdk::Display::default().expect("display");
+    let gtk_settings = gtk4::Settings::for_display(&display);
+    assert_eq!(
+        gtk_settings.gtk_font_rendering(),
+        gtk4::FontRendering::Manual,
+        "theme::load_css must pin FontRendering::Manual (ledger A138)"
+    );
+    assert!(
+        gtk_settings.is_gtk_hint_font_metrics(),
+        "theme::load_css must pin gtk-hint-font-metrics = true (ledger A138)"
+    );
+
+    let source_map = sourceview5::Map::new();
+    font_zoom::follow_editor_font_monospace(&source_map);
+    font_zoom::apply_unzoomed_monospace(&source_map);
+    assert!(!font_zoom::is_monospace_managed(&source_map));
+    assert!(
+        source_map
+            .css_classes()
+            .iter()
+            .all(|c| !c.starts_with("lushtext-font-") && !c.starts_with("lushtext-chrome-font-"))
+    );
+    assert!(zoom_classes(&source_map).is_empty());
+
+    let chrome_label = gtk4::Label::new(Some("path/to/file.rs:42"));
+    font_zoom::apply_unzoomed_monospace(&chrome_label);
+    assert!(font_zoom::is_unzoomed_chrome_registered(&chrome_label));
+    assert!(!font_zoom::is_registered(&chrome_label));
+    assert!(chrome_label.has_css_class("monospace"));
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("chrome.txt");
+    fixture::write_text(&path, "zoom check\n");
+    let editor = open_loaded(&window, &path);
+    let chrome_host = gtk4::Window::builder().child(&chrome_label).build();
+    present_window(&chrome_host);
+
+    let chrome_classes = |w: &gtk4::Widget| -> Vec<String> {
+        w.css_classes()
+            .into_iter()
+            .map(|c| c.to_string())
+            .filter(|c| c.starts_with("lushtext-chrome-font-"))
+            .collect()
+    };
+
+    let before = font_zoom::evidence();
+    let initial_chrome_classes = chrome_classes(chrome_label.upcast_ref());
+    assert_eq!(
+        initial_chrome_classes,
+        vec![before.current_chrome_class.clone().expect("chrome class")]
+    );
+    assert!(zoom_classes(&chrome_label).is_empty());
+
+    set_zoom(160);
+    flush_events();
+    let after_zoom = font_zoom::evidence();
+    assert_eq!(after_zoom.chrome_swaps, before.chrome_swaps);
+    assert_eq!(
+        chrome_classes(chrome_label.upcast_ref()),
+        initial_chrome_classes,
+        "zoom must not swap unzoomed chrome generation class"
+    );
+    assert!(zoom_classes(&chrome_label).is_empty());
+    assert!(
+        zoom_classes(editor.source_view())
+            .iter()
+            .any(|c| c.ends_with("-zoom-160"))
+    );
+
+    settings_writes::set_boolean(keys::USE_SYSTEM_FONT, false);
+    settings_writes::set_string(keys::CUSTOM_FONT, "Monospace 14");
+    wait_swapped();
+    let after_font = font_zoom::evidence();
+    assert!(after_font.chrome_swaps > after_zoom.chrome_swaps);
+    assert_ne!(
+        chrome_classes(chrome_label.upcast_ref()),
+        initial_chrome_classes,
+        "base font change must update unzoomed chrome generation class"
+    );
+    assert_eq!(
+        chrome_classes(chrome_label.upcast_ref()),
+        vec![after_font.current_chrome_class.expect("chrome class")]
+    );
+
+    chrome_host.destroy();
+    window.destroy();
     reset_font_settings();
 }
