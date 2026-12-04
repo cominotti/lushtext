@@ -65,6 +65,70 @@
   </screenshots>
 
   <releases>
+    <release version="0.9.0" date="2026-12-04">
+      <description>
+        <p>## Poetic Opening</p>
+        <p>Source checked: English Wikisource, "Impression du Matin" from *The Poems of Oscar Wilde*, complete third of four four-line stanzas (ABBA rhyme: clang, stirred, bird, sang).</p>
+        <p>Selection: Complete stanza.</p>
+        <p>Complete stanza:</p>
+        <p>&gt; Then suddenly arose the clang</p>
+        <p>&gt; Of waking life; the streets were stirred</p>
+        <p>&gt; With country waggons: and a bird</p>
+        <p>&gt; Flew to the glistening roofs and sang.</p>
+        <p>Oscar Wilde, "Impression du Matin"</p>
+        <p>## What's Changed</p>
+        <p>### Large Files, Giant Lines, and Editing Responsiveness</p>
+        <p>- **Open files up to 512 MiB**: LushText now opens files up to 512 MiB and displays file sizes in binary IEC units (`KiB`, `MiB`). Save-only local history starts above 16 MiB, undo and local history turn off above 64 MiB, and the minimap turns off above 10 MB.</p>
+        <p>- **Protected View and Line Inspector (`Ctrl+Alt+I`)**: Files containing any paragraph longer than 50,000 characters now open in read-only Protected View, folding giant paragraphs after 10,000 characters (`⋯` gutter marker) so even a single 500 MiB line loads without freezing the window. Pasting or joining lines past 50,000 characters enters Protected View immediately, and a single `Ctrl+Z` undoes the edit and returns to normal editing. You can search folded text, copy selections verbatim, save a byte-for-byte copy with Save As, or open the new **Inspect Line** dialog (`Ctrl+Alt+I`, gutter click, or context menu) to browse any long line in 512-character windows, jump by line/column, step between folded lines (`Alt+Up`/`Alt+Down`), and copy a window or the whole line.</p>
+        <p>- **Automatic document-scale safeguards**: LushText profiles files off the UI thread while loading and automatically dials back expensive features before they can stall typing (syntax highlighting, bracket matching, minimap, auto search highlighting, invisible-character drawing, and wrapping on paragraphs over 8,192 characters). Syntax re-analysis after edits is also paced, turning off for the session if a single edit exceeds its responsiveness budget. The Document Properties pane now includes an **Editor Features** row showing any active reductions.</p>
+        <p>- **Held typing while documents load or save**: You can start typing right away while a large document is loading, restoring, or saving. LushText holds up to 4 KiB of typed input (including Backspace and IME input) and replays it at your caret as one undoable step once the document is ready. Held text is never silently dropped: if the document cannot accept it (for example, it fails to load or opens in Protected View), LushText opens your text in a new Untitled tab, and closing a tab or window always accounts for held text.</p>
+        <p>- **Faster startup, tab switching, zoom, and file scans**: Windows paint chrome immediately and reveal panes smoothly; GSettings writes coalesce to cut Flatpak startup overhead; hidden tabs defer layout until first viewed (unless an assistive technology is active); font zoom swaps preloaded CSS classes without reloading stylesheets; and file-health scans use SIMD acceleration.</p>
+        <p>- **Uncapped minimap markers**: Minimap markers for bookmarks, search matches, modified lines, and long-line warnings are no longer truncated by a count cap, and search markers appear progressively while large in-tab scans run.</p>
+        <p>### Zoom, Tabs, Workspace, and Command Palette</p>
+        <p>- **Global Zoom indicator, gestures, and Markdown preview scaling**: A zoom indicator now appears in the status bar whenever zoom is not `100%` (click it to reset to `100%`), and Focus Mode shows a compact zoom pill. You can zoom between `50%` and `400%` with `Ctrl++`/`Ctrl+-`/`Ctrl+0`, `Ctrl+Scroll`, or two-finger pinch across editors, Protected View, Markdown previews, and notes previews.</p>
+        <p>- **Overflowing tab strip navigation and All Tabs popover (`Ctrl+Shift+O`)**: When tabs overflow the strip, scroll back/forward buttons appear at the trailing end without changing your active tab. Whenever two or more tabs are open, an **All Tabs** button (`Ctrl+Shift+O`) opens a searchable list of every open tab, and session restore automatically scrolls the active tab into view.</p>
+        <p>- **Workspace `Move to Folder…` and unbounded directory listings**: You can now move files and folders between workspace directories from the sidebar context menu or keyboard while automatically updating open tabs, file monitors, bookmarks, notes, local history, closed drafts, and recent documents. Sidebar directories no longer stop at a hard entry cap and instead load smoothly in paced batches under a memory budget.</p>
+        <p>- **Command Palette category drill-down and 1M-file index**: Truncated Command Palette groups now end with an **"N more…"** row that opens a full, searchable category view (up to 131,072 results), and the workspace file index now scales past one million files.</p>
+        <p>### Search, Replace, Notes, and Data Safety</p>
+        <p>- **Streaming, cancellable Workspace Replace All**: Workspace Replace All now streams files in chunks (supporting files up to 512 MiB with a 1 GiB free-disk reserve), reports live progress, and can be cancelled mid-run with automatic restoration of already-rewritten files. A **Show Skipped Files** dialog lists skipped or partially replaced files with reasons and lets you **Open and Replace in Editor** directly at the first skipped line.</p>
+        <p>- **Unbounded workspace search &amp; Notes/Bookmarks browser**: Workspace search results and the *Browse Notes* / *Browse Bookmarks* views now use virtualized, memory-budgeted lists instead of fixed row caps, and search history remembers the last 32 queries.</p>
+        <p>- **Preserved Drafts, Orphaned History &amp; Notes Relink, and Pending Rename Migrations (`Preferences &gt; Data`)**:</p>
+        <p>  - Stale drafts (where disk changed outside LushText) are preserved instead of discarded and can be reviewed, opened, or cleaned up under **Preserved Drafts** (or via Command Palette **Review Preserved Drafts**).</p>
+        <p>  - History, bookmarks, and notes whose files were moved or deleted outside LushText now appear under **Orphaned History &amp; Notes**, where you can relink them (with optional workspace suggestions) or delete them.</p>
+        <p>  - In-app renames and moves now use a 2-phase write-ahead ledger; any interrupted migration appears under **Pending Rename Migrations** with **Retry** and **Dismiss** controls.</p>
+        <p>  - Document and folder note editors now ask for confirmation before discarding unsaved edits.</p>
+        <p>- **Preview-Only alerts**: Active document alerts (such as external disk changes or load errors) now appear above Markdown Preview in preview-only mode (`Alt+P`) with the same action buttons.</p>
+        <p>- **Accessibility improvements**: Eliminated duplicate screen-reader announcements on inline alerts and status updates, added full accessible metadata for every new dialog and control, and kept background tabs attached while assistive technologies are listening.</p>
+        <p>### Packaging and Runtime</p>
+        <p>- **GNOME 51 Flatpak runtime**: The published Flatpak now targets `org.gnome.Platform//51` (GTK 4.24, Libadwaita 1.10, GtkSourceView 5.22), while building from source continues to support GNOME 50 (GTK 4.22, Libadwaita 1.9, GtkSourceView 5.20).</p>
+        <p>- **Updated dependencies**: Updated `pulldown-cmark` to `0.13.5` (addressing `RUSTSEC-2026-0414`; LushText was not exposed because wikilinks are disabled) and raised the minimum supported Rust version to `1.98.0` to match the GNOME 51 SDK.</p>
+        <p>## Manual Actions Needed</p>
+        <p>- **Save open edits before upgrading from `v0.8.3`**: This release establishes the clean `v1` on-disk persistence format before `1.0`. If you upgrade with unsaved `v0.8.3` drafts open, LushText will safely preserve them in `Preferences &gt; Data &gt; Preserved Drafts` (and quarantine old metadata under `recovery-quarantine/`) rather than restoring them inline. Saving your tabs before upgrading avoids that extra step.</p>
+        <p>- **No action needed for settings, workspaces, open sessions, or saved searches**: Your GSettings preferences, workspace list, open-tab session, saved searches, and search history carry over automatically.</p>
+        <p>- **Pre-`v0.9.0` per-file sidecars and recent-documents list**: Because sidecar identity hashes moved from FNV-1a to SHA-256 and `recent-documents.json` moved into a versioned envelope, `v0.8.3` bookmarks, document/folder notes, local history, and recent-documents entries will not auto-attach after upgrading. Your old files remain untouched in `$XDG_DATA_HOME/lushtext` (Flatpak: `~/.var/app/dev.cominotti.lushtext/data/lushtext`) and are never silently deleted.</p>
+        <p>- **Flatpak users**: Updating from the Cominotti Flatpak remote will automatically pull `org.gnome.Platform//51` if not already installed. No permission changes are required.</p>
+        <p>- **Building from source**: Rust `1.98.0` or newer is now required.</p>
+        <p>## Warnings and Deprecations</p>
+        <p>- **Intentional pre-1.0 persistence format break**: Draft freshness tracking, SHA-256 sidecar filenames, SHA-256 local-history digests, and the `v1` `recent-documents.json` envelope replace the pre-`v0.9.0` formats without a legacy converter. Existing files are quarantined or set aside safely rather than deleted.</p>
+        <p>- **Single-instance data directory lock**: Launching a second isolated LushText process against an already-active data directory without D-Bus handoff now exits with a clear error instead of risking concurrent draft corruption. Normal multi-window usage is unchanged.</p>
+        <p>- **Stricter responsiveness cutoffs on large or long-line files**: Syntax highlighting uses measured per-language size thresholds and may turn off for the current session if an edit exceeds its re-highlighting budget; files with any paragraph over 50,000 characters open read-only in Protected View. Active reductions are always explained in the inline alert and `Document Properties &gt; Editor Features`.</p>
+        <p>- **Cross-device directory moves**: `Move to Folder…` supports moving individual files across filesystems, but intentionally refuses moving an entire directory across filesystems (`EXDEV`) rather than performing a non-atomic recursive copy-and-delete.</p>
+        <p>- **Snap packaging**: `snap/snapcraft.yaml` remains an unshipped scaffold pending Snapcraft `core26` / GNOME 50 runtime support.</p>
+        <p>## Bug Fixes</p>
+        <p>- Fixed a double-click crash in ordinary documents caused by a GTK `extend-selection` signal return-type mismatch, and added connect-time signal return-type verification across the app.</p>
+        <p>- Fixed external file edits going undetected after a sidebar rename or Save As because the live file monitor was not re-armed on the new path.</p>
+        <p>- Fixed multi-window draft journal and session-save races where closing or saving in one window could drop another window's untitled draft, duplicate restores, or open the same file twice across windows.</p>
+        <p>- Fixed `Ctrl+Q` bypassing unsaved-changes confirmation and fixed closing a window during an in-flight workspace membership save.</p>
+        <p>- Fixed transient read errors (`EMFILE`, `EIO`, `EACCES`) being misclassified as corruption and risking empty-state replacement of `workspaces.json` or sidecars.</p>
+        <p>- Fixed partially installed buffers being treated as unsaved modifications or allowed to save over disk while a load was still in flight.</p>
+        <p>- Fixed a 1+ second UI freeze when pressing Left/Right arrow keys in long unwrapped paragraphs.</p>
+        <p>- Fixed GNOME 51 / GTK 4.24 / GtkSourceView 5.22 / Libadwaita 1.10 regressions, including minimap slider positioning and snapshot warnings, `GtkListView` measure warnings, and the `Always Excluded Names` expander row in Preferences.</p>
+        <p>- Fixed lost scroll positions during reflow settles, hidden-tab reattachment, minimap toggles, and maximizing/unmaximizing with a scrolled sidebar.</p>
+        <p>- Fixed sidebar background refreshes stealing keyboard focus or cancelling an active inline rename, and fixed adaptive panel breakpoints flapping under large text.</p>
+        <p>- Fixed multi-byte Unicode search query truncation, backwards workspace search progress counters, disappearing minimap search markers during edits, and large files displacing smaller ones in Replace All.</p>
+        <p>- Fixed Focus Mode readable-column margins not refreshing cleanly after zoomed CSS paints, and fixed inline-alert buttons losing their bindings after cancelling dialogs.</p>
+      </description>
+    </release>
     <release version="0.8.3" date="2026-09-22">
       <description>
         <p>## Poetic Opening</p>
