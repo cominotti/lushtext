@@ -456,7 +456,6 @@ class ShellScanner:
         i = index
         for delimiter, quoted, strip_tabs, fed_to_shell in heredocs:
             body_start = i
-            body_end = end
             while i < end:
                 newline = self.text.find("\n", i)
                 line_end = end if newline < 0 or newline > end else newline
@@ -574,7 +573,14 @@ class ShellScanner:
         is_eval = "eval" in values
         for index, w in enumerate(words):
             previous = values[index - 1] if index else ""
-            if is_shell_c and re.fullmatch(r"-[a-z]*c[a-z]*", previous) and w.quoted_any:
+            if (
+                is_shell_c
+                and previous.startswith("-")
+                and "c" in previous[1:]
+                and previous[1:].isalpha()
+                and previous[1:].islower()
+                and w.quoted_any
+            ):
                 sub = ShellScanner(self.path, self.text, self.line_map)
                 sub.lines = self.lines
                 sub._scan_quoted_word(w)
@@ -796,7 +802,7 @@ def rust_string_literals(text: str) -> list[tuple[int, str]]:
                 else:
                     i += 1
             continue
-        raw = re.match(r"(?:b|c)?r(#*)\"", text[i : i + 300])
+        raw = re.match(r"[bc]?r(#*)\"", text[i : i + 300])
         if raw and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
             hashes = raw.group(1)
             start = i + raw.end()

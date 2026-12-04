@@ -128,9 +128,8 @@ RELEASE_NOTES_FILE="$NOTES" invowk cmd release --release-version vX.Y.Z --yes
 The helper should:
 
 - update `meson.build`;
-- update `crates/lushtext/Cargo.toml`;
-- update `crates/lushtext-ui/Cargo.toml`;
-- refresh `Cargo.lock`;
+- update `crates/lushtext/Cargo.toml`, `crates/lushtext-model/Cargo.toml`, `crates/lushtext-services/Cargo.toml`, and `crates/lushtext-ui/Cargo.toml`;
+- refresh `Cargo.lock`, `formal/models/Cargo.lock`, and `fuzz/Cargo.lock`;
 - insert AppStream release notes in `data/dev.cominotti.lushtext.metainfo.xml.in`;
 - regenerate `build-aux/cargo-sources.json`;
 - validate version surfaces, vendored sources, AppStream, desktop metadata, and Flatpak build;

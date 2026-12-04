@@ -18,10 +18,11 @@
 //! The evidence adds the two passes' wall time (`pass_a_ms`, `pass_b_ms`,
 //! each including its own syncs) and the syncs' total (`fsync_ms`).
 
-use super::*;
+use super::{MAX_REPLACE_FILE_BYTES, REPLACE_STREAM_CHUNK_BYTES, apply_replacements};
 use crate::filesystem::fixture;
 use lushtext_model::workspace::content_search::Replacement;
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 fn reset_hwm() {

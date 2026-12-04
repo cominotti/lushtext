@@ -139,7 +139,7 @@ mod model_imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for PaletteCategoryModel {
-        const NAME: &'static str = "LushtextPaletteCategoryModel";
+        const NAME: &str = "LushtextPaletteCategoryModel";
         type Type = super::PaletteCategoryModel;
         type Interfaces = (gio::ListModel,);
     }

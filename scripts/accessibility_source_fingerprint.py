@@ -239,11 +239,11 @@ def query_required(repo_root: Path, base_ref: str | None = None) -> bool:
         return True
     if bool(fp.get("dirty")) or not bool(fp.get("status_available", False)):
         return True
-    if base_ref is not None:
-        if not bool(fp.get("branch_status_available", False)) or bool(
-            fp.get("branch_relevant_changes")
-        ):
-            return True
+    if base_ref is not None and (
+        not bool(fp.get("branch_status_available", False))
+        or bool(fp.get("branch_relevant_changes"))
+    ):
+        return True
     return False
 
 

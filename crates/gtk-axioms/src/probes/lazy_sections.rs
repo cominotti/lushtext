@@ -27,7 +27,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for CountingSectionModel {
-        const NAME: &'static str = "GtkLushAxiomsCountingSectionModel";
+        const NAME: &str = "GtkLushAxiomsCountingSectionModel";
         type Type = super::CountingSectionModel;
         type Interfaces = (gtk4::gio::ListModel, gtk4::SectionModel);
     }

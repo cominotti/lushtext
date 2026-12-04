@@ -21,7 +21,7 @@ DEFAULT_POLICY = REPO_ROOT / "scripts" / "lint-advisory-policy.toml"
 # Build-script output directories under either Cargo build-directory layout:
 # v1 `build/<pkg>-<hash>/out/` and v2 `build/<pkg>/<hash>/out/` (which a cargo
 # newer than the 1.98 pin writes).
-GENERATED_OUT_DIR = re.compile(r"/build/[^/]+(?:-|/)[0-9a-f]{16}/out/")
+GENERATED_OUT_DIR = re.compile(r"/build/[^/]+[-/][0-9a-f]{16}/out/")
 
 
 @dataclass(frozen=True)

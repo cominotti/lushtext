@@ -139,8 +139,7 @@ def probe_target(installation: Path) -> Path:
     candidates: list[Path] = []
     for ref in sorted(p for p in runtime.iterdir() if p.is_dir()):
         for arch in sorted(p for p in ref.iterdir() if p.is_dir()):
-            for branch in sorted(p for p in arch.iterdir() if p.is_dir()):
-                candidates.append(branch)
+            candidates.extend(sorted(p for p in arch.iterdir() if p.is_dir()))
     for branch in candidates:
         restore_interrupted_probe(branch)
         active = branch / "active"

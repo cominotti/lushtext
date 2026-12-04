@@ -17,7 +17,12 @@ use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 use super::workspace_index_fixture::{self, DEFAULT_SEED, ShapeEntry};
-use super::*;
+use super::{
+    FileIndex, FileIndexBuildMetrics, FileIndexBuildOutcome, FileIndexMutationLedger,
+    MAX_FILE_INDEX_BUILD_RETAINED_BYTES, MAX_FILE_INDEX_RETAINED_BYTES, MAX_INDEXED_DIRECTORIES,
+    MAX_INDEXED_FILES, OwnedIndexedFile, PaletteSearchCancellation, PaletteSearchOutcome,
+    reference,
+};
 use crate::filesystem::fixture;
 use crate::filesystem::metadata::canonical_path;
 use lushtext_model::values::SharedPath;

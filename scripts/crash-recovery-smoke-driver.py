@@ -131,15 +131,15 @@ SESSION_PROFILE = "accessibility"
 MEDIA_ENV = "LUSHTEXT_CRASH_SMOKE_SESSION_MEDIA"
 
 
-def session_media() -> tuple[str, ...]:
+def session_media() -> list[str]:
     """The `check-tools`/`session` options this host supports: quiet media, or
     media off (no screenshots) when the media daemons are missing."""
     if check_tools(SESSION_PROFILE) is None:
-        return ()
+        return []
     unavailable = check_tools(SESSION_PROFILE, "--media", "off")
     if unavailable is not None:
         raise RuntimeError(unavailable)
-    return ("--media", "off")
+    return ["--media", "off"]
 
 
 def ensure_outer_tools() -> None:

@@ -176,7 +176,7 @@ class Const:
 
 
 TEST_MOD = re.compile(
-    r"#\[cfg\(\s*test\s*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*(\{|;)"
+    r"#\[cfg\(\s*test\s*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([{;])"
 )
 CONST_DECL = re.compile(
     rf"(?<![\w])(?:pub(?:\s*\([^)]*\))?\s+)?(?:const|static)\s+(?:mut\s+)?([A-Z][A-Z0-9_]*)\s*:\s*({ALL_THRESHOLD_TYPES})\s*="
@@ -330,7 +330,7 @@ def production_files(root: Path) -> list[Path]:
         rel = src.relative_to(root).as_posix()
         if rel.startswith("crates/gtk-axioms") or "/tests/" in rel + "/":
             continue
-        files.extend(sorted(p for p in src.rglob("*.rs")))
+        files.extend(sorted(src.rglob("*.rs")))
     return files
 
 
@@ -452,10 +452,19 @@ def _rewrite_unit_calls(expr: str) -> str:
     return out
 
 
+def _replace_type_min(match: re.Match[str]) -> str:
+    type_name = match.group(1)
+    if type_name not in TYPE_MAX:
+        return match.group(0)
+    if type_name.startswith("u"):
+        return "0"
+    return str(-TYPE_MAX[type_name] - 1)
+
+
 def eval_expr(expr: str, resolve) -> int | None:
     x = _rewrite_unit_calls(expr)
     x = re.sub(r"\b(\w+)::MAX\b", lambda m: str(TYPE_MAX[m.group(1)]) if m.group(1) in TYPE_MAX else m.group(0), x)
-    x = re.sub(r"\b(\w+)::MIN\b", lambda m: ("0" if m.group(1).startswith("u") else str(-TYPE_MAX[m.group(1)] - 1)) if m.group(1) in TYPE_MAX else m.group(0), x)
+    x = re.sub(r"\b(\w+)::MIN\b", _replace_type_min, x)
     x = re.sub(r"\b(?:%s)::from\(" % INT_TYPES, "(", x)
     x = re.sub(r"\bas\s+(?:%s)\b" % INT_TYPES, "", x)
     x = re.sub(r"\b0x([0-9a-fA-F_]+)(?:%s)?\b" % INT_TYPES, lambda m: str(int(m.group(1).replace("_", ""), 16)), x)

@@ -29,6 +29,8 @@ on:
       - 'crates/lushtext-services/Cargo.toml'
       - 'crates/lushtext-ui/Cargo.toml'
       - 'Cargo.lock'
+      - 'formal/models/Cargo.lock'
+      - 'fuzz/Cargo.lock'
       - '.github/workflows/release*.yml'
   push:
     branches: [main]
@@ -59,6 +61,8 @@ on:
       - 'crates/lushtext-services/Cargo.toml'
       - 'crates/lushtext-ui/Cargo.toml'
       - 'Cargo.lock'
+      - 'formal/models/Cargo.lock'
+      - 'fuzz/Cargo.lock'
       - '.github/workflows/release*.yml'
 
 concurrency:

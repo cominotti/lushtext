@@ -23,8 +23,12 @@ Recovery:
 - If release-generated files were changed and the release is abandoned, revert only the known release files:
   - `meson.build`
   - `crates/lushtext/Cargo.toml`
+  - `crates/lushtext-model/Cargo.toml`
+  - `crates/lushtext-services/Cargo.toml`
   - `crates/lushtext-ui/Cargo.toml`
   - `Cargo.lock`
+  - `formal/models/Cargo.lock`
+  - `fuzz/Cargo.lock`
   - `data/dev.cominotti.lushtext.metainfo.xml.in`
   - `build-aux/cargo-sources.json`
 - Do not use broad resets or broad staging without explicit user approval.

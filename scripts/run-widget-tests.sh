@@ -569,9 +569,7 @@ else
     done
 fi
 
-if [[ -n "${LUSHTEXT_MEMORY_CAP_KIB:-}" ]] && scope_dir="$(memory_scope_dir)"; then
-    if ! report_memory_scope "$scope_dir"; then
-        (( status != 0 )) || status=1
-    fi
+if [[ -n "${LUSHTEXT_MEMORY_CAP_KIB:-}" ]] && scope_dir="$(memory_scope_dir)" && ! report_memory_scope "$scope_dir"; then
+    (( status != 0 )) || status=1
 fi
 exit "$status"

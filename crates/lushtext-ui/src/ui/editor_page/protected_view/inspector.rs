@@ -121,7 +121,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for LushtextLineInspector {
-        const NAME: &'static str = "LushtextLineInspector";
+        const NAME: &str = "LushtextLineInspector";
         type Type = super::LushtextLineInspector;
         type ParentType = libadwaita::Dialog;
 

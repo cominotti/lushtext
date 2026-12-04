@@ -155,7 +155,7 @@ mod row_imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for NotesBrowserRow {
-        const NAME: &'static str = "LushtextNotesBrowserRow";
+        const NAME: &str = "LushtextNotesBrowserRow";
         type Type = super::NotesBrowserRow;
     }
 
@@ -267,7 +267,7 @@ mod model_imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for NotesBrowserRowModel {
-        const NAME: &'static str = "LushtextNotesBrowserRowModel";
+        const NAME: &str = "LushtextNotesBrowserRowModel";
         type Type = super::NotesBrowserRowModel;
         type Interfaces = (gio::ListModel, gtk4::SectionModel);
     }

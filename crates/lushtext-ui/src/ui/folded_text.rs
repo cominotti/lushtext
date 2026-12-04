@@ -172,7 +172,7 @@ mod provider_imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SourceTextProvider {
-        const NAME: &'static str = "LushtextSourceTextProvider";
+        const NAME: &str = "LushtextSourceTextProvider";
         type Type = super::SourceTextProvider;
         type ParentType = gdk::ContentProvider;
     }

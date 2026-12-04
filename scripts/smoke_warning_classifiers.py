@@ -75,20 +75,20 @@ _HEADLESS_SESSION_SERVICES_ERE = "|".join(
         # The private system bus of the session helper: reachable, but with
         # no locale1, colord or RealtimeKit service behind it.
         rf"^\(mutter:[0-9]+\): mutter-WARNING \*\*: {_TIME}"
-        rf"Failed to retrieve locale properties: {_SERVICE_UNKNOWN}"
-        r"The name org\.freedesktop\.locale1 was not provided by any \.service files$",
+        + rf"Failed to retrieve locale properties: {_SERVICE_UNKNOWN}"
+        + r"The name org\.freedesktop\.locale1 was not provided by any \.service files$",
         rf"^\(mutter:[0-9]+\): libmutter-WARNING \*\*: {_TIME}There is no colord server available$",
         rf"^\(xdg-desktop-portal-gtk:[0-9]+\): xdg-desktop-portal-gtk-WARNING \*\*: {_TIME}"
-        r"error: Could not connect: No such file or directory$",
+        + r"error: Could not connect: No such file or directory$",
         rf"^\(/usr/libexec/xdg-desktop-portal:[0-9]+\): xdg-desktop-portal-WARNING \*\*: {_TIME}"
-        r"(Failed to create RealtimeKit proxy: Could not connect: No such file or directory"
-        rf"|Failed to load RealtimeKit property: {_SERVICE_UNKNOWN}"
-        r"The name org\.freedesktop\.RealtimeKit1 was not provided by any \.service files"
-        rf"|Document portal fuse mount point unknown: {_SERVICE_UNKNOWN}"
-        r"The name :[0-9.]+ was not provided by any \.service files"
-        r"|Choosing gtk\.portal for org\.freedesktop\.impl\.portal\.[A-Za-z]+ as a last-resort fallback"
-        r"|Caught PipeWire error: connection error"
-        r"|Failed connect to PipeWire: Couldn't connect to PipeWire)$",
+        + r"(Failed to create RealtimeKit proxy: Could not connect: No such file or directory"
+        + rf"|Failed to load RealtimeKit property: {_SERVICE_UNKNOWN}"
+        + r"The name org\.freedesktop\.RealtimeKit1 was not provided by any \.service files"
+        + rf"|Document portal fuse mount point unknown: {_SERVICE_UNKNOWN}"
+        + r"The name :[0-9.]+ was not provided by any \.service files"
+        + r"|Choosing gtk\.portal for org\.freedesktop\.impl\.portal\.[A-Za-z]+ as a last-resort fallback"
+        + r"|Caught PipeWire error: connection error"
+        + r"|Failed connect to PipeWire: Couldn't connect to PipeWire)$",
     )
 )
 _HEADLESS_CONTAINER_SESSION_SERVICE = re.compile(_HEADLESS_SESSION_SERVICES_ERE)

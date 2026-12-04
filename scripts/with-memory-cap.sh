@@ -1643,7 +1643,7 @@ if [ "${1:-}" = "--admission-verdict" ]; then
     exit
 fi
 
-# A size argument: a systemd memory size or `none`; exits 2 otherwise.
+# A size argument: a systemd memory size or 'none'; exits 2 otherwise.
 check_cap() {
     [ "$1" = none ] || [[ "$1" =~ ^[0-9]+[KMGT]?$ ]] || {
         echo "with-memory-cap: invalid cap '$1' (expected e.g. 16G, 12288M, or none)" >&2

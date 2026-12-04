@@ -68,7 +68,6 @@ def strip_line_comments(text: str) -> str:
             if in_block:
                 end = line.find("*/", i)
                 if end < 0:
-                    i = len(line)
                     break
                 in_block = False
                 i = end + 2

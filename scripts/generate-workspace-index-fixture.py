@@ -232,11 +232,12 @@ def main() -> int:
     args = parser.parse_args()
     if args.self_test:
         return self_test()
-    if args.files is None or args.out is None or args.files < 0:
+    out_dir = args.out
+    if args.files is None or out_dir is None or args.files < 0:
         parser.error("--files N and --out DIR are required")
-    if args.out.exists() and any(args.out.iterdir()):
-        parser.error(f"{args.out} exists and is not empty")
-    summary = generate(args.out, args.files, args.seed, not args.no_symlinks)
+    if out_dir.exists() and any(out_dir.iterdir()):
+        parser.error(f"{out_dir} exists and is not empty")
+    summary = generate(out_dir, args.files, args.seed, not args.no_symlinks)
     print(json.dumps(summary, sort_keys=True))
     return 0
 

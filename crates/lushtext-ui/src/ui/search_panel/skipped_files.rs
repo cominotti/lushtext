@@ -108,7 +108,7 @@ mod row_imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SkippedFileRow {
-        const NAME: &'static str = "LushtextSkippedFileRow";
+        const NAME: &str = "LushtextSkippedFileRow";
         type Type = super::SkippedFileRow;
     }
 
@@ -175,7 +175,7 @@ mod model_imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SkippedFilesModel {
-        const NAME: &'static str = "LushtextSkippedFilesModel";
+        const NAME: &str = "LushtextSkippedFilesModel";
         type Type = super::SkippedFilesModel;
         type Interfaces = (gio::ListModel, gtk4::SectionModel);
     }

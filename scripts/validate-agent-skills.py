@@ -832,9 +832,10 @@ def skill_description(skill_dir: Path) -> str | None:
     if not match:
         return None
     data = load_yaml(path, match.group(1), [])
-    if not isinstance(data, dict) or not isinstance(data.get("description"), str):
+    if not isinstance(data, dict):
         return None
-    return data["description"]
+    description = data.get("description")
+    return description if isinstance(description, str) else None
 
 
 def validate_data_safety_triggers(skills_root: Path, registry: dict[str, object]) -> list[str]:

@@ -27,6 +27,8 @@ release_files=(
     crates/lushtext-services/Cargo.toml
     crates/lushtext-ui/Cargo.toml
     Cargo.lock
+    formal/models/Cargo.lock
+    fuzz/Cargo.lock
     "$metainfo_file"
     "$cargo_sources_file"
 )
@@ -309,6 +311,7 @@ upsert_appstream_release() {
 
 cargo_lock_version_for() {
     local package="$1"
+    local lockfile="${2:-Cargo.lock}"
 
     awk -v package="$package" '
         $0 == "[[package]]" {
@@ -327,7 +330,7 @@ cargo_lock_version_for() {
             print value
             exit
         }
-    ' Cargo.lock
+    ' "$lockfile"
 }
 
 verify_version_surfaces() {
@@ -354,6 +357,20 @@ verify_version_surfaces() {
         die "Cargo.lock does not contain lushtext-services version '$plain'"
     [[ "$(cargo_lock_version_for lushtext-ui)" == "$plain" ]] ||
         die "Cargo.lock does not contain lushtext-ui version '$plain'"
+    if [[ -f formal/models/Cargo.lock ]]; then
+        [[ "$(cargo_lock_version_for lushtext-model formal/models/Cargo.lock)" == "$plain" ]] ||
+            die "formal/models/Cargo.lock does not contain lushtext-model version '$plain'"
+        [[ "$(cargo_lock_version_for lushtext-services formal/models/Cargo.lock)" == "$plain" ]] ||
+            die "formal/models/Cargo.lock does not contain lushtext-services version '$plain'"
+    fi
+    if [[ -f fuzz/Cargo.lock ]]; then
+        [[ "$(cargo_lock_version_for lushtext-model fuzz/Cargo.lock)" == "$plain" ]] ||
+            die "fuzz/Cargo.lock does not contain lushtext-model version '$plain'"
+        [[ "$(cargo_lock_version_for lushtext-services fuzz/Cargo.lock)" == "$plain" ]] ||
+            die "fuzz/Cargo.lock does not contain lushtext-services version '$plain'"
+        [[ "$(cargo_lock_version_for lushtext-ui fuzz/Cargo.lock)" == "$plain" ]] ||
+            die "fuzz/Cargo.lock does not contain lushtext-ui version '$plain'"
+    fi
     grep -Fq "<release version=\"$plain\"" "$metainfo_file" ||
         die "$metainfo_file does not contain AppStream release '$plain'"
 }
@@ -361,6 +378,12 @@ verify_version_surfaces() {
 refresh_cargo_lock() {
     command -v cargo >/dev/null 2>&1 || die "cargo is required to refresh Cargo.lock"
     cargo update -w >/dev/null
+    if [[ -f formal/models/Cargo.toml ]]; then
+        cargo update -w --manifest-path formal/models/Cargo.toml >/dev/null
+    fi
+    if [[ -f fuzz/Cargo.toml ]]; then
+        cargo update -w --manifest-path fuzz/Cargo.toml >/dev/null
+    fi
 }
 
 verify_cargo_sources_current() {
@@ -419,22 +442,33 @@ validate_flatpak_build() {
         return 0
     fi
 
-    # The app dir and flatpak-builder's state dir (the whole release Cargo
-    # build) live in this checkout's build-cache directory, outside the
-    # snapshotted checkout, side by side on one mount because flatpak-builder
-    # hardlinks between them (design D7 of reduce-build-disk-writes).
-    local cache_dir state_dir
+    # The app dir, state dir, and staged source tree live in this checkout's
+    # build-cache directory, outside the snapshotted checkout, side by side on
+    # one mount because flatpak-builder hardlinks between them (design D7 of
+    # reduce-build-disk-writes). Staging via flatpak-source-tree.sh avoids
+    # copying ignored directories like .claude/, target/, and build/.
+    local cache_dir state_dir source_dir staged_manifest remote remote_url
     cache_dir="$("$script_dir/build-cache.sh" checkout "$repo_root")"
     build_dir="${LUSHTEXT_RELEASE_FLATPAK_BUILD_DIR:-$cache_dir/flatpak-release-app}"
     state_dir="${LUSHTEXT_RELEASE_FLATPAK_STATE_DIR:-$cache_dir/flatpak-release-builder}"
+    source_dir="${LUSHTEXT_RELEASE_FLATPAK_SOURCE_DIR:-$cache_dir/flatpak-release-source}"
+    staged_manifest="$source_dir/tree/$local_flatpak_manifest"
+    remote="${FLATPAK_REMOTE:-flathub}"
+    remote_url="${FLATPAK_REMOTE_URL:-https://dl.flathub.org/repo/flathub.flatpakrepo}"
+
+    if command -v flatpak >/dev/null 2>&1; then
+        flatpak remote-add --if-not-exists --user "$remote" "$remote_url"
+    fi
+    "$script_dir/flatpak-source-tree.sh" stage "$repo_root" "$source_dir" >/dev/null
+
     flatpak-builder \
         --disable-rofiles-fuse \
         --force-clean \
         --user \
         --state-dir="$state_dir" \
-        --install-deps-from="${FLATPAK_REMOTE:-flathub}" \
+        --install-deps-from="$remote" \
         "$build_dir" \
-        "$local_flatpak_manifest"
+        "$staged_manifest"
 }
 
 validate_release_metadata() {

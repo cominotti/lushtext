@@ -601,8 +601,7 @@ class ParallelRun:
             outcome.relay_failed = True
             with self.lock:
                 self.err.write(f"widget-shards: shard {job.shard}: relay failed ({error!r}); draining the shard\n")
-            for _ in child.stdout:
-                pass
+            child.stdout.read()
         finally:
             # Always report completion, or the scheduler would wait forever.
             status = child.wait()
@@ -676,7 +675,12 @@ def summary_text(outcomes: list[ShardOutcome], total: int) -> str:
     rows = [("Shard", "Status", "Attempts", "Selected/expected", "Minutes", "Peak MiB", "Failed", "FLAKY")]
     for outcome in outcomes:
         selected = "/".join(str(count) for count in outcome.log.running_counts) or "-"
-        status = "ok" if not outcome.problems() else ("not run" if outcome.status is None else f"FAILED ({outcome.status})")
+        if not outcome.problems():
+            status = "ok"
+        elif outcome.status is None:
+            status = "not run"
+        else:
+            status = f"FAILED ({outcome.status})"
         rows.append(
             (
                 outcome.shard,
@@ -919,8 +923,8 @@ def self_test_parallel() -> None:
             ShardJob("a", ["a::one", "a::two"], stub(quoted(
                 "running 2 tests", "test a::one ... ok", "test a::two ... ok",
                 "widget-memory: peak 812 MiB, oom_kill 0"))),
-            ShardJob("b", ["b::bad"], stub(quoted(
-                "running 1 tests", "test b::bad ... FAILED", "failures:", "    b::bad",
+            ShardJob("b", ["b::broken"], stub(quoted(
+                "running 1 tests", "test b::broken ... FAILED", "failures:", "    b::broken",
                 "test result: FAILED. 1 failed"), 101)),
             ShardJob("c", ["c::x"], stub(quoted(
                 "running 1 tests", "test c::x ... FAILED",
@@ -934,14 +938,14 @@ def self_test_parallel() -> None:
         assert status == 0, status  # the driver only signals stops; verdicts come from evaluate()
         by_name = {outcome.shard: outcome for outcome in outcomes}
         assert by_name["a"].status == 0 and by_name["a"].peak_mib == 812
-        assert by_name["b"].status == 101 and by_name["b"].failed == ["b::bad"], by_name["b"]
+        assert by_name["b"].status == 101 and by_name["b"].failed == ["b::broken"], by_name["b"]
         assert by_name["c"].status == 0 and by_name["c"].attempts == 2 and by_name["c"].flaky == ["c::x"]
         assert "[a] running 2 tests" in out.getvalue(), out.getvalue()
         assert (log_dir / "b.log").read_text().splitlines()[0] == "running 1 tests"
         verdict = evaluate(outcomes, total=4, err=err)
         assert verdict != 0
         text = summary_text(outcomes, total=4)
-        assert "b::bad" in text and "FAILED" in text, text
+        assert "b::broken" in text and "FAILED" in text, text
         assert "FLAKY-SHARD: c" in err.getvalue() and "FLAKY: [c] c::x" in err.getvalue(), err.getvalue()
 
         # A green run passes; selected counts that miss the total fail it.

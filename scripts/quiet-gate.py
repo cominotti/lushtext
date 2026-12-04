@@ -44,6 +44,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import glob
+import math
 import os
 import subprocess
 import sys
@@ -226,7 +227,7 @@ def run_round(host: Host, label: str, log: str, mode: str, below: float, window:
               command: list[str]) -> int:
     pre = busy_cpus(host, window)
     log_line(log, f"quiet-gate label={label} mode={mode} phase=pre pre_busy={pre:.2f} bar={below}")
-    if mode == "gate" and not pre < below:
+    if mode == "gate" and (pre >= below or math.isnan(pre)):
         log_line(log, f"quiet-gate label={label} mode={mode} NOT-QUIET pre_busy={pre:.2f}; command not run")
         return EXIT_NOT_QUIET
     before = host.stat()
@@ -300,7 +301,7 @@ def self_test() -> int:
             failures.append(message)
 
     check(abs(busy_cpus(FakeHost(stat_pair(2.0), {}, []), 0) - 2.0) < 1e-6, "busy CPUs from two stat reads")
-    check(busy_cpus(FakeHost(stat_pair(0.0), {}, []), 0) == 0.0, "an idle host reads 0 busy CPUs")
+    check(math.isclose(busy_cpus(FakeHost(stat_pair(0.0), {}, []), 0), 0.0, abs_tol=1e-9), "an idle host reads 0 busy CPUs")
     # Counters that did not advance are no reading, never a quiet one.
     try:
         busy_cpus(FakeHost([(10_000, 5_000, 8), (10_000, 5_000, 8)], {}, []), 0)
@@ -332,7 +333,7 @@ def self_test() -> int:
     value = outside_cpus(FakeHost([], usage, ["ours", "sccache"]), 0)
     check(value > 0, "outside use is positive when the root grows more than our slices")
     usage = {"": [0, 1_000_000], "ours": [0, 1_000_000]}
-    check(outside_cpus(FakeHost([], usage, ["ours"]), 0) == 0.0, "our own use is not outside use")
+    check(math.isclose(outside_cpus(FakeHost([], usage, ["ours"]), 0), 0.0, abs_tol=1e-9), "our own use is not outside use")
 
     with tempfile.TemporaryDirectory() as tmp:
         log = os.path.join(tmp, "gate.log")

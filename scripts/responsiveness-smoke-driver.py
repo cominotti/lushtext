@@ -1435,6 +1435,8 @@ def post_open_entry(parsed: dict, origin_us: int, floor_us: int, quiet_us: int, 
     layout_ends = [int(r["t_us"]) for r in parsed["records"]["mark"] if r.get("name") == ADJUSTMENT_UPPER_MARK and start <= int(r["t_us"]) <= end]
     layout_ends += [d["end_us"] for d in dispatches if d["attribution"] in LAYOUT_ATTRIBUTIONS]
     attaches = sorted(int(s["start_us"]) for s in spans if s.get("name") == POST_OPEN_LANGUAGE_ATTACH and start <= int(s["start_us"]) <= end)
+    first_attach = attaches[0] if attaches else None
+    laid_out_us = activation_to_laid_out(start, layout_ends, first_attach) if settled is not None else None
     entry: dict[str, Any] = {
         "phase": phase,
         "kind": kind,
@@ -1443,7 +1445,7 @@ def post_open_entry(parsed: dict, origin_us: int, floor_us: int, quiet_us: int, 
         "activation_us": start,
         "settled_us": settled,
         "settle_us": settled - start if settled is not None else None,
-        "laid_out_us": activation_to_laid_out(start, layout_ends, attaches[0] if attaches else None) if settled is not None else None,
+        "laid_out_us": laid_out_us,
         "settle": settle,
         "dispatches": dispatches,
         "stage_worst_us": worst,
@@ -2777,7 +2779,8 @@ class Runner:
             # `window.surfaces` is the shell's visibility summary; the
             # rectangles are under `visual_geometry`.
             geometry = find_key(self.snapshot(), "visual_geometry") or {}
-        except Exception:  # noqa: BLE001 - no snapshot, no geometry
+        # No snapshot, no geometry.
+        except Exception:  # noqa: BLE001
             return None
         return editor_point_in(geometry.get("surfaces") or [], x_fraction, y_fraction)
 
@@ -3115,9 +3118,15 @@ class Runner:
             window = self.snapshot().get("window") or {}
             tabs = window.get("tabs") or []
             active = window.get("active_tab_index")
-            tab = tabs[active] if isinstance(active, int) and 0 <= active < len(tabs) else (tabs[0] if tabs else {})
+            if isinstance(active, int) and 0 <= active < len(tabs):
+                tab = tabs[active]
+            elif tabs:
+                tab = tabs[0]
+            else:
+                tab = {}
             return bool(tab.get("protected_view"))
-        except Exception:  # noqa: BLE001 - a snapshot failure skips the phases
+        # A snapshot failure skips the phases.
+        except Exception:  # noqa: BLE001
             return False
 
     def window_action_exists(self, name: str) -> bool:
@@ -4438,7 +4447,12 @@ def construction_summary(records: dict[str, list[dict]], attrs: dict[str, Any], 
     result["first_presentation_us"] = since_origin(int(presented)) if presented else None
     filled_end = max((int(r["end_us"]) for r in (complete, shown) if r is not None), default=None)
     result["fill_in_us"] = filled_end - mapped_paint_end if complete and mapped_paint_end is not None else None
-    window_end_us = filled_end if filled_end is not None else (int(painted["end_us"]) if painted is not None else None)
+    if filled_end is not None:
+        window_end_us = filled_end
+    elif painted is not None:
+        window_end_us = int(painted["end_us"])
+    else:
+        window_end_us = None
     lates = [r for r in records.get("late", []) if window_end_us is not None and int(r["t_us"]) <= window_end_us + 1]
     result["largest_composition_dispatch_us"] = max((int(r["lateness_us"]) for r in lates), default=0) if window_end_us is not None else None
     result["dispatches_over_4ms_us"] = [int(r["lateness_us"]) for r in sorted(lates, key=lambda r: int(r["t_us"])) if int(r["lateness_us"]) >= LISTED_DISPATCH_US]
@@ -5336,7 +5350,7 @@ def write_report(artifact_dir: Path, axiom_path: Path | None, toolkit_floors: li
         if r.get("group") in ("install", "protected") or r.get("case") == "recovery/protected-32mib"
     ]
     save_runs = save_during_validation_rows(rows)
-    task_completions = task_completion_verdict(rows, budgets["B_SETTLE_US"])
+    task_completions = task_completion_verdict(rows)
     replace_all = replace_all_verdict(artifact_dir, rows, budgets, calibration.get("slack_us"))
     c3 = {"measured": install}
     if install:
@@ -5802,7 +5816,7 @@ def task_completion_summary(parsed: dict, b_settle_us: int) -> dict[str, Any]:
     }
 
 
-def task_completion_verdict(rows: list[dict], b_settle_us: int) -> dict[str, Any]:
+def task_completion_verdict(rows: list[dict]) -> dict[str, Any]:
     """The run's hand-off verdict: every completion and every iteration around
     one within B_SETTLE_US (spawn-completion-priority)."""
     measured = [r for r in rows if r.get("task_completions") and r["task_completions"]["completions"] + r["task_completions"]["handoffs"] + r["task_completions"].get("replays", 0) > 0]
@@ -5901,7 +5915,14 @@ def watchdog_coverage(parsed: dict, start_us: int, end_us: int) -> str | None:
     tick = int(parsed.get("tick_us", 2000))
     if not any(int(r.get("ticks", 0)) > 0 and int(r["t_us"]) >= start_us - 1_000_000 for r in parsed["records"].get("second", [])):
         return "no watchdog ticks recorded around the window"
-    last = max((t for kind in CONTINUITY_KINDS for r in parsed["records"].get(kind, []) if (t := record_time_us(r)) is not None), default=None)
+    record_times = [
+        t
+        for kind in CONTINUITY_KINDS
+        for r in parsed["records"].get(kind, [])
+        for t in (record_time_us(r),)
+        if t is not None
+    ]
+    last = max(record_times, default=None)
     if last is None or last < end_us + tick:
         return "the probe log ends inside the window"
     return None
@@ -6227,14 +6248,22 @@ def render_markdown(report: dict) -> str:
         )
     lines += ["", "### Composition dispatches and first frames", ""]
     median = fill_in_median(report.get("construction_c4", []), report["budgets"]["REFERENCE_FRAME_US"])
-    lines.append(
-        f"Fill-in median {median['median_us']} us over {median['runs']} run(s), target ≤ {median['target_us']} us "
-        f"({FILL_IN_MEDIAN_TARGET_FRAMES} reference frames): {'met' if median['within_target'] else 'not met' if median['within_target'] is False else 'n/a'}. "
-        f"Every run is judged against the accepted {ACCEPTED_FILL_IN_US} us; the first painted frame is the first frame paint after the present stage, in every build."
+    if median["within_target"]:
+        target_verdict = "met"
+    elif median["within_target"] is False:
+        target_verdict = "not met"
+    else:
+        target_verdict = "n/a"
+    lines.extend(
+        [
+            f"Fill-in median {median['median_us']} us over {median['runs']} run(s), target ≤ {median['target_us']} us "
+            f"({FILL_IN_MEDIAN_TARGET_FRAMES} reference frames): {target_verdict}. "
+            f"Every run is judged against the accepted {ACCEPTED_FILL_IN_US} us; the first painted frame is the first frame paint after the present stage, in every build.",
+            "",
+            f"| Case | first painted frame | first presentation | composition complete | activation shown | fill-in (accepted ≤ {ACCEPTED_FILL_IN_US}) | largest composition dispatch | dispatches ≥ 4 ms, in order | stage dispatches | frame layout / paint |",
+            "|---|---|---|---|---|---|---|---|---|---|",
+        ]
     )
-    lines.append("")
-    lines.append(f"| Case | first painted frame | first presentation | composition complete | activation shown | fill-in (accepted ≤ {ACCEPTED_FILL_IN_US}) | largest composition dispatch | dispatches ≥ 4 ms, in order | stage dispatches | frame layout / paint |")
-    lines.append("|---|---|---|---|---|---|---|---|---|---|")
     for entry in report.get("construction_c4", []):
         stages = ", ".join(f"{k} {v}" for k, v in entry.get("composition_stages_us", {}).items())
         frames = ", ".join(f"{f.get('layout')}/{f.get('paint')}" for f in entry.get("frame_phases_us", []))
@@ -7038,11 +7067,11 @@ def self_test() -> int:
     tc_quiet = task_completion_summary({"records": {"span": [{"name": TASK_COMPLETION_SPAN, "start_us": 0, "end_us": 500}], "late": []}}, 16_000)
     expect(tc_quiet["combined_dispatch_max_us"] == 0 and not tc_quiet["combined_over_b_settle"] and tc_quiet["replay_combined_max_us"] is None, "a quiet completion is within budget")
     tc_rows = [{"case": "a", "variant": "plain", "rep": 0, "task_completions": tc}, {"case": "b", "variant": "plain", "rep": 0, "task_completions": tc_quiet}, {"case": "c", "variant": "plain", "rep": 0}]
-    tc_verdict = task_completion_verdict(tc_rows, 16_000)
+    tc_verdict = task_completion_verdict(tc_rows)
     expect(tc_verdict["rows"] == 2 and tc_verdict["over_b_settle"] == ["a@plain#0"] and tc_verdict["verdict"] == "over B_SETTLE_US in 1 run(s)", f"task completion verdict ({tc_verdict})")
     expect(tc_verdict["replays"] == 1 and tc_verdict["replay_combined_max_us"] == 9_000, f"the verdict carries the held replays ({tc_verdict})")
-    expect(task_completion_verdict(tc_rows[1:], 16_000)["verdict"] == "every hand-off dispatch within B_SETTLE_US", "a quiet run meets the hand-off rule")
-    expect(task_completion_verdict([], 16_000)["rows"] == 0 and render_task_completions(task_completion_verdict([], 16_000), 16_000) == [], "no table without completion spans")
+    expect(task_completion_verdict(tc_rows[1:])["verdict"] == "every hand-off dispatch within B_SETTLE_US", "a quiet run meets the hand-off rule")
+    expect(task_completion_verdict([])["rows"] == 0 and render_task_completions(task_completion_verdict([]), 16_000) == [], "no table without completion spans")
     expect("## Task completions against B_settle" in "\n".join(render_task_completions(tc_verdict, 16_000)), "the task completion table renders")
 
     # The sliced protected install's cases (sliced-protected-install, C3):
