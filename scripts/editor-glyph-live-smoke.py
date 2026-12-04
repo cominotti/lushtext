@@ -45,6 +45,7 @@ EDITOR_FOCUS_CLICKS = ((395, 116), (395, 150))
 # Shift past the 360 px workspace sidebar (0.3 * 1200) so only active editor text sits inside.
 WINDOW_CROP = (375, 86, 280, 72)
 DARK_PIXEL_THRESHOLD = 150
+INK_PIXEL_THRESHOLD = 215
 MIN_TOP_HORIZONTAL_RUN = 4
 MIN_TOP_CAP_HORIZONTAL_RUN = 3
 GPU_ZOOM_LEVELS = (80, 100, 110, 120, 150)
@@ -55,7 +56,7 @@ ARTIFACT_THRESHOLD_PERCENT = "58%"
 TOP_INK_BAND_RATIO = 0.45
 # Bound the outer Xvfb/D-Bus wrapper too, because inner subprocess timeouts do
 # not fire if session startup itself wedges before the Python child runs.
-OUTER_TIMEOUT_SECONDS = 90
+OUTER_TIMEOUT_SECONDS = 150
 
 
 @dataclass
@@ -67,10 +68,12 @@ class CropAnalysis:
     threshold_path: str
     dark_pixels: int
     bbox: list[int] | None
+    glyph_bbox: list[int] | None
     max_horizontal_run: int
     top_half_horizontal_run: int
     top_cap_horizontal_run: int
     bottom_cap_horizontal_run: int
+    top_cap_ink_run: int
     passed: bool
 
 
@@ -331,12 +334,12 @@ def grayscale_crop_bytes(png_path: Path, crop: tuple[int, int, int, int], env: d
     return result.stdout
 
 
-def row_max_run(raw: bytes, width: int, row: int) -> int:
+def row_max_run(raw: bytes, width: int, row: int, threshold: int = DARK_PIXEL_THRESHOLD) -> int:
     best = 0
     current = 0
     offset = row * width
     for column in range(width):
-        if raw[offset + column] < DARK_PIXEL_THRESHOLD:
+        if raw[offset + column] < threshold:
             current += 1
             best = max(best, current)
         else:
@@ -383,10 +386,12 @@ def analyze_capture(
             threshold_path=str(threshold_path),
             dark_pixels=0,
             bbox=None,
+            glyph_bbox=None,
             max_horizontal_run=0,
             top_half_horizontal_run=0,
             top_cap_horizontal_run=0,
             bottom_cap_horizontal_run=0,
+            top_cap_ink_run=0,
             passed=False,
         )
 
@@ -394,14 +399,27 @@ def analyze_capture(
     max_x = max(point[0] for point in dark_points)
     min_y = min(point[1] for point in dark_points)
     max_y = max(point[1] for point in dark_points)
-    top_limit = min(max_y, min_y + max(1, int((max_y - min_y + 1) * TOP_INK_BAND_RATIO)))
-    top_cap_end = min(max_y, min_y + 1)
-    bottom_cap_start = max(min_y, max_y - 1)
+    row_dark_counts = [
+        sum(1 for column in range(width) if raw[row * width + column] < DARK_PIXEL_THRESHOLD)
+        for row in range(height)
+    ]
+    # Ignore 1-2 px vertical caret overhang above/below the 8-glyph text row.
+    glyph_rows = [row for row in range(min_y, max_y + 1) if row_dark_counts[row] >= 4]
+    glyph_min_y = glyph_rows[0] if glyph_rows else min_y
+    glyph_max_y = glyph_rows[-1] if glyph_rows else max_y
+    top_limit = min(
+        glyph_max_y,
+        glyph_min_y + max(1, int((glyph_max_y - glyph_min_y + 1) * TOP_INK_BAND_RATIO)),
+    )
+    top_cap_end = min(glyph_max_y, glyph_min_y + 1)
+    bottom_cap_start = max(glyph_min_y, glyph_max_y - 1)
     row_runs = [row_max_run(raw, width, row) for row in range(height)]
+    ink_row_runs = [row_max_run(raw, width, row, INK_PIXEL_THRESHOLD) for row in range(height)]
     max_horizontal_run = max(row_runs)
-    top_half_horizontal_run = max(row_runs[min_y : top_limit + 1])
-    top_cap_horizontal_run = max(row_runs[min_y : top_cap_end + 1])
-    bottom_cap_horizontal_run = max(row_runs[bottom_cap_start : max_y + 1])
+    top_half_horizontal_run = max(row_runs[glyph_min_y : top_limit + 1])
+    top_cap_horizontal_run = max(row_runs[glyph_min_y : top_cap_end + 1])
+    bottom_cap_horizontal_run = max(row_runs[bottom_cap_start : glyph_max_y + 1])
+    top_cap_ink_run = max(ink_row_runs[glyph_min_y : top_cap_end + 1])
     passed = (
         top_half_horizontal_run >= MIN_TOP_CAP_HORIZONTAL_RUN
         and top_cap_horizontal_run >= MIN_TOP_CAP_HORIZONTAL_RUN
@@ -413,12 +431,33 @@ def analyze_capture(
         threshold_path=str(threshold_path),
         dark_pixels=len(dark_points),
         bbox=[min_x, min_y, max_x, max_y],
+        glyph_bbox=[min_x, glyph_min_y, max_x, glyph_max_y],
         max_horizontal_run=max_horizontal_run,
         top_half_horizontal_run=top_half_horizontal_run,
         top_cap_horizontal_run=top_cap_horizontal_run,
         bottom_cap_horizontal_run=bottom_cap_horizontal_run,
+        top_cap_ink_run=top_cap_ink_run,
         passed=passed,
     )
+
+
+def gpu_matches_cairo_reference(gpu_crop: dict[str, object], cairo_crop: dict[str, object]) -> bool:
+    """Verify GPU glyph crop preserves top rows and stroke ink relative to Cairo."""
+    g_box = gpu_crop.get("glyph_bbox")
+    c_box = cairo_crop.get("glyph_bbox")
+    if not isinstance(g_box, list) or not isinstance(c_box, list) or len(g_box) != 4 or len(c_box) != 4:
+        return False
+    if g_box[1] > c_box[1] + 1:
+        return False
+    if (g_box[3] - g_box[1]) < (c_box[3] - c_box[1]) - 1:
+        return False
+    if int(gpu_crop["top_cap_ink_run"]) < int(cairo_crop["top_cap_ink_run"]) - 1:
+        return False
+    if int(gpu_crop["top_cap_horizontal_run"]) < int(cairo_crop["top_cap_horizontal_run"]) - 1:
+        return False
+    if int(cairo_crop["top_cap_horizontal_run"]) >= MIN_TOP_CAP_HORIZONTAL_RUN:
+        return int(gpu_crop["top_cap_horizontal_run"]) >= MIN_TOP_CAP_HORIZONTAL_RUN
+    return True
 
 
 def terminate(process: subprocess.Popen[str]) -> None:
@@ -609,11 +648,23 @@ def inner_run(args: argparse.Namespace) -> int:
 
         gpu_passes: list[dict[str, object]] = []
         for zoom in GPU_ZOOM_LEVELS:
-            if zoom == 110 and probe_110 is not None:
-                gpu_passes.append(probe_110)
-                continue
-            gpu_passes.append(
-                run_glyph_pass(
+            cairo_ref = (
+                cairo_result
+                if zoom == 100
+                else run_glyph_pass(
+                    args,
+                    tag=f"cairo-{zoom}",
+                    prefix=f"cairo-{zoom}-",
+                    gsk_renderer="cairo",
+                    zoom_level=zoom,
+                    typed_text="[[[[[[[[",
+                    require_gpu_renderer=False,
+                )
+            )
+            gpu_entry = (
+                probe_110
+                if zoom == 110 and probe_110 is not None
+                else run_glyph_pass(
                     args,
                     tag=f"{active_gpu_renderer}-{zoom}",
                     prefix=f"gpu-{active_gpu_renderer}-{zoom}-",
@@ -623,6 +674,23 @@ def inner_run(args: argparse.Namespace) -> int:
                     require_gpu_renderer=True,
                 )
             )
+            parity_before = gpu_matches_cairo_reference(
+                gpu_entry["before_enter"], cairo_ref["before_enter"]  # type: ignore[arg-type]
+            )
+            parity_after = gpu_matches_cairo_reference(
+                gpu_entry["after_enter"], cairo_ref["after_enter"]  # type: ignore[arg-type]
+            )
+            gpu_entry["cairo_reference_tag"] = cairo_ref["tag"]
+            gpu_entry["cairo_parity_before"] = parity_before
+            gpu_entry["cairo_parity_after"] = parity_after
+            gpu_entry["passed"] = (
+                bool(gpu_entry["gpu_verified"])
+                and bool(gpu_entry["before_enter"]["passed"])  # type: ignore[index]
+                and bool(gpu_entry["after_enter"]["passed"])  # type: ignore[index]
+                and parity_before
+                and parity_after
+            )
+            gpu_passes.append(gpu_entry)
         summary["gpu_zoom_passes"] = gpu_passes
 
         passed = all(bool(entry["passed"]) for entry in gpu_passes)

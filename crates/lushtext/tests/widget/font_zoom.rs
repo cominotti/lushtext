@@ -530,6 +530,37 @@ fn test_minimap_exclusion_unzoomed_chrome_and_manual_hint_metrics() {
         gtk_settings.is_gtk_hint_font_metrics(),
         "theme::load_css must pin gtk-hint-font-metrics = true (ledger A138)"
     );
+    let initial_hintstyle = gtk_settings.gtk_xft_hintstyle().map(|s| s.to_string());
+    assert!(
+        matches!(
+            initial_hintstyle.as_deref(),
+            Some("hintslight" | "hintnone")
+        ),
+        "theme::load_css must clamp gtk-xft-hintstyle above hintslight (got {initial_hintstyle:?})"
+    );
+    gtk_settings.set_gtk_xft_hintstyle(Some("hintmedium"));
+    flush_events();
+    assert_eq!(
+        gtk_settings.gtk_xft_hintstyle().as_deref(),
+        Some("hintslight"),
+        "hintmedium must clamp back to hintslight"
+    );
+    gtk_settings.set_gtk_xft_hintstyle(Some("hintfull"));
+    flush_events();
+    assert_eq!(
+        gtk_settings.gtk_xft_hintstyle().as_deref(),
+        Some("hintslight"),
+        "hintfull must clamp back to hintslight"
+    );
+    gtk_settings.set_gtk_xft_hintstyle(Some("hintnone"));
+    flush_events();
+    assert_eq!(
+        gtk_settings.gtk_xft_hintstyle().as_deref(),
+        Some("hintnone"),
+        "hintnone must remain preserved"
+    );
+    gtk_settings.set_gtk_xft_hintstyle(initial_hintstyle.as_deref());
+    flush_events();
 
     let source_map = sourceview5::Map::new();
     font_zoom::follow_editor_font_monospace(&source_map);

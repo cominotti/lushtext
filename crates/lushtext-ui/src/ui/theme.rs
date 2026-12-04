@@ -92,12 +92,35 @@ pub fn display_providers_added() -> usize {
 }
 
 /// Load the application CSS and set up the font customization provider.
+/// Return `"hintslight"` when `current` is stricter than `"hintslight"` (or
+/// unset), preserving `"hintslight"` and `"hintnone"` unchanged.
+///
+/// Under `FontRendering::Manual` + `gtk-hint-font-metrics = true`
+/// (`ledger A138`), `hintmedium` and `hintfull` let FreeType snap horizontal
+/// strokes 1-2 px above `GskTextNode`'s bounds (`80%` and `120%` on
+/// `Adwaita Mono 11`), clipping top bars on incremental damage repaints.
+fn clamped_xft_hintstyle(current: Option<&str>) -> Option<&'static str> {
+    match current {
+        Some("hintnone" | "hintslight") => None,
+        _ => Some("hintslight"),
+    }
+}
+
 /// Align Pango glyph ink bounds with hinted rasterization on 1x GPU renderers
-/// (`ledger A138`).
+/// (`ledger A138`), and prevent `hintmedium`/`hintfull` from snapping strokes
+/// outside `GskTextNode` bounds.
 fn apply_hinted_glyph_metrics(display: &gdk4::Display) {
     let gtk_settings = gtk4::Settings::for_display(display);
     gtk_settings.set_gtk_font_rendering(gtk4::FontRendering::Manual);
     gtk_settings.set_gtk_hint_font_metrics(true);
+    if let Some(style) = clamped_xft_hintstyle(gtk_settings.gtk_xft_hintstyle().as_deref()) {
+        gtk_settings.set_gtk_xft_hintstyle(Some(style));
+    }
+    gtk_settings.connect_gtk_xft_hintstyle_notify(|settings| {
+        if let Some(style) = clamped_xft_hintstyle(settings.gtk_xft_hintstyle().as_deref()) {
+            settings.set_gtk_xft_hintstyle(Some(style));
+        }
+    });
 }
 
 /// Must be called after GTK is initialized (i.e. during startup). The
@@ -394,4 +417,21 @@ textview.tab-content-preview-surface border.left {{
 "#
     );
     provider.load_from_string(&css);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamped_xft_hintstyle;
+
+    #[test]
+    fn clamps_medium_full_and_unset_hintstyles_to_slight() {
+        assert_eq!(clamped_xft_hintstyle(None), Some("hintslight"));
+        assert_eq!(
+            clamped_xft_hintstyle(Some("hintmedium")),
+            Some("hintslight")
+        );
+        assert_eq!(clamped_xft_hintstyle(Some("hintfull")), Some("hintslight"));
+        assert_eq!(clamped_xft_hintstyle(Some("hintslight")), None);
+        assert_eq!(clamped_xft_hintstyle(Some("hintnone")), None);
+    }
 }
