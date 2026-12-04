@@ -190,6 +190,19 @@ CLOSE_PROTECTED_STEP_MEASURED_IN = (
 WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN = "; runs 46166266999, 46166269918 (max of the two)"
 WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN = "runs 46193017450, 46193020226 (max of the two)"
 CLOSE_PROTECTED_FINAL_RAISED_IN = "; raised by runs 42281883363, 42291228680 (max of the two)"
+# harden-zoom-minimap-and-glyph-rendering added ClipBin harnesses
+# (`clip_geometry_*`) to widgets-geometry and font_zoom::policy harnesses
+# (`ui::font_zoom::policy::kani_proofs::`) to core-geometry-policies; PR #165
+# run 47349582222 and twin workflow_dispatch run 47349590596 measured both
+# inside the recorded figures (raise, never lower).
+ZOOM_MINIMAP_WIDGETS_GEOMETRY_MEASURED_IN = (
+    "; re-measured with ClipBin harnesses by runs 47349582222, 47349590596 "
+    "(8.85 min / 1.69 GiB max, inside the figures)"
+)
+ZOOM_MINIMAP_CORE_GEOMETRY_MEASURED_IN = (
+    "; re-measured with font_zoom::policy harnesses by runs 47349582222, 47349590596 "
+    "(4.80 min / 2.31 GiB max, inside the figures)"
+)
 # bound-lists-by-budget-not-count's two CI pull-request runs on PR #87:
 # 42322273437 (2.76 min, 1.63 GiB) and 42331071390 (2.53 min, 1.63 GiB);
 # the larger of the two, rounded up (the local invowk cmd kani run took 1.03 min).
@@ -337,7 +350,7 @@ SHARDS: dict[str, Shard] = {
             + PROOF_STRENGTH_RAISED_IN
             + CLOSE_PROTECTED_RAISED_IN
             + PERSISTENCE_HARDENING_RAISED_IN
-            + "; PENDING DISPATCH (owed by harden-zoom-minimap-and-glyph-rendering)"
+            + ZOOM_MINIMAP_WIDGETS_GEOMETRY_MEASURED_IN
         ),
     ),
     "widgets-slice-loop-rest": Shard(
@@ -521,9 +534,6 @@ SHARDS: dict[str, Shard] = {
     # larger half when the shard is split. Every minimap fit harness that is not
     # one of core-minimap-fit's three is named here by its prefix; the marker
     # row binning harnesses have their own shard, core-minimap-binning.
-    # PENDING DISPATCH (owed by harden-zoom-minimap-and-glyph-rendering):
-    # ui::font_zoom::policy::kani_proofs:: added here; re-measure ci_minutes and
-    # ci_peak_gib across two real CI runs before removing this marker.
     "core-geometry-policies": Shard(
         "lushtext-ui",
         (
@@ -543,7 +553,7 @@ SHARDS: dict[str, Shard] = {
         measured_in=(
             GEOMETRY_SPLIT_MEASURED_IN
             + STREAM_REPLACE_RAISED_IN
-            + "; PENDING DISPATCH (owed by harden-zoom-minimap-and-glyph-rendering)"
+            + ZOOM_MINIMAP_CORE_GEOMETRY_MEASURED_IN
         ),
     ),
     # Split from core-geometry-policies (GEOMETRY_SPLIT_MEASURED_IN): the
