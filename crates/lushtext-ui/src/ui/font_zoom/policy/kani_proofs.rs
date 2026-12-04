@@ -3,7 +3,11 @@
 //! Kani bounded proofs for [`super`] (`font_zoom` zoom bounds, lattice coverage,
 //! surface role disposition, and CSS emission predicates).
 
-use super::*;
+use super::{
+    MonospaceCssDisposition, MonospaceSurfaceRole, ZOOM_DEFAULT, ZOOM_MAX, ZOOM_MIN, ZOOM_STEP,
+    carries, clamp_zoom, lattice_of, monospace_surface_disposition, should_emit_monospace_rule,
+    should_emit_preview_rule, should_emit_unzoomed_chrome_rule,
+};
 
 fn any_role() -> MonospaceSurfaceRole {
     match kani::any::<u8>() % 4 {
