@@ -5391,3 +5391,11 @@ and this section the posture and the evidence.
   - `restyle-populated/sidebar-empty` `zoom-step`: `main` `29,728 µs` vs branch `29,516 µs` (`−212 µs`)
   - `markdown/preview` `background` / `click`: `main` `23,088` / `7,354 µs` vs branch `13,634` / `7,937 µs` (`−9,455` / `+582 µs`, within `B_SETTLE_US` / `B_INTERACT_US` and the `1,000 µs` noise band).
 - `NEW CHANGE PROPOSED: zoom-indicator-and-gesture-controls-improvement-verdict` — follow-up ledger placeholder per `.agents/rules/verification-runs.md` ("Timing campaigns"); this change claims `non-inferiority` only and asserts no speed-up over `main`.
+
+
+## HZ `harden-zoom-minimap-and-glyph-rendering` (in progress, 2026-12-04)
+
+- **Scope & Design:** `openspec/changes/harden-zoom-minimap-and-glyph-rendering/design.md`. Resolves minimap horizontal blowup under non-100% zoom/custom fonts (`ClipBin` `max-width`, `minimap_width_cap = 160`, fixed `BuilderBlocks` CSS + `font_zoom` exclusion), eliminates GPU glyph atlas top-row clipping (`FontRendering::Manual` + `gtk-hint-font-metrics = true`), decouples search/peek chrome (`apply_unzoomed_monospace`), migrates editor wrap to `WrapMode::WordChar`, and closes post-zoom `A37`/`A106` resync gaps.
+- **Axioms & Formal Coverage:** Added **A138**, **A139**, **A140** to `gtk-lush-axioms` (verified on Host 4.24.1, SDK//50, SDK//51, SDK//master including Vulkan and GL renderers); added Kani proofs + `proof-strength --tier ci` (0 survivors) for `gtk-lush-widgets::clip_geometry` (29/29 killed) and `ui/font_zoom/policy.rs` (20/20 viable killed); added `"minimap-zoom"` scenario (`minimap-zoom-invariants.json`) to `cargo-gtk-proof` and GPU `110%` zoom pass to `scripts/editor-glyph-live-smoke.py`.
+- **Timing verdict (`Verdict class: non-inferiority`):** pending Step 6 4-round interleaved `measure.sh` / `quiet-gate.py` run on CPUs `8-23`.
+- `NEW CHANGE PROPOSED: harden-zoom-minimap-and-glyph-rendering-improvement-verdict` — follow-up ledger placeholder per `.agents/rules/verification-runs.md` ("Timing campaigns"); this change claims `non-inferiority` only and asserts no speed-up over `main`.

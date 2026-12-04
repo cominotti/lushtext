@@ -107,6 +107,18 @@ const FIRST_FRAME_SHELL_EXACT: &[&str] = &[
 ];
 /// Invariant id recorded in Rust live-runner and policy summaries.
 const NATIVE_MINIMAP_HIGHLIGHT_INVARIANT: &str = "native-minimap-highlight-anchors";
+/// Invariant proving minimap width and alignment stay invariant across editor zoom steps.
+const MINIMAP_ZOOM_INVARIANT: &str = "minimap-zoom-width-invariance";
+/// Narrow paths guarding font zoom, hinting, editor-page minimap wrapper, and zoom scenario.
+const MINIMAP_ZOOM_EXACT: &[&str] = &[
+    "crates/lushtext-ui/src/ui/font_zoom.rs",
+    "crates/lushtext-ui/src/ui/theme.rs",
+    "resources/ui/editor-page.blp",
+    "resources/ui/editor-page.ui",
+    "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json",
+];
+const FONT_ZOOM_PREFIX: &str = "crates/lushtext-ui/src/ui/font_zoom/";
+const ZOOM_ROLE_HOME_PREFIX: &str = "crates/lushtext-ui/src/ui/window/zoom/";
 /// Animation invariant id shared with existing smoke evidence.
 const NATIVE_MINIMAP_ANIMATION_INVARIANT: &str = "native-minimap-animation-highlight-anchors";
 /// Required animation cases that prove both compact and intermediate sidebar layouts.
@@ -998,9 +1010,19 @@ fn required_invariants_for_changes(paths: &[String]) -> Vec<String> {
         {
             required.push(FIRST_FRAME_SHELL_INVARIANT.to_string());
         }
+        if minimap_zoom_path(&path) && !required.iter().any(|item| item == MINIMAP_ZOOM_INVARIANT) {
+            required.push(MINIMAP_ZOOM_INVARIANT.to_string());
+        }
     }
     required.sort();
     required
+}
+
+/// Whether `path` can alter font zoom scaling, minimap width capping, or hinted glyph metrics.
+fn minimap_zoom_path(path: &str) -> bool {
+    path.starts_with(FONT_ZOOM_PREFIX)
+        || path.starts_with(ZOOM_ROLE_HOME_PREFIX)
+        || MINIMAP_ZOOM_EXACT.contains(&path)
 }
 
 /// Whether `path` can change what the staged window's first frame draws.
@@ -1314,6 +1336,39 @@ mod tests {
     /// protect is a scope change, not a side effect of a rename.
     #[test]
     fn the_geometry_rekey_does_not_reach_sibling_window_role_homes() {
+        let moved = vec![
+            "crates/lushtext-ui/src/ui/window/focus_mode/mod.rs".to_string(),
+            "crates/lushtext-ui/src/ui/window/transient_dismissal/mod.rs".to_string(),
+            "crates/lushtext-ui/src/ui/window/notes/browser.rs".to_string(),
+        ];
+        assert!(
+            super::required_invariants_for_changes(&moved).is_empty(),
+            "non-geometry sibling window modules must stay exempt"
+        );
+    }
+
+    #[test]
+    fn minimap_zoom_paths_require_zoom_invariance() {
+        for path in [
+            "crates/lushtext-ui/src/ui/font_zoom.rs",
+            "crates/lushtext-ui/src/ui/font_zoom/policy.rs",
+            "crates/lushtext-ui/src/ui/window/zoom/execution.rs",
+            "crates/lushtext-ui/src/ui/theme.rs",
+            "resources/ui/editor-page.blp",
+            "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json",
+        ] {
+            assert!(is_visual_sensitive(path), "{path} must be visual-sensitive");
+            assert!(
+                required_invariants_for_changes(&[path.to_string()])
+                    .contains(&MINIMAP_ZOOM_INVARIANT.to_string()),
+                "{path} must require {MINIMAP_ZOOM_INVARIANT}"
+            );
+        }
+    }
+
+    /// Original test preserving exact sibling exclusion list.
+    #[test]
+    fn the_geometry_rekey_original_siblings_stay_clean() {
         for sibling in [
             "crates/lushtext-ui/src/ui/window/focus_mode/mod.rs",
             "crates/lushtext-ui/src/ui/window/tab_strip/mod.rs",

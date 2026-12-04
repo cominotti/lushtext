@@ -207,6 +207,8 @@ pub(crate) const ALL_TABS_POPOVER_SCENARIO: &str = "all-tabs-popover";
 /// (`first-frame-window-shell`): the held first frame against the composed
 /// frame, in one session.
 pub(crate) const FIRST_FRAME_SHELL_SCENARIO: &str = "first-frame-shell";
+/// Scenario type proving minimap width and layout stay invariant across editor zoom steps.
+pub(crate) const MINIMAP_ZOOM_SCENARIO: &str = "minimap-zoom";
 
 /// Failure returned when a proof artifact cannot be trusted by policy checks.
 ///
@@ -481,6 +483,13 @@ fn validate_visual_scenario(value: &Value) -> Result<(), ProofValidationError> {
                 ));
             }
         }
+        MINIMAP_ZOOM_SCENARIO => {
+            if manifest.matrix.directions.is_empty() {
+                return Err(ProofValidationError::malformed(
+                    "minimap-zoom matrix.directions must not be empty",
+                ));
+            }
+        }
         "command-palette-overlay"
         | "open-popover"
         | "replace-preview"
@@ -725,6 +734,7 @@ impl VisualScenarioManifest {
     ) -> Result<Vec<ExpandedCaseOverview>, ProofValidationError> {
         match self.scenario_type.as_str() {
             "minimap-sidebar" => self.minimap_sidebar_cases(manifest_value),
+            MINIMAP_ZOOM_SCENARIO => self.minimap_zoom_cases(manifest_value),
             "command-palette-overlay" | "replace-preview" | FIRST_FRAME_SHELL_SCENARIO => {
                 self.command_palette_cases(manifest_value)
             }
@@ -834,6 +844,41 @@ impl VisualScenarioManifest {
                     viewport_position: None,
                     fixture_kind: Some("plain-lines".to_string()),
                 });
+            }
+        }
+        Ok(cases)
+    }
+
+    /// Expand minimap-zoom scenarios across size, color scheme, and zoom direction.
+    fn minimap_zoom_cases(
+        &self,
+        manifest_value: &Value,
+    ) -> Result<Vec<ExpandedCaseOverview>, ProofValidationError> {
+        let mut cases = Vec::new();
+        for size in &self.matrix.sizes {
+            for color_scheme in &self.matrix.color_schemes {
+                for direction in &self.matrix.directions {
+                    let case_id = format!(
+                        "{}--{}--{}--zoom-{}",
+                        self.scenario_id, size.id, color_scheme, direction
+                    );
+                    cases.push(ExpandedCaseOverview {
+                        schema_version: SUPPORTED_SCHEMA_VERSION,
+                        case_id: case_id.clone(),
+                        manifest: manifest_value.clone(),
+                        size: serde_json::to_value(size).map_err(|error| {
+                            ProofValidationError::malformed(format!(
+                                "case size serialization failed: {error}"
+                            ))
+                        })?,
+                        color_scheme: color_scheme.clone(),
+                        artifact_dir: case_id,
+                        word_wrap: Some(true),
+                        direction: Some(direction.clone()),
+                        viewport_position: Some("top".to_string()),
+                        fixture_kind: Some("plain-lines".to_string()),
+                    });
+                }
             }
         }
         Ok(cases)
@@ -1904,6 +1949,27 @@ mod tests {
         assert_eq!(
             descriptor_ids, model_ids,
             "schemas/*.schema.json must stay 1-to-1 with DocumentKind (excluding GenericVersioned)"
+        );
+    }
+
+    #[test]
+    fn expands_minimap_zoom_scenarios_into_zoom_in_and_out_cases() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/visual-geometry-scenarios/minimap-zoom-invariants.json");
+        let text = std::fs::read_to_string(&path).expect("read minimap-zoom-invariants.json");
+        let value: Value = serde_json::from_str(&text).expect("parse minimap-zoom-invariants.json");
+
+        let expanded = expanded_visual_cases(&value).expect("expand minimap-zoom manifest");
+        assert_eq!(expanded.len(), 4);
+        assert!(
+            expanded
+                .iter()
+                .any(|c| c.direction.as_deref() == Some("in"))
+        );
+        assert!(
+            expanded
+                .iter()
+                .any(|c| c.direction.as_deref() == Some("out"))
         );
     }
 }
