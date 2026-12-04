@@ -54,6 +54,17 @@ impl ClipBin {
     pub fn child(&self) -> Option<gtk4::Widget> {
         self.imp().child.borrow().clone()
     }
+
+    /// Return the horizontal maximum width ceiling (`-1` when uncapped).
+    #[must_use]
+    pub fn max_width(&self) -> i32 {
+        self.imp().max_width.get()
+    }
+
+    /// Set the horizontal maximum width ceiling (`-1` or any negative value clears it).
+    pub fn set_max_width(&self, max_width: i32) {
+        self.imp().set_max_width(max_width);
+    }
 }
 
 impl Default for ClipBin {

@@ -46,6 +46,11 @@ spikes for `gtk4-rs` and Kooha.
   it; `outer_scroll_request` stays as its request-only projection. Their
   rustdoc states the whole-pixel domain Kani proves them on (2026-09-23); the
   `cfg(kani)` harnesses are test-like and add no public API.
+  `ClipBin` adds an additive, backwards-compatible `max-width` GObject property
+  (`i32`, `UNBOUNDED_MAX_WIDTH = -1` default) backed by pure `clip_geometry`
+  helpers (`2026-12-04`, `harden-zoom-minimap-and-glyph-rendering`), keeping
+  existing uncapped `ClipBin` consumers unchanged while allowing hard width
+  ceilings inside horizontal containers without GTK under-allocation warnings.
 - `gtk-lush-proof-harness`: keep caller-owned environment mutation and test
   registry. The harness should not mutate process environment for consumers.
   The per-run scratch root (2026-09-29) keeps to that: the parent sets each

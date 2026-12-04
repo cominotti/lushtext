@@ -1993,3 +1993,97 @@ fn test_adoption_viewport_value_change_reports_rest_state() {
 
     assert!(!rests_at_lower.get());
 }
+
+#[test]
+fn test_adoption_clipbin_max_width_caps_wide_child_and_restores_unbounded() {
+    ensure_gtk_init();
+    let child = gtk4::Label::new(Some(
+        "A_very_long_single_token_child_without_wrapping_to_force_large_natural_width_past_max_width_ceiling_1234567890",
+    ));
+    let bin = ClipBin::with_child(&child);
+    assert_eq!(bin.max_width(), gtk_lush_widgets::UNBOUNDED_MAX_WIDTH);
+    assert_eq!(bin.property::<i32>("max-width"), -1);
+
+    let (_, unbounded_nat, _, _) = bin.measure(gtk4::Orientation::Horizontal, -1);
+    assert!(
+        unbounded_nat > 200,
+        "test prerequisite: child must measure wider than cap ({unbounded_nat})"
+    );
+
+    let notify_count = Rc::new(Cell::new(0u32));
+    let count_ref = Rc::clone(&notify_count);
+    bin.connect_notify_local(Some("max-width"), move |_, _| {
+        count_ref.set(count_ref.get() + 1);
+    });
+
+    bin.set_max_width(120);
+    assert_eq!(bin.max_width(), 120);
+    assert_eq!(notify_count.get(), 1);
+    let (capped_min, capped_nat, _, _) = bin.measure(gtk4::Orientation::Horizontal, -1);
+    assert_eq!(capped_min, 0);
+    assert_eq!(capped_nat, 120);
+
+    // Repeating same value emits no duplicate notify.
+    bin.set_max_width(120);
+    assert_eq!(notify_count.get(), 1);
+
+    // Negative values normalize to UNBOUNDED_MAX_WIDTH (-1) and restore child natural width.
+    bin.set_max_width(-50);
+    assert_eq!(bin.max_width(), -1);
+    assert_eq!(notify_count.get(), 2);
+    let (_, restored_nat, _, _) = bin.measure(gtk4::Orientation::Horizontal, -1);
+    assert_eq!(restored_nat, unbounded_nat);
+}
+
+#[test]
+fn test_adoption_clipbin_max_width_smaller_than_child_min_emits_no_warnings() {
+    ensure_gtk_init();
+    let capture = LogCapture::start();
+
+    let min_child = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    min_child.set_width_request(220);
+
+    let bin = ClipBin::with_child(&min_child);
+    bin.set_max_width(90);
+    bin.set_hexpand(false);
+
+    let other = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    other.set_hexpand(true);
+
+    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    row.append(&other);
+    row.append(&bin);
+
+    let window = gtk4::Window::builder()
+        .default_width(600)
+        .default_height(200)
+        .child(&row)
+        .build();
+    window.present();
+    wait_until(std::time::Duration::from_secs(2), || {
+        bin.is_mapped() && bin.width() > 0
+    });
+
+    assert!(
+        bin.width() <= 90,
+        "ClipBin inside horizontal Box must stay within max-width=90 (got {})",
+        bin.width()
+    );
+    let (_, nat_v, _, _) = bin.measure(gtk4::Orientation::Vertical, 90);
+    assert!(nat_v >= 0);
+
+    let criticals: Vec<_> = capture
+        .entries()
+        .into_iter()
+        .filter(|entry| {
+            entry.message.contains("CRITICAL")
+                || entry.message.contains("WARNING")
+                || entry.message.contains("Allocation")
+        })
+        .collect();
+    assert!(
+        criticals.is_empty(),
+        "ClipBin max-width < child_min_w must emit no GTK size-request/allocation warnings: {criticals:?}"
+    );
+    window.close();
+}

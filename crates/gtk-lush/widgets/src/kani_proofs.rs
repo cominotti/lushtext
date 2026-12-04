@@ -15,6 +15,10 @@
 //! motivated the restriction, so a future claim of a broader domain has to
 //! confront them.
 
+use crate::clip_geometry::{
+    UNBOUNDED_MAX_WIDTH, cap_horizontal_natural, child_allocation_width, child_vertical_for_size,
+    clip_snapshot_width, normalize_max_width, raw_max_width,
+};
 use crate::scroll_request::{
     ADJUSTMENT_EPSILON, ChildAnchorFacts, ChildScrollDecision, classify_child_scroll,
     classify_child_scroll_in_frame, outer_scroll_request,
@@ -1522,4 +1526,142 @@ fn slice_bin_decision_depends_only_on_its_own_inputs() {
         left == right,
         "L3: bin 1 depends on something besides its own inputs"
     );
+}
+
+// --- ClipBin horizontal max-width geometry proofs ---
+
+/// None of the pure `ClipBin` capping or allocation helpers panic for any `i32`
+/// or `Option<i32>` input.
+#[kani::proof]
+fn clip_geometry_no_input_panics() {
+    let raw: i32 = kani::any();
+    let cap: Option<i32> = kani::any();
+    let _ = normalize_max_width(raw);
+    let _ = raw_max_width(cap);
+    let _ = cap_horizontal_natural(kani::any(), cap);
+    let _ = child_vertical_for_size(kani::any(), kani::any(), cap);
+    let _ = child_allocation_width(kani::any(), kani::any(), cap);
+    let _ = clip_snapshot_width(kani::any(), cap);
+}
+
+/// Sentinel normalization converts strictly negative ints to `None` (`-1`) and
+/// preserves non-negative ints verbatim across `normalize_max_width` / `raw_max_width`.
+#[kani::proof]
+fn clip_geometry_max_width_sentinel_round_trips() {
+    let raw: i32 = kani::any();
+    let norm = normalize_max_width(raw);
+    if raw < 0 {
+        assert!(norm.is_none());
+        assert_eq!(raw_max_width(norm), UNBOUNDED_MAX_WIDTH);
+    } else {
+        assert_eq!(norm, Some(raw));
+        assert_eq!(raw_max_width(norm), raw);
+    }
+    let opt: Option<i32> = kani::any();
+    match opt {
+        Some(c) if c >= 0 => assert_eq!(raw_max_width(opt), c),
+        _ => assert_eq!(raw_max_width(opt), UNBOUNDED_MAX_WIDTH),
+    }
+    kani::cover!(raw < 0, "negative sentinel maps to None");
+    kani::cover!(raw == 0, "zero max-width stays Some(0)");
+    kani::cover!(raw > 0, "positive max-width stays Some(raw)");
+}
+
+/// `cap_horizontal_natural` returns a non-negative width clamped to `cap.max(0)`
+/// when bounded, delegates unchanged when unbounded, and is monotone in `nat`.
+#[kani::proof]
+fn clip_geometry_horizontal_natural_is_bounded_and_monotone() {
+    let nat: i32 = kani::any();
+    let cap: Option<i32> = kani::any();
+    let result = cap_horizontal_natural(nat, cap);
+    assert!(result >= 0);
+    let eff_nat = nat.max(0);
+    match cap {
+        None => assert_eq!(result, eff_nat),
+        Some(limit) => {
+            let eff_cap = limit.max(0);
+            assert_eq!(result, eff_nat.min(eff_cap));
+            assert!(result <= eff_cap);
+        }
+    }
+    let nat2: i32 = kani::any();
+    kani::assume(nat <= nat2);
+    assert!(cap_horizontal_natural(nat, cap) <= cap_horizontal_natural(nat2, cap));
+    kani::cover!(
+        matches!(cap, Some(limit) if limit >= 0 && nat > limit),
+        "wide natural width is capped"
+    );
+}
+
+/// `child_vertical_for_size` preserves negative unconstrained queries, caps
+/// non-negative queries at `max_width`, and always stays at or above
+/// `child_horizontal_minimum.max(0)` so GTK4 `measure(Vertical)` never warns.
+#[kani::proof]
+fn clip_geometry_vertical_for_size_never_underflows_child_minimum() {
+    let for_size: i32 = kani::any();
+    let child_min: i32 = kani::any();
+    let cap: Option<i32> = kani::any();
+    let queried = child_vertical_for_size(for_size, child_min, cap);
+    if for_size < 0 {
+        assert_eq!(queried, for_size);
+    } else {
+        let floor = child_min.max(0);
+        let expected_cap = match cap {
+            None => for_size,
+            Some(limit) => for_size.min(limit.max(0)),
+        };
+        assert_eq!(queried, expected_cap.max(floor));
+        assert!(queried >= floor);
+    }
+    kani::cover!(
+        for_size >= 0 && matches!(cap, Some(limit) if limit >= 0 && child_min > limit),
+        "child horizontal minimum wins when larger than max-width"
+    );
+}
+
+/// `child_allocation_width` preserves legacy behavior when unbounded, always
+/// allocates at least `child_horizontal_minimum.max(0)` when bounded (zero GTK
+/// warnings), and `clip_snapshot_width` crops visual overflow to the ceiling.
+#[kani::proof]
+fn clip_geometry_allocation_and_snapshot_preserve_contract() {
+    let alloc_w: i32 = kani::any();
+    let child_min: i32 = kani::any();
+    let cap: Option<i32> = kani::any();
+    let child_w = child_allocation_width(alloc_w, child_min, cap);
+    let snap_w = clip_snapshot_width(alloc_w, cap);
+    let eff_alloc = alloc_w.max(0);
+    let floor = child_min.max(0);
+    assert!(snap_w >= 0);
+    match cap {
+        None => {
+            assert_eq!(child_w, eff_alloc);
+            assert_eq!(snap_w, eff_alloc);
+        }
+        Some(limit) => {
+            let eff_cap = limit.max(0);
+            assert_eq!(child_w, eff_alloc.min(eff_cap).max(floor));
+            assert_eq!(snap_w, eff_alloc.min(eff_cap));
+            assert!(child_w >= floor);
+            assert!(snap_w <= eff_cap);
+            assert!(snap_w <= child_w);
+        }
+    }
+    kani::cover!(
+        matches!(cap, Some(limit) if limit >= 0 && child_min > limit),
+        "snapshot crops overflow when child_min exceeds max-width"
+    );
+}
+
+/// Counterexample kept on purpose: naively allocating a `ClipBin` child at
+/// `alloc_w.min(cap)` without flooring at `child_min` violates GTK4's
+/// `child_w >= child_min` invariant whenever `child_min > cap`.
+#[kani::proof]
+#[kani::should_panic]
+fn clip_geometry_unguarded_allocation_underflows_child_minimum() {
+    let alloc_w: i32 = kani::any();
+    let child_min: i32 = kani::any();
+    let cap: i32 = kani::any();
+    kani::assume(alloc_w >= 0 && child_min > 0 && cap >= 0);
+    let naive_child_w = alloc_w.min(cap);
+    assert!(naive_child_w >= child_min);
 }

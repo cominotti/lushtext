@@ -19,6 +19,7 @@ fn main() {
         child.set_vexpand(true);
 
         let bin = ClipBin::with_child(&child);
+        bin.set_max_width(240);
         bin.set_hexpand(true);
         bin.set_vexpand(true);
 

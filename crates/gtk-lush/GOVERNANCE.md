@@ -454,3 +454,28 @@ Verification gates:
 - `openspec validate --type spec`
 
 Exceptions: none.
+
+### 2026-12-04 — `ClipBin` Horizontal `max-width` Ceiling (`harden-zoom-minimap-and-glyph-rendering`)
+
+Scope: extend `ClipBin` (`crates/gtk-lush/widgets/`) at internal `0.0.0` with an
+optional `max-width` property (`-1` uncapped default) and pure integer geometry
+helpers (`clip_geometry.rs`) with Kani (`widgets-geometry`), property, mutation,
+and widget proof coverage.
+
+- [x] No ownership of GTK control flow. `ClipBin` remains a pure layout/clipping
+      container controlled via `WidgetImpl` and `max-width` GObject property.
+- [x] No view DSL. Templates stay Blueprint/GtkBuilder XML (`$GtkLushClipBin`).
+- [x] No state, message, or component system. `max-width` is a single scalar
+      `Cell<i32>` property with explicit notify and `queue_resize()`.
+- [x] Leaf crates only. `gtk-lush-widgets` keeps zero new dependencies and
+      `#![forbid(unsafe_code)]` / `#![deny(missing_docs)]`.
+- [x] Adwaita remains authoritative.
+- [x] Pixels and contracts over claims. Verified by unit/property tests,
+      `widgets-geometry` Kani harnesses and `proof-strength`, adoption lab,
+      examples, doctests, MSRV, `api-advisory`, `gtk_lush_adoption` widget
+      tests, `first-frame-shell-chrome`, and `zoom-minimap-and-editor-geometry`.
+
+Exceptions: none.
+
+Publication posture: functional in-tree `0.0.0` API on the dormant publication
+track.

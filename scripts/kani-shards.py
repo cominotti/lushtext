@@ -327,6 +327,7 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::requests_are_",
             "kani_proofs::request_lands_",
             "kani_proofs::request_landing_",
+            "kani_proofs::clip_geometry_",
         ),
         gate="pull-request",
         ci_minutes=9.6,
@@ -336,6 +337,7 @@ SHARDS: dict[str, Shard] = {
             + PROOF_STRENGTH_RAISED_IN
             + CLOSE_PROTECTED_RAISED_IN
             + PERSISTENCE_HARDENING_RAISED_IN
+            + "; PENDING DISPATCH (owed by harden-zoom-minimap-and-glyph-rendering)"
         ),
     ),
     "widgets-slice-loop-rest": Shard(
@@ -1042,6 +1044,16 @@ ORACLES: dict[str, Oracle] = {
             *_SLICE_LOOP,
         ),
     ),
+    "crates/gtk-lush/widgets/src/clip_geometry.rs": Oracle(
+        _WIDGETS,
+        (
+            _h(_W + "clip_geometry_no_input_panics", 0.10, "ci"),
+            _h(_W + "clip_geometry_max_width_sentinel_round_trips", 0.20, "ci"),
+            _h(_W + "clip_geometry_horizontal_natural_is_bounded_and_monotone", 0.20, "ci"),
+            _h(_W + "clip_geometry_vertical_for_size_never_underflows_child_minimum", 0.20, "ci"),
+            _h(_W + "clip_geometry_allocation_and_snapshot_preserve_contract", 0.20, "ci"),
+        ),
+    ),
     "crates/lushtext-services/src/persistence/draft_service/journal_core.rs": Oracle(
         _SERVICES,
         (
@@ -1540,6 +1552,10 @@ ORACLES: dict[str, Oracle] = {
 
 # Harnesses deliberately outside every oracle list, each with its reason.
 NOT_ORACLE_HARNESSES: dict[str, str] = {
+    _W + "clip_geometry_unguarded_allocation_underflows_child_minimum": (
+        "pins why child_allocation_width must floor at child_horizontal_minimum; models "
+        "unguarded min(alloc_w, cap) inside the harness file, not the shipped function"
+    ),
     _BOUNDARY + "boundary_newline_only_slicer_disagrees": (
         "pins the retired '\\n'-only slicer, a transcription inside the harness file, "
         "not a property of the shipped boundary function"

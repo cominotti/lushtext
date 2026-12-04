@@ -181,6 +181,12 @@ marking new ones `UNCLASSIFIED`; review the diff).
 | `crates/gtk-lush/tasks/src/lib.rs` | `COMPLETION_PRIORITY_VALUE` | 124 | out: priority | GLib, CSS, mark or gutter priority (D1) |
 | `crates/gtk-lush/tasks/src/lib.rs` | `COMPLETIONS_BEFORE_YIELD` | 8 | cap | power of two |
 
+### `crates/gtk-lush/widgets/src/clip_geometry.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/gtk-lush/widgets/src/clip_geometry.rs` | `UNBOUNDED_MAX_WIDTH` | -1 | out: identifier | GObject `max-width` property sentinel disabling the horizontal cap (`normalize_max_width` maps `< 0` to `None`) |
+
 ### `crates/lushtext-model/src/automation/mod.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

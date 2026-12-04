@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Added:** Optional `max-width` GObject property (`i32`, default
+  `UNBOUNDED_MAX_WIDTH = -1` uncapped) and `clip_geometry` pure integer helpers
+  (`normalize_max_width`, `raw_max_width`, `cap_horizontal_natural`,
+  `child_vertical_for_size`, `child_allocation_width`, `clip_snapshot_width`)
+  on `ClipBin`, capping horizontal natural size and snapshot bounds without
+  GTK under-allocation warnings when `child_min_w > max_width`, backed by
+  unit/property tests, Kani proofs (`widgets-geometry`), and widget adoption
+  coverage.
 - **Changed:** Consolidated `RenderHoldOverlay`'s cover/warmed/opacity
   sentinels into `HoldPhase` and `ViewportSliceBin`'s sync/outer-link sentinels
   into `OuterLinks`, `OuterForwardPhase`, and `SliceSyncState`.
