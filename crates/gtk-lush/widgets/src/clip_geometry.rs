@@ -32,14 +32,11 @@ pub const fn raw_max_width(max_width: Option<i32>) -> i32 {
 /// Compute `ClipBin`'s reported horizontal natural width from its child's
 /// natural width and optional `max_width` ceiling.
 #[must_use]
-pub const fn cap_horizontal_natural(child_natural: i32, max_width: Option<i32>) -> i32 {
-    let natural = if child_natural < 0 { 0 } else { child_natural };
+pub fn cap_horizontal_natural(child_natural: i32, max_width: Option<i32>) -> i32 {
+    let natural = child_natural.max(0);
     match max_width {
         None => natural,
-        Some(cap) => {
-            let cap = if cap < 0 { 0 } else { cap };
-            if natural < cap { natural } else { cap }
-        }
+        Some(cap) => natural.min(cap.max(0)),
     }
 }
 
@@ -51,7 +48,7 @@ pub const fn cap_horizontal_natural(child_natural: i32, max_width: Option<i32>) 
 /// at least `child_horizontal_minimum.max(0)` so GTK's `for_size >= child_min`
 /// invariant holds even if `max_width < child_horizontal_minimum`.
 #[must_use]
-pub const fn child_vertical_for_size(
+pub fn child_vertical_for_size(
     for_size: i32,
     child_horizontal_minimum: i32,
     max_width: Option<i32>,
@@ -59,19 +56,12 @@ pub const fn child_vertical_for_size(
     if for_size < 0 {
         return for_size;
     }
-    let min_w = if child_horizontal_minimum < 0 {
-        0
-    } else {
-        child_horizontal_minimum
-    };
+    let min_w = child_horizontal_minimum.max(0);
     let capped = match max_width {
         None => for_size,
-        Some(cap) => {
-            let cap = if cap < 0 { 0 } else { cap };
-            if for_size < cap { for_size } else { cap }
-        }
+        Some(cap) => for_size.min(cap.max(0)),
     };
-    if capped < min_w { min_w } else { capped }
+    capped.max(min_w)
 }
 
 /// Compute the width allocated to `ClipBin`'s child during `size_allocate`.
@@ -81,45 +71,26 @@ pub const fn child_vertical_for_size(
 /// `child_horizontal_minimum.max(0)` so GTK4 never emits `Allocation width too
 /// small` warnings; `clip_snapshot_width` crops visual overflow to the cap.
 #[must_use]
-pub const fn child_allocation_width(
+pub fn child_allocation_width(
     allocated_width: i32,
     child_horizontal_minimum: i32,
     max_width: Option<i32>,
 ) -> i32 {
-    let width = if allocated_width < 0 {
-        0
-    } else {
-        allocated_width
-    };
-    let min_w = if child_horizontal_minimum < 0 {
-        0
-    } else {
-        child_horizontal_minimum
-    };
+    let width = allocated_width.max(0);
+    let min_w = child_horizontal_minimum.max(0);
     match max_width {
         None => width,
-        Some(cap) => {
-            let cap = if cap < 0 { 0 } else { cap };
-            let target = if width < cap { width } else { cap };
-            if target < min_w { min_w } else { target }
-        }
+        Some(cap) => width.min(cap.max(0)).max(min_w),
     }
 }
 
 /// Compute the horizontal clip width used in `ClipBin::snapshot`.
 #[must_use]
-pub const fn clip_snapshot_width(allocated_width: i32, max_width: Option<i32>) -> i32 {
-    let width = if allocated_width < 0 {
-        0
-    } else {
-        allocated_width
-    };
+pub fn clip_snapshot_width(allocated_width: i32, max_width: Option<i32>) -> i32 {
+    let width = allocated_width.max(0);
     match max_width {
         None => width,
-        Some(cap) => {
-            let cap = if cap < 0 { 0 } else { cap };
-            if width < cap { width } else { cap }
-        }
+        Some(cap) => width.min(cap.max(0)),
     }
 }
 

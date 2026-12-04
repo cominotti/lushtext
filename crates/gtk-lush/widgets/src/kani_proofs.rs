@@ -1548,11 +1548,12 @@ fn clip_geometry_no_input_panics() {
 /// preserves non-negative ints verbatim across `normalize_max_width` / `raw_max_width`.
 #[kani::proof]
 fn clip_geometry_max_width_sentinel_round_trips() {
+    assert_eq!(UNBOUNDED_MAX_WIDTH, -1);
     let raw: i32 = kani::any();
     let norm = normalize_max_width(raw);
     if raw < 0 {
         assert!(norm.is_none());
-        assert_eq!(raw_max_width(norm), UNBOUNDED_MAX_WIDTH);
+        assert_eq!(raw_max_width(norm), -1);
     } else {
         assert_eq!(norm, Some(raw));
         assert_eq!(raw_max_width(norm), raw);
@@ -1560,7 +1561,7 @@ fn clip_geometry_max_width_sentinel_round_trips() {
     let opt: Option<i32> = kani::any();
     match opt {
         Some(c) if c >= 0 => assert_eq!(raw_max_width(opt), c),
-        _ => assert_eq!(raw_max_width(opt), UNBOUNDED_MAX_WIDTH),
+        _ => assert_eq!(raw_max_width(opt), -1),
     }
     kani::cover!(raw < 0, "negative sentinel maps to None");
     kani::cover!(raw == 0, "zero max-width stays Some(0)");
