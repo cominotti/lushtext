@@ -79,6 +79,7 @@ examine_globs = [
     "crates/lushtext-ui/src/ui/**/policy.rs",
     "crates/gtk-lush/widgets/src/slice_geometry.rs",
     "crates/gtk-lush/widgets/src/scroll_request.rs",
+    "crates/gtk-lush/widgets/src/clip_geometry.rs",
 ]
 
 exclude_globs = [

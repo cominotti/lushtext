@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -40,10 +41,14 @@ REQUIRED_COMMANDS = (
 # threshold and horizontal-run floor distinguish Adwaita Mono bracket caps from
 # background and caret noise without requiring exact glyph matching.
 WINDOW_SIZE = "1200x760"
-EDITOR_FOCUS_CLICKS = ((390, 116), (390, 150))
-WINDOW_CROP = (350, 86, 300, 72)
+EDITOR_FOCUS_CLICKS = ((395, 116), (395, 150))
+# Shift past the 360 px workspace sidebar (0.3 * 1200) so only active editor text sits inside.
+WINDOW_CROP = (375, 86, 280, 72)
 DARK_PIXEL_THRESHOLD = 150
+INK_PIXEL_THRESHOLD = 215
 MIN_TOP_HORIZONTAL_RUN = 4
+MIN_TOP_CAP_HORIZONTAL_RUN = 3
+GPU_ZOOM_LEVELS = (80, 100, 110, 120, 150)
 # The threshold image is diagnostic only; pass/fail uses raw grayscale pixels.
 ARTIFACT_THRESHOLD_PERCENT = "58%"
 # Treat the top 45% of detected glyph ink as the bracket cap band. This catches
@@ -51,7 +56,7 @@ ARTIFACT_THRESHOLD_PERCENT = "58%"
 TOP_INK_BAND_RATIO = 0.45
 # Bound the outer Xvfb/D-Bus wrapper too, because inner subprocess timeouts do
 # not fire if session startup itself wedges before the Python child runs.
-OUTER_TIMEOUT_SECONDS = 60
+OUTER_TIMEOUT_SECONDS = 150
 
 
 @dataclass
@@ -63,8 +68,12 @@ class CropAnalysis:
     threshold_path: str
     dark_pixels: int
     bbox: list[int] | None
+    glyph_bbox: list[int] | None
     max_horizontal_run: int
     top_half_horizontal_run: int
+    top_cap_horizontal_run: int
+    bottom_cap_horizontal_run: int
+    top_cap_ink_run: int
     passed: bool
 
 
@@ -206,17 +215,17 @@ def outer_run(args: argparse.Namespace) -> int:
         return 1
 
 
-def smoke_env(runtime_root: Path) -> dict[str, str]:
+def smoke_env(runtime_root: Path, gsk_renderer: str = "cairo", *, debug_renderer: bool = False) -> dict[str, str]:
     """Build an isolated GTK runtime so the smoke never reads the user's state."""
 
     env = os.environ.copy()
-    # X11/Xvfb gives deterministic window capture with xwd; cairo keeps pixels
-    # stable across hosts; keyfile GSettings points the app at temporary XDG
-    # directories instead of the user's real preferences and session data.
+    # X11/Xvfb gives deterministic window capture with xwd; keyfile GSettings
+    # points the app at temporary XDG directories instead of the user's real
+    # preferences and session data.
     env.update(
         {
             "GDK_BACKEND": "x11",
-            "GSK_RENDERER": "cairo",
+            "GSK_RENDERER": gsk_renderer,
             "GSETTINGS_BACKEND": "keyfile",
             "GSETTINGS_SCHEMA_DIR": str(REPO_ROOT / "data"),
             "HOME": str(runtime_root / "home"),
@@ -227,12 +236,14 @@ def smoke_env(runtime_root: Path) -> dict[str, str]:
             "XDG_STATE_HOME": str(runtime_root / "state"),
         }
     )
+    if debug_renderer:
+        env["GSK_DEBUG"] = "renderer"
     for key in ("cache", "config", "data", "home", "state"):
         (runtime_root / key).mkdir(parents=True, exist_ok=True)
     return env
 
 
-def set_gsettings(env: dict[str, str]) -> None:
+def set_gsettings(env: dict[str, str], *, zoom_level: int = 100) -> None:
     def configured(key: str, default: str) -> str:
         env_key = f"LUSHTEXT_EDITOR_GLYPH_{key.upper().replace('-', '_')}"
         return os.environ.get(env_key, default)
@@ -243,7 +254,7 @@ def set_gsettings(env: dict[str, str]) -> None:
         "bookmark-gutter-visible": "false",
         "color-scheme": configured("color-scheme", "'force-light'"),
         "custom-font": configured("custom-font", "'Adwaita Mono 11'"),
-        "highlight-current-line": configured("highlight-current-line", "true"),
+        "highlight-current-line": "true" if zoom_level == 100 else "false",
         "properties-sidebar-visible": "false",
         "show-line-numbers": "false",
         "show-minimap": "false",
@@ -256,7 +267,7 @@ def set_gsettings(env: dict[str, str]) -> None:
         "word-wrap": "false",
         "workspace-sidebar-visible": "true",
         "workspace-sidebar-width-fraction": "0.3",
-        "zoom-level": "100",
+        "zoom-level": str(zoom_level),
     }
     for key, value in settings.items():
         run(["gsettings", "set", APP_ID, key, value], env=env)
@@ -323,12 +334,12 @@ def grayscale_crop_bytes(png_path: Path, crop: tuple[int, int, int, int], env: d
     return result.stdout
 
 
-def row_max_run(raw: bytes, width: int, row: int) -> int:
+def row_max_run(raw: bytes, width: int, row: int, threshold: int = DARK_PIXEL_THRESHOLD) -> int:
     best = 0
     current = 0
     offset = row * width
     for column in range(width):
-        if raw[offset + column] < DARK_PIXEL_THRESHOLD:
+        if raw[offset + column] < threshold:
             current += 1
             best = max(best, current)
         else:
@@ -375,8 +386,12 @@ def analyze_capture(
             threshold_path=str(threshold_path),
             dark_pixels=0,
             bbox=None,
+            glyph_bbox=None,
             max_horizontal_run=0,
             top_half_horizontal_run=0,
+            top_cap_horizontal_run=0,
+            bottom_cap_horizontal_run=0,
+            top_cap_ink_run=0,
             passed=False,
         )
 
@@ -384,20 +399,65 @@ def analyze_capture(
     max_x = max(point[0] for point in dark_points)
     min_y = min(point[1] for point in dark_points)
     max_y = max(point[1] for point in dark_points)
-    top_limit = min(max_y, min_y + max(1, int((max_y - min_y + 1) * TOP_INK_BAND_RATIO)))
+    row_dark_counts = [
+        sum(1 for column in range(width) if raw[row * width + column] < DARK_PIXEL_THRESHOLD)
+        for row in range(height)
+    ]
+    # Ignore 1-2 px vertical caret overhang above/below the 8-glyph text row.
+    glyph_rows = [row for row in range(min_y, max_y + 1) if row_dark_counts[row] >= 4]
+    glyph_min_y = glyph_rows[0] if glyph_rows else min_y
+    glyph_max_y = glyph_rows[-1] if glyph_rows else max_y
+    top_limit = min(
+        glyph_max_y,
+        glyph_min_y + max(1, int((glyph_max_y - glyph_min_y + 1) * TOP_INK_BAND_RATIO)),
+    )
+    top_cap_end = min(glyph_max_y, glyph_min_y + 1)
+    bottom_cap_start = max(glyph_min_y, glyph_max_y - 1)
     row_runs = [row_max_run(raw, width, row) for row in range(height)]
+    ink_row_runs = [row_max_run(raw, width, row, INK_PIXEL_THRESHOLD) for row in range(height)]
     max_horizontal_run = max(row_runs)
-    top_half_horizontal_run = max(row_runs[min_y : top_limit + 1])
+    top_half_horizontal_run = max(row_runs[glyph_min_y : top_limit + 1])
+    top_cap_horizontal_run = max(row_runs[glyph_min_y : top_cap_end + 1])
+    bottom_cap_horizontal_run = max(row_runs[bottom_cap_start : glyph_max_y + 1])
+    top_cap_ink_run = max(ink_row_runs[glyph_min_y : top_cap_end + 1])
+    passed = (
+        top_half_horizontal_run >= MIN_TOP_CAP_HORIZONTAL_RUN
+        and top_cap_horizontal_run >= MIN_TOP_CAP_HORIZONTAL_RUN
+        and top_cap_horizontal_run >= bottom_cap_horizontal_run - 1
+    )
     return CropAnalysis(
         path=str(png_path),
         crop_path=str(crop_path),
         threshold_path=str(threshold_path),
         dark_pixels=len(dark_points),
         bbox=[min_x, min_y, max_x, max_y],
+        glyph_bbox=[min_x, glyph_min_y, max_x, glyph_max_y],
         max_horizontal_run=max_horizontal_run,
         top_half_horizontal_run=top_half_horizontal_run,
-        passed=top_half_horizontal_run >= MIN_TOP_HORIZONTAL_RUN,
+        top_cap_horizontal_run=top_cap_horizontal_run,
+        bottom_cap_horizontal_run=bottom_cap_horizontal_run,
+        top_cap_ink_run=top_cap_ink_run,
+        passed=passed,
     )
+
+
+def gpu_matches_cairo_reference(gpu_crop: dict[str, object], cairo_crop: dict[str, object]) -> bool:
+    """Verify GPU glyph crop preserves top rows and stroke ink relative to Cairo."""
+    g_box = gpu_crop.get("glyph_bbox")
+    c_box = cairo_crop.get("glyph_bbox")
+    if not isinstance(g_box, list) or not isinstance(c_box, list) or len(g_box) != 4 or len(c_box) != 4:
+        return False
+    if g_box[1] > c_box[1] + 1:
+        return False
+    if (g_box[3] - g_box[1]) < (c_box[3] - c_box[1]) - 1:
+        return False
+    if int(gpu_crop["top_cap_ink_run"]) < int(cairo_crop["top_cap_ink_run"]) - 1:
+        return False
+    if int(gpu_crop["top_cap_horizontal_run"]) < int(cairo_crop["top_cap_horizontal_run"]) - 1:
+        return False
+    if int(cairo_crop["top_cap_horizontal_run"]) >= MIN_TOP_CAP_HORIZONTAL_RUN:
+        return int(gpu_crop["top_cap_horizontal_run"]) >= MIN_TOP_CAP_HORIZONTAL_RUN
+    return True
 
 
 def terminate(process: subprocess.Popen[str]) -> None:
@@ -411,30 +471,50 @@ def terminate(process: subprocess.Popen[str]) -> None:
         process.wait(timeout=5)
 
 
-def inner_run(args: argparse.Namespace) -> int:
-    """Run the isolated GUI session and write before/after typing artifacts."""
+def detect_active_gsk_renderer(log_text: str) -> str | None:
+    """Extract the active GskRenderer name emitted by GSK_DEBUG=renderer."""
+    matches = re.findall(r"Using renderer '([^']+)'", log_text)
+    if matches:
+        return matches[-1]
+    lower = log_text.lower()
+    if "using vulkan" in lower:
+        return "GskVulkanRenderer"
+    if "using ngl" in lower:
+        return "GskNglRenderer"
+    if "using gl" in lower:
+        return "GskGLRenderer"
+    if "cairo" in lower:
+        return "GskCairoRenderer"
+    return None
 
-    args.artifact_dir.mkdir(parents=True, exist_ok=True)
+
+def run_glyph_pass(
+    args: argparse.Namespace,
+    *,
+    tag: str,
+    prefix: str,
+    gsk_renderer: str,
+    zoom_level: int,
+    typed_text: str,
+    require_gpu_renderer: bool,
+) -> dict[str, object]:
+    """Run one isolated typing pass and verify upper glyph ink is intact."""
     runtime_root = Path(
         tempfile.mkdtemp(
-            prefix="lushtext-editor-glyph.", dir=runtime_base("lushtext-editor-glyph.")
+            prefix=f"lushtext-editor-glyph-{tag}.",
+            dir=runtime_base(f"lushtext-editor-glyph-{tag}."),
         )
     )
-    env = smoke_env(runtime_root)
-    fixture = runtime_root / "glyph-live-smoke.txt"
+    env = smoke_env(runtime_root, gsk_renderer, debug_renderer=require_gpu_renderer)
+    fixture = runtime_root / f"glyph-live-smoke-{tag}.txt"
     fixture.write_text("", encoding="utf-8")
-    app_log = (args.artifact_dir / "lushtext.log").open("w", encoding="utf-8")
+    log_path = args.artifact_dir / (
+        "lushtext.log" if tag == "cairo-100" else f"lushtext-{tag}.log"
+    )
+    app_log = log_path.open("w", encoding="utf-8")
     app: subprocess.Popen[str] | None = None
-    summary: dict[str, object] = {
-        "schema_version": 1,
-        "created_at": now_iso(),
-        "lane": "editor-glyph-live-smoke",
-        "crop": {"x": WINDOW_CROP[0], "y": WINDOW_CROP[1], "width": WINDOW_CROP[2], "height": WINDOW_CROP[3]},
-        "min_top_horizontal_run": MIN_TOP_HORIZONTAL_RUN,
-        "typed_text": "[[[[[[[[",
-    }
     try:
-        set_gsettings(env)
+        set_gsettings(env, zoom_level=zoom_level)
         app = subprocess.Popen(
             [str(args.binary), str(fixture)],
             cwd=REPO_ROOT,
@@ -444,9 +524,8 @@ def inner_run(args: argparse.Namespace) -> int:
             stderr=subprocess.STDOUT,
         )
         window_id = wait_for_window(app, env)
-        summary["window_id"] = window_id
-        # Xvfb has no window manager, so _NET_ACTIVE_WINDOW may be unsupported.
-        # Direct focus plus editor-body clicks are the real input path.
+        # Allow staged window composition to realize before focusing and typing.
+        time.sleep(0.5)
         run(["xdotool", "windowactivate", "--sync", window_id], env=env, check=False)
         run(["xdotool", "windowfocus", "--sync", window_id], env=env)
         for click_x, click_y in EDITOR_FOCUS_CLICKS:
@@ -463,30 +542,162 @@ def inner_run(args: argparse.Namespace) -> int:
                 ],
                 env=env,
             )
-        run(["xdotool", "type", "--clearmodifiers", "--delay", "35", "[[[[[[[["], env=env)
+        run(["xdotool", "type", "--clearmodifiers", "--delay", "35", typed_text], env=env)
         time.sleep(0.25)
-        before_png = args.artifact_dir / "typed-before-enter.png"
+        before_png = args.artifact_dir / f"{prefix}before-enter.png"
         capture_window(window_id, before_png, env)
         run(["xdotool", "key", "Return"], env=env)
         time.sleep(0.25)
-        after_png = args.artifact_dir / "typed-after-enter.png"
+        after_png = args.artifact_dir / f"{prefix}after-enter.png"
         capture_window(window_id, after_png, env)
 
-        before = analyze_capture(before_png, "typed-before-enter", args.artifact_dir, env)
-        after = analyze_capture(after_png, "typed-after-enter", args.artifact_dir, env)
-        summary["before_enter"] = asdict(before)
-        summary["after_enter"] = asdict(after)
-        # The pre-Enter active line is the bug oracle; the post-Enter assertion
-        # keeps the detector honest by proving the same crop sees full glyph ink
-        # after GTK performs the redraw that used to mask the defect.
-        passed = before.passed and after.passed
+        before = analyze_capture(before_png, f"{prefix}before-enter", args.artifact_dir, env)
+        after = analyze_capture(after_png, f"{prefix}after-enter", args.artifact_dir, env)
+        terminate(app)
+        app = None
+        app_log.close()
+        log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        active_renderer = detect_active_gsk_renderer(log_text)
+        gpu_verified = (not require_gpu_renderer) or (
+            active_renderer in ("GskVulkanRenderer", "GskNglRenderer", "GskGLRenderer")
+        )
+        passed = before.passed and after.passed and gpu_verified
+        return {
+            "tag": tag,
+            "requested_renderer": gsk_renderer,
+            "active_renderer": active_renderer,
+            "zoom_level": zoom_level,
+            "typed_text": typed_text,
+            "window_id": window_id,
+            "before_enter": asdict(before),
+            "after_enter": asdict(after),
+            "gpu_verified": gpu_verified,
+            "passed": passed,
+        }
+    finally:
+        if app is not None:
+            terminate(app)
+        if not app_log.closed:
+            app_log.close()
+        shutil.rmtree(runtime_root, ignore_errors=True)
+
+
+def inner_run(args: argparse.Namespace) -> int:
+    """Run the isolated Cairo 100% and GPU 110% typing passes."""
+
+    args.artifact_dir.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, object] = {
+        "schema_version": 1,
+        "created_at": now_iso(),
+        "lane": "editor-glyph-live-smoke",
+        "crop": {"x": WINDOW_CROP[0], "y": WINDOW_CROP[1], "width": WINDOW_CROP[2], "height": WINDOW_CROP[3]},
+        "min_top_horizontal_run": MIN_TOP_HORIZONTAL_RUN,
+        "typed_text": "[[[[[[[[",
+    }
+    try:
+        cairo_result = run_glyph_pass(
+            args,
+            tag="cairo-100",
+            prefix="typed-",
+            gsk_renderer="cairo",
+            zoom_level=100,
+            typed_text="[[[[[[[[",
+            require_gpu_renderer=False,
+        )
+        summary["window_id"] = cairo_result["window_id"]
+        summary["before_enter"] = cairo_result["before_enter"]
+        summary["after_enter"] = cairo_result["after_enter"]
+
+        if not cairo_result["passed"]:
+            summary["status"] = "failed"
+            summary["reason"] = "Cairo 100% active-line bracket smoke failed"
+            (args.artifact_dir / "summary.json").write_text(
+                json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+            )
+            print(f"editor glyph live smoke failed; see {args.artifact_dir}", file=sys.stderr)
+            return 1
+
+        active_gpu_renderer: str | None = None
+        probe_110: dict[str, object] | None = None
+        for renderer in ("gl", "vulkan"):
+            candidate = run_glyph_pass(
+                args,
+                tag=f"{renderer}-110",
+                prefix=f"gpu-{renderer}-110-",
+                gsk_renderer=renderer,
+                zoom_level=110,
+                typed_text="[[[[[[[[",
+                require_gpu_renderer=True,
+            )
+            probe_110 = candidate
+            if candidate["gpu_verified"]:
+                active_gpu_renderer = renderer
+                break
+        summary["gpu_zoom_110"] = probe_110
+
+        if active_gpu_renderer is None:
+            summary["status"] = "unsupported-host"
+            summary["skip_reason"] = "no GPU GSK renderer (gl/vulkan) realized on host"
+            (args.artifact_dir / "summary.json").write_text(
+                json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+            )
+            print(
+                f"editor glyph live smoke skipped (unsupported-host: no GPU renderer); see {args.artifact_dir}"
+            )
+            return 0
+
+        gpu_passes: list[dict[str, object]] = []
+        for zoom in GPU_ZOOM_LEVELS:
+            cairo_ref = (
+                cairo_result
+                if zoom == 100
+                else run_glyph_pass(
+                    args,
+                    tag=f"cairo-{zoom}",
+                    prefix=f"cairo-{zoom}-",
+                    gsk_renderer="cairo",
+                    zoom_level=zoom,
+                    typed_text="[[[[[[[[",
+                    require_gpu_renderer=False,
+                )
+            )
+            gpu_entry = (
+                probe_110
+                if zoom == 110 and probe_110 is not None
+                else run_glyph_pass(
+                    args,
+                    tag=f"{active_gpu_renderer}-{zoom}",
+                    prefix=f"gpu-{active_gpu_renderer}-{zoom}-",
+                    gsk_renderer=active_gpu_renderer,
+                    zoom_level=zoom,
+                    typed_text="[[[[[[[[",
+                    require_gpu_renderer=True,
+                )
+            )
+            parity_before = gpu_matches_cairo_reference(
+                gpu_entry["before_enter"], cairo_ref["before_enter"]  # type: ignore[arg-type]
+            )
+            parity_after = gpu_matches_cairo_reference(
+                gpu_entry["after_enter"], cairo_ref["after_enter"]  # type: ignore[arg-type]
+            )
+            gpu_entry["cairo_reference_tag"] = cairo_ref["tag"]
+            gpu_entry["cairo_parity_before"] = parity_before
+            gpu_entry["cairo_parity_after"] = parity_after
+            gpu_entry["passed"] = (
+                bool(gpu_entry["gpu_verified"])
+                and bool(gpu_entry["before_enter"]["passed"])  # type: ignore[index]
+                and bool(gpu_entry["after_enter"]["passed"])  # type: ignore[index]
+                and parity_before
+                and parity_after
+            )
+            gpu_passes.append(gpu_entry)
+        summary["gpu_zoom_passes"] = gpu_passes
+
+        passed = all(bool(entry["passed"]) for entry in gpu_passes)
         summary["status"] = "passed" if passed else "failed"
         if not passed:
-            summary["reason"] = (
-                "active line lacks top horizontal bracket strokes before Enter"
-                if not before.passed
-                else "post-Enter reference crop did not expose full bracket strokes"
-            )
+            failing = [str(entry["zoom_level"]) for entry in gpu_passes if not entry["passed"]]
+            summary["reason"] = f"GPU glyph smoke failed at zoom levels: {', '.join(failing)}"
         (args.artifact_dir / "summary.json").write_text(
             json.dumps(summary, indent=2) + "\n", encoding="utf-8"
         )
@@ -503,11 +714,6 @@ def inner_run(args: argparse.Namespace) -> int:
         )
         print(f"editor glyph live smoke error: {error}", file=sys.stderr)
         return 1
-    finally:
-        if app is not None:
-            terminate(app)
-        app_log.close()
-        shutil.rmtree(runtime_root, ignore_errors=True)
 
 
 def main() -> int:

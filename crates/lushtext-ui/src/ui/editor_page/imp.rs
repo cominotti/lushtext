@@ -41,6 +41,8 @@ pub struct LushtextEditorPage {
     #[template_child]
     pub overlay: TemplateChild<gtk4::Overlay>,
     #[template_child]
+    pub minimap_width_cap: TemplateChild<gtk_lush_widgets::ClipBin>,
+    #[template_child]
     pub minimap_overlay: TemplateChild<gtk4::Overlay>,
     #[template_child]
     pub source_view: TemplateChild<sourceview5::View>,
@@ -97,6 +99,7 @@ impl Default for LushtextEditorPage {
         Self {
             info_bar: TemplateChild::default(),
             overlay: TemplateChild::default(),
+            minimap_width_cap: TemplateChild::default(),
             minimap_overlay: TemplateChild::default(),
             source_view: TemplateChild::default(),
             scrolled_window: TemplateChild::default(),
@@ -157,7 +160,9 @@ impl ObjectSubclass for LushtextEditorPage {
     fn class_init(klass: &mut Self::Class) {
         LushtextInfoBar::ensure_type();
         LushtextSearchBar::ensure_type();
+        gtk_lush_widgets::ClipBin::ensure_type();
         sourceview5::View::ensure_type();
+        sourceview5::Map::ensure_type();
         klass.bind_template();
     }
 

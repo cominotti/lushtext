@@ -48,7 +48,10 @@ pub(crate) mod a134;
 pub(crate) mod a135;
 pub(crate) mod a136;
 pub(crate) mod a137;
+pub(crate) mod a138;
+pub(crate) mod a139;
 pub(crate) mod a14;
+pub(crate) mod a140;
 pub(crate) mod a15;
 pub(crate) mod a16;
 pub(crate) mod a17;
@@ -235,6 +238,7 @@ pub use a95::probe_a95;
 pub use a96::probe_a96;
 pub use a97::probe_a97;
 pub use a98::probe_a98;
+pub use a99::MapFixture;
 pub use a99::probe_a99;
 pub use a100::probe_a100;
 pub use a101::probe_a101;
@@ -268,6 +272,13 @@ pub use a134::{
 pub use a135::probe_a135;
 pub use a136::{PreviewZoomFixture, ZOOM_150_CLASS, ZOOM_DESCENDANT_BAD_CLASS, probe_a136};
 pub use a137::probe_a137;
+pub use a138::{GlyphMetricsFixture, apply_font_settings, probe_a138};
+pub use a139::{BAD_ZOOM_MONO_CLASS, MINIMAP_CLASS, MinimapCssFixture, probe_a139};
+pub use a140::{
+    EDITOR_SURFACE_CLASS as A140_EDITOR_SURFACE_CLASS,
+    EDITOR_ZOOM_200_CLASS as A140_EDITOR_ZOOM_200_CLASS,
+    MAP_ISOLATED_CLASS as A140_MAP_ISOLATED_CLASS, probe_a140,
+};
 
 /// Settle after an adjustment or height change, before reading it back.
 pub(crate) const LAYOUT_SETTLE: Duration = Duration::from_millis(200);

@@ -1032,7 +1032,7 @@ fn test_only_the_long_paragraph_is_unwrapped() {
         "the long paragraph is unwrapped"
     );
     assert!(!paragraph_unwrapped(&page, 2));
-    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::Word);
+    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::WordChar);
     assert!(
         lushtext_ui::ui::settings_writes::shared().boolean(keys::WORD_WRAP),
         "the word-wrap preference is never written"

@@ -16,8 +16,12 @@ evidence for this crate is tracked in `docs/gtk-lush-adoption/`.
 ## Scope
 
 `ClipBin` is a single-child widget that reports zero minimum size while still
-delegating `request_mode`, natural size, and clipped snapshots to its child,
+delegating `request_mode`, natural size (optionally capped horizontally by
+`max-width`, defaulting to `-1` uncapped), and clipped snapshots to its child,
 rejecting already-parented replacements without detaching the existing child.
+Its pure integer capping helpers (`clip_geometry`) are proven by unit tests,
+property tests, and Kani harnesses (`widgets-geometry`), allocating at least the
+child's horizontal minimum while cropping snapshot output to `max-width`.
 
 `ViewportSliceBin` hosts a `GtkScrollable` child, typically a `GtkListView`,
 inside an outer `GtkScrolledWindow` without giving up virtualization. It

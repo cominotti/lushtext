@@ -821,6 +821,7 @@ sidebar show/hide animation and belongs to `WFR-SHELL-GEOMETRY`, not to this row
 | <span id="snapshot-field-focus-mode"></span>`snapshot-field-focus-mode` | `surfaces.focus_mode` | `bool` | Focus Mode state. |
 | <span id="snapshot-field-minimap-requested"></span>`snapshot-field-minimap-requested` | `surfaces.minimap_requested` | `bool` | Minimap preference state; document policy may suppress rendering. |
 | <span id="snapshot-field-status-bar-visible"></span>`snapshot-field-status-bar-visible` | `surfaces.status_bar_visible` | `bool` | Status bar widget visibility. |
+| <span id="snapshot-field-zoom-level"></span>`snapshot-field-zoom-level` | `surfaces.zoom_level` | `u32` | Current clamped editor zoom percentage (`50..=400`). |
 | <span id="snapshot-field-active-transient-surface"></span>`snapshot-field-active-transient-surface` | `surfaces.active_transient_surface` | `string?` | Topmost shell-owned transient surface known to automation, including `command-palette`, `workspace-search`, `open-popover`, `all-tabs-popover`, or `editor-search`, in that order. |
 | <span id="snapshot-field-accessibility-ready"></span>`snapshot-field-accessibility-ready` | `surfaces.accessibility_ready` | `bool` | Whether accessibility-specific readiness is currently satisfied for AT-SPI smoke diagnostics. |
 | <span id="snapshot-field-accessibility-blocker"></span>`snapshot-field-accessibility-blocker` | `surfaces.accessibility_blocker` | `string?` | First accessibility readiness blocker, if any, using the stable readiness blocker names below. |

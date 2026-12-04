@@ -819,9 +819,14 @@
           "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/3:child/0:object:GtkScrolledWindow#scrolled_window/2:property/0:object:GtkSourceView#source_view"
         },
         {
+          "class": "GtkLushClipBin",
+          "id": "minimap_width_cap",
+          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkLushClipBin#minimap_width_cap"
+        },
+        {
           "class": "GtkOverlay",
           "id": "minimap_overlay",
-          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkOverlay#minimap_overlay"
+          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkLushClipBin#minimap_width_cap/3:property/0:object:GtkOverlay#minimap_overlay"
         },
         {
           "class": "GtkRevealer",
@@ -903,22 +908,36 @@
         },
         {
           "context": "",
-          "name": "visible",
-          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkOverlay#minimap_overlay/0:property",
-          "translatable": "",
-          "value": "false"
-        },
-        {
-          "context": "",
           "name": "hexpand",
-          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkOverlay#minimap_overlay/1:property",
+          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkLushClipBin#minimap_width_cap/0:property",
           "translatable": "",
           "value": "false"
         },
         {
           "context": "",
           "name": "vexpand",
-          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkOverlay#minimap_overlay/2:property",
+          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkLushClipBin#minimap_width_cap/1:property",
+          "translatable": "",
+          "value": "true"
+        },
+        {
+          "context": "",
+          "name": "visible",
+          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkLushClipBin#minimap_width_cap/3:property/0:object:GtkOverlay#minimap_overlay/0:property",
+          "translatable": "",
+          "value": "false"
+        },
+        {
+          "context": "",
+          "name": "hexpand",
+          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkLushClipBin#minimap_width_cap/3:property/0:object:GtkOverlay#minimap_overlay/1:property",
+          "translatable": "",
+          "value": "false"
+        },
+        {
+          "context": "",
+          "name": "vexpand",
+          "path": "0:template:LushtextEditorPage/3:child/0:object:GtkOverlay#overlay/1:property/0:object:GtkBox#editor_body/4:child/0:object:GtkLushClipBin#minimap_width_cap/3:property/0:object:GtkOverlay#minimap_overlay/2:property",
           "translatable": "",
           "value": "true"
         },

@@ -895,6 +895,8 @@ pub struct AutomationSurfaceSnapshot {
     pub minimap_requested: bool,
     /// Status bar widget visibility.
     pub status_bar_visible: bool,
+    /// Current clamped window zoom percentage (`50..=400`).
+    pub zoom_level: u32,
     /// Topmost transient surface known to the shell.
     pub active_transient_surface: Option<String>,
     /// Whether accessibility-specific readiness is currently satisfied.
@@ -1511,6 +1513,7 @@ mod tests {
             focus_mode: false,
             minimap_requested: true,
             status_bar_visible: true,
+            zoom_level: 100,
             active_transient_surface: Some("workspace-search".to_string()),
             accessibility_ready: false,
             accessibility_blocker: Some(READINESS_BLOCKER_WORKSPACE_SEARCH.to_string()),

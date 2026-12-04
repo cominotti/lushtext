@@ -190,6 +190,19 @@ CLOSE_PROTECTED_STEP_MEASURED_IN = (
 WIDGETS_SLICE_LOOP_SECOND_ALLOC_MEASURED_IN = "; runs 46166266999, 46166269918 (max of the two)"
 WIDGETS_SLICE_LOOP_PAIRS_SPLIT_MEASURED_IN = "runs 46193017450, 46193020226 (max of the two)"
 CLOSE_PROTECTED_FINAL_RAISED_IN = "; raised by runs 42281883363, 42291228680 (max of the two)"
+# harden-zoom-minimap-and-glyph-rendering added ClipBin harnesses
+# (`clip_geometry_*`) to widgets-geometry and font_zoom::policy harnesses
+# (`ui::font_zoom::policy::kani_proofs::`) to core-geometry-policies; PR #165
+# run 47349582222 and twin workflow_dispatch run 47349590596 measured both
+# inside the recorded figures (raise, never lower).
+ZOOM_MINIMAP_WIDGETS_GEOMETRY_MEASURED_IN = (
+    "; re-measured with ClipBin harnesses by runs 47349582222, 47349590596 "
+    "(8.85 min / 1.69 GiB max, inside the figures)"
+)
+ZOOM_MINIMAP_CORE_GEOMETRY_MEASURED_IN = (
+    "; re-measured with font_zoom::policy harnesses by runs 47349582222, 47349590596 "
+    "(4.80 min / 2.31 GiB max, inside the figures)"
+)
 # bound-lists-by-budget-not-count's two CI pull-request runs on PR #87:
 # 42322273437 (2.76 min, 1.63 GiB) and 42331071390 (2.53 min, 1.63 GiB);
 # the larger of the two, rounded up (the local invowk cmd kani run took 1.03 min).
@@ -327,6 +340,7 @@ SHARDS: dict[str, Shard] = {
             "kani_proofs::requests_are_",
             "kani_proofs::request_lands_",
             "kani_proofs::request_landing_",
+            "kani_proofs::clip_geometry_",
         ),
         gate="pull-request",
         ci_minutes=9.6,
@@ -336,6 +350,7 @@ SHARDS: dict[str, Shard] = {
             + PROOF_STRENGTH_RAISED_IN
             + CLOSE_PROTECTED_RAISED_IN
             + PERSISTENCE_HARDENING_RAISED_IN
+            + ZOOM_MINIMAP_WIDGETS_GEOMETRY_MEASURED_IN
         ),
     ),
     "widgets-slice-loop-rest": Shard(
@@ -527,6 +542,7 @@ SHARDS: dict[str, Shard] = {
             "ui::editor_page::minimap::policy::kani_proofs::native_slider_fit_",
             "ui::editor_page::minimap::policy::kani_proofs::projected_",
             "ui::editor_page::minimap::policy::kani_proofs::skipped_line_",
+            "ui::font_zoom::policy::kani_proofs::",
             "ui::window::geometry::policy::kani_proofs::",
             "ui::sidebar::width_preset::kani_proofs::",
             "ui::markdown_preview::policy::kani_proofs::",
@@ -534,7 +550,11 @@ SHARDS: dict[str, Shard] = {
         gate="pull-request",
         ci_minutes=7.5,
         ci_peak_gib=2.6,
-        measured_in=GEOMETRY_SPLIT_MEASURED_IN + STREAM_REPLACE_RAISED_IN,
+        measured_in=(
+            GEOMETRY_SPLIT_MEASURED_IN
+            + STREAM_REPLACE_RAISED_IN
+            + ZOOM_MINIMAP_CORE_GEOMETRY_MEASURED_IN
+        ),
     ),
     # Split from core-geometry-policies (GEOMETRY_SPLIT_MEASURED_IN): the
     # minimum-height expansion and the whole-pixel native-slider containment,
@@ -968,6 +988,7 @@ _SHELL_LOOP = "ui::window::geometry::kani_proofs::"
 _PRESET = "ui::sidebar::width_preset::kani_proofs::"
 _MINIMAP = "ui::editor_page::minimap::policy::kani_proofs::"
 _PREVIEW = "ui::markdown_preview::policy::kani_proofs::"
+_FONT_ZOOM = "ui::font_zoom::policy::kani_proofs::"
 _BUDGET = "budgets::responsiveness_budget::kani_proofs::"
 _WRITE_BATCH = "persistence::settings_write_batch::kani_proofs::"
 _REPLACE_PROTOCOL = "search::content_search::replace::protocol::kani_proofs::"
@@ -1040,6 +1061,16 @@ ORACLES: dict[str, Oracle] = {
             _h(_W + "request_lands_exactly_on_whole_pixels", 7.29, "ci"),
             _h(_W + "requests_are_classified_by_the_documented_rules", 53.51, "ci"),
             *_SLICE_LOOP,
+        ),
+    ),
+    "crates/gtk-lush/widgets/src/clip_geometry.rs": Oracle(
+        _WIDGETS,
+        (
+            _h(_W + "clip_geometry_no_input_panics", 0.10, "ci"),
+            _h(_W + "clip_geometry_max_width_sentinel_round_trips", 0.20, "ci"),
+            _h(_W + "clip_geometry_horizontal_natural_is_bounded_and_monotone", 0.20, "ci"),
+            _h(_W + "clip_geometry_vertical_for_size_never_underflows_child_minimum", 0.20, "ci"),
+            _h(_W + "clip_geometry_allocation_and_snapshot_preserve_contract", 0.20, "ci"),
         ),
     ),
     "crates/lushtext-services/src/persistence/draft_service/journal_core.rs": Oracle(
@@ -1164,6 +1195,24 @@ ORACLES: dict[str, Oracle] = {
             _h(_PREVIEW + "preview_width_is_monotone_in_preference", 0.15, "ci"),
         ),
         functions=("clamped_preview_width",),
+    ),
+    "crates/lushtext-ui/src/ui/font_zoom/policy.rs": Oracle(
+        _CORE,
+        (
+            _h(_FONT_ZOOM + "clamp_zoom_bounds_and_idempotence", 0.10, "ci"),
+            _h(_FONT_ZOOM + "lattice_and_carries_cover_every_step_on_grid_and_residue", 0.15, "ci"),
+            _h(_FONT_ZOOM + "monospace_surface_disposition_is_total_and_excludes_minimap", 0.10, "ci"),
+            _h(_FONT_ZOOM + "emission_predicates_match_system_and_default_zoom_contract", 0.10, "ci"),
+        ),
+        functions=(
+            "monospace_surface_disposition",
+            "should_emit_monospace_rule",
+            "should_emit_unzoomed_chrome_rule",
+            "should_emit_preview_rule",
+            "clamp_zoom",
+            "lattice_of",
+            "carries",
+        ),
     ),
     "crates/lushtext-model/src/budgets/responsiveness_budget.rs": Oracle(
         _MODEL,
@@ -1540,6 +1589,10 @@ ORACLES: dict[str, Oracle] = {
 
 # Harnesses deliberately outside every oracle list, each with its reason.
 NOT_ORACLE_HARNESSES: dict[str, str] = {
+    _W + "clip_geometry_unguarded_allocation_underflows_child_minimum": (
+        "pins why child_allocation_width must floor at child_horizontal_minimum; models "
+        "unguarded min(alloc_w, cap) inside the harness file, not the shipped function"
+    ),
     _BOUNDARY + "boundary_newline_only_slicer_disagrees": (
         "pins the retired '\\n'-only slicer, a transcription inside the harness file, "
         "not a property of the shipped boundary function"

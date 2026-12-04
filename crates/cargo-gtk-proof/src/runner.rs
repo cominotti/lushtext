@@ -1270,6 +1270,32 @@ fn evaluate_allowed_region_relationships(
                 source_view_anchor_relationship(case, before_snapshot, after_snapshot),
             );
         }
+        model::MINIMAP_ZOOM_SCENARIO => {
+            for surface in [
+                "minimap-shell",
+                "minimap-source-map",
+                "minimap-marker-strip",
+            ] {
+                push_relationship(
+                    &mut rows,
+                    &mut status,
+                    &format!("{surface}-visible"),
+                    surface_box(after_snapshot, surface).map(|_| ()),
+                );
+            }
+            push_relationship(
+                &mut rows,
+                &mut status,
+                "minimap-width-bounded-across-zoom",
+                minimap_zoom_width_relationship(case, before_snapshot, after_snapshot),
+            );
+            push_relationship(
+                &mut rows,
+                &mut status,
+                "source-view-scroll-anchor",
+                source_view_anchor_relationship(case, before_snapshot, after_snapshot),
+            );
+        }
         "command-palette-overlay" => {
             push_relationship(
                 &mut rows,
@@ -1989,6 +2015,73 @@ fn editor_width_relationship(
     }
 }
 
+/// Verify that editor zoom keeps minimap source-map width invariant and capped <= 160 px.
+fn minimap_zoom_width_relationship(
+    case: &Value,
+    before_snapshot: &Value,
+    after_snapshot: &Value,
+) -> Result<(), String> {
+    let before_map = surface_box(before_snapshot, "minimap-source-map")?;
+    let after_map = surface_box(after_snapshot, "minimap-source-map")?;
+    let before_shell = surface_box(before_snapshot, "minimap-shell")?;
+    let after_shell = surface_box(after_snapshot, "minimap-shell")?;
+    let after_editor = surface_box(after_snapshot, "editor-viewport")?;
+    if before_map.width <= 0 || before_map.width > 160 {
+        return Err(format!(
+            "before zoom minimap-source-map width {} outside 1..=160",
+            before_map.width
+        ));
+    }
+    if after_map.width != before_map.width {
+        return Err(format!(
+            "minimap-source-map width changed across zoom: {} -> {}",
+            before_map.width, after_map.width
+        ));
+    }
+    if before_shell.width <= 0 || before_shell.width > 160 {
+        return Err(format!(
+            "before zoom minimap-shell width {} outside 1..=160",
+            before_shell.width
+        ));
+    }
+    if after_shell.width != before_shell.width {
+        return Err(format!(
+            "minimap-shell width changed across zoom: {} -> {}",
+            before_shell.width, after_shell.width
+        ));
+    }
+    if after_editor.width <= after_shell.width {
+        return Err(format!(
+            "editor viewport {} should stay wider than minimap shell {}",
+            after_editor.width, after_shell.width
+        ));
+    }
+    let before_zoom = before_snapshot
+        .pointer("/window/surfaces/zoom_level")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "before snapshot missing window.surfaces.zoom_level".to_string())?;
+    let after_zoom = after_snapshot
+        .pointer("/window/surfaces/zoom_level")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "after snapshot missing window.surfaces.zoom_level".to_string())?;
+    let direction = case
+        .get("direction")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "minimap-zoom case missing direction".to_string())?;
+    if direction.starts_with("out") {
+        if after_zoom >= before_zoom {
+            return Err(format!(
+                "zoom-out direction {direction} did not decrease zoom_level: {before_zoom} -> {after_zoom}"
+            ));
+        }
+    } else if after_zoom <= before_zoom {
+        return Err(format!(
+            "zoom-in direction {direction} did not increase zoom_level: {before_zoom} -> {after_zoom}"
+        ));
+    }
+    Ok(())
+}
+
 fn compact_overlay_allowed(case: &Value) -> bool {
     case.pointer("/size/width")
         .and_then(Value::as_i64)
@@ -2362,6 +2455,16 @@ fn gsettings_plan(case: &model::ExpandedCaseOverview) -> Vec<GSettingsValue> {
     if let Some(height) = case.size.get("height").and_then(serde_json::Value::as_i64) {
         values.push(GSettingsValue::new("window-height", height.to_string()));
     }
+    if case.scenario_type() == Some(model::MINIMAP_ZOOM_SCENARIO) {
+        let (initial_zoom, font) = match case.direction.as_deref() {
+            Some("out-50") => ("60", "'Adwaita Mono 11'"),
+            Some("in-200") => ("190", "'Adwaita Mono 13'"),
+            _ => ("100", "'Adwaita Mono 11'"),
+        };
+        values.push(GSettingsValue::new("zoom-level", initial_zoom));
+        values.push(GSettingsValue::new("use-system-font", "false"));
+        values.push(GSettingsValue::new("custom-font", font));
+    }
     if case.color_scheme != "default" {
         values.push(GSettingsValue::new(
             "color-scheme",
@@ -2397,7 +2500,7 @@ fn write_fixture(case: &model::ExpandedCaseOverview, case_dir: &Path) -> Result<
     };
     let path = fixture_dir.join(format!("{}.{}", case.case_id, extension));
     let text = match case.scenario_type() {
-        Some("minimap-sidebar") => minimap_fixture_text(case),
+        Some("minimap-sidebar" | model::MINIMAP_ZOOM_SCENARIO) => minimap_fixture_text(case),
         Some("open-popover") => "Open popover visual geometry fixture\n".to_string(),
         Some(model::TAB_STRIP_OVERFLOW_SCENARIO) => {
             "Tab strip overflow visual geometry fixture\n".to_string()
@@ -2427,10 +2530,13 @@ fn minimap_fixture_text(case: &model::ExpandedCaseOverview) -> String {
         return dense_markdown_minimap_fixture();
     }
 
+    let unbreakable_token = "w".repeat(180);
     let long_tail = "x".repeat(150);
     let mut lines = Vec::new();
     for index in 0..280 {
-        if case.word_wrap.unwrap_or(false) {
+        if case.scenario_type() == Some(model::MINIMAP_ZOOM_SCENARIO) && index == 0 {
+            lines.push(format!("line {index:04} {unbreakable_token}"));
+        } else if case.word_wrap.unwrap_or(false) {
             lines.push(format!("line {index:04} {long_tail}"));
         } else {
             lines.push(format!("line {index:04}"));
@@ -3327,6 +3433,73 @@ mod tests {
                 .iter()
                 .any(|value| value["key"] == key && value["value"] == expected),
             "missing gsettings {key}={expected}"
+        );
+    }
+
+    #[test]
+    fn minimap_zoom_relationships_enforce_width_cap_and_invariance() {
+        let case = serde_json::json!({
+            "case_id": "minimap-zoom-test",
+            "direction": "in",
+            "viewport_position": "top",
+            "manifest": {
+                "scenario_type": "minimap-zoom",
+                "allowed_changing_regions": []
+            }
+        });
+        let snapshot_for = |map_width: i64, shell_width: i64, zoom_level: u64| {
+            serde_json::json!({
+                "window": {
+                    "surfaces": {
+                        "zoom_level": zoom_level
+                    },
+                    "visual_geometry": {
+                        "surfaces": [
+                            surface_row("minimap-shell", 1040, 40, shell_width, 820),
+                            surface_row("minimap-source-map", 1050, 40, map_width, 820),
+                            surface_row("minimap-marker-strip", 1190, 40, 8, 820),
+                            surface_row("editor-viewport", 260, 40, 780, 820)
+                        ],
+                        "scroll_anchors": [{
+                            "name": "source-view",
+                            "at_left": true,
+                            "at_top": true,
+                            "y_value_milli": 0
+                        }]
+                    }
+                }
+            })
+        };
+        let good_before = snapshot_for(110, 146, 100);
+        let good_after = snapshot_for(110, 146, 110);
+        let passed = evaluate_allowed_region_relationships(&case, &good_before, &good_after, None);
+        assert_eq!(passed["status"], "passed");
+
+        let drifted_after = snapshot_for(111, 147, 110);
+        let drifted =
+            evaluate_allowed_region_relationships(&case, &good_before, &drifted_after, None);
+        assert_eq!(drifted["status"], "failed");
+        assert_eq!(
+            relationship_row(&drifted, "minimap-width-bounded-across-zoom")["status"],
+            "failed"
+        );
+
+        let unchanged_zoom = snapshot_for(110, 146, 100);
+        let stuck =
+            evaluate_allowed_region_relationships(&case, &good_before, &unchanged_zoom, None);
+        assert_eq!(stuck["status"], "failed");
+        assert_eq!(
+            relationship_row(&stuck, "minimap-width-bounded-across-zoom")["status"],
+            "failed"
+        );
+
+        let inflated_after = snapshot_for(646, 682, 110);
+        let failed =
+            evaluate_allowed_region_relationships(&case, &good_before, &inflated_after, None);
+        assert_eq!(failed["status"], "failed");
+        assert_eq!(
+            relationship_row(&failed, "minimap-width-bounded-across-zoom")["status"],
+            "failed"
         );
     }
 }

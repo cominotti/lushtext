@@ -11,9 +11,11 @@
 //! document scrolls the map to it first.
 
 use crate::common::{
-    ensure_gtk_init, flush_events, test_application, timing_verdicts_enforced, wait_until,
-    worst_dispatch_until,
+    ensure_gtk_init, flush_events, test_application, timing_verdicts_enforced,
+    wait_for_painted_frame, wait_until, worst_dispatch_until,
 };
+use glib::subclass::prelude::ObjectSubclassIsExt;
+use gtk4::gio::prelude::SettingsExt;
 use gtk4::prelude::*;
 use lushtext_model::budgets::responsiveness_budget::{B_INTERACT_US, B_SETTLE_US};
 use lushtext_ui::config::keys;
@@ -872,4 +874,280 @@ fn test_minimap_marker_work_fits_the_budgets_at_131072_markers() {
         window.destroy();
         flush_events();
     }
+}
+
+struct MinimapZoomGuard {
+    show_minimap: bool,
+    zoom_level: u32,
+    use_system_font: bool,
+    custom_font: String,
+    gtk_xft_dpi: Option<i32>,
+}
+
+impl MinimapZoomGuard {
+    fn capture() -> Self {
+        let settings = lushtext_ui::ui::settings_writes::shared();
+        let gtk_xft_dpi = gtk4::gdk::Display::default()
+            .map(|display| gtk4::Settings::for_display(&display).gtk_xft_dpi());
+        Self {
+            show_minimap: settings.boolean(keys::SHOW_MINIMAP),
+            zoom_level: settings.uint(keys::ZOOM_LEVEL),
+            use_system_font: settings.boolean(keys::USE_SYSTEM_FONT),
+            custom_font: settings.string(keys::CUSTOM_FONT).to_string(),
+            gtk_xft_dpi,
+        }
+    }
+}
+
+impl Drop for MinimapZoomGuard {
+    fn drop(&mut self) {
+        if let Some(dpi) = self.gtk_xft_dpi
+            && let Some(display) = gtk4::gdk::Display::default()
+        {
+            gtk4::Settings::for_display(&display).set_gtk_xft_dpi(dpi);
+        }
+        lushtext_ui::ui::settings_writes::set_boolean(keys::USE_SYSTEM_FONT, self.use_system_font);
+        lushtext_ui::ui::settings_writes::set_string(keys::CUSTOM_FONT, &self.custom_font);
+        lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, self.zoom_level);
+        lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, self.show_minimap);
+        flush_events();
+    }
+}
+
+#[test]
+fn test_minimap_width_stays_capped_across_zoom_and_custom_font() {
+    ensure_gtk_init();
+    let _app = test_application();
+    let _guard = MinimapZoomGuard::capture();
+
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    lushtext_ui::ui::settings_writes::set_boolean(keys::USE_SYSTEM_FONT, true);
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+    let page = LushtextEditorPage::new();
+    let body: String = (0..400)
+        .map(|i| format!("line {i:03}: {}", "W".repeat(120)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    page.buffer().set_text(&body);
+    let window = present(&page, 600);
+    wait_for_painted_frame(&window);
+    let baseline_w = page
+        .minimap_source_map_widget()
+        .expect("source map")
+        .width();
+    assert!(
+        baseline_w > 0 && baseline_w <= 160,
+        "baseline minimap width {baseline_w} outside 1..=160"
+    );
+
+    for zoom in [50, 110, 160, 260, 400] {
+        lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, zoom);
+        wait_until(Duration::from_secs(3), || {
+            !lushtext_ui::ui::font_zoom::swap_pending()
+        });
+        wait_for_painted_frame(&window);
+        let map = page.minimap_source_map_widget().expect("source map");
+        let w = map.width();
+        assert_eq!(
+            w, baseline_w,
+            "minimap width {w} drifted from baseline {baseline_w} under zoom {zoom}%"
+        );
+        assert!(
+            w > 0 && w <= 160,
+            "minimap width {w} must stay capped at <= 160 under zoom {zoom}%"
+        );
+        assert!(!lushtext_ui::ui::font_zoom::is_monospace_managed(&map));
+        assert!(
+            map.css_classes().iter().all(
+                |c| !c.starts_with("lushtext-font-") && !c.starts_with("lushtext-chrome-font-")
+            )
+        );
+    }
+
+    lushtext_ui::ui::settings_writes::set_boolean(keys::USE_SYSTEM_FONT, false);
+    lushtext_ui::ui::settings_writes::set_string(keys::CUSTOM_FONT, "Monospace 20");
+    wait_until(Duration::from_secs(3), || {
+        !lushtext_ui::ui::font_zoom::swap_pending()
+    });
+    wait_for_painted_frame(&window);
+    let map = page.minimap_source_map_widget().expect("source map");
+    let w = map.width();
+    assert_eq!(
+        w, baseline_w,
+        "minimap width {w} drifted from baseline {baseline_w} under Monospace 20 @ 400%"
+    );
+    assert!(
+        w > 0 && w <= 160,
+        "minimap width {w} must stay capped at <= 160 under Monospace 20 @ 400%"
+    );
+
+    window.destroy();
+    flush_events();
+
+    let display = gtk4::gdk::Display::default().expect("display");
+    let gtk_settings = gtk4::Settings::for_display(&display);
+    gtk_settings.set_gtk_xft_dpi(96 * 1024 * 3 / 2);
+    let page_dpi = LushtextEditorPage::new();
+    page_dpi.buffer().set_text(&body);
+    let window_dpi = present(&page_dpi, 600);
+    wait_for_painted_frame(&window_dpi);
+    let dpi_baseline_w = page_dpi
+        .minimap_source_map_widget()
+        .expect("source map")
+        .width();
+    assert_eq!(
+        dpi_baseline_w, baseline_w,
+        "minimap width {dpi_baseline_w} differed from 1x baseline {baseline_w} under 1.5x text scale"
+    );
+    assert!(
+        dpi_baseline_w > 0 && dpi_baseline_w <= 160,
+        "minimap width {dpi_baseline_w} exceeded 160 under 1.5x text scale"
+    );
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+    wait_until(Duration::from_secs(3), || {
+        !lushtext_ui::ui::font_zoom::swap_pending()
+    });
+    wait_for_painted_frame(&window_dpi);
+    let dpi_100_w = page_dpi
+        .minimap_source_map_widget()
+        .expect("source map")
+        .width();
+    assert_eq!(
+        dpi_100_w, baseline_w,
+        "minimap width {dpi_100_w} drifted under 1.5x text scale across zoom"
+    );
+
+    window_dpi.destroy();
+}
+
+#[test]
+fn test_minimap_resyncs_geometry_after_zoom_steps() {
+    ensure_gtk_init();
+    let window = crate::common::test_window();
+    let _guard = MinimapZoomGuard::capture();
+
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let active_path = dir.path().join("active.txt");
+    let bg_path = dir.path().join("detached-background.txt");
+    let body: String = (0..500)
+        .map(|i| format!("line {i:03}: {}", "abc ".repeat(24)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::common::fixture::write_text(&active_path, &body);
+    crate::common::fixture::write_text(&bg_path, &body);
+    window.set_default_size(1100, 760);
+    window.present();
+    // Open the background tab first, then open the active document so tab 0
+    // remains unmapped/detached while tab 1 becomes the active selected tab.
+    window.open_document(&bg_path);
+    window.open_document(&active_path);
+    let bg_editor = window
+        .imp()
+        .tab_view
+        .nth_page(0)
+        .child()
+        .downcast::<LushtextEditorPage>()
+        .expect("background editor page");
+    let editor = crate::common::active_editor(&window);
+    wait_until(Duration::from_secs(10), || {
+        matches!(
+            editor.load_state(),
+            lushtext_ui::ui::editor_page::EditorLoadState::Loaded
+        ) && matches!(
+            bg_editor.load_state(),
+            lushtext_ui::ui::editor_page::EditorLoadState::Loaded
+        )
+    });
+    wait_for_painted_frame(&window);
+    assert!(
+        !bg_editor.view_shows_document(),
+        "background tab must remain detached before any switch"
+    );
+
+    wait_until(Duration::from_secs(5), || {
+        editor.is_mapped()
+            && editor.source_view().is_mapped()
+            && editor
+                .minimap_source_map_widget()
+                .is_some_and(|m| m.width() > 0)
+            && !editor.minimap_evidence().work_pending
+    });
+
+    if let Some(vadj) = editor.source_view().vadjustment() {
+        let mid = ((vadj.upper() - vadj.page_size()).max(0.0)) * 0.5;
+        vadj.set_value(mid);
+        wait_for_painted_frame(&window);
+    }
+
+    let before_evidence = editor.minimap_evidence();
+    assert!(before_evidence.viewport_bounds.is_some());
+    assert!(before_evidence.source_map_bounds_in_shell.is_some());
+
+    for zoom in [115, 200, 100] {
+        lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, zoom);
+        wait_until(Duration::from_secs(3), || {
+            !lushtext_ui::ui::font_zoom::swap_pending()
+        });
+        wait_for_painted_frame(&window);
+        wait_until(Duration::from_secs(3), || {
+            !editor.minimap_evidence().work_pending
+        });
+        let map = editor.minimap_source_map_widget().expect("source map");
+        let w = map.width();
+        assert!(
+            w > 0 && w <= 160,
+            "minimap width {w} exceeded cap 160 after zoom {zoom}%"
+        );
+        let ev = editor.minimap_evidence();
+        let vp = ev.viewport_bounds.expect("viewport bounds");
+        let sm = ev.source_map_bounds_in_shell.expect("source map bounds");
+        assert!(vp.y >= 0.0 && vp.y + vp.height <= sm.height + 1.0);
+        assert!(vp.x + vp.width <= sm.width + 16.0);
+        assert!(
+            !bg_editor.view_shows_document(),
+            "detached background tab must stay unmaterialized during zoom {zoom}%"
+        );
+        assert_ne!(
+            bg_editor.source_view().buffer(),
+            bg_editor.buffer(),
+            "detached background tab must keep placeholder buffer during zoom {zoom}%"
+        );
+        assert!(
+            !bg_editor.source_view().is_mapped(),
+            "detached background tab source_view must remain unmapped during zoom {zoom}%"
+        );
+    }
+
+    // Verify EOF bottom-margin synchronization (A106) across zoom steps.
+    if let Some(vadj) = editor.source_view().vadjustment() {
+        let eof = (vadj.upper() - vadj.page_size()).max(0.0);
+        vadj.set_value(eof);
+        wait_for_painted_frame(&window);
+    }
+    for zoom in [150, 80] {
+        lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, zoom);
+        wait_until(Duration::from_secs(3), || {
+            !lushtext_ui::ui::font_zoom::swap_pending()
+        });
+        wait_for_painted_frame(&window);
+        wait_until(Duration::from_secs(3), || {
+            !editor.minimap_evidence().work_pending
+        });
+        let map = editor.minimap_source_map_widget().expect("source map");
+        assert!(
+            map.bottom_margin() > 0,
+            "source_map bottom_margin must stay synchronized near EOF under zoom {zoom}% (got {})",
+            map.bottom_margin()
+        );
+        let ev = editor.minimap_evidence();
+        let vp = ev.viewport_bounds.expect("eof viewport bounds");
+        let sm = ev
+            .source_map_bounds_in_shell
+            .expect("eof source map bounds");
+        assert!(vp.y >= 0.0 && vp.y + vp.height <= sm.height + 1.0);
+    }
+
+    window.destroy();
 }

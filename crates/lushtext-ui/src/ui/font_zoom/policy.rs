@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A cross-cutting module with no role (`WFR-FONT-ZOOM`): the GTK-free half of `ui/font_zoom.rs`: which zoom levels a font provider
-//! carries, the class that selects one, and the provider's rule text
-//! (`scope-font-zoom-restyle`, design D1).
+//! carries, surface dispositions ([`MonospaceSurfaceRole`]), the classes that select a
+//! zoom or base font ([`zoom_class`], [`unzoomed_chrome_class`]), and the provider's
+//! rule text (`scope-font-zoom-restyle`, design D1).
 //!
-//! The rules for one zoom level are exactly the declarations the display
-//! provider wrote before this change (`apply_font_css`), keyed by a class:
+//! The rules for one zoom level are structurally identical to the original
+//! display-provider declarations, keyed by class:
 //!
 //! - `textview.tab-content-editor-surface.<class>` and its `text` node: the
 //!   family, the zoomed size and the glyph-safe line height, always;
@@ -13,10 +14,17 @@
 //!   child node (ledger A136): proportional `font-size: <zoom>%` when
 //!   `zoom != 100`, omitted at `100 %`;
 //! - `.monospace.<class>`: the family and the zoomed size, except with the
-//!   system font at 100 %, where auxiliary monospace widgets keep GTK's
-//!   default font.
+//!   system font at 100 %, where zoomable monospace widgets keep GTK's default font;
+//! - `.monospace.<chrome_class>` (for `apply_unzoomed_monospace` surfaces such as
+//!   search-result labels and the peek header): the unzoomed custom family and
+//!   point size (`unzoomed_chrome_declarations`), omitted for `use-system-font = true`.
+//! - `sourceview5::Map` (`MonospaceSurfaceRole::Minimap`) is excluded (`FixedMiniFont`)
+//!   and keeps its fixed `BuilderBlocks` CSS (`ledger A139`).
 
 use lushtext_model::values::FontZoomGeneration;
+
+#[cfg(kani)]
+mod kani_proofs;
 
 /// Lowest zoom the UI exposes, percent (as `ui/window/zoom/policy.rs`).
 pub const ZOOM_MIN: u32 = 50;
@@ -47,15 +55,70 @@ pub struct BaseFont {
     pub system: bool,
 }
 
+/// Logical role of a monospace widget or surface with respect to editor font zoom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonospaceSurfaceRole {
+    /// Primary editable code surface (`sourceview5::View` in editor tabs).
+    EditorSurface,
+    /// Auxiliary monospace surface that scales with the editor zoom level.
+    ZoomableMonospace,
+    /// Auxiliary monospace chrome (search results, peek headers) that tracks
+    /// the configured editor base font without zooming.
+    UnzoomedChromeMonospace,
+    /// Document overview minimap (`sourceview5::Map`), pinned to BuilderBlocks.
+    Minimap,
+}
+
+/// How [`crate::ui::font_zoom`] manages CSS classes for a monospace surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonospaceCssDisposition {
+    /// Attach `.monospace` and the per-zoom `lushtext-font-<g>-zoom-<z>` class.
+    FollowsZoom,
+    /// Attach `.monospace` and the unzoomed `lushtext-chrome-font-<g>` class.
+    FollowsBaseFontOnly,
+    /// Exclude from both `.monospace` and `lushtext-font-*` classes (`ledger A139`).
+    FixedMiniFont,
+}
+
+/// Determine how [`crate::ui::font_zoom`] handles a widget for `role`.
+#[must_use]
+pub const fn monospace_surface_disposition(role: MonospaceSurfaceRole) -> MonospaceCssDisposition {
+    match role {
+        MonospaceSurfaceRole::EditorSurface | MonospaceSurfaceRole::ZoomableMonospace => {
+            MonospaceCssDisposition::FollowsZoom
+        }
+        MonospaceSurfaceRole::UnzoomedChromeMonospace => {
+            MonospaceCssDisposition::FollowsBaseFontOnly
+        }
+        MonospaceSurfaceRole::Minimap => MonospaceCssDisposition::FixedMiniFont,
+    }
+}
+
+/// Whether `.monospace.<class>` rules should be emitted at `zoom`.
+#[must_use]
+pub const fn should_emit_monospace_rule(system: bool, zoom: u32) -> bool {
+    !(system && clamp_zoom(zoom) == ZOOM_DEFAULT)
+}
+
+/// Whether `.monospace.<chrome_class>` rules should be emitted for unzoomed chrome.
+#[must_use]
+pub const fn should_emit_unzoomed_chrome_rule(system: bool) -> bool {
+    !system
+}
+
+/// Whether preview percentage scaling rules should be emitted at `zoom` (`ledger A136`).
+#[must_use]
+pub const fn should_emit_preview_rule(zoom: u32) -> bool {
+    clamp_zoom(zoom) != ZOOM_DEFAULT
+}
+
 /// A zoom level clamped to the range the UI exposes.
 #[must_use]
 pub const fn clamp_zoom(zoom: u32) -> u32 {
-    if zoom < ZOOM_MIN {
-        ZOOM_MIN
-    } else if zoom > ZOOM_MAX {
-        ZOOM_MAX
-    } else {
-        zoom
+    match zoom {
+        0..=ZOOM_MIN => ZOOM_MIN,
+        ZOOM_MAX..=u32::MAX => ZOOM_MAX,
+        in_range => in_range,
     }
 }
 
@@ -118,7 +181,7 @@ pub fn editor_declarations(base: &BaseFont, zoom: u32) -> String {
 /// GTK's default font (the system font at 100 %).
 #[must_use]
 pub fn monospace_declarations(base: &BaseFont, zoom: u32) -> Option<String> {
-    if base.system && clamp_zoom(zoom) == ZOOM_DEFAULT {
+    if !should_emit_monospace_rule(base.system, zoom) {
         return None;
     }
     let family = &base.family;
@@ -128,16 +191,36 @@ pub fn monospace_declarations(base: &BaseFont, zoom: u32) -> Option<String> {
     ))
 }
 
+/// The class that selects the unzoomed base font on auxiliary chrome widgets
+/// in generation `generation`.
+#[must_use]
+pub fn unzoomed_chrome_class(generation: FontZoomGeneration) -> String {
+    format!("lushtext-chrome-font-{generation}")
+}
+
+/// The unzoomed auxiliary monospace chrome declarations for `base`, `None`
+/// when the desktop monospace font is active (so GTK defaults apply).
+#[must_use]
+pub fn unzoomed_chrome_declarations(base: &BaseFont) -> Option<String> {
+    if !should_emit_unzoomed_chrome_rule(base.system) {
+        return None;
+    }
+    let family = &base.family;
+    let points = base.points;
+    Some(format!(
+        "font-family: \"{family}\"; font-size: {points:.1}pt;"
+    ))
+}
+
 /// The preview surface's declarations at `zoom`, `None` at `100 %` so default
 /// proportional typography stays untouched (`ledger A136`).
 #[must_use]
 pub fn preview_declarations(zoom: u32) -> Option<String> {
-    let zoom = clamp_zoom(zoom);
-    if zoom == ZOOM_DEFAULT {
-        None
-    } else {
-        Some(format!("font-size: {zoom}%;"))
+    if !should_emit_preview_rule(zoom) {
+        return None;
     }
+    let zoom = clamp_zoom(zoom);
+    Some(format!("font-size: {zoom}%;"))
 }
 
 /// The provider text of generation `generation` for `base` and the zoom set of
@@ -163,6 +246,10 @@ pub fn provider_text(
         if let Some(monospace) = monospace_declarations(base, zoom) {
             css.push_str(&format!(".monospace.{class} {{ {monospace} }}\n"));
         }
+    }
+    if let Some(chrome) = unzoomed_chrome_declarations(base) {
+        let chrome_class = unzoomed_chrome_class(generation);
+        css.push_str(&format!(".monospace.{chrome_class} {{ {chrome} }}\n"));
     }
     css
 }
@@ -322,5 +409,40 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn surface_dispositions_and_unzoomed_chrome_rules_follow_contract() {
+        assert_eq!(
+            monospace_surface_disposition(MonospaceSurfaceRole::EditorSurface),
+            MonospaceCssDisposition::FollowsZoom
+        );
+        assert_eq!(
+            monospace_surface_disposition(MonospaceSurfaceRole::ZoomableMonospace),
+            MonospaceCssDisposition::FollowsZoom
+        );
+        assert_eq!(
+            monospace_surface_disposition(MonospaceSurfaceRole::UnzoomedChromeMonospace),
+            MonospaceCssDisposition::FollowsBaseFontOnly
+        );
+        assert_eq!(
+            monospace_surface_disposition(MonospaceSurfaceRole::Minimap),
+            MonospaceCssDisposition::FixedMiniFont
+        );
+
+        let generation = FontZoomGeneration::new(7);
+        let chrome_class = unzoomed_chrome_class(generation);
+        assert_eq!(chrome_class, "lushtext-chrome-font-7");
+
+        let system_text = provider_text(generation, &bases()[0], Some(5));
+        assert!(!system_text.contains(&chrome_class));
+        assert!(unzoomed_chrome_declarations(&bases()[0]).is_none());
+
+        let custom = &bases()[1];
+        let custom_text = provider_text(generation, custom, Some(5));
+        let expected = format!(
+            ".monospace.{chrome_class} {{ font-family: \"Adwaita Mono\"; font-size: 11.0pt; }}"
+        );
+        assert_eq!(custom_text.matches(&expected).count(), 1);
     }
 }

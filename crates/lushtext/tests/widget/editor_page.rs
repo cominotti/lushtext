@@ -1038,7 +1038,7 @@ fn test_minimap_wrapped_classifier_uses_live_estimated_bytes_without_text_scan()
     page.source_view().set_wrap_mode(gtk4::WrapMode::None);
     page.set_memory_estimate_for_test(Some(u64::MAX));
     assert!(!page.minimap_evidence().wrapped_layout_analysis_required);
-    page.source_view().set_wrap_mode(gtk4::WrapMode::Word);
+    page.source_view().set_wrap_mode(gtk4::WrapMode::WordChar);
     page.set_memory_estimate_for_test(None);
 
     page.buffer()
@@ -3137,7 +3137,7 @@ fn test_minimap_source_map_stays_unwrapped_across_editor_wrap_mode_changes() {
     let page = LushtextEditorPage::new();
     let source_map = minimap_source_map(&page);
 
-    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::Word);
+    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::WordChar);
     assert_eq!(source_map.wrap_mode(), gtk4::WrapMode::None);
 
     settings
@@ -3152,9 +3152,49 @@ fn test_minimap_source_map_stays_unwrapped_across_editor_wrap_mode_changes() {
         .set_boolean(keys::WORD_WRAP, true)
         .expect("re-enable word wrap");
     wait_until(std::time::Duration::from_secs(2), || {
-        page.source_view().wrap_mode() == gtk4::WrapMode::Word
+        page.source_view().wrap_mode() == gtk4::WrapMode::WordChar
             && source_map.wrap_mode() == gtk4::WrapMode::None
     });
+}
+
+#[test]
+fn test_editor_wraps_long_unbreakable_token_within_viewport() {
+    ensure_gtk_init();
+    let _app = test_application();
+    let settings = lushtext_ui::ui::settings_writes::shared();
+    let orig_wrap = settings.boolean(keys::WORD_WRAP);
+    let _ = settings.set_boolean(keys::WORD_WRAP, true);
+
+    let page = LushtextEditorPage::new();
+    page.buffer().set_text(&"w".repeat(200));
+    let window = gtk4::ApplicationWindow::builder()
+        .application(&test_application())
+        .default_width(520)
+        .default_height(320)
+        .child(&page)
+        .build();
+    window.present();
+    crate::common::wait_for_painted_frame(&window);
+
+    let view = page.source_view();
+    assert_eq!(view.wrap_mode(), gtk4::WrapMode::WordChar);
+    let start_y = view.iter_location(&page.buffer().start_iter()).y();
+    let end_y = view.iter_location(&page.buffer().end_iter()).y();
+    assert!(
+        end_y > start_y,
+        "200-char unbreakable token must wrap across visual lines under WordChar ({start_y} -> {end_y})"
+    );
+    let hadj = view.hadjustment().expect("source view hadjustment");
+    assert!(
+        hadj.upper() <= hadj.page_size() + 1.0,
+        "wrapped 200-char token must fit viewport width without horizontal overflow ({} > {})",
+        hadj.upper(),
+        hadj.page_size()
+    );
+
+    window.destroy();
+    let _ = settings.set_boolean(keys::WORD_WRAP, orig_wrap);
+    flush_events();
 }
 
 #[test]
@@ -4780,8 +4820,8 @@ fn test_search_show_hide_cycle() {
 fn test_settings_word_wrap_default_enabled() {
     ensure_gtk_init();
     let page = LushtextEditorPage::new();
-    // Schema default: word-wrap = true → WrapMode::Word
-    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::Word);
+    // Schema default: word-wrap = true → WrapMode::WordChar
+    assert_eq!(page.source_view().wrap_mode(), gtk4::WrapMode::WordChar);
 }
 
 #[test]

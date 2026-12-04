@@ -9,6 +9,7 @@ mod a01_a11;
 mod a112_a135;
 mod a12_a22;
 mod a136_a137;
+mod a138_a140;
 mod a23_a45;
 mod a46_a66;
 mod a67_a86;
@@ -836,6 +837,27 @@ pub const SAMPLES: &[SampleEntry] = &[
         name: "a137_capture_scroll_intercepts_ctrl_over_nested_scroller",
         flags: &SampleFlags::NONE,
         build: a136_a137::a137::build,
+        mode: None,
+    },
+    SampleEntry {
+        id: 138,
+        name: "a138_manual_font_rendering_with_hinted_metrics_aligns_glyph_ink",
+        flags: &SampleFlags::NONE,
+        build: a138_a140::a138::build,
+        mode: None,
+    },
+    SampleEntry {
+        id: 139,
+        name: "a139_source_map_css_isolation_keeps_minimap_compact",
+        flags: &SampleFlags::NONE,
+        build: a138_a140::a139::build,
+        mode: None,
+    },
+    SampleEntry {
+        id: 140,
+        name: "a140_post_zoom_queue_allocate_and_scaled_margin_resync_keep_slider_aligned",
+        flags: &SampleFlags::NONE,
+        build: a138_a140::a140::build,
         mode: None,
     },
 ];

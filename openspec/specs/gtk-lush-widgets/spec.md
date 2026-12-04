@@ -31,7 +31,7 @@ and MUST NOT introduce a view DSL, component system, or app shell framework.
 - **AND** the widget only enforces its local geometry contract
 
 ### Requirement: ClipBin yields minimum size and clips its child
-`ClipBin` SHALL be a single-child GTK widget reporting zero minimum size, delegating `request_mode`, natural size, and natural baseline to its child, allocating within available bounds, and clipping child snapshots. `single_child` replacement MUST verify the child is unparented before parenting and update internal state consistently before parent callbacks observe it.
+`ClipBin` SHALL be a single-child GTK widget reporting zero minimum size, delegating `request_mode`, natural size capped by optional `max-width` (`-1` uncapped), and natural baseline to its child, allocating within bounds, and clipping child snapshots. `single_child` replacement MUST keep internal state consistent before parent callbacks run.
 
 #### Scenario: Empty ClipBin measures empty
 - **WHEN** a `ClipBin` has no child or a child that should not layout
@@ -56,6 +56,11 @@ and MUST NOT introduce a view DSL, component system, or app shell framework.
 #### Scenario: Already-parented child and request mode are handled cleanly
 - **WHEN** `ClipBin` delegates `request_mode` to a height-for-width child or rejects/guards a child that already has a parent
 - **THEN** `request_mode` matches the child's mode and no corrupted `slot` state or unparented-on-dispose warning occurs
+
+#### Scenario: Optional max-width caps horizontal size without clipping uncapped bins
+- **WHEN** `ClipBin:max-width` is set to a non-negative pixel bound `M` while its child measures wider than `M` inside a horizontal `GtkBox`
+- **THEN** `ClipBin` reports horizontal minimum `0` and natural size at most `M`, allocates the child at least its horizontal minimum while clipping snapshots to `M`, and preserves `-1` as the uncapped default
+- **AND** pure `clip_geometry.rs` bounds are verified by unit/property tests and Kani harnesses
 
 ### Requirement: RenderHoldOverlay captures and restores live widget pixels
 `RenderHoldOverlay` SHALL capture mapped drawable child pixels scaled by `scale_factor`, display them via a non-interactive cover, hide the live child via paired opacity, and restore it on every clear, reveal, dispose, or failed capture. It MUST check direct-child and cover-parent preconditions before `snapshot_child` or `remove_overlay`.

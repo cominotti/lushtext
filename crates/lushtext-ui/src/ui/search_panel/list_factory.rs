@@ -123,7 +123,7 @@ impl imp::LushtextSearchPanel {
             let line_num_label = gtk4::Label::new(None);
             line_num_label.add_css_class("caption");
             line_num_label.add_css_class("dim-label");
-            crate::ui::font_zoom::follow_editor_font_monospace(&line_num_label);
+            crate::ui::font_zoom::apply_unzoomed_monospace(&line_num_label);
             line_num_label.set_width_chars(5);
             line_num_label.set_xalign(1.0);
 
@@ -131,7 +131,7 @@ impl imp::LushtextSearchPanel {
             line_content_label.set_hexpand(true);
             line_content_label.set_xalign(0.0);
             line_content_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            crate::ui::font_zoom::follow_editor_font_monospace(&line_content_label);
+            crate::ui::font_zoom::apply_unzoomed_monospace(&line_content_label);
 
             content_box.append(&preview_checkbox);
             content_box.append(&file_label);

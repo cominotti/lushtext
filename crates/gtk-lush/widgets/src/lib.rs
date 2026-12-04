@@ -20,6 +20,7 @@
 #![deny(missing_docs)]
 
 mod clip_bin;
+mod clip_geometry;
 #[cfg(kani)]
 mod kani_proofs;
 mod render_hold;
@@ -29,6 +30,10 @@ mod slice_geometry;
 mod viewport_slice_bin;
 
 pub use clip_bin::ClipBin;
+pub use clip_geometry::{
+    UNBOUNDED_MAX_WIDTH, cap_horizontal_natural, child_allocation_width, child_vertical_for_size,
+    clip_snapshot_width, normalize_max_width, raw_max_width,
+};
 pub use render_hold::{RenderHoldCapture, RenderHoldNotReady, RenderHoldOverlay};
 pub use scroll_request::{
     ADJUSTMENT_EPSILON, ChildScrollDecision, classify_child_scroll, outer_scroll_request,

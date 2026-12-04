@@ -289,7 +289,7 @@ pub(super) fn apply_formatting_settings(
 
 fn word_wrap_mode(enabled: bool) -> gtk4::WrapMode {
     if enabled {
-        gtk4::WrapMode::Word
+        gtk4::WrapMode::WordChar
     } else {
         gtk4::WrapMode::None
     }

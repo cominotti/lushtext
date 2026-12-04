@@ -37,10 +37,16 @@ template $LushtextEditorPage: Box {
         };
       }
 
-      Overlay minimap_overlay {
-        visible: false;
+      $GtkLushClipBin minimap_width_cap {
         hexpand: false;
         vexpand: true;
+        max-width: 160;
+
+        child: Overlay minimap_overlay {
+          visible: false;
+          hexpand: false;
+          vexpand: true;
+        };
       }
     };
   }

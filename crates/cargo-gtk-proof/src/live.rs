@@ -2110,6 +2110,17 @@ fn scenario_type(case: &Value) -> Result<&str, String> {
 fn primary_action_name(case: &Value) -> Result<&'static str, String> {
     match scenario_type(case)? {
         "minimap-sidebar" => Ok("toggle-sidebar"),
+        model::MINIMAP_ZOOM_SCENARIO => {
+            if case
+                .get("direction")
+                .and_then(Value::as_str)
+                .is_some_and(|dir| dir.starts_with("out"))
+            {
+                Ok("zoom-out")
+            } else {
+                Ok("zoom-in")
+            }
+        }
         "command-palette-overlay" => Ok("toggle-command-palette"),
         "open-popover" => Ok("open-recent"),
         model::TAB_STRIP_OVERFLOW_SCENARIO => Ok("scroll-tabs-forward"),

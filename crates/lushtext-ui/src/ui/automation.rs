@@ -2394,6 +2394,7 @@ fn surface_snapshot(window: &LushtextWindow) -> AutomationSurfaceSnapshot {
         focus_mode: imp.focus_mode.is_active(),
         minimap_requested: imp.settings.boolean(config::keys::SHOW_MINIMAP),
         status_bar_visible: imp.status_bar.is_visible(),
+        zoom_level: window.current_zoom_level(),
         active_transient_surface: active_transient_surface_name(TransientSurfaceVisibility {
             command_palette: imp.palette_revealer.reveals_child(),
             search_panel: imp.search_panel_revealer.reveals_child(),

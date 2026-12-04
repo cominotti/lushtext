@@ -24,8 +24,9 @@
 use std::env;
 
 use gtk_lush_widgets::{
-    ADJUSTMENT_EPSILON, ChildScrollDecision, ViewportSlice, classify_child_scroll,
-    outer_scroll_request, viewport_slice,
+    ADJUSTMENT_EPSILON, ChildScrollDecision, UNBOUNDED_MAX_WIDTH, ViewportSlice,
+    cap_horizontal_natural, child_allocation_width, child_vertical_for_size, classify_child_scroll,
+    clip_snapshot_width, normalize_max_width, outer_scroll_request, raw_max_width, viewport_slice,
 };
 use proptest::prelude::*;
 use proptest::test_runner::{Config as ProptestConfig, FileFailurePersistence};
@@ -384,5 +385,51 @@ proptest! {
             classify_child_scroll(published_offset, published_offset + drift, viewport_top, shift),
             ChildScrollDecision::Rest
         );
+    }
+
+    #[test]
+    fn prop_clip_geometry_bounds_natural_for_size_allocation_and_snapshot(
+        raw_cap in -16i32..2_000,
+        child_nat in -16i32..4_000,
+        child_min in -16i32..500,
+        for_size in -16i32..4_000,
+        alloc_w in -16i32..4_000,
+    ) {
+        let cap = normalize_max_width(raw_cap);
+        if raw_cap < 0 {
+            prop_assert_eq!(cap, None);
+            prop_assert_eq!(raw_max_width(cap), UNBOUNDED_MAX_WIDTH);
+        } else {
+            prop_assert_eq!(cap, Some(raw_cap));
+            prop_assert_eq!(raw_max_width(cap), raw_cap);
+        }
+
+        let nat = cap_horizontal_natural(child_nat, cap);
+        prop_assert!(nat >= 0);
+        if let Some(limit) = cap {
+            prop_assert!(nat <= limit);
+        }
+
+        let queried = child_vertical_for_size(for_size, child_min, cap);
+        if for_size < 0 {
+            prop_assert_eq!(queried, for_size);
+        } else {
+            prop_assert!(queried >= child_min.max(0));
+        }
+
+        let allocated = child_allocation_width(alloc_w, child_min, cap);
+        let clipped = clip_snapshot_width(alloc_w, cap);
+        prop_assert!(clipped >= 0);
+        match cap {
+            None => {
+                prop_assert_eq!(allocated, alloc_w.max(0));
+                prop_assert_eq!(clipped, alloc_w.max(0));
+            }
+            Some(limit) => {
+                prop_assert!(allocated >= child_min.max(0));
+                prop_assert!(clipped <= limit);
+                prop_assert!(clipped <= allocated);
+            }
+        }
     }
 }

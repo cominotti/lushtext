@@ -1033,11 +1033,22 @@ pub fn assert_monospace_widgets_registered(context: &str) -> usize {
             || widget
                 .downcast_ref::<gtk4::TextView>()
                 .is_some_and(gtk4::prelude::TextViewExt::is_monospace);
+        if widget.is::<sourceview5::Map>() {
+            assert!(
+                !lushtext_ui::ui::font_zoom::is_monospace_managed(&widget)
+                    && widget.css_classes().iter().all(|c| {
+                        !c.starts_with("lushtext-font-") && !c.starts_with("lushtext-chrome-font-")
+                    }),
+                "{context}: sourceview5::Map must never be registered with font_zoom ({:?})",
+                widget.css_classes(),
+            );
+            continue;
+        }
         if monospace {
             seen += 1;
             assert!(
-                lushtext_ui::ui::font_zoom::is_registered(&widget),
-                "{context}: an unregistered monospace {} ({:?}) does not follow the editor zoom",
+                lushtext_ui::ui::font_zoom::is_monospace_managed(&widget),
+                "{context}: an unregistered monospace {} ({:?}) does not follow the editor font",
                 widget.type_().name(),
                 widget.css_classes(),
             );

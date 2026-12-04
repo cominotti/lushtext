@@ -507,6 +507,7 @@ fn sync_source_map_bottom_margin(source_map: &sourceview5::Map, source_view: &so
     };
     if source_map.bottom_margin() != bottom_margin {
         source_map.set_bottom_margin(bottom_margin);
+        source_map.queue_allocate();
     }
 }
 
