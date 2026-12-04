@@ -42,7 +42,7 @@ Zoom-following document surfaces SHALL register with `ui/font_zoom.rs` on creati
 
 #### Scenario: No monospace widget is left unregistered at run time
 - **WHEN** a window with a populated search panel, file peek, Markdown preview, notes browser, local-history browser, and Line Inspector is walked
-- **THEN** every `.monospace` or `TextView:monospace` widget is registered in either the zoom-following set or the unzoomed chrome set, while `GtkSourceMap` carries neither `.monospace` nor any zoom class
+- **THEN** every managed `.monospace` or `TextView:monospace` widget is registered in either the zoom-following set or the unzoomed chrome set, while `GtkSourceMap` is never registered in `font_zoom` and carries zero `lushtext-font-*` or `lushtext-chrome-font-*` classes (keeping only `libgtksourceview-5`'s native `.monospace` overridden by `.minimap-view`)
 
 #### Scenario: An unregistered monospace widget fails the policy check
 - **WHEN** application code adds `.monospace` or `TextView:monospace` outside `ui/font_zoom.rs`'s explicit helpers

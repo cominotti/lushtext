@@ -503,10 +503,19 @@ fn test_two_windows_font_change_and_an_off_grid_zoom() {
     reset_font_settings();
 }
 
+struct FontSettingsGuard;
+
+impl Drop for FontSettingsGuard {
+    fn drop(&mut self) {
+        reset_font_settings();
+    }
+}
+
 #[test]
 fn test_minimap_exclusion_unzoomed_chrome_and_manual_hint_metrics() {
     ensure_gtk_init();
     let window = test_window();
+    let _guard = FontSettingsGuard;
     present_window(&window);
     reset_font_settings();
 
@@ -596,5 +605,4 @@ fn test_minimap_exclusion_unzoomed_chrome_and_manual_hint_metrics() {
 
     chrome_host.destroy();
     window.destroy();
-    reset_font_settings();
 }

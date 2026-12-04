@@ -2063,6 +2063,7 @@ fn test_adoption_clipbin_max_width_smaller_than_child_min_emits_no_warnings() {
     wait_until(std::time::Duration::from_secs(2), || {
         bin.is_mapped() && bin.width() > 0
     });
+    crate::common::wait_for_painted_frame(&window);
 
     assert!(
         bin.width() <= 90,

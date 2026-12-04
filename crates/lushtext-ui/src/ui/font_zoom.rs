@@ -5,13 +5,17 @@
 //!
 //! **Cross-cutting coordination, no role** (`WFR-FONT-ZOOM`, cross-cutting). It serves the zoom actions, the
 //! font preferences (`ui/theme.rs`) and every surface that renders text in
-//! the editor font: each editor's source view, zoomable monospace surfaces
+//! the editor font: each editor's source view via [`follow_editor_font`],
+//! Markdown preview prose via [`follow_preview_zoom`], zoomable monospace surfaces
 //! (Markdown code blocks and image fallbacks, notes and local-history previews,
 //! the Line Inspector, and the peek editor view) via [`follow_editor_font_monospace`],
 //! and unzoomed chrome monospace surfaces (search-result labels, peek path header)
-//! via [`apply_unzoomed_monospace`]. The minimap (`sourceview5::Map`) is
-//! excluded from both registries and keeps its fixed `BuilderBlocks` CSS
-//! (`ledger A139`). Its pure half is [`policy`].
+//! via [`apply_unzoomed_monospace`] (`unzoomed_chrome_class`). All four paths
+//! resolve [`policy::MonospaceSurfaceRole`] via
+//! [`policy::monospace_surface_disposition`]: `sourceview5::Map` resolves to
+//! `MonospaceSurfaceRole::Minimap` (`FixedMiniFont`), is refused from both
+//! registries, and keeps its fixed `BuilderBlocks` CSS (`ledger A139`). Its
+//! pure half is [`policy`].
 //!
 //! A reload of a display `GtkCssProvider` revalidates every widget of every
 //! window, even with unchanged text, and its cost grows with the widgets open
@@ -151,6 +155,11 @@ impl SwapPhase {
     }
 }
 
+/// Opaque handle returned by [`register_after_swap_listener`] so callers can
+/// unregister on widget disposal without waiting for the next swap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AfterSwapListenerHandle(u64);
+
 #[derive(Default)]
 struct State {
     phase: RegistryPhase,
@@ -158,7 +167,10 @@ struct State {
     chrome_widgets: Vec<glib::WeakRef<gtk4::Widget>>,
     pruned_len: usize,
     chrome_pruned_len: usize,
-    after_swap_listeners: Vec<Box<dyn Fn() -> glib::ControlFlow>>,
+    next_listener_id: u64,
+    after_swap_listeners: Vec<(AfterSwapListenerHandle, Box<dyn Fn() -> glib::ControlFlow>)>,
+    unregistered_during_swap: Vec<AfterSwapListenerHandle>,
+    in_after_swap_dispatch: bool,
     evidence: FontZoomEvidence,
 }
 
@@ -259,45 +271,89 @@ pub(crate) fn is_installed() -> bool {
     STATE.with(|state| matches!(state.borrow().phase, RegistryPhase::Installed { .. }))
 }
 
+fn register_surface(widget: &gtk4::Widget, requested_role: policy::MonospaceSurfaceRole) {
+    let role = if widget.is::<sourceview5::Map>() {
+        policy::MonospaceSurfaceRole::Minimap
+    } else {
+        requested_role
+    };
+    match policy::monospace_surface_disposition(role) {
+        policy::MonospaceCssDisposition::FixedMiniFont => {}
+        policy::MonospaceCssDisposition::FollowsZoom => {
+            if matches!(role, policy::MonospaceSurfaceRole::ZoomableMonospace) {
+                if let Some(view) = widget.downcast_ref::<gtk4::TextView>() {
+                    view.set_monospace(true);
+                }
+                widget.add_css_class("monospace");
+            }
+            let current_class = STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                let class = state.evidence.current_class.clone();
+                state.widgets.push(widget.downgrade());
+                state.evidence.registered = state.evidence.registered.saturating_add(1);
+                if state.widgets.len() >= state.pruned_len.max(PRUNE_FLOOR).saturating_mul(2) {
+                    prune(&mut state);
+                }
+                class
+            });
+            if let Some(class) = current_class {
+                widget.add_css_class(&class);
+            }
+        }
+        policy::MonospaceCssDisposition::FollowsBaseFontOnly => {
+            if let Some(view) = widget.downcast_ref::<gtk4::TextView>() {
+                view.set_monospace(true);
+            }
+            widget.add_css_class("monospace");
+            let current_chrome_class = STATE.with(|state| {
+                let mut state = state.borrow_mut();
+                let class = state.evidence.current_chrome_class.clone();
+                state.chrome_widgets.push(widget.downgrade());
+                state.evidence.registered = state.evidence.registered.saturating_add(1);
+                if state.chrome_widgets.len()
+                    >= state.chrome_pruned_len.max(PRUNE_FLOOR).saturating_mul(2)
+                {
+                    prune_chrome(&mut state);
+                }
+                class
+            });
+            if let Some(class) = current_chrome_class {
+                widget.add_css_class(&class);
+            }
+        }
+    }
+}
+
 /// Make `widget` (an editor surface view, carrying
 /// `tab-content-editor-surface`) follow the editor font and zoom: it takes the
-/// current zoom class now and every later one.
+/// current zoom class now and every later one. Excludes `sourceview5::Map` (`ledger A139`).
 pub fn follow_editor_font(widget: &impl IsA<gtk4::Widget>) {
-    let widget = widget.upcast_ref::<gtk4::Widget>();
-    STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        if let Some(class) = state.evidence.current_class.clone() {
-            widget.add_css_class(&class);
-        }
-        state.widgets.push(widget.downgrade());
-        state.evidence.registered = state.evidence.registered.saturating_add(1);
-        if state.widgets.len() >= state.pruned_len.max(PRUNE_FLOOR).saturating_mul(2) {
-            prune(&mut state);
-        }
-    });
+    register_surface(
+        widget.upcast_ref::<gtk4::Widget>(),
+        policy::MonospaceSurfaceRole::EditorSurface,
+    );
 }
 
 /// Make a Markdown preview surface (`textview.tab-content-preview-surface`)
 /// follow global zoom without switching to `.monospace`: `provider_text` scales
 /// it via `> text { font-size: <zoom>%; }` at non-`100%` levels while leaving
 /// embedded `.monospace` code blocks at their own `pt` sizes (ledger A136).
+/// Excludes `sourceview5::Map` (`ledger A139`).
 pub fn follow_preview_zoom(widget: &impl IsA<gtk4::Widget>) {
-    follow_editor_font(widget);
+    register_surface(
+        widget.upcast_ref::<gtk4::Widget>(),
+        policy::MonospaceSurfaceRole::EditorSurface,
+    );
 }
 
 /// Give `widget` GTK's monospace font and make it follow the editor font and
 /// zoom: `gtk_text_view_set_monospace` for a text view, the `monospace` class
 /// otherwise. Excludes `sourceview5::Map` (`ledger A139`).
 pub fn follow_editor_font_monospace(widget: &impl IsA<gtk4::Widget>) {
-    let widget = widget.upcast_ref::<gtk4::Widget>();
-    if widget.is::<sourceview5::Map>() {
-        return;
-    }
-    if let Some(view) = widget.downcast_ref::<gtk4::TextView>() {
-        view.set_monospace(true);
-    }
-    widget.add_css_class("monospace");
-    follow_editor_font(widget);
+    register_surface(
+        widget.upcast_ref::<gtk4::Widget>(),
+        policy::MonospaceSurfaceRole::ZoomableMonospace,
+    );
 }
 
 /// Give auxiliary chrome `widget` GTK's monospace font and the editor's
@@ -307,26 +363,10 @@ pub fn follow_editor_font_monospace(widget: &impl IsA<gtk4::Widget>) {
 /// only when the configured base font generation changes (never on zoom steps).
 /// Excludes `sourceview5::Map` (`ledger A139`).
 pub fn apply_unzoomed_monospace(widget: &impl IsA<gtk4::Widget>) {
-    let widget = widget.upcast_ref::<gtk4::Widget>();
-    if widget.is::<sourceview5::Map>() {
-        return;
-    }
-    if let Some(view) = widget.downcast_ref::<gtk4::TextView>() {
-        view.set_monospace(true);
-    }
-    widget.add_css_class("monospace");
-    STATE.with(|state| {
-        let mut state = state.borrow_mut();
-        if let Some(class) = state.evidence.current_chrome_class.clone() {
-            widget.add_css_class(&class);
-        }
-        state.chrome_widgets.push(widget.downgrade());
-        state.evidence.registered = state.evidence.registered.saturating_add(1);
-        if state.chrome_widgets.len() >= state.chrome_pruned_len.max(PRUNE_FLOOR).saturating_mul(2)
-        {
-            prune_chrome(&mut state);
-        }
-    });
+    register_surface(
+        widget.upcast_ref::<gtk4::Widget>(),
+        policy::MonospaceSurfaceRole::UnzoomedChromeMonospace,
+    );
 }
 
 /// Whether `widget` is registered for zoomable font classes.
@@ -365,9 +405,27 @@ pub fn is_monospace_managed(widget: &impl IsA<gtk4::Widget>) -> bool {
 /// Register a callback notified after each completed class/generation swap. Return
 /// `ControlFlow::Continue` to keep receiving notifications or
 /// `ControlFlow::Break` to unregister.
-pub fn register_after_swap_listener(callback: Box<dyn Fn() -> glib::ControlFlow>) {
+#[must_use]
+pub fn register_after_swap_listener(
+    callback: Box<dyn Fn() -> glib::ControlFlow>,
+) -> AfterSwapListenerHandle {
     STATE.with(|state| {
-        state.borrow_mut().after_swap_listeners.push(callback);
+        let mut state = state.borrow_mut();
+        state.next_listener_id = state.next_listener_id.saturating_add(1);
+        let handle = AfterSwapListenerHandle(state.next_listener_id);
+        state.after_swap_listeners.push((handle, callback));
+        handle
+    })
+}
+
+/// Remove a previously registered post-swap listener.
+pub fn unregister_after_swap_listener(handle: AfterSwapListenerHandle) {
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        state.after_swap_listeners.retain(|(id, _)| *id != handle);
+        if state.in_after_swap_dispatch {
+            state.unregistered_during_swap.push(handle);
+        }
     });
 }
 
@@ -662,7 +720,10 @@ fn swap_pending_generation() {
         };
         let generation_number = generation.number;
         let to = policy::zoom_class(generation_number, target_zoom);
-        let to_chrome = policy::unzoomed_chrome_class(generation_number);
+        let chrome_rules_affected = policy::should_emit_unzoomed_chrome_rule(current.base.system)
+            || policy::should_emit_unzoomed_chrome_rule(generation.base.system);
+        let to_chrome =
+            chrome_rules_affected.then(|| policy::unzoomed_chrome_class(generation_number));
         *current = generation;
         *active_zoom = target_zoom;
         state.evidence.generation = generation_number;
@@ -670,7 +731,7 @@ fn swap_pending_generation() {
     });
     if let Some((from, to, zoom, to_chrome)) = swap_to {
         crate::ui::editor_page::restyle::restyle_everywhere(|| {
-            swap(&from, &to, zoom, Some(&to_chrome));
+            swap(&from, &to, zoom, to_chrome.as_deref());
         });
     }
 }
@@ -753,21 +814,32 @@ fn swap(from: &str, to: &str, zoom: u32, next_chrome_class: Option<&str>) {
         }
         state.evidence.last_swap_widgets = widgets.len();
         state.evidence.last_swap_us = micros;
+        state.in_after_swap_dispatch = true;
+        state.unregistered_during_swap.clear();
         std::mem::take(&mut state.after_swap_listeners)
     });
-    if !listeners.is_empty() {
+    if listeners.is_empty() {
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.in_after_swap_dispatch = false;
+            state.unregistered_during_swap.clear();
+        });
+    } else {
         let kept: Vec<_> = listeners
             .into_iter()
-            .filter(|cb| matches!(cb(), glib::ControlFlow::Continue))
+            .filter(|(_, cb)| matches!(cb(), glib::ControlFlow::Continue))
             .collect();
-        if !kept.is_empty() {
-            STATE.with(|state| {
-                let mut state = state.borrow_mut();
-                let mut merged = kept;
-                merged.append(&mut state.after_swap_listeners);
-                state.after_swap_listeners = merged;
-            });
-        }
+        STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            state.in_after_swap_dispatch = false;
+            let unregistered = std::mem::take(&mut state.unregistered_during_swap);
+            let mut merged: Vec<_> = kept
+                .into_iter()
+                .filter(|(id, _)| !unregistered.contains(id))
+                .collect();
+            merged.append(&mut state.after_swap_listeners);
+            state.after_swap_listeners = merged;
+        });
     }
 }
 

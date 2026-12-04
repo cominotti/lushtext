@@ -40,7 +40,9 @@ pub(crate) fn replace_child(
 
     if let Some(old_child) = slot.borrow_mut().take() {
         on_detach(&old_child);
-        old_child.unparent();
+        if old_child.parent().as_ref() == Some(host) {
+            old_child.unparent();
+        }
     }
     if let Some(child) = child {
         on_attach(child);

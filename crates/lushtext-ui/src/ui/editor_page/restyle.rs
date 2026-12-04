@@ -230,6 +230,11 @@ impl LushtextEditorPage {
         self.arm_reveal();
     }
 
+    /// Whether a dense-document reveal is still running or waiting for mapping.
+    pub(crate) fn restyle_pending(&self) -> bool {
+        self.imp().restyle.metrics.get().cursor.is_some()
+    }
+
     /// Observable paced-restyle state.
     pub(crate) fn restyle_evidence(&self) -> RestyleEvidence {
         let m = self.imp().restyle.metrics.get();
@@ -296,6 +301,14 @@ impl LushtextEditorPage {
             source.remove();
         }
         self.remove_restyle_tag_everywhere();
+        self.finish_restyle_geometry_resync();
+    }
+
+    /// Resynchronize minimap and overscroll once a paced dense-document reveal finishes.
+    fn finish_restyle_geometry_resync(&self) {
+        self.sync_minimap_view_geometry();
+        self.schedule_dynamic_overscroll_update();
+        self.schedule_minimap_refresh();
     }
 
     /// Remove the hiding tag from every run that still carries it, and only
@@ -397,6 +410,7 @@ impl LushtextEditorPage {
             let Some((next, range)) = next_restyle_range(cursor, V_SLICE, chars) else {
                 state.update(|m| m.cursor = None);
                 self.remove_restyle_tag_everywhere();
+                self.finish_restyle_geometry_resync();
                 return false;
             };
             cursor = next;
@@ -430,12 +444,13 @@ impl LushtextEditorPage {
                 });
             }
             let done = cursor.is_done();
+            state.update(|m| m.cursor = (!done).then_some(cursor));
             if done {
                 // Edits during the reveal may have moved hidden paragraphs
                 // past the ranges walked (module docs).
                 self.remove_restyle_tag_everywhere();
+                self.finish_restyle_geometry_resync();
             }
-            state.update(|m| m.cursor = (!done).then_some(cursor));
             return !done;
         }
     }

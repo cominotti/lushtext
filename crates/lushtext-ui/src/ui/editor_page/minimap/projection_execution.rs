@@ -363,7 +363,7 @@ impl LushtextEditorPage {
     }
 
     /// Debounce marker recomputation after search, edits, or viewport changes.
-    pub(crate) fn arm_minimap_refresh(&self) {
+    pub(super) fn arm_minimap_refresh(&self) {
         self.imp().minimap.refresh.pending.set(true);
 
         self.imp().minimap.refresh.debounce.schedule(
@@ -507,6 +507,7 @@ fn sync_source_map_bottom_margin(source_map: &sourceview5::Map, source_view: &so
     };
     if source_map.bottom_margin() != bottom_margin {
         source_map.set_bottom_margin(bottom_margin);
+        source_map.queue_allocate();
     }
 }
 

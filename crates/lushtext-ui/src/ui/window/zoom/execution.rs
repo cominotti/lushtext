@@ -84,6 +84,7 @@ pub struct ZoomState {
     pub(super) last_announcement: RefCell<Option<String>>,
     pub(super) focus_column_after_paint: SignalSlot,
     pub(super) minimap_resync_after_paint: SignalSlot,
+    pub(super) after_swap_listener: Cell<Option<crate::ui::font_zoom::AfterSwapListenerHandle>>,
 }
 
 impl ZoomState {
@@ -92,6 +93,9 @@ impl ZoomState {
         self.timers.invalidate_all();
         self.focus_column_after_paint.clear();
         self.minimap_resync_after_paint.clear();
+        if let Some(handle) = self.after_swap_listener.take() {
+            crate::ui::font_zoom::unregister_after_swap_listener(handle);
+        }
         self.menu.borrow_mut().take();
         let mut runtime = self.runtime.get();
         runtime.status = StatusZoomPhase::Hidden;
@@ -167,7 +171,7 @@ pub(super) fn setup_zoom_controls(window: &LushtextWindow) {
         on_zoom_level_changed(window, clamp_zoom(s.uint(keys::ZOOM_LEVEL)));
     });
     let weak = window.downgrade();
-    crate::ui::font_zoom::register_after_swap_listener(Box::new(move || {
+    let handle = crate::ui::font_zoom::register_after_swap_listener(Box::new(move || {
         let Some(window) = weak.upgrade() else {
             return glib::ControlFlow::Break;
         };
@@ -177,6 +181,7 @@ pub(super) fn setup_zoom_controls(window: &LushtextWindow) {
         schedule_active_editor_geometry_resync_after_zoom(&window);
         glib::ControlFlow::Continue
     }));
+    window.imp().zoom.after_swap_listener.set(Some(handle));
 }
 
 /// Install `Ctrl+Scroll` (`PropagationPhase::Capture`, `BOTH_AXES`, non-kinetic)
@@ -293,7 +298,9 @@ pub(super) fn on_zoom_level_changed(window: &LushtextWindow, new_zoom: u32) {
     if focus_active {
         refresh_focus_mode_columns_after_zoom(window);
     }
-    schedule_active_editor_geometry_resync_after_zoom(window);
+    if crate::ui::font_zoom::swap_pending() {
+        schedule_active_editor_geometry_resync_after_zoom(window);
+    }
     if window.imp().preview().is_active() {
         window
             .imp()
@@ -487,9 +494,11 @@ fn resync_active_editor_minimap_now(window: &LushtextWindow) {
         && editor.source_view().is_mapped()
         && editor.view_shows_document()
     {
-        editor.sync_minimap_view_geometry();
-        editor.schedule_dynamic_overscroll_update();
-        editor.arm_minimap_refresh();
+        if !editor.restyle_pending() {
+            editor.sync_minimap_view_geometry();
+            editor.schedule_dynamic_overscroll_update();
+        }
+        editor.schedule_minimap_refresh();
     }
 }
 
@@ -497,8 +506,24 @@ fn schedule_active_editor_geometry_resync_after_zoom(window: &LushtextWindow) {
     if window.imp().shell_flags().is_disposing() {
         return;
     }
-    resync_active_editor_minimap_now(window);
+    if let Some(editor) = window.active_editor()
+        && editor.is_mapped()
+        && editor.source_view().is_mapped()
+        && editor.view_shows_document()
+    {
+        // Hold debounced minimap readiness while layout settles without forcing
+        // pre-paint `iter_location` validation before CSS/font swap completes.
+        editor.schedule_minimap_refresh();
+    }
     let Some(clock) = window.frame_clock() else {
+        if !crate::ui::font_zoom::swap_pending() {
+            let weak_idle = window.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(window) = weak_idle.upgrade() {
+                    resync_active_editor_minimap_now(&window);
+                }
+            });
+        }
         return;
     };
     let weak = window.downgrade();

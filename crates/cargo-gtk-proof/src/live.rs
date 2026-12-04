@@ -2111,7 +2111,11 @@ fn primary_action_name(case: &Value) -> Result<&'static str, String> {
     match scenario_type(case)? {
         "minimap-sidebar" => Ok("toggle-sidebar"),
         model::MINIMAP_ZOOM_SCENARIO => {
-            if case.get("direction").and_then(Value::as_str) == Some("out") {
+            if case
+                .get("direction")
+                .and_then(Value::as_str)
+                .is_some_and(|dir| dir.starts_with("out"))
+            {
                 Ok("zoom-out")
             } else {
                 Ok("zoom-in")

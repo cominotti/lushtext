@@ -1158,7 +1158,7 @@ mod tests {
             "visual_proof_policy": {
                 "changed_files_digest": policy_digest_for_test(scratch_repo.path(), &[changed_path])
             },
-            "pixel_verified_invariant_ids": ["native-minimap-highlight-anchors"],
+            "pixel_verified_invariant_ids": ["native-minimap-highlight-anchors", "zoom-minimap-and-editor-geometry"],
             "animation_verified_invariant_ids": ["native-minimap-animation-highlight-anchors"],
             "engine": {
                 "name": "python-visual-oracle",
@@ -1166,7 +1166,7 @@ mod tests {
             },
             "cases": [{
                 "status": "passed",
-                "pixel_verified_invariant_ids": ["native-minimap-highlight-anchors"],
+                "pixel_verified_invariant_ids": ["native-minimap-highlight-anchors", "zoom-minimap-and-editor-geometry"],
                 "pixel_anchor_evidence": [{
                     "name": "minimap-native-viewport-top-edge",
                     "before_row_y": 10,

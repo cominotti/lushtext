@@ -43,8 +43,8 @@
 //!   `ui/editor_page/imp.rs` beside the page's other preference bindings,
 //!   `minimap_width_cap` (`ClipBin`, `max-width = 160` in `editor-page.blp`)
 //!   prevents font/zoom inflation (`ledger A139`), and `.agents/rules/ui.md`
-//!   requires this for a pure settings-to-widget projection; GtkSourceView's
-//!   vadjustment also notifies `update_minimap_slider_layout` |
+//!   requires this for a pure settings-to-widget projection; `watch` keeps
+//!   adjustment redraws and projection margins synchronized |
 //! | `retirement` | coordination | cancellation, cursor and cache release, the modified-tag swap and sliced retirement |
 //! | `policy` | pure policy | every threshold, clamp, lane, colour, and the GTK-free content accumulator |
 //! | `evidence` | evidence | `MinimapEvidence`, the one typed value observers read; `test-utils`-gated, so production reads live state directly |

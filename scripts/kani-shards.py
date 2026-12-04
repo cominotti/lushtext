@@ -540,7 +540,11 @@ SHARDS: dict[str, Shard] = {
         gate="pull-request",
         ci_minutes=7.5,
         ci_peak_gib=2.6,
-        measured_in=GEOMETRY_SPLIT_MEASURED_IN + STREAM_REPLACE_RAISED_IN,
+        measured_in=(
+            GEOMETRY_SPLIT_MEASURED_IN
+            + STREAM_REPLACE_RAISED_IN
+            + "; PENDING DISPATCH (owed by harden-zoom-minimap-and-glyph-rendering)"
+        ),
     ),
     # Split from core-geometry-policies (GEOMETRY_SPLIT_MEASURED_IN): the
     # minimum-height expansion and the whole-pixel native-slider containment,

@@ -13,10 +13,15 @@ any way of adding `.monospace` outside the registering helper:
   `.monospace(true)`, `set_property("monospace", true)`, and a
   `css_classes([...])` list naming `"monospace"`, except inside
   `crates/lushtext-ui/src/ui/font_zoom.rs`;
+- `crates/lushtext-ui/src/ui/editor_page/minimap/`: no reference to
+  `follow_editor_font`, `follow_editor_font_monospace`, `follow_preview_zoom`,
+  or `apply_unzoomed_monospace`, and no call anywhere passing `source_map`
+  to any of those helpers (`ledger A139`);
 - Blueprint, under `resources/ui` (comments stripped): `monospace: true` and a
   `styles [...]` list naming `"monospace"`, except for a widget listed in
-  `BLUEPRINT_SITES` whose Rust construction site calls `follow_editor_font`
-  (or `follow_editor_font_monospace`) on that template child.
+  `BLUEPRINT_SITES` whose Rust construction site calls `follow_editor_font`,
+  `follow_preview_zoom`, `follow_editor_font_monospace`, or
+  `apply_unzoomed_monospace` on that template child.
 
 Each finding names the file and line. `--self-test` proves the check red on
 deliberate violations and green on the allowed forms.
@@ -44,13 +49,16 @@ BLUEPRINT_SITES = {
 
 FORBIDDEN_MINIMAP_HELPERS = (
     (
-        re.compile(r"(?:follow_editor_font(?:_monospace)?|apply_unzoomed_monospace)\s*\([^)]*\)"),
-        "font_zoom registration helper in minimap directory",
+        re.compile(
+            r"\b(?:follow_editor_font(?:_monospace)?|follow_preview_zoom|apply_unzoomed_monospace)\b"
+        ),
+        "font_zoom registration helper reference in minimap directory",
     ),
 )
-FORBIDDEN_SOURCE_MAP_CALL = re.compile(
-    r"(?:follow_editor_font(?:_monospace)?|apply_unzoomed_monospace)\s*\([^)]*\bsource_map\b[^)]*\)"
+FONT_ZOOM_HELPER_CALL_HEAD = re.compile(
+    r"\b(?:follow_editor_font(?:_monospace)?|follow_preview_zoom|apply_unzoomed_monospace)\s*\("
 )
+SOURCE_MAP_IDENTIFIER = re.compile(r"\bsource_map\b")
 
 RUST_PATTERNS = (
     (re.compile(r"\.add_css_class\(\s*\"monospace\"\s*\)"), 'add_css_class("monospace")'),
@@ -112,6 +120,34 @@ def line_of(text: str, offset: int) -> int:
     return text.count("\n", 0, offset) + 1
 
 
+def find_source_map_helper_calls(code: str) -> list[int]:
+    """Return start offsets of font_zoom helper calls whose arguments reference `source_map`."""
+    offsets = []
+    for match in FONT_ZOOM_HELPER_CALL_HEAD.finditer(code):
+        idx = match.end()
+        depth = 1
+        in_string = False
+        while idx < len(code) and depth > 0:
+            ch = code[idx]
+            if in_string:
+                if ch == "\\":
+                    idx += 2
+                    continue
+                if ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+            idx += 1
+        args = code[match.end() : max(match.end(), idx - 1)]
+        if SOURCE_MAP_IDENTIFIER.search(args):
+            offsets.append(match.start())
+    return offsets
+
+
 def rust_findings(path: str, text: str) -> list[str]:
     if path == REGISTRY:
         return []
@@ -130,9 +166,9 @@ def rust_findings(path: str, text: str) -> list[str]:
                     f"{path}:{line_of(code, match.start())}: {label}; "
                     "sourceview5::Map keeps fixed BuilderBlocks CSS (ledger A139)"
                 )
-    for match in FORBIDDEN_SOURCE_MAP_CALL.finditer(code):
+    for start in find_source_map_helper_calls(code):
         found.append(
-            f"{path}:{line_of(code, match.start())}: registering source_map with font_zoom "
+            f"{path}:{line_of(code, start)}: registering source_map with font_zoom "
             "(ledger A139)"
         )
     return found
@@ -157,7 +193,7 @@ def enclosing_object(code: str, offset: int) -> str | None:
 def registers(rust_text: str, widget_id: str) -> bool:
     code = strip_line_comments(rust_text)
     return re.search(
-        rf"(?:follow_editor_font(?:_monospace)?|apply_unzoomed_monospace)\(\s*&\*?\s*(?:self|imp)\.{re.escape(widget_id)}\b",
+        rf"(?:follow_editor_font(?:_monospace)?|follow_preview_zoom|apply_unzoomed_monospace)\(\s*&\*?\s*(?:self|imp)\.{re.escape(widget_id)}\b",
         code,
     ) is not None
 
@@ -230,13 +266,28 @@ def self_test() -> int:
         True,
     )
     expect(
+        "minimap preview helper banned",
+        {f"{MINIMAP_PREFIX}watch.rs": "font_zoom::follow_preview_zoom(&view);\n"},
+        True,
+    )
+    expect(
         "minimap unzoomed banned",
         {f"{MINIMAP_PREFIX}watch.rs": "font_zoom::apply_unzoomed_monospace(&view);\n"},
         True,
     )
     expect(
+        "minimap alias import banned",
+        {f"{MINIMAP_PREFIX}watch.rs": "use crate::ui::font_zoom::follow_editor_font_monospace as register;\n"},
+        True,
+    )
+    expect(
         "source_map argument banned",
         {site: "font_zoom::apply_unzoomed_monospace(&source_map);\n"},
+        True,
+    )
+    expect(
+        "source_map preview nested parens banned",
+        {site: "font_zoom::follow_preview_zoom(&*imp.source_map.borrow());\n"},
         True,
     )
     expect("registry", {REGISTRY: 'widget.add_css_class("monospace");\n'}, False)

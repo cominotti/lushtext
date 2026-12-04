@@ -92,7 +92,10 @@ impl ObjectImpl for ClipBin {
     }
 
     fn dispose(&self) {
-        if let Some(child) = self.child.borrow_mut().take() {
+        let host = self.obj();
+        if let Some(child) = self.child.borrow_mut().take()
+            && child.parent().as_ref() == Some(host.upcast_ref::<gtk4::Widget>())
+        {
             child.unparent();
         }
     }

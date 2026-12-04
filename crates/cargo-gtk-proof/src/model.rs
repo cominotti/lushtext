@@ -1960,7 +1960,7 @@ mod tests {
         let value: Value = serde_json::from_str(&text).expect("parse minimap-zoom-invariants.json");
 
         let expanded = expanded_visual_cases(&value).expect("expand minimap-zoom manifest");
-        assert_eq!(expanded.len(), 4);
+        assert_eq!(expanded.len(), 6);
         assert!(
             expanded
                 .iter()
@@ -1969,7 +1969,12 @@ mod tests {
         assert!(
             expanded
                 .iter()
-                .any(|c| c.direction.as_deref() == Some("out"))
+                .any(|c| c.direction.as_deref() == Some("out-50"))
+        );
+        assert!(
+            expanded
+                .iter()
+                .any(|c| c.direction.as_deref() == Some("in-200"))
         );
     }
 }

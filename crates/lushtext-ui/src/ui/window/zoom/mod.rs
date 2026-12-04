@@ -24,7 +24,8 @@
 //! 3. **Projection & layout refresh** (`execution::on_zoom_level_changed`):
 //!    transitions status-bar and Focus Mode pill phases (`policy::transition_on_zoom_changed`),
 //!    updates widgets (`controls.rs`), recalculates active Focus Mode readable
-//!    columns and preview code-block widths, and emits throttled speech updates.
+//!    columns and preview code-block widths, schedules post-paint active-tab
+//!    minimap and overscroll geometry resynchronization, and emits throttled speech updates.
 //!    **Inversions:**
 //!    - the ~400 ms indicator highlight clears in `ZoomTimers::highlight`;
 //!    - the ~1000 ms non-interactive `100%` linger collapses in `ZoomTimers::linger`;
@@ -60,6 +61,8 @@ pub mod test_policy;
 
 pub(crate) use execution::{ZoomState, install_surface_zoom_gestures};
 
+use glib::subclass::prelude::ObjectSubclassIsExt;
+
 use super::LushtextWindow;
 
 impl LushtextWindow {
@@ -86,5 +89,10 @@ impl LushtextWindow {
     /// Reset zoom to `100%` and return keyboard focus to the active document surface.
     pub(super) fn reset_zoom_from_indicator(&self) {
         execution::reset_from_indicator(self);
+    }
+
+    /// Current clamped zoom percentage (`WFR-ZOOM` production accessor).
+    pub(crate) fn current_zoom_level(&self) -> u32 {
+        self.imp().zoom.runtime.get().current_zoom
     }
 }

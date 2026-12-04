@@ -107,12 +107,15 @@ const FIRST_FRAME_SHELL_EXACT: &[&str] = &[
 ];
 /// Invariant id recorded in Rust live-runner and policy summaries.
 const NATIVE_MINIMAP_HIGHLIGHT_INVARIANT: &str = "native-minimap-highlight-anchors";
-/// Invariant proving minimap width and alignment stay invariant across editor zoom steps.
-const MINIMAP_ZOOM_INVARIANT: &str = "minimap-zoom-width-invariance";
-/// Narrow paths guarding font zoom, hinting, editor-page minimap wrapper, and zoom scenario.
+/// Invariant proving minimap width and editor geometry stay valid across editor zoom steps.
+const MINIMAP_ZOOM_INVARIANT: &str = "zoom-minimap-and-editor-geometry";
+/// Paths guarding font zoom, hinting, editor-page wrapping/minimap, theme CSS, and zoom scenario.
 const MINIMAP_ZOOM_EXACT: &[&str] = &[
     "crates/lushtext-ui/src/ui/font_zoom.rs",
     "crates/lushtext-ui/src/ui/theme.rs",
+    "crates/lushtext-ui/src/ui/editor_page/formatting.rs",
+    "crates/lushtext-ui/src/ui/editor_page/imp.rs",
+    "resources/style/style.css",
     "resources/ui/editor-page.blp",
     "resources/ui/editor-page.ui",
     "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json",
@@ -171,12 +174,18 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
     }
     assert_eq_detail(
         &required_invariants_for_changes(&["resources/style/style.css".to_string()]),
-        &[NATIVE_MINIMAP_HIGHLIGHT_INVARIANT.to_string()],
+        &[
+            NATIVE_MINIMAP_HIGHLIGHT_INVARIANT.to_string(),
+            MINIMAP_ZOOM_INVARIANT.to_string(),
+        ],
         "minimap pixel invariant mapping failed",
     )?;
     assert_eq_detail(
         &required_invariants_for_changes(&["crates/cargo-gtk-proof/src/live.rs".to_string()]),
-        &[NATIVE_MINIMAP_HIGHLIGHT_INVARIANT.to_string()],
+        &[
+            NATIVE_MINIMAP_HIGHLIGHT_INVARIANT.to_string(),
+            MINIMAP_ZOOM_INVARIANT.to_string(),
+        ],
         "Rust proof engine pixel invariant mapping failed",
     )?;
     assert_eq_detail(
@@ -202,7 +211,7 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
         ),
         (
             "crates/gtk-lush/widgets/src/clip_bin/imp.rs",
-            &[FIRST_FRAME_SHELL_INVARIANT][..],
+            &[FIRST_FRAME_SHELL_INVARIANT, MINIMAP_ZOOM_INVARIANT][..],
             &[][..],
             "clip_bin",
         ),
@@ -263,20 +272,21 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
         proof_covers_required_invariants(&summary, &["resources/style/style.css".to_string()]),
         "pixel_verified_invariant_ids",
     )?;
-    summary["verified_invariant_ids"] = serde_json::json!([NATIVE_MINIMAP_HIGHLIGHT_INVARIANT]);
+    summary["verified_invariant_ids"] =
+        serde_json::json!([NATIVE_MINIMAP_HIGHLIGHT_INVARIANT, MINIMAP_ZOOM_INVARIANT]);
     expect_err_contains(
         proof_covers_required_invariants(&summary, &["resources/style/style.css".to_string()]),
         "pixel_verified_invariant_ids",
     )?;
     summary["pixel_verified_invariant_ids"] =
-        serde_json::json!([NATIVE_MINIMAP_HIGHLIGHT_INVARIANT]);
+        serde_json::json!([NATIVE_MINIMAP_HIGHLIGHT_INVARIANT, MINIMAP_ZOOM_INVARIANT]);
     expect_err_contains(
         proof_covers_required_invariants(&summary, &["resources/style/style.css".to_string()]),
         "pixel-evidence case",
     )?;
     summary["cases"] = serde_json::json!([{
         "status": "passed",
-        "pixel_verified_invariant_ids": [NATIVE_MINIMAP_HIGHLIGHT_INVARIANT],
+        "pixel_verified_invariant_ids": [NATIVE_MINIMAP_HIGHLIGHT_INVARIANT, MINIMAP_ZOOM_INVARIANT],
         "pixel_anchor_evidence": [{
             "name": "minimap-native-viewport-top-edge",
             "before_row_y": 10,
@@ -1022,6 +1032,9 @@ fn required_invariants_for_changes(paths: &[String]) -> Vec<String> {
 fn minimap_zoom_path(path: &str) -> bool {
     path.starts_with(FONT_ZOOM_PREFIX)
         || path.starts_with(ZOOM_ROLE_HOME_PREFIX)
+        || path.starts_with(NATIVE_MINIMAP_ROLE_HOME_PREFIX)
+        || path.starts_with(CLIP_BIN_PREFIX)
+        || path.starts_with("crates/cargo-gtk-proof/src/")
         || MINIMAP_ZOOM_EXACT.contains(&path)
 }
 
@@ -1354,7 +1367,12 @@ mod tests {
             "crates/lushtext-ui/src/ui/font_zoom/policy.rs",
             "crates/lushtext-ui/src/ui/window/zoom/execution.rs",
             "crates/lushtext-ui/src/ui/theme.rs",
+            "crates/lushtext-ui/src/ui/editor_page/minimap/mod.rs",
+            "crates/lushtext-ui/src/ui/editor_page/formatting.rs",
+            "crates/gtk-lush/widgets/src/clip_bin/imp.rs",
+            "resources/style/style.css",
             "resources/ui/editor-page.blp",
+            "crates/cargo-gtk-proof/src/live.rs",
             "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json",
         ] {
             assert!(is_visual_sensitive(path), "{path} must be visual-sensitive");
@@ -1523,13 +1541,15 @@ mod tests {
             "crates/lushtext-ui/src/ui/editor_page/minimap/mod.rs",
             "crates/lushtext-ui/src/ui/editor_page/minimap/policy.rs",
             "crates/lushtext-ui/src/ui/editor_page/minimap/reflow_execution.rs",
-            "crates/gtk-lush/widgets/src/render_hold.rs",
         ] {
             assert!(is_visual_sensitive(path), "{path} must be visual-sensitive");
             assert_eq!(
                 required_invariants_for_changes(&[path.to_string()]),
-                vec![NATIVE_MINIMAP_HIGHLIGHT_INVARIANT.to_string()],
-                "{path} must require the native minimap highlight invariant"
+                vec![
+                    NATIVE_MINIMAP_HIGHLIGHT_INVARIANT.to_string(),
+                    MINIMAP_ZOOM_INVARIANT.to_string(),
+                ],
+                "{path} must require both the native minimap highlight and zoom invariants"
             );
             assert_eq!(
                 required_animation_invariants_for_changes(&[path.to_string()]),
@@ -1537,6 +1557,24 @@ mod tests {
                 "{path} must require the native minimap animation invariant"
             );
         }
+        assert!(
+            is_visual_sensitive("crates/gtk-lush/widgets/src/render_hold.rs"),
+            "render_hold.rs must be visual-sensitive"
+        );
+        assert_eq!(
+            required_invariants_for_changes(&[
+                "crates/gtk-lush/widgets/src/render_hold.rs".to_string()
+            ]),
+            vec![NATIVE_MINIMAP_HIGHLIGHT_INVARIANT.to_string()],
+            "render_hold.rs must require the native minimap highlight invariant"
+        );
+        assert_eq!(
+            required_animation_invariants_for_changes(&[
+                "crates/gtk-lush/widgets/src/render_hold.rs".to_string()
+            ]),
+            vec![NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string()],
+            "render_hold.rs must require the native minimap animation invariant"
+        );
     }
 
     #[test]

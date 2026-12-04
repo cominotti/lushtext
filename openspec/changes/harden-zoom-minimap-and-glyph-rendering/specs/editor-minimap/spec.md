@@ -7,7 +7,7 @@ The minimap `GtkSourceMap` SHALL keep its own `BuilderBlocks` typography in CSS 
 
 #### Scenario: Minimap width and font stay fixed on zoom-in and zoom-out
 - **WHEN** the user zooms the editor to `50%`, `80%`, `110%`, `150%`, or `400%`
-- **THEN** `GtkSourceMap` carries neither `.monospace` nor any `lushtext-font-*` zoom class
+- **THEN** `GtkSourceMap` is never registered in `font_zoom` and carries zero `lushtext-font-*` or `lushtext-chrome-font-*` classes (with `.minimap-view` overriding `libgtksourceview-5`'s native font sizing in `px`)
 - **AND** the minimap shell allocated width remains invariant relative to `100%` baseline and at most `160 px` without expanding into the editor viewport
 
 #### Scenario: Custom editor font does not inflate the minimap at 100%

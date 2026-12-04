@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A cross-cutting module with no role (`WFR-FONT-ZOOM`): the GTK-free half of `ui/font_zoom.rs`: which zoom levels a font provider
-//! carries, the class that selects one, and the provider's rule text
-//! (`scope-font-zoom-restyle`, design D1).
+//! carries, surface dispositions ([`MonospaceSurfaceRole`]), the classes that select a
+//! zoom or base font ([`zoom_class`], [`unzoomed_chrome_class`]), and the provider's
+//! rule text (`scope-font-zoom-restyle`, design D1).
 //!
-//! The rules for one zoom level are exactly the declarations the display
-//! provider wrote before this change (`apply_font_css`), keyed by a class:
+//! The rules for one zoom level are structurally identical to the original
+//! display-provider declarations, keyed by class:
 //!
 //! - `textview.tab-content-editor-surface.<class>` and its `text` node: the
 //!   family, the zoomed size and the glyph-safe line height, always;
@@ -13,8 +14,12 @@
 //!   child node (ledger A136): proportional `font-size: <zoom>%` when
 //!   `zoom != 100`, omitted at `100 %`;
 //! - `.monospace.<class>`: the family and the zoomed size, except with the
-//!   system font at 100 %, where auxiliary monospace widgets keep GTK's
-//!   default font.
+//!   system font at 100 %, where zoomable monospace widgets keep GTK's default font;
+//! - `.monospace.<chrome_class>` (for `apply_unzoomed_monospace` surfaces such as
+//!   search-result labels and the peek header): the unzoomed custom family and
+//!   point size (`unzoomed_chrome_declarations`), omitted for `use-system-font = true`.
+//! - `sourceview5::Map` (`MonospaceSurfaceRole::Minimap`) is excluded (`FixedMiniFont`)
+//!   and keeps its fixed `BuilderBlocks` CSS (`ledger A139`).
 
 use lushtext_model::values::FontZoomGeneration;
 

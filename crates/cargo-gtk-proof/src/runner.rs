@@ -1287,7 +1287,7 @@ fn evaluate_allowed_region_relationships(
                 &mut rows,
                 &mut status,
                 "minimap-width-bounded-across-zoom",
-                minimap_zoom_width_relationship(before_snapshot, after_snapshot),
+                minimap_zoom_width_relationship(case, before_snapshot, after_snapshot),
             );
             push_relationship(
                 &mut rows,
@@ -2017,11 +2017,13 @@ fn editor_width_relationship(
 
 /// Verify that editor zoom keeps minimap source-map width invariant and capped <= 160 px.
 fn minimap_zoom_width_relationship(
+    case: &Value,
     before_snapshot: &Value,
     after_snapshot: &Value,
 ) -> Result<(), String> {
     let before_map = surface_box(before_snapshot, "minimap-source-map")?;
     let after_map = surface_box(after_snapshot, "minimap-source-map")?;
+    let before_shell = surface_box(before_snapshot, "minimap-shell")?;
     let after_shell = surface_box(after_snapshot, "minimap-shell")?;
     let after_editor = surface_box(after_snapshot, "editor-viewport")?;
     if before_map.width <= 0 || before_map.width > 160 {
@@ -2030,28 +2032,51 @@ fn minimap_zoom_width_relationship(
             before_map.width
         ));
     }
-    if after_map.width <= 0 || after_map.width > 160 {
+    if after_map.width != before_map.width {
         return Err(format!(
-            "after zoom minimap-source-map width {} outside 1..=160",
-            after_map.width
-        ));
-    }
-    if (after_map.width - before_map.width).abs() > 4 {
-        return Err(format!(
-            "minimap-source-map width drifted across zoom: {} -> {}",
+            "minimap-source-map width changed across zoom: {} -> {}",
             before_map.width, after_map.width
         ));
     }
-    if after_shell.width <= 0 || after_shell.width > 200 {
+    if before_shell.width <= 0 || before_shell.width > 160 {
         return Err(format!(
-            "after zoom minimap-shell width {} outside 1..=200",
-            after_shell.width
+            "before zoom minimap-shell width {} outside 1..=160",
+            before_shell.width
+        ));
+    }
+    if after_shell.width != before_shell.width {
+        return Err(format!(
+            "minimap-shell width changed across zoom: {} -> {}",
+            before_shell.width, after_shell.width
         ));
     }
     if after_editor.width <= after_shell.width {
         return Err(format!(
             "editor viewport {} should stay wider than minimap shell {}",
             after_editor.width, after_shell.width
+        ));
+    }
+    let before_zoom = before_snapshot
+        .pointer("/window/surfaces/zoom_level")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "before snapshot missing window.surfaces.zoom_level".to_string())?;
+    let after_zoom = after_snapshot
+        .pointer("/window/surfaces/zoom_level")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| "after snapshot missing window.surfaces.zoom_level".to_string())?;
+    let direction = case
+        .get("direction")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "minimap-zoom case missing direction".to_string())?;
+    if direction.starts_with("out") {
+        if after_zoom >= before_zoom {
+            return Err(format!(
+                "zoom-out direction {direction} did not decrease zoom_level: {before_zoom} -> {after_zoom}"
+            ));
+        }
+    } else if after_zoom <= before_zoom {
+        return Err(format!(
+            "zoom-in direction {direction} did not increase zoom_level: {before_zoom} -> {after_zoom}"
         ));
     }
     Ok(())
@@ -2431,9 +2456,14 @@ fn gsettings_plan(case: &model::ExpandedCaseOverview) -> Vec<GSettingsValue> {
         values.push(GSettingsValue::new("window-height", height.to_string()));
     }
     if case.scenario_type() == Some(model::MINIMAP_ZOOM_SCENARIO) {
-        values.push(GSettingsValue::new("zoom-level", "100"));
+        let (initial_zoom, font) = match case.direction.as_deref() {
+            Some("out-50") => ("60", "'Adwaita Mono 11'"),
+            Some("in-200") => ("190", "'Adwaita Mono 13'"),
+            _ => ("100", "'Adwaita Mono 11'"),
+        };
+        values.push(GSettingsValue::new("zoom-level", initial_zoom));
         values.push(GSettingsValue::new("use-system-font", "false"));
-        values.push(GSettingsValue::new("custom-font", "'Adwaita Mono 11'"));
+        values.push(GSettingsValue::new("custom-font", font));
     }
     if case.color_scheme != "default" {
         values.push(GSettingsValue::new(
@@ -2500,10 +2530,13 @@ fn minimap_fixture_text(case: &model::ExpandedCaseOverview) -> String {
         return dense_markdown_minimap_fixture();
     }
 
+    let unbreakable_token = "w".repeat(180);
     let long_tail = "x".repeat(150);
     let mut lines = Vec::new();
     for index in 0..280 {
-        if case.word_wrap.unwrap_or(false) {
+        if case.scenario_type() == Some(model::MINIMAP_ZOOM_SCENARIO) && index == 0 {
+            lines.push(format!("line {index:04} {unbreakable_token}"));
+        } else if case.word_wrap.unwrap_or(false) {
             lines.push(format!("line {index:04} {long_tail}"));
         } else {
             lines.push(format!("line {index:04}"));
@@ -3414,9 +3447,12 @@ mod tests {
                 "allowed_changing_regions": []
             }
         });
-        let snapshot_for = |map_width: i64, shell_width: i64| {
+        let snapshot_for = |map_width: i64, shell_width: i64, zoom_level: u64| {
             serde_json::json!({
                 "window": {
+                    "surfaces": {
+                        "zoom_level": zoom_level
+                    },
                     "visual_geometry": {
                         "surfaces": [
                             surface_row("minimap-shell", 1040, 40, shell_width, 820),
@@ -3434,12 +3470,30 @@ mod tests {
                 }
             })
         };
-        let good_before = snapshot_for(110, 146);
-        let good_after = snapshot_for(110, 146);
+        let good_before = snapshot_for(110, 146, 100);
+        let good_after = snapshot_for(110, 146, 110);
         let passed = evaluate_allowed_region_relationships(&case, &good_before, &good_after, None);
         assert_eq!(passed["status"], "passed");
 
-        let inflated_after = snapshot_for(646, 682);
+        let drifted_after = snapshot_for(111, 147, 110);
+        let drifted =
+            evaluate_allowed_region_relationships(&case, &good_before, &drifted_after, None);
+        assert_eq!(drifted["status"], "failed");
+        assert_eq!(
+            relationship_row(&drifted, "minimap-width-bounded-across-zoom")["status"],
+            "failed"
+        );
+
+        let unchanged_zoom = snapshot_for(110, 146, 100);
+        let stuck =
+            evaluate_allowed_region_relationships(&case, &good_before, &unchanged_zoom, None);
+        assert_eq!(stuck["status"], "failed");
+        assert_eq!(
+            relationship_row(&stuck, "minimap-width-bounded-across-zoom")["status"],
+            "failed"
+        );
+
+        let inflated_after = snapshot_for(646, 682, 110);
         let failed =
             evaluate_allowed_region_relationships(&case, &good_before, &inflated_after, None);
         assert_eq!(failed["status"], "failed");

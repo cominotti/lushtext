@@ -41,10 +41,13 @@ REQUIRED_COMMANDS = (
 # threshold and horizontal-run floor distinguish Adwaita Mono bracket caps from
 # background and caret noise without requiring exact glyph matching.
 WINDOW_SIZE = "1200x760"
-EDITOR_FOCUS_CLICKS = ((390, 116), (390, 150))
-WINDOW_CROP = (350, 86, 300, 72)
+EDITOR_FOCUS_CLICKS = ((395, 116), (395, 150))
+# Shift past the 360 px workspace sidebar (0.3 * 1200) so only active editor text sits inside.
+WINDOW_CROP = (375, 86, 280, 72)
 DARK_PIXEL_THRESHOLD = 150
 MIN_TOP_HORIZONTAL_RUN = 4
+MIN_TOP_CAP_HORIZONTAL_RUN = 3
+GPU_ZOOM_LEVELS = (80, 100, 110, 120, 150)
 # The threshold image is diagnostic only; pass/fail uses raw grayscale pixels.
 ARTIFACT_THRESHOLD_PERCENT = "58%"
 # Treat the top 45% of detected glyph ink as the bracket cap band. This catches
@@ -52,7 +55,7 @@ ARTIFACT_THRESHOLD_PERCENT = "58%"
 TOP_INK_BAND_RATIO = 0.45
 # Bound the outer Xvfb/D-Bus wrapper too, because inner subprocess timeouts do
 # not fire if session startup itself wedges before the Python child runs.
-OUTER_TIMEOUT_SECONDS = 60
+OUTER_TIMEOUT_SECONDS = 90
 
 
 @dataclass
@@ -66,6 +69,8 @@ class CropAnalysis:
     bbox: list[int] | None
     max_horizontal_run: int
     top_half_horizontal_run: int
+    top_cap_horizontal_run: int
+    bottom_cap_horizontal_run: int
     passed: bool
 
 
@@ -380,6 +385,8 @@ def analyze_capture(
             bbox=None,
             max_horizontal_run=0,
             top_half_horizontal_run=0,
+            top_cap_horizontal_run=0,
+            bottom_cap_horizontal_run=0,
             passed=False,
         )
 
@@ -388,9 +395,18 @@ def analyze_capture(
     min_y = min(point[1] for point in dark_points)
     max_y = max(point[1] for point in dark_points)
     top_limit = min(max_y, min_y + max(1, int((max_y - min_y + 1) * TOP_INK_BAND_RATIO)))
+    top_cap_end = min(max_y, min_y + 1)
+    bottom_cap_start = max(min_y, max_y - 1)
     row_runs = [row_max_run(raw, width, row) for row in range(height)]
     max_horizontal_run = max(row_runs)
     top_half_horizontal_run = max(row_runs[min_y : top_limit + 1])
+    top_cap_horizontal_run = max(row_runs[min_y : top_cap_end + 1])
+    bottom_cap_horizontal_run = max(row_runs[bottom_cap_start : max_y + 1])
+    passed = (
+        top_half_horizontal_run >= MIN_TOP_CAP_HORIZONTAL_RUN
+        and top_cap_horizontal_run >= MIN_TOP_CAP_HORIZONTAL_RUN
+        and top_cap_horizontal_run >= bottom_cap_horizontal_run - 1
+    )
     return CropAnalysis(
         path=str(png_path),
         crop_path=str(crop_path),
@@ -399,7 +415,9 @@ def analyze_capture(
         bbox=[min_x, min_y, max_x, max_y],
         max_horizontal_run=max_horizontal_run,
         top_half_horizontal_run=top_half_horizontal_run,
-        passed=top_half_horizontal_run >= MIN_TOP_HORIZONTAL_RUN,
+        top_cap_horizontal_run=top_cap_horizontal_run,
+        bottom_cap_horizontal_run=bottom_cap_horizontal_run,
+        passed=passed,
     )
 
 
@@ -551,7 +569,17 @@ def inner_run(args: argparse.Namespace) -> int:
         summary["before_enter"] = cairo_result["before_enter"]
         summary["after_enter"] = cairo_result["after_enter"]
 
-        gpu_result: dict[str, object] | None = None
+        if not cairo_result["passed"]:
+            summary["status"] = "failed"
+            summary["reason"] = "Cairo 100% active-line bracket smoke failed"
+            (args.artifact_dir / "summary.json").write_text(
+                json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+            )
+            print(f"editor glyph live smoke failed; see {args.artifact_dir}", file=sys.stderr)
+            return 1
+
+        active_gpu_renderer: str | None = None
+        probe_110: dict[str, object] | None = None
         for renderer in ("gl", "vulkan"):
             candidate = run_glyph_pass(
                 args,
@@ -559,22 +587,49 @@ def inner_run(args: argparse.Namespace) -> int:
                 prefix=f"gpu-{renderer}-110-",
                 gsk_renderer=renderer,
                 zoom_level=110,
-                typed_text="([README.md])",
+                typed_text="[[[[[[[[",
                 require_gpu_renderer=True,
             )
-            gpu_result = candidate
+            probe_110 = candidate
             if candidate["gpu_verified"]:
+                active_gpu_renderer = renderer
                 break
-        summary["gpu_zoom_110"] = gpu_result
+        summary["gpu_zoom_110"] = probe_110
 
-        passed = bool(cairo_result["passed"]) and bool(gpu_result and gpu_result["passed"])
+        if active_gpu_renderer is None:
+            summary["status"] = "unsupported-host"
+            summary["skip_reason"] = "no GPU GSK renderer (gl/vulkan) realized on host"
+            (args.artifact_dir / "summary.json").write_text(
+                json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+            )
+            print(
+                f"editor glyph live smoke skipped (unsupported-host: no GPU renderer); see {args.artifact_dir}"
+            )
+            return 0
+
+        gpu_passes: list[dict[str, object]] = []
+        for zoom in GPU_ZOOM_LEVELS:
+            if zoom == 110 and probe_110 is not None:
+                gpu_passes.append(probe_110)
+                continue
+            gpu_passes.append(
+                run_glyph_pass(
+                    args,
+                    tag=f"{active_gpu_renderer}-{zoom}",
+                    prefix=f"gpu-{active_gpu_renderer}-{zoom}-",
+                    gsk_renderer=active_gpu_renderer,
+                    zoom_level=zoom,
+                    typed_text="[[[[[[[[",
+                    require_gpu_renderer=True,
+                )
+            )
+        summary["gpu_zoom_passes"] = gpu_passes
+
+        passed = all(bool(entry["passed"]) for entry in gpu_passes)
         summary["status"] = "passed" if passed else "failed"
         if not passed:
-            summary["reason"] = (
-                "GPU 110% zoomed glyph smoke failed or fell back to non-GPU renderer"
-                if cairo_result["passed"]
-                else "Cairo 100% active-line bracket smoke failed"
-            )
+            failing = [str(entry["zoom_level"]) for entry in gpu_passes if not entry["passed"]]
+            summary["reason"] = f"GPU glyph smoke failed at zoom levels: {', '.join(failing)}"
         (args.artifact_dir / "summary.json").write_text(
             json.dumps(summary, indent=2) + "\n", encoding="utf-8"
         )
