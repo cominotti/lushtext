@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- A138, A139, and A140 probes and samples (`harden-zoom-minimap-and-glyph-rendering`):
+  - A138 (`GlyphMetricsFixture`): `FontRendering::Automatic` on 1x displays reports unhinted fractional Pango `ink_rect` (`12143` units at `Adwaita Mono 12.1pt`, clipping top rows on Vulkan/GL), whereas `FontRendering::Manual` + `gtk-hint-font-metrics = true` aligns Pango ink bounds to integer pixels (`13312` units, `255` GPU top-row ink) across GNOME 50 (`4.22.2`), GNOME 51 (`4.24.1`), and `master` (`4.25.2`).
+  - A139 (`MinimapCssFixture`): `PRIORITY_USER` `.monospace` zoom rules override `GtkSourceMap`'s priority-`599` `BuilderBlocks` sizing (`98 -> 884 px`) and expand `GtkSourceMap` past `width-request`, whereas styling `.minimap-view, .minimap-view text` in `px` outside `font_zoom` stays compact and invariant across `1.5x` `gtk-xft-dpi`.
+  - A140 (`MapFixture` zoom resync): zooming `GtkSourceView` (`10pt -> 20pt`) halves `scaled_bottom_margin` (A106) and requires `view.queue_allocate()` (A37) plus post-layout margin resync to keep the native slider within `3 px`.
 - A136 and A137 probes and samples (`zoom-indicator-and-gesture-controls`):
   - A136 (`PreviewZoomFixture`): `textview.preview.<class>, textview.preview.<class> > text { font-size: <N>%; }` scales `GtkTextView` body text, relative `TextTag:scale`, and anchored `GtkLabel` children proportionally while an anchored child `GtkTextView` carrying `.monospace.<class> { font-size: <pt>; }` keeps its explicit `pt` size across GNOME 50 (`4.22.2`), GNOME 51 (`4.24.1`), and `master` (`4.25.2`).
   - A137 (`NestedScrollCaptureFixture`, `REMOTE_INPUT_AXIOMS` + `RemoteInput::scroll_vertical_discrete`): a `PropagationPhase::Capture` `EventControllerScroll` (`BOTH_AXES`) on an outer `GtkScrolledWindow` intercepts `CONTROL_MASK` scrolls over a nested `GtkScrolledWindow` (`Propagation::Stop`) leaving both adjustments unchanged, while passing non-`Ctrl` scrolls through (`Propagation::Proceed`).

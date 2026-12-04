@@ -2116,6 +2116,57 @@ const CATALOGUE: &[Axiom] = &[
         version_bound: None,
         probe: Some(probes::probe_a137),
     },
+    Axiom {
+        id: AxiomId::new(138),
+        name: "a138_manual_font_rendering_with_hinted_metrics_aligns_glyph_ink",
+        statement: "under GTK FontRendering::Automatic (1x scale), Adwaita Mono 12.1pt reports \
+                    unhinted fractional Pango glyph ink height strictly smaller than its hinted \
+                    cap height (causing top-row GPU glyph atlas clipping under Vulkan/GL); \
+                    setting display GtkSettings gtk-font-rendering = Manual and \
+                    gtk-hint-font-metrics = true aligns Pango ink bounds to integer pixels with \
+                    no top-row clipping",
+        dependent_designs: &[
+            "harden-zoom-minimap-and-glyph-rendering D3: ui/theme.rs::load_css() sets \
+             gtk-font-rendering = Manual and gtk-hint-font-metrics = true on first install",
+        ],
+        slow: false,
+        version_bound: None,
+        probe: Some(probes::probe_a138),
+    },
+    Axiom {
+        id: AxiomId::new(139),
+        name: "a139_source_map_css_isolation_keeps_minimap_compact",
+        statement: "GtkSourceMap installs a priority-599 provider setting textview, textview text \
+                    { font-family: BuilderBlocks; font-size: 4px; line-height: 8px; }; adding \
+                    .monospace with a PRIORITY_USER rule overrides BuilderBlocks and expands \
+                    GtkSourceMap past width-request inside a horizontal GtkBox, whereas styling \
+                    both `.minimap-view` and `.minimap-view text` in px at PRIORITY_APPLICATION \
+                    outside font_zoom keeps width compact and invariant across gtk-xft-dpi scaling",
+        dependent_designs: &[
+            "harden-zoom-minimap-and-glyph-rendering D1 & D2: minimap/watch.rs omits \
+             font_zoom registration and resources/style/style.css targets .minimap-view \
+             and .minimap-view text in px",
+        ],
+        slow: false,
+        version_bound: None,
+        probe: Some(probes::probe_a139),
+    },
+    Axiom {
+        id: AxiomId::new(140),
+        name: "a140_post_zoom_queue_allocate_and_scaled_margin_resync_keep_slider_aligned",
+        statement: "swapping a zoom CSS class on a GtkSourceView paired with a GtkSourceMap \
+                    changes view_doc / map_doc and shrinks or grows scaled_bottom_margin (A106), \
+                    so queuing view.queue_allocate() (A37) and resynchronizing scaled bottom \
+                    margins after zoomed layout settles keeps the native slider aligned within 3 px",
+        dependent_designs: &[
+            "harden-zoom-minimap-and-glyph-rendering D5: ui/font_zoom.rs::swap() queues \
+             queue_allocate() on mapped TextViews and ui/window/zoom/execution.rs \
+             resynchronizes minimap geometry after swap/paint",
+        ],
+        slow: false,
+        version_bound: None,
+        probe: Some(probes::probe_a140),
+    },
 ];
 
 #[cfg(test)]
