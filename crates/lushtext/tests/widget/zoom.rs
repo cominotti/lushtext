@@ -867,18 +867,32 @@ fn test_zoom_arms_and_coalesces_minimap_viewport_indicator_animation() {
     wait_until(Duration::from_secs(3), || {
         !short_editor.minimap_evidence().work_pending
     });
+    settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+    wait_until(Duration::from_secs(3), || {
+        !font_zoom::swap_pending() && !short_editor.minimap_evidence().work_pending
+    });
 
-    // 2. Scrolled 400-line wrapped doc arms zoom transition, coalesces burst, and animates smoothly.
+    // 2. Scrolled non-dense wrapped doc arms zoom transition, coalesces burst, and animates smoothly.
     let long_path = tempdir.path().join("long-wrapped.txt");
-    let body: String = (0..400)
-        .map(|i| format!("line {i:03}: {}", "wrap ".repeat(28)))
+    let body: String = (0..260)
+        .map(|i| format!("line {i:03}: {}", "wrap ".repeat(8)))
         .collect::<Vec<_>>()
         .join("\n");
     fixture::write_text(&long_path, &body);
     let editor = open_loaded(&window, &long_path);
+    assert!(
+        editor.document_scale_evidence().worst_batch_chars
+            <= lushtext_model::document::buffer_replacement::V_SLICE,
+        "non-dense fixture must exercise ZoomTransitionArmed path"
+    );
     wait_for_painted_frame(&window);
     wait_until(Duration::from_secs(5), || {
-        !editor.minimap_evidence().work_pending
+        !font_zoom::swap_pending()
+            && !editor.minimap_evidence().work_pending
+            && editor
+                .minimap_evidence()
+                .viewport_indicator_band_px
+                .is_some()
     });
     if let Some(vadj) = editor.source_view().vadjustment() {
         let mid = ((vadj.upper() - vadj.page_size()).max(0.0)) * 0.5;
@@ -886,32 +900,76 @@ fn test_zoom_arms_and_coalesces_minimap_viewport_indicator_animation() {
         wait_for_painted_frame(&window);
     }
 
+    let before_margin = editor
+        .minimap_source_map_widget()
+        .expect("source map")
+        .bottom_margin();
+    let sv_ver = (
+        sourceview5::major_version(),
+        sourceview5::minor_version(),
+        sourceview5::micro_version(),
+    );
+    let expected_110 =
+        lushtext_model::document::minimap_viewport::predict_scaled_source_map_bottom_margin(
+            before_margin,
+            editor
+                .minimap_source_map_widget()
+                .expect("source map")
+                .top_margin(),
+            lushtext_model::document::minimap_viewport::ZoomScaleTransition {
+                old_zoom: 100,
+                new_zoom: 110,
+            },
+        )
+        .expect("predicted margin for 100->110");
+    let map = editor.minimap_source_map_widget().expect("source map");
     let before_zoom_ticks = editor.minimap_evidence().viewport_indicator_ticks;
+
     // Rapid 3-step zoom burst within one main-loop batch coalesces into one 120 ms settle.
     activate_action(&window, "zoom-in");
+    if sv_ver.0 > 5 || (sv_ver.0 == 5 && sv_ver.1 >= 22) {
+        assert!(
+            before_margin == 0
+                || expected_110.abs_diff(before_margin) <= 1
+                || map.bottom_margin() == expected_110,
+            "single zoom-in predictive bottom_margin {} must match predicted {} (from {})",
+            map.bottom_margin(),
+            expected_110,
+            before_margin
+        );
+    }
     activate_action(&window, "zoom-in");
     activate_action(&window, "zoom-in");
     let mid_burst = editor.minimap_evidence();
     assert!(
-        mid_burst.viewport_indicator_armed || mid_burst.zoom_settle_pending,
-        "zoom burst must arm transition and coalesced zoom_settle synchronously"
+        mid_burst.viewport_indicator_armed && mid_burst.zoom_settle_pending,
+        "zoom burst must arm transition AND coalesced zoom_settle synchronously; armed={} settle={} animating={} band={:?} swap_pending={}",
+        mid_burst.viewport_indicator_armed,
+        mid_burst.zoom_settle_pending,
+        mid_burst.viewport_indicator_animating,
+        mid_burst.viewport_indicator_band_px,
+        font_zoom::swap_pending(),
     );
     assert!(
-        editor
-            .minimap_source_map_widget()
-            .expect("source map")
-            .bottom_margin()
-            > 0,
+        map.bottom_margin() > 0,
         "scrolled doc bottom_margin must stay positive under predictive scaling"
     );
 
+    let mut observed_animating = false;
     wait_until(Duration::from_secs(5), || {
         let ev = editor.minimap_evidence();
+        if ev.viewport_indicator_animating {
+            observed_animating = true;
+        }
         !font_zoom::swap_pending()
             && !ev.zoom_settle_pending
             && !ev.viewport_indicator_animating
             && !ev.work_pending
     });
+    assert!(
+        observed_animating,
+        "animated zoom must observe intermediate animating state before settle"
+    );
     let settled_animated = editor.minimap_evidence();
     assert!(
         settled_animated.viewport_indicator_ticks > before_zoom_ticks,
@@ -920,6 +978,12 @@ fn test_zoom_arms_and_coalesces_minimap_viewport_indicator_animation() {
     assert_eq!(
         settled_animated.viewport_indicator_band_px,
         settled_animated.viewport_indicator_target_px
+    );
+
+    // Hysteresis gate: `±1 px` margin delta is suppressed cleanly.
+    assert!(
+        !lushtext_model::document::minimap_viewport::should_apply_bottom_margin_update(40, 41),
+        "1 px margin churn above 0 must be suppressed by hysteresis"
     );
 
     // 3. Reduced motion snaps immediately with zero additional ticks.
@@ -943,6 +1007,98 @@ fn test_zoom_arms_and_coalesces_minimap_viewport_indicator_animation() {
     assert_eq!(
         settled_reduced.viewport_indicator_band_px,
         settled_reduced.viewport_indicator_target_px
+    );
+
+    drop(_anim_guard);
+    drop(_timing_guard);
+    flush_events();
+    window.destroy();
+    flush_events();
+}
+
+#[test]
+fn test_zoom_unmap_tab_switch_and_off_grid_swap_ordering() {
+    ensure_gtk_init();
+    let _timing_guard = TimingGuard;
+    let _anim_guard = MinimapAnimationGuard::capture(true);
+    settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+
+    let window = test_window();
+    window.set_default_size(1100, 760);
+    present_window(&window);
+    let tempdir = tempfile::tempdir().expect("tempdir");
+
+    let doc1 = tempdir.path().join("tab1.txt");
+    let doc2 = tempdir.path().join("tab2.txt");
+    let body: String = (0..320)
+        .map(|i| format!("line {i:03}: {}", "token ".repeat(20)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fixture::write_text(&doc1, &body);
+    fixture::write_text(&doc2, "second tab\n");
+    let editor1 = open_loaded(&window, &doc1);
+    let _editor2 = open_loaded(&window, &doc2);
+    let page1 = window.imp().tab_view.nth_page(0);
+    let page2 = window.imp().tab_view.nth_page(1);
+    window.imp().tab_view.set_selected_page(&page1);
+    wait_for_painted_frame(&window);
+    wait_until(Duration::from_secs(5), || {
+        !font_zoom::swap_pending()
+            && !editor1.minimap_evidence().work_pending
+            && editor1
+                .minimap_evidence()
+                .viewport_indicator_band_px
+                .is_some()
+    });
+
+    // Zoom `tab1`, then switch to `tab2` immediately while `zoom_settle` is still pending.
+    activate_action(&window, "zoom-in");
+    assert!(
+        editor1.minimap_evidence().work_pending,
+        "zoom must mark active editor minimap work outstanding before tab switch"
+    );
+    window.imp().tab_view.set_selected_page(&page2);
+    wait_for_painted_frame(&window);
+    let bg_ev = editor1.minimap_evidence();
+    assert!(!bg_ev.zoom_settle_pending, "unmap must clear zoom_settle");
+    assert!(
+        !bg_ev.viewport_indicator_armed,
+        "unmap must clear ZoomTransitionArmed"
+    );
+    assert!(
+        !bg_ev.viewport_indicator_animating,
+        "unmap must stop frame ticks"
+    );
+    wait_until(Duration::from_secs(2), || {
+        !editor1.minimap_evidence().work_pending
+    });
+
+    // Switching back re-initializes and tracks cleanly.
+    window.imp().tab_view.set_selected_page(&page1);
+    wait_for_painted_frame(&window);
+    wait_until(Duration::from_secs(5), || {
+        !editor1.minimap_evidence().work_pending
+    });
+    assert!(
+        editor1
+            .minimap_evidence()
+            .viewport_indicator_band_px
+            .is_some()
+    );
+
+    // Off-grid zoom step (`105%`) defers transition via `font_zoom::swap_pending()` without stalling.
+    settings_writes::set_uint(keys::ZOOM_LEVEL, 105);
+    wait_until(Duration::from_secs(5), || {
+        let ev = editor1.minimap_evidence();
+        !font_zoom::swap_pending()
+            && !ev.zoom_settle_pending
+            && !ev.viewport_indicator_animating
+            && !ev.work_pending
+    });
+    assert_eq!(
+        editor1.minimap_evidence().viewport_indicator_band_px,
+        editor1.minimap_evidence().viewport_indicator_target_px
     );
 
     drop(_anim_guard);

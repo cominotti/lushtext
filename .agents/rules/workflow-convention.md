@@ -238,6 +238,7 @@ and raising one is a reviewed edit to this table and the script together:
 | `ui/markdown_preview/policy.rs` | `forbid` | 0 |
 | `ui/sidebar/width_preset.rs` | `forbid` | 0 |
 | `model/document/editor_memory.rs` | `forbid` | 0 |
+| `model/document/minimap_viewport.rs` | `forbid` | 0 |
 | `ui/window/local_history/policy.rs` | `forbid` | 0 |
 | `ui/window/focus_mode/policy.rs` | `forbid` | 0 |
 | `model/document/protected_fold.rs` | `forbid` | 0 |
@@ -247,7 +248,10 @@ and raising one is a reviewed edit to this table and the script together:
 
 `ui/window/local_history/policy.rs` and `ui/window/focus_mode/policy.rs` apply the rule retroactively to the other migrated workflows whose
 policy holds geometry: the local-history viewer geometry and size display, and
-Focus Mode's reveal band and readable-column margin. `model/document/protected_fold.rs`
+Focus Mode's reveal band and readable-column margin. `model/document/minimap_viewport.rs`
+(`smooth-minimap-viewport-zoom`) projects, clamps, predicts A106 bottom margins,
+and eases the minimap viewport indicator in whole pixels and `Micros` without
+floating-point arithmetic. `model/document/protected_fold.rs`
 (`long-line-protected-view`) is a budget policy in characters whose window size
 carries the pixel relationship (rows per 2000 px validation batch), so it is
 integer-only by the same rule. `ui/editor_page/protected_view/policy.rs`

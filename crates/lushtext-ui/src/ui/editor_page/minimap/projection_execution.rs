@@ -1112,6 +1112,21 @@ fn minimap_first_content_row_bounds(
     )
 }
 
+/// Return unshifted `(start_widget_y, end_bottom_widget_y)` for `source_map`'s buffer.
+pub(super) fn source_map_content_widget_yrange(
+    source_map: &sourceview5::Map,
+) -> Option<(i32, i32)> {
+    let buffer = source_map.buffer();
+    let start_iter = buffer.start_iter();
+    let (start_y, _) = source_map.line_yrange(&start_iter);
+    let mut end_iter = buffer.end_iter();
+    end_iter.set_line_offset(0);
+    let (end_y, end_h) = source_map.line_yrange(&end_iter);
+    let top = source_map_widget_y(source_map, start_y);
+    let bottom = source_map_widget_y(source_map, end_y).saturating_add(end_h);
+    (bottom > top).then_some((top, bottom))
+}
+
 /// Build target-relative minimap geometry shared by markers and pixel anchors.
 ///
 /// Unmapped widgets and empty allocations are rejected because GTK cannot
@@ -1131,18 +1146,9 @@ fn minimap_projection_space(
     let map_x = f64::from(map_bounds.x());
     let map_y = f64::from(map_bounds.y());
     let map_width = f64::from(map_bounds.width().max(1.0));
-    let buffer = source_map.buffer();
-    let start_iter = buffer.start_iter();
-    let end_line = u32::try_from(buffer.end_iter().line()).unwrap_or_default();
-    let end_iter = text_iter_at_line_or_last(&buffer, end_line);
-    let (start_y, _) = source_map.line_yrange(&start_iter);
-    let content_top = line_top_in_target(map_y, start_y, |buffer_y| {
-        source_map_widget_y(source_map, buffer_y)
-    });
-    let (end_y, end_height) = source_map.line_yrange(&end_iter);
-    let content_bottom = line_bottom_in_target(map_y, end_y, end_height, |buffer_y| {
-        source_map_widget_y(source_map, buffer_y)
-    });
+    let (top_widget_y, bottom_widget_y) = source_map_content_widget_yrange(source_map)?;
+    let content_top = map_y + f64::from(top_widget_y);
+    let content_bottom = map_y + f64::from(bottom_widget_y);
 
     if !map_x.is_finite()
         || !map_y.is_finite()

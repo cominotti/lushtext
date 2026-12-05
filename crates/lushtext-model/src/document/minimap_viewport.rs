@@ -205,6 +205,11 @@ const fn clamp_i64_nonpanicking(value: i64, lo: i64, hi: i64) -> i64 {
 /// stays fixed at `2.33px`. Rejects negative margins and zero zoom factors (`None`), returns
 /// `Some(0)` directly whenever `current_bottom_margin == 0` so documents without EOF
 /// overscroll never gain phantom margin during zoom-out, and uses checked `i64` arithmetic.
+///
+/// Kani-proved bounded domain (`minimap_viewport_predict_bottom_margin_bounds_and_zero`):
+/// `current_bottom_margin in 0..=256`, `source_map_top_margin in 0..=32`, and
+/// `old_zoom`, `new_zoom` in `50..=400` (with arbitrary invalid `< 0` / `0` inputs proved
+/// to return `None`).
 #[must_use]
 pub fn predict_scaled_source_map_bottom_margin(
     current_bottom_margin: i32,
@@ -221,15 +226,13 @@ pub fn predict_scaled_source_map_bottom_margin(
     if current_bottom_margin == 0 {
         return Some(0);
     }
-    let top_margin = source_map_top_margin.cast_unsigned();
-    let total = current_bottom_margin
-        .cast_unsigned()
-        .checked_add(top_margin)?;
-    let num = total.checked_mul(transition.old_zoom)?;
-    let den = transition.new_zoom;
+    let top_margin = i64::from(source_map_top_margin);
+    let total = i64::from(current_bottom_margin).checked_add(top_margin)?;
+    let num = total.checked_mul(i64::from(transition.old_zoom))?;
+    let den = i64::from(transition.new_zoom);
     let rounded = num.checked_add(den / 2)?;
     let scaled = rounded / den;
-    i32::try_from(scaled.saturating_sub(top_margin)).ok()
+    i32::try_from((scaled - top_margin).max(0)).ok()
 }
 
 /// Return whether a `bottom_margin` change should actually be written to `GtkSourceMap`.
@@ -510,7 +513,7 @@ pub fn hold_viewport_indicator(
     }
 }
 
-/// Release an active hold, easing to the latest pending target when policy + settings permit.
+/// Release an active hold, easing to `settled_target` (or the latest pending target) when policy + settings permit.
 #[must_use]
 pub fn release_viewport_indicator(
     phase: ViewportIndicatorPhase,
@@ -519,6 +522,7 @@ pub fn release_viewport_indicator(
     min_height_px: i32,
     animations_enabled: bool,
     override_release: Option<ViewportReleasePolicy>,
+    settled_target: Option<ViewportBandPx>,
 ) -> ViewportStepOutcome {
     match phase {
         ViewportIndicatorPhase::Held {
@@ -527,8 +531,11 @@ pub fn release_viewport_indicator(
             release,
         } => {
             let start = clamp_band_to_norm_bounds(frozen, bounds, min_height_px);
-            let target =
-                clamp_band_to_norm_bounds(pending_target.unwrap_or(frozen), bounds, min_height_px);
+            let target = clamp_band_to_norm_bounds(
+                settled_target.or(pending_target).unwrap_or(frozen),
+                bounds,
+                min_height_px,
+            );
             let policy = override_release.unwrap_or(release);
             if !policy.animate_to_settled || !animations_enabled || start == target {
                 return ViewportStepOutcome {
@@ -655,11 +662,16 @@ pub fn transition_viewport_indicator(
         ViewportIndicatorPhase::ZoomTransitionArmed { frozen } => {
             let clamped_frozen = clamp_band_to_norm_bounds(frozen, bounds, min_height_px);
             if clamped_frozen == clamped_target {
+                let next_phase = if trigger == ViewportTransitionTrigger::ZoomOrReflow {
+                    ViewportIndicatorPhase::Tracking
+                } else {
+                    ViewportIndicatorPhase::ZoomTransitionArmed {
+                        frozen: clamped_frozen,
+                    }
+                };
                 ViewportStepOutcome {
                     displayed: clamped_frozen,
-                    phase: ViewportIndicatorPhase::ZoomTransitionArmed {
-                        frozen: clamped_frozen,
-                    },
+                    phase: next_phase,
                     tick: TickControl::Stop,
                 }
             } else {
@@ -893,11 +905,16 @@ mod tests {
         for delta in -256i32..=256 {
             assert_eq!(round_half_up_q24(delta, 0), 0);
             assert_eq!(round_half_up_q24(delta, Q24_ONE), delta);
-            for shift in 0..=256 {
-                let ease = (Q24_ONE * shift) >> 8;
+            for shift in 0..=256u64 {
+                let linear_ease = (Q24_ONE * i64::try_from(shift).unwrap_or(0)) >> 8;
                 assert_eq!(
-                    round_half_up_q24(-delta, ease),
-                    -round_half_up_q24(delta, ease)
+                    round_half_up_q24(-delta, linear_ease),
+                    -round_half_up_q24(delta, linear_ease)
+                );
+                let cubic_ease = ease_out_q24(Micros::from_us(shift << ANIMATION_SHIFT_TO_Q8));
+                assert_eq!(
+                    round_half_up_q24(-delta, cubic_ease),
+                    -round_half_up_q24(delta, cubic_ease)
                 );
             }
         }
@@ -996,6 +1013,7 @@ mod tests {
             MINIMAP_VIEWPORT_MIN_HEIGHT_PX,
             true,
             None,
+            None,
         );
         assert_eq!(released.displayed, kept.displayed);
         assert_eq!(released.tick, TickControl::Continue);
@@ -1006,7 +1024,7 @@ mod tests {
         Trigger(ViewportTransitionTrigger, i16, i16),
         Tick(u32),
         Hold(bool),
-        Release(Option<bool>),
+        Release(Option<bool>, Option<(i16, i16)>),
         ArmZoom,
         ToggleAnim(bool),
     }
@@ -1025,20 +1043,34 @@ mod tests {
                 .prop_map(|(tr, top, h)| SeqOp::Trigger(tr, top, h)),
             (1u32..=50_000).prop_map(SeqOp::Tick),
             any::<bool>().prop_map(SeqOp::Hold),
-            prop::option::of(any::<bool>()).prop_map(SeqOp::Release),
+            (
+                prop::option::of(any::<bool>()),
+                prop::option::of((0i16..=600, 1i16..=300)),
+            )
+                .prop_map(|(ov, settled)| SeqOp::Release(ov, settled)),
             Just(SeqOp::ArmZoom),
             any::<bool>().prop_map(SeqOp::ToggleAnim),
         ]
     }
 
-    fn assert_sequence_invariants(ops: &[SeqOp]) {
-        let bounds = ViewportBandPx::new(5, 400);
+    fn assert_expected_tick(phase: ViewportIndicatorPhase, tick: TickControl) {
+        let expected = if matches!(phase, ViewportIndicatorPhase::Interpolating { .. }) {
+            TickControl::Continue
+        } else {
+            TickControl::Stop
+        };
+        assert_eq!(tick, expected);
+    }
+
+    fn assert_sequence_invariants(bounds: ViewportBandPx, ops: &[SeqOp]) {
         let mut phase = ViewportIndicatorPhase::Uninitialized;
         let mut displayed = ViewportBandPx::default();
         let mut anim = true;
         for &op in ops {
             match op {
                 SeqOp::Trigger(tr, top, h) => {
+                    let prev_phase = phase;
+                    let prev_displayed = displayed;
                     let target = ViewportBandPx::new(i32::from(top), i32::from(h));
                     let out = transition_viewport_indicator(
                         phase,
@@ -1049,10 +1081,28 @@ mod tests {
                         tr,
                         anim,
                     );
+                    assert_expected_tick(out.phase, out.tick);
+                    if matches!(prev_phase, ViewportIndicatorPhase::Held { .. }) {
+                        assert_eq!(out.displayed, prev_displayed);
+                        assert!(matches!(out.phase, ViewportIndicatorPhase::Held { .. }));
+                    } else if tr == ViewportTransitionTrigger::DirectScroll || !anim {
+                        assert_eq!(out.phase, ViewportIndicatorPhase::Tracking);
+                        assert_eq!(out.tick, TickControl::Stop);
+                        assert_eq!(
+                            out.displayed,
+                            clamp_band_to_norm_bounds(
+                                target,
+                                bounds,
+                                MINIMAP_VIEWPORT_MIN_HEIGHT_PX
+                            )
+                        );
+                    }
                     displayed = out.displayed;
                     phase = out.phase;
                 }
                 SeqOp::Tick(dt) => {
+                    let prev_phase = phase;
+                    let prev_displayed = displayed;
                     let out = advance_viewport_indicator_tick(
                         phase,
                         displayed,
@@ -1061,6 +1111,11 @@ mod tests {
                         MINIMAP_VIEWPORT_MIN_HEIGHT_PX,
                         anim,
                     );
+                    assert_expected_tick(out.phase, out.tick);
+                    if matches!(prev_phase, ViewportIndicatorPhase::Held { .. }) {
+                        assert_eq!(out.displayed, prev_displayed);
+                        assert_eq!(out.phase, prev_phase);
+                    }
                     displayed = out.displayed;
                     phase = out.phase;
                 }
@@ -1073,7 +1128,7 @@ mod tests {
                         },
                     );
                 }
-                SeqOp::Release(ov) => {
+                SeqOp::Release(ov, settled) => {
                     let out = release_viewport_indicator(
                         phase,
                         displayed,
@@ -1081,7 +1136,9 @@ mod tests {
                         MINIMAP_VIEWPORT_MIN_HEIGHT_PX,
                         anim,
                         ov.map(|animate_to_settled| ViewportReleasePolicy { animate_to_settled }),
+                        settled.map(|(t, h)| ViewportBandPx::new(i32::from(t), i32::from(h))),
                     );
+                    assert_expected_tick(out.phase, out.tick);
                     displayed = out.displayed;
                     phase = out.phase;
                 }
@@ -1095,8 +1152,20 @@ mod tests {
             if phase != ViewportIndicatorPhase::Uninitialized {
                 assert!(displayed.top >= bounds.top);
                 assert!(displayed.bottom() <= bounds.bottom());
-                assert!(displayed.height >= MINIMAP_VIEWPORT_MIN_HEIGHT_PX);
+                assert!(displayed.height >= MINIMAP_VIEWPORT_MIN_HEIGHT_PX.min(bounds.height));
             }
+        }
+        if matches!(phase, ViewportIndicatorPhase::Interpolating { .. }) {
+            let final_out = advance_viewport_indicator_tick(
+                phase,
+                displayed,
+                MINIMAP_VIEWPORT_ANIMATION_US,
+                bounds,
+                MINIMAP_VIEWPORT_MIN_HEIGHT_PX,
+                anim,
+            );
+            assert_eq!(final_out.phase, ViewportIndicatorPhase::Tracking);
+            assert_eq!(final_out.tick, TickControl::Stop);
         }
     }
 
@@ -1104,8 +1173,15 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(4_000))]
 
         #[test]
-        fn sequence_invariants_4k(ops in prop::collection::vec(seq_op_strategy(), 1..=24)) {
-            assert_sequence_invariants(&ops);
+        fn sequence_invariants_4k(
+            lower in 0i16..=40,
+            bounds_h in 12i16..=420,
+            ops in prop::collection::vec(seq_op_strategy(), 1..=24),
+        ) {
+            assert_sequence_invariants(
+                ViewportBandPx::new(i32::from(lower), i32::from(bounds_h)),
+                &ops,
+            );
         }
     }
 
@@ -1114,8 +1190,15 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(20_000))]
 
         #[test]
-        fn sequence_invariants_deep_20k(ops in prop::collection::vec(seq_op_strategy(), 1..=36)) {
-            assert_sequence_invariants(&ops);
+        fn sequence_invariants_deep_20k(
+            lower in 0i16..=40,
+            bounds_h in 12i16..=420,
+            ops in prop::collection::vec(seq_op_strategy(), 1..=36),
+        ) {
+            assert_sequence_invariants(
+                ViewportBandPx::new(i32::from(lower), i32::from(bounds_h)),
+                &ops,
+            );
         }
     }
 }

@@ -1038,7 +1038,7 @@ fn test_minimap_resyncs_geometry_after_zoom_steps() {
     crate::common::fixture::write_text(&active_path, &body);
     crate::common::fixture::write_text(&bg_path, &body);
     window.set_default_size(1100, 760);
-    window.present();
+    crate::common::present_window(&window);
     // Open the background tab first, then open the active document so tab 0
     // remains unmapped/detached while tab 1 becomes the active selected tab.
     window.open_document(&bg_path);
@@ -1168,7 +1168,7 @@ fn test_minimap_viewport_indicator_overlay_z_order_targetability_and_dispose() {
         .join("\n");
     crate::common::fixture::write_text(&doc_path, &body);
     window.set_default_size(1100, 760);
-    window.present();
+    crate::common::present_window(&window);
     window.open_document(&doc_path);
     let editor = crate::common::active_editor(&window);
     wait_until(Duration::from_secs(10), || {
@@ -1247,6 +1247,63 @@ fn test_minimap_viewport_indicator_overlay_z_order_targetability_and_dispose() {
     assert_eq!(band, target);
     assert!(after_scroll.viewport_indicator_bounds.is_some());
 
+    // Hit-test across the non-targetable viewport indicator reaches `source_map`.
+    let overlay_rect = overlay
+        .compute_bounds(&window)
+        .expect("overlay bounds in window");
+    let picked = window
+        .pick(
+            f64::from(overlay_rect.x()) + f64::from(overlay_rect.width()) * 0.5,
+            f64::from(overlay_rect.y()) + f64::from(band.top) + f64::from(band.height) * 0.5,
+            gtk4::PickFlags::DEFAULT,
+        )
+        .expect("window.pick over minimap viewport indicator");
+    assert_ne!(picked, *indicator.upcast_ref::<gtk4::Widget>());
+    assert!(
+        picked == *source_map.upcast_ref::<gtk4::Widget>() || picked.is_ancestor(&source_map),
+        "pointer pick through indicator must hit source_map, got {picked:?}"
+    );
+
+    // Mid-animation A112 layout adjustment (`configure` emitting `changed` + `value-changed`)
+    // keeps `viewport_indicator_animating` intact, whereas a direct scroll snaps immediately.
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::Settings::for_display(&display).set_gtk_enable_animations(true);
+    }
+    crate::common::activate_action(&window, "zoom-in");
+    wait_until(Duration::from_secs(3), || {
+        editor.minimap_evidence().viewport_indicator_animating
+    });
+    if let Some(vadj) = editor.source_view().vadjustment() {
+        let cur = vadj.value();
+        vadj.configure(
+            cur,
+            vadj.lower(),
+            vadj.upper() + 64.0,
+            vadj.step_increment(),
+            vadj.page_increment(),
+            vadj.page_size(),
+        );
+        vadj.emit_by_name::<()>("value-changed", &[]);
+        assert!(
+            editor.minimap_evidence().viewport_indicator_animating,
+            "A112 bounds-driven value-changed must emit LayoutSync without cancelling active animation"
+        );
+        let next = (cur + 40.0).min((vadj.upper() - vadj.page_size()).max(0.0));
+        vadj.set_value(next);
+        let ev = editor.minimap_evidence();
+        assert!(
+            !ev.viewport_indicator_animating,
+            "direct user scroll during animation must snap 1:1 immediately; cur={cur} next={next} val={} upper={} page={} restyle={} ev={ev:?}",
+            vadj.value(),
+            vadj.upper(),
+            vadj.page_size(),
+            editor.load_evidence().restyle.pending,
+        );
+    }
+    wait_until(Duration::from_secs(5), || {
+        !editor.minimap_evidence().work_pending
+    });
+
     // Side-effect-free read and clean teardown without warnings.
     let ev_a = editor.minimap_evidence();
     let ev_b = editor.minimap_evidence();
@@ -1276,7 +1333,7 @@ fn test_minimap_viewport_indicator_reflow_hold_and_focus_mode_cleanup() {
         .join("\n");
     crate::common::fixture::write_text(&doc_path, &body);
     window.set_default_size(1100, 760);
-    window.present();
+    crate::common::present_window(&window);
     window.open_document(&doc_path);
     let editor = crate::common::active_editor(&window);
     wait_until(Duration::from_secs(10), || {
@@ -1305,24 +1362,62 @@ fn test_minimap_viewport_indicator_reflow_hold_and_focus_mode_cleanup() {
         "released indicator must keep valid bounds"
     );
 
-    // Dense restyle hold & release cleanly settles without leaving hold or ticks stuck.
+    // Dense buffer holds the indicator while paced `restyle_everywhere` runs and releases on settle.
+    let dense_path = dir.path().join("dense-restyle.txt");
+    let dense_body: String = (0..2_200)
+        .map(|i| format!("line {i:04}: {}", "restyle ".repeat(24)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::common::fixture::write_text(&dense_path, &dense_body);
+    window.open_document(&dense_path);
+    let dense_editor = crate::common::active_editor(&window);
+    wait_until(Duration::from_secs(10), || {
+        matches!(
+            dense_editor.load_state(),
+            lushtext_ui::ui::editor_page::EditorLoadState::Loaded
+        ) && !dense_editor.load_evidence().restyle.pending
+            && !dense_editor.minimap_evidence().work_pending
+    });
+    wait_for_painted_frame(&window);
     lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 130);
-    wait_until(Duration::from_secs(5), || {
-        let ev = editor.minimap_evidence();
-        !ev.work_pending && !ev.viewport_indicator_held && !editor.load_evidence().restyle.pending
+    let mut saw_held = false;
+    wait_until(Duration::from_secs(8), || {
+        let ev = dense_editor.minimap_evidence();
+        if dense_editor.load_evidence().restyle.pending && ev.viewport_indicator_held {
+            saw_held = true;
+        }
+        !ev.work_pending
+            && !ev.viewport_indicator_held
+            && !dense_editor.load_evidence().restyle.pending
+    });
+    assert!(
+        saw_held || dense_editor.load_evidence().restyle.restyles > 0,
+        "dense restyle must exercise paced restyle hold/release"
+    );
+
+    // Toggling `SHOW_MINIMAP = false` or Focus Mode hides the minimap and clears zoom_settle / ticks.
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 150);
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, false);
+    wait_until(Duration::from_secs(3), || {
+        let ev = dense_editor.minimap_evidence();
+        !ev.zoom_settle_pending && !ev.viewport_indicator_animating && !ev.work_pending
     });
 
-    // Toggling Focus Mode hides the minimap and immediately clears zoom_settle / ticks.
-    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 150);
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    flush_events();
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 160);
     crate::common::activate_action(&window, "toggle-focus-mode");
     flush_events();
-    let hidden_ev = editor.minimap_evidence();
+    let hidden_ev = dense_editor.minimap_evidence();
     assert!(!hidden_ev.zoom_settle_pending);
     assert!(!hidden_ev.viewport_indicator_animating);
     wait_until(Duration::from_secs(3), || {
-        !editor.minimap_evidence().work_pending
+        !dense_editor.minimap_evidence().work_pending
     });
 
     crate::common::activate_action(&window, "toggle-focus-mode");
+    drop(_guard);
+    flush_events();
     window.destroy();
+    flush_events();
 }

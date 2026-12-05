@@ -1151,7 +1151,6 @@ ORACLES: dict[str, Oracle] = {
     "crates/lushtext-model/src/document/minimap_viewport.rs": Oracle(
         _MODEL,
         (
-            _h(_MINIMAP_VIEWPORT + "minimap_viewport_broken_negative_shift_rounding_overshoots", 0.11, "ci"),
             _h(_MINIMAP_VIEWPORT + "minimap_viewport_hysteresis_irreflexive_and_symmetric", 0.19, "ci"),
             _h(_MINIMAP_VIEWPORT + "minimap_viewport_ease_q24_bounds_and_monotone", 0.26, "ci"),
             _h(_MINIMAP_VIEWPORT + "minimap_viewport_clamp_preserves_band_order", 0.39, "ci"),
@@ -1164,9 +1163,12 @@ ORACLES: dict[str, Oracle] = {
             _h(_MINIMAP_VIEWPORT + "minimap_viewport_scale_subline_half_up_exact", 7.73, "ci"),
             _h(_MINIMAP_VIEWPORT + "minimap_viewport_tick_lifecycle_paths", 8.81, "ci"),
             _h(_MINIMAP_VIEWPORT + "minimap_viewport_step_contained_and_height_preserved", 9.54, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_interpolation_monotone_two_times", 12.00, "ci"),
             _h(_MINIMAP_VIEWPORT + "minimap_viewport_round_half_up_monotone", 19.14, "ci"),
         ),
         functions=(
+            "ViewportBandPx::bottom",
+            "ViewportBandPx::new",
             "advance_viewport_indicator_tick",
             "arm_zoom_transition",
             "clamp_band_to_norm_bounds",
@@ -1670,6 +1672,11 @@ NOT_ORACLE_HARNESSES: dict[str, str] = {
     _MIGRATION_PROTOCOL + "unconditional_pre_rename_promotion_strands_sidecars_on_pre_rename_crash": (
         "pins why PreRename must inspect lstat before promoting; models a buggy direct "
         "override of entry.stage inside the harness file, not the shipped function"
+    ),
+    _MINIMAP_VIEWPORT + "minimap_viewport_broken_negative_shift_rounding_overshoots": (
+        "pins why negative Q24 rounding cannot use two's-complement arithmetic right-shift "
+        "without sign-magnitude bias correction; models the broken formula inside the harness "
+        "file, not the shipped round_half_up_q24 function"
     ),
 }
 

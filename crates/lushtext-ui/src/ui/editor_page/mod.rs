@@ -97,6 +97,7 @@ pub use lushtext_services::editor_io::EditorSaveError;
 pub use minimap::MinimapEvidence;
 pub(crate) use minimap::{
     MinimapAdjustmentDiagnostics, MinimapNativeSliderDiagnostics, MinimapTextViewRect,
+    ZoomScaleTransition,
 };
 pub use paragraph_wrap::NO_WRAP_TAG;
 pub use protected_view::ProtectedViewEvidence;

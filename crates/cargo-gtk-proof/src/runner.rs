@@ -2226,6 +2226,7 @@ fn app_pixel_anchor_geometry(
 fn app_pixel_anchor_alias(name: &str) -> &str {
     match name {
         "minimap-native-viewport-top-edge" => "minimap-viewport-top-edge",
+        "minimap-native-viewport-bottom-edge" => "minimap-viewport-bottom-edge",
         _ => name,
     }
 }
@@ -3618,5 +3619,63 @@ mod tests {
         )
         .expect("top bad bottom direction");
         assert_eq!(top_bad["status"], "failed");
+
+        // Top viewport with zoom-in where bottom edge moved *upward* (18 -> 14) and top edge stayed fixed passes.
+        let after_top_in_png = root.path().join("after-top-in.png");
+        crate::png::write_rgba_fixture(&after_top_in_png, &paint_box(3, 14)).expect("save top in");
+        let top_in_pass = evaluate_pixel_anchors(
+            &top_bad_case,
+            &snap,
+            &snap,
+            &before_png,
+            &after_top_in_png,
+            &cmp_dir,
+        )
+        .expect("top in pass");
+        assert_eq!(top_in_pass["status"], "passed");
+
+        // Top viewport with zoom-in where top edge drifted breaks fixed_on_top_viewport_only.
+        let after_top_drift_png = root.path().join("after-top-drift.png");
+        crate::png::write_rgba_fixture(&after_top_drift_png, &paint_box(5, 14))
+            .expect("save top drift");
+        let top_drift = evaluate_pixel_anchors(
+            &top_bad_case,
+            &snap,
+            &snap,
+            &before_png,
+            &after_top_drift_png,
+            &cmp_dir,
+        )
+        .expect("top drift");
+        assert_eq!(top_drift["status"], "failed");
+
+        // Top viewport with zoom-out where bottom edge moved *downward* (18 -> 22) passes, while upward fails.
+        let mut top_out_case = top_bad_case;
+        top_out_case["case_id"] =
+            json!("minimap-zoom-invariants--constrained--force-light--zoom-out--top");
+        top_out_case["direction"] = json!("out");
+        let after_top_out_png = root.path().join("after-top-out.png");
+        crate::png::write_rgba_fixture(&after_top_out_png, &paint_box(3, 22))
+            .expect("save top out");
+        let top_out_pass = evaluate_pixel_anchors(
+            &top_out_case,
+            &snap,
+            &snap,
+            &before_png,
+            &after_top_out_png,
+            &cmp_dir,
+        )
+        .expect("top out pass");
+        assert_eq!(top_out_pass["status"], "passed");
+        let top_out_bad = evaluate_pixel_anchors(
+            &top_out_case,
+            &snap,
+            &snap,
+            &before_png,
+            &after_top_in_png,
+            &cmp_dir,
+        )
+        .expect("top out bad");
+        assert_eq!(top_out_bad["status"], "failed");
     }
 }

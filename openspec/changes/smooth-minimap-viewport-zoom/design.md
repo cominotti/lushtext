@@ -62,7 +62,7 @@ Architectural constraints shaping the design:
 
 ### D3. Whole-pixel pure model (`lushtext-model`) & Cairo disjoint rendering (`viewport_execution.rs`)
 
-Because `crates/lushtext-model/src/document/` allows zero GTK imports and zero float arithmetic (`#![forbid(clippy::float_arithmetic, clippy::disallowed_methods)]`), the pure model lives in `crates/lushtext-model/src/document/minimap_viewport.rs` and is re-exported by `ui/editor_page/minimap/policy.rs`:
+Because `crates/lushtext-model/src/document/` allows zero GTK imports and zero float arithmetic (`#![forbid(clippy::float_arithmetic, clippy::disallowed_methods)]`), the pure model lives in `crates/lushtext-model/src/document/minimap_viewport.rs` (registered as `forbid | 0` in `WHOLE_PIXEL_POLICY_MODULES`) and is re-exported by `ui/editor_page/minimap/policy.rs`:
 
 1. **Seam value types & algebraic state (`crates/lushtext-model/src/document/minimap_viewport.rs`):**
    - `ZoomScaleTransition { pub old_zoom: u32, pub new_zoom: u32 }`
@@ -131,7 +131,7 @@ Because `crates/lushtext-model/src/document/` allows zero GTK imports and zero f
 
 Place the `#[cfg(kani)] mod kani_proofs` inside `crates/lushtext-model/src/document/minimap_viewport.rs` and register `"lushtext-model"` `("document::minimap_viewport::kani_proofs::",)` inside `SHARDS["core-geometry-policies"].extra_packages` in `scripts/kani-shards.py`, plus register every new function and harness (`tier="ci"`) in `ORACLES["crates/lushtext-model/src/document/minimap_viewport.rs"]` (and re-export inside `minimap/policy.rs`):
 
-- **Harnesses & `kani::cover!` non-vacuity checks (CBMC bitwidths tightly bounded cleanly inside `i64` for fast seconds-level SAT solving — zero `i128` dividers):**
+- **Harnesses & `kani::cover!` non-vacuity checks (CBMC bitwidths tightly bounded cleanly inside `i64` for fast seconds-level SAT solving — zero `i128` dividers; 14 positive harnesses in `ORACLES` plus 1 `#[kani::should_panic]` negative oracle in `NOT_ORACLE_HARNESSES`):**
   1. `minimap_viewport_predict_bottom_margin_bounds_and_zero`: bounded `current_margin, map_top in 0..=4096`, `zoom in 50..=400`, plus full-`i32`/`u32` reject/overflow harness -> proves `< 0`/`0` returns `None`, `current_margin == 0 => Some(0)`, `old_zoom == new_zoom => current_margin`, anti-monotonicity (`new_zoom > old_zoom => next <= current_margin`), zero `i32` overflow/panic.
   2. `minimap_viewport_hysteresis_irreflexive_and_symmetric`: proves `f(x, x) == false`, `f(a, b) == f(b, a)`, `0 <-> 1 == true`, `|a - b| <= 1 && a > 0 && b > 0 => false`, `|a - b| > 1 => true`.
   3. `minimap_viewport_ease_q24_bounds_and_monotone`: for any `t1 <= t2`, proves `0 <= ease_q24(t1) <= ease_q24(t2) <= (1 << 24)` and `t >= (1 << 17) => ease_q24 == (1 << 24)`.

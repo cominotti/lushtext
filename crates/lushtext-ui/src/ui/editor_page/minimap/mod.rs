@@ -43,11 +43,12 @@
 //! | `policy` | pure policy | every threshold, clamp, lane, colour, and the GTK-free content accumulator |
 //! | `evidence` | evidence | `MinimapEvidence`, the one typed value observers read; `test-utils`-gated, so production reads live state directly |
 //! | `test_policy` | — | the one test policy value and the single kept actuation seam, also `test-utils`-gated |
-//! | `widgets` | *called presentation surface, not a role* | four read-only widget accessors read by `ui/automation.rs`, the app's D-Bus automation surface, from another workflow |
+//! | `widgets` | *called presentation surface, not a role* | five read-only widget accessors read by `ui/automation.rs`, the app's D-Bus automation surface, from another workflow |
 //!
-//! Three `execution` modules are permitted: analysis, projection, and reflow are
-//! three of this workflow's five stage orders (with install and retire), and the
-//! convention lets a workflow qualify a bounded role name by its stage order.
+//! Four `execution` modules are permitted: analysis, projection, reflow, and
+//! viewport are four of this workflow's stage orders (with install and retire),
+//! and the convention lets a workflow qualify a bounded role name by its stage
+//! order.
 //!
 //! `MinimapState` — this workflow's widgets, markers, generations, timers, and
 //! signal bag — deliberately stays in `ui/editor_page/imp.rs` as a **called
@@ -135,6 +136,7 @@ pub(crate) use admission::MinimapState;
 pub(crate) use analysis_execution::MinimapAnalysisCache;
 #[cfg(feature = "test-utils")]
 pub use evidence::MinimapEvidence;
+pub(crate) use lushtext_model::document::minimap_viewport::ZoomScaleTransition;
 pub(crate) use policy::{
     MinimapAdjustmentDiagnostics, MinimapNativeSliderDiagnostics, MinimapTextViewRect,
 };
@@ -216,14 +218,14 @@ impl LushtextEditorPage {
         self.project_viewport_indicator_overlay_bounds(target)
     }
 
-    /// Snap the viewport indicator 1:1 on direct vertical scroll or minimap drag.
-    pub(crate) fn snap_minimap_viewport_indicator_for_scroll(&self) {
-        self.snap_viewport_indicator_for_scroll();
+    /// Snap the viewport indicator 1:1 on direct vertical scroll, or sync gently on A112 bounds updates.
+    pub(crate) fn snap_minimap_viewport_indicator_for_scroll(&self, bounds_driven: bool) {
+        self.snap_viewport_indicator_for_scroll(bounds_driven);
     }
 
     /// Synchronously prepare the minimap indicator and `bottom_margin` for a zoom change.
-    pub(crate) fn prepare_minimap_for_zoom_change(&self, old_zoom: u32, new_zoom: u32) {
-        self.prepare_viewport_for_zoom_change(old_zoom, new_zoom);
+    pub(crate) fn prepare_minimap_for_zoom_change(&self, transition: ZoomScaleTransition) {
+        self.prepare_viewport_for_zoom_change(transition);
     }
 
     /// Re-arm the coalesced 120 ms zoom settle after an async CSS swap completes.

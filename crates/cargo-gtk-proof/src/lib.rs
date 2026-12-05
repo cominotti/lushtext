@@ -1159,7 +1159,7 @@ mod tests {
                 "changed_files_digest": policy_digest_for_test(scratch_repo.path(), &[changed_path])
             },
             "pixel_verified_invariant_ids": ["native-minimap-highlight-anchors", "zoom-minimap-and-editor-geometry"],
-            "animation_verified_invariant_ids": ["native-minimap-animation-highlight-anchors"],
+            "animation_verified_invariant_ids": ["native-minimap-animation-highlight-anchors", "zoom-minimap-viewport-animation"],
             "engine": {
                 "name": "python-visual-oracle",
                 "authoritative": false
@@ -1173,7 +1173,7 @@ mod tests {
                     "after_row_y": 10
                 }],
                 "final_geometry": {"before": [], "after": []},
-                "animation_verified_invariant_ids": ["native-minimap-animation-highlight-anchors"],
+                "animation_verified_invariant_ids": ["native-minimap-animation-highlight-anchors", "zoom-minimap-viewport-animation"],
                 "animation_frame_evidence": {
                     "status": "passed",
                     "capture_mode": "stream",

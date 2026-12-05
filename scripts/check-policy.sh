@@ -396,7 +396,23 @@ if not match:
     sys.stderr.write(f"flatpak-deps-only: missing run_flatpak_deps() in {path}\n")
     sys.exit(1)
 body = match.group(1)
-if "flatpak-builder" not in body or "--install-deps-only" not in body:
+logical_lines: list[str] = []
+cur = ""
+for raw_line in body.splitlines():
+    stripped = raw_line.split("#", 1)[0].rstrip()
+    if stripped.endswith("\\"):
+        cur += stripped[:-1] + " "
+    else:
+        logical_lines.append((cur + stripped).strip())
+        cur = ""
+if cur.strip():
+    logical_lines.append(cur.strip())
+has_deps_only = any(
+    re.search(r"\bflatpak-builder\b", line)
+    and re.search(r"(?:^|\s)--install-deps-only(?:\s|$)", line)
+    for line in logical_lines
+)
+if not has_deps_only:
     sys.stderr.write(
         f"flatpak-deps-only: {path}::run_flatpak_deps() must invoke flatpak-builder with --install-deps-only\n"
     )
@@ -623,6 +639,11 @@ self_test_runner() {
     local bad_flatpak_rc=0
     check_flatpak_deps_only "$bad_flatpak" >/dev/null 2>&1 || bad_flatpak_rc=$?
     [[ "$bad_flatpak_rc" -ne 0 ]] || { echo "check-policy self-test: omitted --install-deps-only was not rejected" >&2; return 1; }
+    local commented_flatpak="$tmp_dir/flatpak-tasks-commented.sh"
+    sed 's/--install-deps-only/# --install-deps-only/g' "$repo_root/scripts/flatpak-tasks.sh" >"$commented_flatpak"
+    local commented_flatpak_rc=0
+    check_flatpak_deps_only "$commented_flatpak" >/dev/null 2>&1 || commented_flatpak_rc=$?
+    [[ "$commented_flatpak_rc" -ne 0 ]] || { echo "check-policy self-test: commented-out --install-deps-only was not rejected" >&2; return 1; }
 
     echo "check-policy self-test: ok (J=4 concurrent ordered replay, errexit multi-fail & failure propagation, J=1 serial, invalid jobs refused, SIGTERM temp cleanup, flatpak-deps-only guard)"
 }

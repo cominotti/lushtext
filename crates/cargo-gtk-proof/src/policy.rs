@@ -194,7 +194,10 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
         &required_animation_invariants_for_changes(&[
             "crates/lushtext-ui/src/ui/editor_page/overscroll.rs".to_string(),
         ]),
-        &[NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string()],
+        &[
+            NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string(),
+            MINIMAP_ZOOM_ANIMATION_INVARIANT.to_string(),
+        ],
         "minimap animation invariant mapping failed",
     )?;
     assert_eq_detail(
@@ -224,7 +227,7 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
         (
             "crates/gtk-lush/widgets/src/clip_bin/imp.rs",
             &[FIRST_FRAME_SHELL_INVARIANT, MINIMAP_ZOOM_INVARIANT][..],
-            &[][..],
+            &[MINIMAP_ZOOM_ANIMATION_INVARIANT][..],
             "clip_bin",
         ),
         (
@@ -284,21 +287,31 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
         proof_covers_required_invariants(&summary, &["resources/style/style.css".to_string()]),
         "pixel_verified_invariant_ids",
     )?;
-    summary["verified_invariant_ids"] =
-        serde_json::json!([NATIVE_MINIMAP_HIGHLIGHT_INVARIANT, MINIMAP_ZOOM_INVARIANT]);
+    summary["verified_invariant_ids"] = serde_json::json!([
+        FIRST_FRAME_SHELL_INVARIANT,
+        NATIVE_MINIMAP_HIGHLIGHT_INVARIANT,
+        MINIMAP_ZOOM_INVARIANT
+    ]);
     expect_err_contains(
         proof_covers_required_invariants(&summary, &["resources/style/style.css".to_string()]),
         "pixel_verified_invariant_ids",
     )?;
-    summary["pixel_verified_invariant_ids"] =
-        serde_json::json!([NATIVE_MINIMAP_HIGHLIGHT_INVARIANT, MINIMAP_ZOOM_INVARIANT]);
+    summary["pixel_verified_invariant_ids"] = serde_json::json!([
+        FIRST_FRAME_SHELL_INVARIANT,
+        NATIVE_MINIMAP_HIGHLIGHT_INVARIANT,
+        MINIMAP_ZOOM_INVARIANT
+    ]);
     expect_err_contains(
         proof_covers_required_invariants(&summary, &["resources/style/style.css".to_string()]),
         "pixel-evidence case",
     )?;
     summary["cases"] = serde_json::json!([{
         "status": "passed",
-        "pixel_verified_invariant_ids": [NATIVE_MINIMAP_HIGHLIGHT_INVARIANT, MINIMAP_ZOOM_INVARIANT],
+        "pixel_verified_invariant_ids": [
+            FIRST_FRAME_SHELL_INVARIANT,
+            NATIVE_MINIMAP_HIGHLIGHT_INVARIANT,
+            MINIMAP_ZOOM_INVARIANT
+        ],
         "pixel_anchor_evidence": [{
             "name": "minimap-native-viewport-top-edge",
             "before_row_y": 10,
@@ -309,11 +322,14 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
             "after": [{"name": "workspace-sidebar"}]
         }
     }]);
-    proof_covers_required_invariants(&summary, &["resources/style/style.css".to_string()])?;
+    proof_covers_required_invariants(
+        &summary,
+        &["crates/gtk-lush/widgets/src/single_child.rs".to_string()],
+    )?;
     expect_err_contains(
         proof_covers_required_invariants(
             &summary,
-            &["crates/lushtext-ui/src/ui/editor_page/overscroll.rs".to_string()],
+            &["crates/gtk-lush/widgets/src/render_hold.rs".to_string()],
         ),
         "animation_verified_invariant_ids",
     )?;
@@ -322,7 +338,7 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
     expect_err_contains(
         proof_covers_required_invariants(
             &summary,
-            &["crates/lushtext-ui/src/ui/editor_page/overscroll.rs".to_string()],
+            &["crates/gtk-lush/widgets/src/render_hold.rs".to_string()],
         ),
         "animation-evidence case",
     )?;
@@ -345,7 +361,7 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
     expect_err_contains(
         proof_covers_required_invariants(
             &summary,
-            &["crates/lushtext-ui/src/ui/editor_page/overscroll.rs".to_string()],
+            &["crates/gtk-lush/widgets/src/render_hold.rs".to_string()],
         ),
         "animation frame rows",
     )?;
@@ -368,7 +384,7 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
         expect_err_contains(
             proof_covers_required_invariants(
                 &summary,
-                &["crates/lushtext-ui/src/ui/editor_page/overscroll.rs".to_string()],
+                &["crates/gtk-lush/widgets/src/render_hold.rs".to_string()],
             ),
             "animation frame rows",
         )?;
@@ -376,7 +392,33 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
     summary["cases"][0]["animation_frame_evidence"] = valid_animation.clone();
     proof_covers_required_invariants(
         &summary,
-        &["crates/lushtext-ui/src/ui/editor_page/overscroll.rs".to_string()],
+        &["crates/gtk-lush/widgets/src/render_hold.rs".to_string()],
+    )?;
+    expect_err_contains(
+        proof_covers_required_invariants(
+            &summary,
+            &["crates/lushtext-ui/src/ui/font_zoom.rs".to_string()],
+        ),
+        "did not animation-verify",
+    )?;
+    summary["animation_verified_invariant_ids"] = serde_json::json!([
+        NATIVE_MINIMAP_ANIMATION_INVARIANT,
+        MINIMAP_ZOOM_ANIMATION_INVARIANT
+    ]);
+    summary["cases"][0]["animation_verified_invariant_ids"] = serde_json::json!([
+        NATIVE_MINIMAP_ANIMATION_INVARIANT,
+        MINIMAP_ZOOM_ANIMATION_INVARIANT
+    ]);
+    summary["cases"][0]["animation_frame_evidence"]["frames"][0]["transition_phase"] =
+        serde_json::json!("intermediate");
+    proof_covers_required_invariants(
+        &summary,
+        &[
+            "crates/lushtext-ui/src/ui/font_zoom.rs".to_string(),
+            "crates/lushtext-ui/src/ui/theme.rs".to_string(),
+            "resources/style/style.css".to_string(),
+            "crates/lushtext-ui/src/ui/editor_page/overscroll.rs".to_string(),
+        ],
     )?;
     expect_err_contains(
         proof_covers_required_invariants(
@@ -1088,12 +1130,10 @@ fn required_animation_invariants_for_changes(paths: &[String]) -> Vec<String> {
         {
             required.push(NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string());
         }
-        if (path.starts_with(NATIVE_MINIMAP_ROLE_HOME_PREFIX)
-            || path.starts_with(ZOOM_ROLE_HOME_PREFIX)
-            || path.starts_with(FONT_ZOOM_PREFIX)
+        if (minimap_zoom_path(&path)
             || path == "crates/lushtext-ui/src/ui/editor_page/imp.rs"
+            || path == "crates/lushtext-ui/src/ui/editor_page/overscroll.rs"
             || path == "crates/lushtext-ui/src/ui/editor_page/restyle.rs"
-            || path.starts_with("crates/cargo-gtk-proof/src/")
             || path == "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json")
             && !required
                 .iter()
@@ -1408,13 +1448,20 @@ mod tests {
                 "{path} must require {MINIMAP_ZOOM_INVARIANT}"
             );
         }
-        assert!(
-            super::required_animation_invariants_for_changes(&[
-                "crates/lushtext-ui/src/ui/editor_page/minimap/viewport_execution.rs".to_string(),
-                "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json".to_string(),
-            ])
-            .contains(&super::MINIMAP_ZOOM_ANIMATION_INVARIANT.to_string())
-        );
+        for anim_path in [
+            "crates/lushtext-ui/src/ui/font_zoom.rs",
+            "crates/lushtext-ui/src/ui/theme.rs",
+            "resources/style/style.css",
+            "crates/lushtext-ui/src/ui/editor_page/overscroll.rs",
+            "crates/lushtext-ui/src/ui/editor_page/minimap/viewport_execution.rs",
+            "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json",
+        ] {
+            assert!(
+                super::required_animation_invariants_for_changes(&[anim_path.to_string()])
+                    .contains(&super::MINIMAP_ZOOM_ANIMATION_INVARIANT.to_string()),
+                "{anim_path} must require MINIMAP_ZOOM_ANIMATION_INVARIANT"
+            );
+        }
     }
 
     /// Original test preserving exact sibling exclusion list.

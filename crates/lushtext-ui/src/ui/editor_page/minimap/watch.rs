@@ -67,7 +67,7 @@ impl LushtextEditorPage {
         let render_hold =
             gtk_lush_widgets::RenderHoldOverlay::new(&imp.minimap_overlay, &source_map);
         render_hold.add_cover_css_class("minimap-reflow-freeze");
-        let _ = self.install_viewport_indicator();
+        self.install_viewport_indicator();
         imp.minimap_overlay.add_overlay(&marker_strip);
 
         self.watch_source_map_adjustment(&source_map);
@@ -175,15 +175,6 @@ impl LushtextEditorPage {
                 }
             });
             imp.minimap.buffer_signals.track(&vadj, changed_id);
-            let editor_weak = self.downgrade();
-            let value_id = vadj.connect_value_changed(move |_| {
-                if let Some(editor) = editor_weak.upgrade() {
-                    editor.sync_viewport_indicator(
-                        super::policy::ViewportTransitionTrigger::LayoutSync,
-                    );
-                }
-            });
-            imp.minimap.buffer_signals.track(&vadj, value_id);
         }
 
         self.guard_fitting_source_map_adjustment();

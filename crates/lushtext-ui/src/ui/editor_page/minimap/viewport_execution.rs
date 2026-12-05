@@ -31,11 +31,12 @@ use super::policy::{
     ViewportStepOutcome, ViewportTransitionTrigger, ZoomScaleTransition,
     advance_viewport_indicator_tick, arm_zoom_transition, hold_viewport_indicator,
     predict_scaled_source_map_bottom_margin, project_viewport_band_from_lines,
-    release_viewport_indicator, should_apply_bottom_margin_update, transition_viewport_indicator,
+    release_viewport_indicator, should_apply_bottom_margin_update,
+    source_map_bottom_margin_is_scaled, transition_viewport_indicator,
 };
 use super::projection_execution::{
-    force_source_map_top_layout, source_map_widget_y, sync_source_map_geometry,
-    text_iter_at_line_or_last, whole_pixel,
+    force_source_map_top_layout, source_map_content_widget_yrange, source_map_widget_y,
+    sync_source_map_geometry, whole_pixel,
 };
 use lushtext_model::values::Micros;
 
@@ -47,6 +48,7 @@ pub(super) struct ViewportIndicatorMetrics {
     pub(super) phase: ViewportIndicatorPhase,
     pub(super) displayed: Option<ViewportBandPx>,
     pub(super) last_target: Option<ViewportBandPx>,
+    interpolation_bounds: Option<ViewportBandPx>,
     last_frame_time_us: Option<i64>,
     #[cfg(feature = "test-utils")]
     pub(super) tick_frames: u64,
@@ -124,12 +126,13 @@ fn draw_viewport_indicator(
     let band = match m.displayed {
         Some(band) => band,
         None if m.phase == ViewportIndicatorPhase::Uninitialized => {
-            let Some(initial) = editor.compute_viewport_band_target(height) else {
+            let Some((initial, bounds)) = editor.compute_viewport_band_target(height) else {
                 return;
             };
             runtime.update_metrics(|m| {
                 m.last_target = Some(initial);
                 m.displayed = Some(initial);
+                m.interpolation_bounds = Some(bounds);
                 m.phase = ViewportIndicatorPhase::Tracking;
             });
             initial
@@ -185,7 +188,7 @@ impl LushtextEditorPage {
     ///
     /// Must be added after `RenderHoldOverlay::new` (so it paints above frozen
     /// reflow pixels) and before `marker_strip` (so semantic markers paint on top).
-    pub(super) fn install_viewport_indicator(&self) -> gtk4::DrawingArea {
+    pub(super) fn install_viewport_indicator(&self) {
         let imp = self.imp();
         let area = gtk4::DrawingArea::new();
         area.set_hexpand(true);
@@ -216,29 +219,14 @@ impl LushtextEditorPage {
         imp.minimap_overlay.add_overlay(&area);
         imp.minimap_overlay.set_measure_overlay(&area, false);
         imp.minimap_overlay.set_clip_overlay(&area, false);
-        *imp.minimap.viewport.area.borrow_mut() = Some(area.clone());
-        area
+        *imp.minimap.viewport.area.borrow_mut() = Some(area);
     }
 
-    /// Compute the rendered content bounds `(content_top, content_bottom)` in overlay pixels.
-    fn viewport_content_bounds(&self, overlay_height_px: i32) -> Option<ViewportBandPx> {
-        let imp = self.imp();
-        let area = imp.minimap.viewport.area.borrow().as_ref().cloned()?;
-        let source_map = imp.minimap.source_map.borrow().as_ref().cloned()?;
-        if overlay_height_px <= 0 || !area.is_mapped() || !source_map.is_mapped() {
-            return None;
-        }
-        let (_, content_top, content_bottom) = source_map_content_span(&area, &source_map)?;
-        let top = content_top.clamp(0, overlay_height_px);
-        let bottom = content_bottom.clamp(top, overlay_height_px);
-        (bottom > top).then_some(ViewportBandPx::new(top, bottom.saturating_sub(top)))
-    }
-
-    /// Project the editor viewport's sub-line range through `GtkSourceMap` into overlay pixels.
+    /// Compute `(target_band, content_bounds)` in overlay pixels.
     pub(super) fn compute_viewport_band_target(
         &self,
         overlay_height_hint: i32,
-    ) -> Option<ViewportBandPx> {
+    ) -> Option<(ViewportBandPx, ViewportBandPx)> {
         let imp = self.imp();
         let area = imp.minimap.viewport.area.borrow().as_ref().cloned()?;
         let source_map = imp.minimap.source_map.borrow().as_ref().cloned()?;
@@ -252,6 +240,12 @@ impl LushtextEditorPage {
         }
         let (map_y_px, content_top_px, content_bottom_px) =
             source_map_content_span(&area, &source_map)?;
+        let bounds_top = content_top_px.clamp(0, overlay_height_px);
+        let bounds_bottom = content_bottom_px.clamp(bounds_top, overlay_height_px);
+        if bounds_bottom <= bounds_top {
+            return None;
+        }
+        let bounds = ViewportBandPx::new(bounds_top, bounds_bottom.saturating_sub(bounds_top));
 
         let visible_rect = source_view.visible_rect();
         if visible_rect.height() <= 0 {
@@ -268,7 +262,7 @@ impl LushtextEditorPage {
         let (sm_start_y, sm_start_h) = source_map.line_yrange(&vis_start_iter);
         let (sm_end_y, sm_end_h) = source_map.line_yrange(&vis_end_iter);
 
-        project_viewport_band_from_lines(ViewportBandInput {
+        let target = project_viewport_band_from_lines(ViewportBandInput {
             content_top_px,
             content_bottom_px,
             overlay_height_px,
@@ -281,24 +275,35 @@ impl LushtextEditorPage {
             end_num_px: bottom_y_exclusive.saturating_sub(sv_end_y),
             end_den_px: sv_end_h,
             min_height_px: MINIMAP_VIEWPORT_MIN_HEIGHT_PX,
-        })
+        })?;
+        Some((target, bounds))
     }
 
     fn animations_enabled(&self) -> bool {
         gtk4::Settings::for_display(&self.display()).is_gtk_enable_animations()
     }
 
-    fn apply_viewport_step_outcome(&self, outcome: ViewportStepOutcome) {
+    fn apply_viewport_step_outcome(
+        &self,
+        outcome: ViewportStepOutcome,
+        bounds: Option<ViewportBandPx>,
+    ) {
         let runtime = &self.imp().minimap.viewport;
+        let prev_displayed = runtime.metrics().displayed;
         runtime.update_metrics(|m| {
             m.displayed = Some(outcome.displayed);
             m.phase = outcome.phase;
+            if let Some(cached_bounds) = bounds {
+                m.interpolation_bounds = Some(cached_bounds);
+            }
         });
         match outcome.tick {
             TickControl::Continue => self.ensure_viewport_tick_running(),
             TickControl::Stop => runtime.stop_tick(),
         }
-        if let Some(area) = runtime.area.borrow().as_ref() {
+        if prev_displayed != Some(outcome.displayed)
+            && let Some(area) = runtime.area.borrow().as_ref()
+        {
             area.queue_draw();
         }
     }
@@ -316,8 +321,9 @@ impl LushtextEditorPage {
             self.pause_viewport_indicator_on_unmap();
             return;
         }
-        let frame_time = area.frame_clock().map(|clock| clock.frame_time());
-        runtime.update_metrics(|m| m.last_frame_time_us = frame_time);
+        // Start from `None` so the first tick establishes `t = 0` cleanly
+        // even after idle periods such as the 120 ms `zoom_settle` delay.
+        runtime.update_metrics(|m| m.last_frame_time_us = None);
         let editor_weak = self.downgrade();
         let id = area.add_tick_callback(move |area, clock| {
             let Some(editor) = editor_weak.upgrade() else {
@@ -340,17 +346,25 @@ impl LushtextEditorPage {
             .unwrap_or(u64::MAX);
         let dt = Micros::from_us(delta_us);
 
-        let height = area.height();
-        let Some(bounds) = self.viewport_content_bounds(height) else {
+        let m = runtime.metrics();
+        let Some(bounds) = m.interpolation_bounds else {
             *runtime.tick_id.borrow_mut() = None;
-            runtime.update_metrics(|m| {
+            let changed = runtime.update_metrics(|m| {
+                let prev = m.displayed;
                 m.last_frame_time_us = None;
+                if let ViewportIndicatorPhase::Interpolating { target, .. } = m.phase {
+                    m.displayed = Some(target);
+                }
                 m.phase = ViewportIndicatorPhase::Tracking;
+                m.displayed != prev
             });
+            if changed {
+                area.queue_draw();
+            }
             return glib::ControlFlow::Break;
         };
-        let m = runtime.metrics();
-        let current = m.displayed.unwrap_or(bounds);
+        let prev_displayed = m.displayed;
+        let current = prev_displayed.unwrap_or(bounds);
         let outcome = advance_viewport_indicator_tick(
             m.phase,
             current,
@@ -367,7 +381,9 @@ impl LushtextEditorPage {
             m.displayed = Some(outcome.displayed);
             m.phase = outcome.phase;
         });
-        area.queue_draw();
+        if prev_displayed != Some(outcome.displayed) {
+            area.queue_draw();
+        }
 
         match outcome.tick {
             TickControl::Continue => glib::ControlFlow::Continue,
@@ -382,20 +398,19 @@ impl LushtextEditorPage {
     fn pause_viewport_indicator_on_unmap(&self) {
         let runtime = &self.imp().minimap.viewport;
         runtime.stop_tick();
-        if let ViewportIndicatorPhase::Interpolating { target, .. } = runtime.metrics().phase {
-            runtime.update_metrics(|m| {
-                m.displayed = Some(target);
-                m.phase = ViewportIndicatorPhase::Tracking;
-            });
-        }
+        let _ = runtime.zoom_settle.clear();
+        runtime.update_metrics(|m| {
+            m.phase = ViewportIndicatorPhase::Uninitialized;
+            m.displayed = None;
+            m.last_target = None;
+            m.interpolation_bounds = None;
+            m.last_frame_time_us = None;
+        });
     }
 
-    /// Snap 1:1 on user scroll unless zoom settle, reflow settle, or restyle owns layout.
-    pub(super) fn snap_viewport_indicator_for_scroll(&self) {
-        let trigger = if self.zoom_settle_is_pending()
-            || self.imp().minimap.reflow.settle.pending()
-            || self.restyle_pending()
-        {
+    /// Snap 1:1 on user scroll unless zoom settle or A112 layout bounds changes own the update.
+    pub(super) fn snap_viewport_indicator_for_scroll(&self, bounds_driven: bool) {
+        let trigger = if bounds_driven || self.zoom_settle_is_pending() {
             ViewportTransitionTrigger::LayoutSync
         } else {
             ViewportTransitionTrigger::DirectScroll
@@ -421,32 +436,43 @@ impl LushtextEditorPage {
             return;
         };
         let height = area.height();
-        let Some(target) = self.compute_viewport_band_target(height) else {
+        let Some((target, bounds)) = self.compute_viewport_band_target(height) else {
+            if !runtime.zoom_settle.pending() && !runtime.tick_active() {
+                runtime.update_metrics(|m| match m.phase {
+                    ViewportIndicatorPhase::ZoomTransitionArmed { frozen } => {
+                        m.displayed = Some(frozen);
+                        m.phase = ViewportIndicatorPhase::Tracking;
+                    }
+                    ViewportIndicatorPhase::Interpolating { target, .. } => {
+                        m.displayed = Some(target);
+                        m.phase = ViewportIndicatorPhase::Tracking;
+                    }
+                    _ => {}
+                });
+            }
             return;
         };
         runtime.update_metrics(|m| m.last_target = Some(target));
-        let bounds = self.viewport_content_bounds(height).unwrap_or(target);
+        let effective_trigger =
+            if matches!(m.phase, ViewportIndicatorPhase::ZoomTransitionArmed { .. })
+                && trigger == ViewportTransitionTrigger::LayoutSync
+                && !runtime.zoom_settle.pending()
+            {
+                ViewportTransitionTrigger::ZoomOrReflow
+            } else {
+                trigger
+            };
         let current = m.displayed.unwrap_or(target);
-        let mut outcome = transition_viewport_indicator(
+        let outcome = transition_viewport_indicator(
             m.phase,
             current,
             target,
             bounds,
             MINIMAP_VIEWPORT_MIN_HEIGHT_PX,
-            trigger,
+            effective_trigger,
             self.animations_enabled(),
         );
-        if trigger == ViewportTransitionTrigger::ZoomOrReflow
-            && matches!(
-                outcome.phase,
-                ViewportIndicatorPhase::ZoomTransitionArmed { .. }
-            )
-        {
-            // Settled target equals the pre-zoom frozen band: nothing left to animate.
-            outcome.phase = ViewportIndicatorPhase::Tracking;
-            outcome.tick = TickControl::Stop;
-        }
-        self.apply_viewport_step_outcome(outcome);
+        self.apply_viewport_step_outcome(outcome, Some(bounds));
     }
 
     /// Reset viewport runtime state when the native source map retires.
@@ -458,6 +484,7 @@ impl LushtextEditorPage {
             m.phase = ViewportIndicatorPhase::Uninitialized;
             m.displayed = None;
             m.last_target = None;
+            m.interpolation_bounds = None;
         });
         if let Some(area) = runtime.area.borrow().as_ref() {
             area.queue_draw();
@@ -488,29 +515,20 @@ impl LushtextEditorPage {
         };
         let height = area.height();
         let m = runtime.metrics();
-        if let Some(target) = self.compute_viewport_band_target(height) {
+        if let Some((target, bounds)) = self.compute_viewport_band_target(height) {
             runtime.update_metrics(|m| m.last_target = Some(target));
             let current = m.displayed.unwrap_or(target);
-            if let ViewportIndicatorPhase::Held {
-                frozen, release, ..
-            } = m.phase
-            {
-                let bounds = self.viewport_content_bounds(height).unwrap_or(target);
-                let held_phase = ViewportIndicatorPhase::Held {
-                    frozen,
-                    pending_target: Some(target),
-                    release,
-                };
-                runtime.update_metrics(|m| m.phase = held_phase);
+            if matches!(m.phase, ViewportIndicatorPhase::Held { .. }) {
                 let outcome = release_viewport_indicator(
-                    held_phase,
+                    m.phase,
                     current,
                     bounds,
                     MINIMAP_VIEWPORT_MIN_HEIGHT_PX,
                     self.animations_enabled(),
                     None,
+                    Some(target),
                 );
-                self.apply_viewport_step_outcome(outcome);
+                self.apply_viewport_step_outcome(outcome, Some(bounds));
                 return;
             }
             self.sync_viewport_indicator(ViewportTransitionTrigger::ZoomOrReflow);
@@ -524,15 +542,16 @@ impl LushtextEditorPage {
                 MINIMAP_VIEWPORT_MIN_HEIGHT_PX,
                 self.animations_enabled(),
                 None,
+                None,
             );
-            self.apply_viewport_step_outcome(outcome);
+            self.apply_viewport_step_outcome(outcome, Some(current));
         }
     }
 
     /// Camada A: synchronously freeze the indicator, predictively rescale `bottom_margin`,
     /// and schedule the coalesced 120 ms zoom settle.
-    pub(super) fn prepare_viewport_for_zoom_change(&self, old_zoom: u32, new_zoom: u32) {
-        if !self.is_minimap_visible() || old_zoom == new_zoom {
+    pub(super) fn prepare_viewport_for_zoom_change(&self, transition: ZoomScaleTransition) {
+        if !self.is_minimap_visible() || transition.old_zoom == transition.new_zoom {
             return;
         }
         let imp = self.imp();
@@ -543,8 +562,14 @@ impl LushtextEditorPage {
             runtime.stop_tick();
             runtime.update_metrics(|m| m.phase = next_phase);
         }
-        if let Some(source_map) = imp.minimap.source_map.borrow().as_ref() {
-            let transition = ZoomScaleTransition { old_zoom, new_zoom };
+        let running = (
+            sourceview5::major_version(),
+            sourceview5::minor_version(),
+            sourceview5::micro_version(),
+        );
+        if source_map_bottom_margin_is_scaled(running)
+            && let Some(source_map) = imp.minimap.source_map.borrow().as_ref()
+        {
             let current_margin = source_map.bottom_margin();
             if let Some(predicted) = predict_scaled_source_map_bottom_margin(
                 current_margin,
@@ -575,7 +600,8 @@ impl LushtextEditorPage {
 
     fn finish_minimap_zoom_settle(&self, handle: &SettleHandle) {
         handle.finish_if_current();
-        if !self.is_minimap_visible() {
+        if !self.is_minimap_visible() || !self.is_mapped() || !self.view_shows_document() {
+            self.pause_viewport_indicator_on_unmap();
             return;
         }
         if self.restyle_pending() {
@@ -588,7 +614,15 @@ impl LushtextEditorPage {
             force_source_map_top_layout(&source_map);
         }
         let _ = self.clamp_native_minimap_to_top_if_editor_at_top();
-        self.sync_viewport_indicator(ViewportTransitionTrigger::ZoomOrReflow);
+        if matches!(
+            self.imp().minimap.viewport.metrics().phase,
+            ViewportIndicatorPhase::Held { .. }
+        ) && !self.minimap_reflow_freeze_visible()
+        {
+            self.release_viewport_indicator_band();
+        } else {
+            self.sync_viewport_indicator(ViewportTransitionTrigger::ZoomOrReflow);
+        }
         self.schedule_minimap_refresh();
         self.queue_marker_strip_draw();
     }
@@ -610,18 +644,25 @@ impl LushtextEditorPage {
         }
         let area_bounds = area.compute_bounds(target)?;
         let area_height = area.height();
-        let band = runtime
-            .metrics()
-            .displayed
-            .or_else(|| self.compute_viewport_band_target(area_height))?;
+        let band = runtime.metrics().displayed.or_else(|| {
+            self.compute_viewport_band_target(area_height)
+                .map(|(b, _)| b)
+        })?;
+        let x = f64::from(area_bounds.x());
+        let y = f64::from(area_bounds.y()) + f64::from(band.top);
         let width = f64::from(area_bounds.width());
         let height = f64::from(band.height);
-        if width <= 0.0 || height <= 0.0 {
+        if !x.is_finite()
+            || !y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || !(width > 0.0 && height > 0.0)
+        {
             return None;
         }
         Some(MinimapProjectedBounds {
-            x: f64::from(area_bounds.x()),
-            y: f64::from(area_bounds.y()) + f64::from(band.top),
+            x,
+            y,
             width,
             height,
         })
@@ -635,15 +676,8 @@ fn source_map_content_span(
 ) -> Option<(i32, i32, i32)> {
     let map_bounds = source_map.compute_bounds(area.upcast_ref::<gtk4::Widget>())?;
     let map_y_px = whole_pixel(f64::from(map_bounds.y()).round());
-    let buffer = source_map.buffer();
-    let start_iter = buffer.start_iter();
-    let (buf_start_y, _) = source_map.line_yrange(&start_iter);
-    let content_top_px = map_y_px.saturating_add(source_map_widget_y(source_map, buf_start_y));
-    let end_line = u32::try_from(buffer.end_iter().line()).unwrap_or_default();
-    let end_iter = text_iter_at_line_or_last(&buffer, end_line);
-    let (buf_end_y, buf_end_h) = source_map.line_yrange(&end_iter);
-    let content_bottom_px = map_y_px
-        .saturating_add(source_map_widget_y(source_map, buf_end_y))
-        .saturating_add(buf_end_h);
+    let (top_widget_y, bottom_widget_y) = source_map_content_widget_yrange(source_map)?;
+    let content_top_px = map_y_px.saturating_add(top_widget_y);
+    let content_bottom_px = map_y_px.saturating_add(bottom_widget_y);
     (content_bottom_px > content_top_px).then_some((map_y_px, content_top_px, content_bottom_px))
 }

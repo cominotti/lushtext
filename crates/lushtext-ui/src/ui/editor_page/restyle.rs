@@ -309,7 +309,9 @@ impl LushtextEditorPage {
     fn finish_restyle_geometry_resync(&self) {
         self.sync_minimap_view_geometry();
         self.schedule_dynamic_overscroll_update();
-        self.release_minimap_viewport_indicator();
+        if !self.minimap_zoom_settle_pending() {
+            self.release_minimap_viewport_indicator();
+        }
         self.schedule_minimap_refresh();
     }
 

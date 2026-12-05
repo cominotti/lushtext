@@ -300,7 +300,7 @@ pub(super) fn on_zoom_level_changed(window: &LushtextWindow, new_zoom: u32) {
     if focus_active {
         refresh_focus_mode_columns_after_zoom(window);
     }
-    if new_zoom != prev.current_zoom || crate::ui::font_zoom::swap_pending() {
+    if new_zoom != prev.current_zoom && !crate::ui::font_zoom::swap_pending() {
         trigger_minimap_zoom_transition(window, new_zoom, false);
     }
     if window.imp().preview().is_active() {
@@ -505,7 +505,10 @@ fn trigger_minimap_zoom_transition(
         return;
     }
     if prev_zoom != new_zoom && prev_zoom > 0 {
-        editor.prepare_minimap_for_zoom_change(prev_zoom, new_zoom);
+        editor.prepare_minimap_for_zoom_change(crate::ui::editor_page::ZoomScaleTransition {
+            old_zoom: prev_zoom,
+            new_zoom,
+        });
     } else if rearm_if_unchanged {
         editor.rearm_minimap_zoom_settle();
     }

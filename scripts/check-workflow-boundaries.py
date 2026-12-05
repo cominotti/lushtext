@@ -547,6 +547,7 @@ WHOLE_PIXEL_POLICY_MODULES: dict[str, int] = {
     "ui/markdown_preview/policy.rs": 0,
     "ui/sidebar/width_preset.rs": 0,
     "model/document/editor_memory.rs": 0,
+    "model/document/minimap_viewport.rs": 0,
     "ui/window/local_history/policy.rs": 0,
     "ui/window/focus_mode/policy.rs": 0,
     "model/document/protected_fold.rs": 0,

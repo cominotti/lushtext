@@ -329,7 +329,7 @@ exclude_re = [
     # ignores; in `paragraph_may_cross` and `thresholds_in_play`, `>` with `>=`
     # and `&&` with `||` only count more lines exactly, never fewer, and an
     # exact count yields the same state.
-    "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:2804:9: replace MinimapAnalysisAccumulator::inspect_str with \\(\\)",
+    "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:2973:9: replace MinimapAnalysisAccumulator::inspect_str with \\(\\)",
     "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:.*replace < with <= in MinimapAnalysisAccumulator::inspect_str",
     "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:.*replace > with >= in paragraph_may_cross",
     "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:.*replace && with \\|\\| in MinimapAnalysisAccumulator::thresholds_in_play",
@@ -368,8 +368,8 @@ exclude_re = [
     # `native_slider_fit_rejects_a_source_map_whose_bottom_overflows`. The early
     # checks stay even so: without them `-inf + inf` computes a NaN sum, which
     # the Kani no-panic harness `native_slider_fit_never_panics` rejects.
-    "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:513:9: replace \\|\\| with && in fit_native_slider_to_source_map_bounds",
-    "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:514:9: replace \\|\\| with && in fit_native_slider_to_source_map_bounds",
+    "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:589:9: replace \\|\\| with && in fit_native_slider_to_source_map_bounds",
+    "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:590:9: replace \\|\\| with && in fit_native_slider_to_source_map_bounds",
     "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:.*replace < with <= in expanded_to_min_height",
     "crates/lushtext-ui/src/ui/editor_page/minimap/policy\\.rs:.*replace > with >= in expanded_to_min_height",
     # Equivalent in `expanded_run`, the integer twin of `expanded_to_min_height`

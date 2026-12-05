@@ -1880,5 +1880,42 @@ mod tests {
         assert_eq!(top_edge.row_y, Some(4));
         assert_eq!(bottom_edge.status, "passed");
         assert_eq!(bottom_edge.row_y, Some(11));
+
+        // Uniform background fails cleanly without false positives.
+        let empty_path = root.path().join("empty-viewport.png");
+        write_rgba(&empty_path, &vec![vec![bg; 30]; 20]).expect("write empty png");
+        let parsed_empty = read_png(&empty_path).expect("read empty png");
+        let missing_bottom = detect_pixel_anchor(
+            &parsed_empty,
+            "minimap-native-viewport-bottom-edge",
+            rect,
+            "native-minimap-viewport-bottom-edge-row",
+            20,
+        )
+        .expect("missing bottom edge outcome");
+        assert_eq!(missing_bottom.status, "failed");
+        assert_eq!(missing_bottom.row_y, None);
+
+        // Chromatic blue syntax content rows below the viewport band must not mask the grey bottom border.
+        let syntax_blue = (72u8, 128u8, 224u8, 255u8);
+        let mut with_syntax = rows;
+        for row in &mut with_syntax[14..18] {
+            for pixel in &mut row[4..24] {
+                *pixel = syntax_blue;
+            }
+        }
+        let syntax_path = root.path().join("viewport-with-syntax.png");
+        write_rgba(&syntax_path, &with_syntax).expect("write syntax png");
+        let parsed_syntax = read_png(&syntax_path).expect("read syntax png");
+        let bottom_with_syntax = detect_pixel_anchor(
+            &parsed_syntax,
+            "minimap-native-viewport-bottom-edge",
+            rect,
+            "native-minimap-viewport-bottom-edge-row",
+            20,
+        )
+        .expect("bottom edge with syntax rows");
+        assert_eq!(bottom_with_syntax.status, "passed");
+        assert_eq!(bottom_with_syntax.row_y, Some(11));
     }
 }
