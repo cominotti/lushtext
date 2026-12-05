@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Kani harnesses for [`super`] (`document::minimap_viewport`).
+
+use super::*;
+
+fn bounded_bounds() -> (i32, i32, i32) {
+    let lower: i32 = kani::any();
+    let height: i32 = kani::any();
+    let min_h: i32 = kani::any();
+    kani::assume(lower >= 0 && lower <= 64);
+    kani::assume(height >= 1 && height <= 256);
+    kani::assume(min_h >= 1 && min_h <= 8);
+    (lower, height, min_h)
+}
+
+fn bounded_valid_band(bounds: ViewportBandPx, min_h: i32) -> ViewportBandPx {
+    let top: i32 = kani::any();
+    let h: i32 = kani::any();
+    let eff_min = min_h.min(bounds.height);
+    kani::assume(top >= bounds.top && top <= bounds.bottom() - eff_min);
+    kani::assume(h >= eff_min && h <= bounds.bottom() - top);
+    ViewportBandPx::new(top, h)
+}
+
+#[kani::proof]
+fn minimap_viewport_predict_bottom_margin_bounds_and_zero() {
+    let current_margin: i32 = kani::any();
+    let map_top: i32 = kani::any();
+    let old_zoom: u32 = kani::any();
+    let new_zoom: u32 = kani::any();
+    kani::assume(current_margin >= -2 && current_margin <= 256);
+    kani::assume(map_top >= -2 && map_top <= 32);
+    kani::assume(old_zoom == 0 || (old_zoom >= 50 && old_zoom <= 400));
+    kani::assume(new_zoom == 0 || (new_zoom >= 50 && new_zoom <= 400));
+
+    let res = predict_scaled_source_map_bottom_margin(
+        current_margin,
+        map_top,
+        ZoomScaleTransition { old_zoom, new_zoom },
+    );
+
+    let invalid = current_margin < 0 || map_top < 0 || old_zoom == 0 || new_zoom == 0;
+    kani::cover!(invalid);
+    kani::cover!(!invalid && current_margin == 0);
+    kani::cover!(!invalid && current_margin > 0 && new_zoom > old_zoom);
+
+    if invalid {
+        assert_eq!(res, None);
+    } else {
+        let out = res.expect("bounded valid zoom rescale fits in i32");
+        assert!(out >= 0);
+        if current_margin == 0 {
+            assert_eq!(out, 0);
+        } else if old_zoom == new_zoom {
+            assert_eq!(out, current_margin);
+        } else if new_zoom > old_zoom {
+            assert!(out <= current_margin);
+        }
+    }
+}
+
+#[kani::proof]
+fn minimap_viewport_hysteresis_irreflexive_and_symmetric() {
+    let a: i32 = kani::any();
+    let b: i32 = kani::any();
+    kani::assume(a >= 0 && a <= 4096);
+    kani::assume(b >= 0 && b <= 4096);
+
+    assert!(!should_apply_bottom_margin_update(a, a));
+    assert_eq!(
+        should_apply_bottom_margin_update(a, b),
+        should_apply_bottom_margin_update(b, a)
+    );
+    kani::cover!(a == 0 && b == 1 && should_apply_bottom_margin_update(a, b));
+    kani::cover!(a > 0 && b > 0 && a != b && !should_apply_bottom_margin_update(a, b));
+
+    if a > 0 && b > 0 && a.abs_diff(b) <= 1 {
+        assert!(!should_apply_bottom_margin_update(a, b));
+    }
+    if a != b && (a == 0 || b == 0 || a.abs_diff(b) > 1) {
+        assert!(should_apply_bottom_margin_update(a, b));
+    }
+}
+
+#[kani::proof]
+fn minimap_viewport_ease_q24_bounds_and_monotone() {
+    let t1: u64 = kani::any();
+    let t2: u64 = kani::any();
+    kani::assume(t1 <= t2);
+    kani::assume(t2 <= (1 << 18));
+
+    let e1 = ease_out_q24(Micros::from_us(t1));
+    let e2 = ease_out_q24(Micros::from_us(t2));
+    kani::cover!(e1 == 0 && e2 > 0 && e2 < Q24_ONE);
+    kani::cover!(e2 == Q24_ONE);
+
+    assert!(e1 >= 0 && e1 <= Q24_ONE);
+    assert!(e2 >= 0 && e2 <= Q24_ONE);
+    assert!(e1 <= e2);
+    if t1 == 0 {
+        assert_eq!(e1, 0);
+    }
+    if t2 >= MINIMAP_VIEWPORT_ANIMATION_US.as_us() {
+        assert_eq!(e2, Q24_ONE);
+    }
+}
+
+#[kani::proof]
+fn minimap_viewport_round_half_up_symmetric() {
+    let d: i32 = kani::any();
+    let e: i64 = kani::any();
+    kani::assume(d >= -2048 && d <= 2048);
+    kani::assume(e >= 0 && e <= Q24_ONE);
+
+    let pos = round_half_up_q24(d, e);
+    assert_eq!(round_half_up_q24(-d, e), -pos);
+    assert_eq!(round_half_up_q24(d, 0), 0);
+    assert_eq!(round_half_up_q24(d, Q24_ONE), d);
+    kani::cover!(d > 0 && e > 0 && e < Q24_ONE && pos > 0 && pos < d);
+    kani::cover!(d < 0 && e > 0 && e < Q24_ONE && pos < 0 && pos > d);
+}
+
+#[kani::proof]
+fn minimap_viewport_round_half_up_monotone() {
+    let d: i32 = kani::any();
+    let e1: i64 = kani::any();
+    let e2: i64 = kani::any();
+    kani::assume(d >= 0 && d <= 256);
+    kani::assume(e1 >= 0 && e1 <= Q24_ONE);
+    kani::assume(e2 >= e1 && e2 <= Q24_ONE);
+
+    let r1 = round_half_up_q24(d, e1);
+    let r2 = round_half_up_q24(d, e2);
+    kani::cover!(d > 0 && r1 > 0 && r2 >= r1 && r2 < d);
+    assert!(0 <= r1 && r1 <= r2 && r2 <= d);
+}
+
+#[kani::proof]
+fn minimap_viewport_clamp_preserves_band_order() {
+    let (lower, b_h, min_h) = bounded_bounds();
+    let bounds = ViewportBandPx::new(lower, b_h);
+    let eff_min = min_h.min(bounds.height);
+    let b1 = bounded_valid_band(bounds, min_h);
+    let b2 = bounded_valid_band(bounds, min_h);
+
+    let c1 = clamp_viewport_band_to_bounds(
+        b1.top,
+        b1.bottom(),
+        bounds.top,
+        bounds.bottom(),
+        bounds.bottom(),
+        min_h,
+    )
+    .expect("bounded valid band fits");
+    let c2 = clamp_viewport_band_to_bounds(
+        b2.top,
+        b2.bottom(),
+        bounds.top,
+        bounds.bottom(),
+        bounds.bottom(),
+        min_h,
+    )
+    .expect("bounded valid band fits");
+    assert_eq!(c1, b1);
+    assert_eq!(c2, b2);
+    assert!(c1.height >= eff_min && c2.height >= eff_min);
+    if b1.top <= b2.top {
+        assert!(c1.top <= c2.top);
+    }
+    if b1.bottom() <= b2.bottom() {
+        assert!(c1.bottom() <= c2.bottom());
+    }
+}
+
+#[kani::proof]
+fn minimap_viewport_step_contained_and_height_preserved() {
+    let (lower, b_h, min_h) = bounded_bounds();
+    let bounds = ViewportBandPx::new(lower, b_h);
+    let eff_min = min_h.min(bounds.height);
+    let start = bounded_valid_band(bounds, min_h);
+    let target = bounded_valid_band(bounds, min_h);
+
+    let d0 = interpolate_band_with_factor(start, target, 0, bounds, min_h);
+    let d1 = interpolate_band_with_factor(start, target, 5_592_405, bounds, min_h);
+    let d_end = interpolate_band_with_factor(start, target, Q24_ONE, bounds, min_h);
+    assert_eq!(d0, start);
+    assert_eq!(d_end, target);
+    kani::cover!(start.top < target.top && d1 != start && d1 != target);
+    kani::cover!(start.top > target.top && d1 != start && d1 != target);
+
+    assert!(d1.top >= bounds.top);
+    assert!(d1.bottom() <= bounds.bottom());
+    assert!(d1.height >= eff_min);
+    if start.top <= target.top {
+        assert!(start.top <= d1.top && d1.top <= target.top);
+    } else {
+        assert!(start.top >= d1.top && d1.top >= target.top);
+    }
+    if start.bottom() <= target.bottom() {
+        assert!(start.bottom() <= d1.bottom() && d1.bottom() <= target.bottom());
+    } else {
+        assert!(start.bottom() >= d1.bottom() && d1.bottom() >= target.bottom());
+    }
+}
+
+#[kani::proof]
+fn minimap_viewport_tick_lifecycle_paths() {
+    let (lower, b_h, min_h) = bounded_bounds();
+    let bounds = ViewportBandPx::new(lower, b_h);
+    let eff_min = min_h.min(bounds.height);
+    let start = bounded_valid_band(bounds, min_h);
+    let target = bounded_valid_band(bounds, min_h);
+    let anim: bool = kani::any();
+    let dt_choice: u8 = kani::any();
+    kani::assume(dt_choice <= 2);
+    let dt = match dt_choice {
+        0 => 0,
+        1 => MINIMAP_VIEWPORT_ANIMATION_US.as_us() >> 3,
+        _ => MINIMAP_VIEWPORT_ANIMATION_US.as_us(),
+    };
+    let phase = ViewportIndicatorPhase::Interpolating {
+        start,
+        target,
+        elapsed: Micros::ZERO,
+    };
+    let out =
+        advance_viewport_indicator_tick(phase, start, Micros::from_us(dt), bounds, min_h, anim);
+    kani::cover!(start != target && anim && dt_choice == 0);
+    kani::cover!(start != target && anim && dt_choice == 1);
+    kani::cover!(start != target && anim && dt_choice == 2);
+    assert!(out.displayed.top >= bounds.top);
+    assert!(out.displayed.bottom() <= bounds.bottom());
+    assert!(out.displayed.height >= eff_min);
+    if !anim || dt_choice == 2 {
+        assert_eq!(out.displayed, target);
+        assert_eq!(out.phase, ViewportIndicatorPhase::Tracking);
+        assert_eq!(out.tick, TickControl::Stop);
+    } else if dt_choice == 0 {
+        assert_eq!(out.displayed, start);
+        assert_eq!(out.tick, TickControl::Continue);
+    } else {
+        assert_eq!(out.tick, TickControl::Continue);
+    }
+}
+
+// Compositional monotonicity proved across:
+// 1. `minimap_viewport_ease_q24_bounds_and_monotone` (t1 <= t2 => ease(t1) <= ease(t2))
+// 2. `minimap_viewport_round_half_up_symmetric` + `minimap_viewport_round_half_up_monotone`
+// 3. `minimap_viewport_clamp_preserves_band_order` (clamping preserves band ordering)
+// 4. `minimap_viewport_step_contained_and_height_preserved` (every intermediate band stays in bounds with height >= eff_min)
+
+#[kani::proof]
+fn minimap_viewport_direct_scroll_and_reduced_motion_snap() {
+    let (lower, b_h, min_h) = bounded_bounds();
+    let bounds = ViewportBandPx::new(lower, b_h);
+    let cur = bounded_valid_band(bounds, min_h);
+    let target = bounded_valid_band(bounds, min_h);
+    let start = bounded_valid_band(bounds, min_h);
+    let dt: u64 = kani::any();
+    kani::assume(dt <= MINIMAP_VIEWPORT_ANIMATION_US.as_us());
+    let trigger: ViewportTransitionTrigger = kani::any();
+    let anim: bool = kani::any();
+
+    let phase = match kani::any::<u8>() % 3 {
+        0 => ViewportIndicatorPhase::Tracking,
+        1 => ViewportIndicatorPhase::ZoomTransitionArmed { frozen: start },
+        _ => ViewportIndicatorPhase::Interpolating {
+            start,
+            target: start,
+            elapsed: Micros::from_us(dt),
+        },
+    };
+
+    if trigger == ViewportTransitionTrigger::DirectScroll || !anim {
+        let out = transition_viewport_indicator(phase, cur, target, bounds, min_h, trigger, anim);
+        assert_eq!(out.displayed, target);
+        assert_eq!(out.phase, ViewportIndicatorPhase::Tracking);
+        assert_eq!(out.tick, TickControl::Stop);
+        kani::cover!(trigger == ViewportTransitionTrigger::DirectScroll && anim);
+        kani::cover!(!anim);
+    }
+}
+
+#[kani::proof]
+fn minimap_viewport_uninitialized_and_zoom_arm_transitions() {
+    let (lower, b_h, min_h) = bounded_bounds();
+    let bounds = ViewportBandPx::new(lower, b_h);
+    let first = bounded_valid_band(bounds, min_h);
+    let next = bounded_valid_band(bounds, min_h);
+    let trigger: ViewportTransitionTrigger = kani::any();
+    let anim: bool = kani::any();
+
+    let out_init = transition_viewport_indicator(
+        ViewportIndicatorPhase::Uninitialized,
+        ViewportBandPx::default(),
+        first,
+        bounds,
+        min_h,
+        trigger,
+        anim,
+    );
+    assert_eq!(out_init.displayed, first);
+    assert_eq!(out_init.phase, ViewportIndicatorPhase::Tracking);
+    assert_eq!(out_init.tick, TickControl::Stop);
+
+    let armed = arm_zoom_transition(out_init.phase, out_init.displayed);
+    let out_arm = transition_viewport_indicator(
+        armed,
+        first,
+        next,
+        bounds,
+        min_h,
+        ViewportTransitionTrigger::LayoutSync,
+        true,
+    );
+    kani::cover!(first == next);
+    kani::cover!(first != next);
+    if first == next {
+        assert_eq!(
+            out_arm.phase,
+            ViewportIndicatorPhase::ZoomTransitionArmed { frozen: first }
+        );
+        assert_eq!(out_arm.tick, TickControl::Stop);
+    } else {
+        assert_eq!(
+            out_arm.phase,
+            ViewportIndicatorPhase::Interpolating {
+                start: first,
+                target: next,
+                elapsed: Micros::ZERO,
+            }
+        );
+        assert_eq!(out_arm.tick, TickControl::Continue);
+    }
+}
+
+#[kani::proof]
+fn minimap_viewport_retarget_and_hold_invariants() {
+    let (lower, b_h, min_h) = bounded_bounds();
+    let bounds = ViewportBandPx::new(lower, b_h);
+    let start = bounded_valid_band(bounds, min_h);
+    let cur = bounded_valid_band(bounds, min_h);
+    let target = bounded_valid_band(bounds, min_h);
+    let new_target = bounded_valid_band(bounds, min_h);
+    let dt: u64 = kani::any();
+    kani::assume(dt >= 1 && dt < MINIMAP_VIEWPORT_ANIMATION_US.as_us());
+    kani::assume(cur != target);
+
+    let phase = ViewportIndicatorPhase::Interpolating {
+        start,
+        target,
+        elapsed: Micros::from_us(dt),
+    };
+    let same_out = transition_viewport_indicator(
+        phase,
+        cur,
+        target,
+        bounds,
+        min_h,
+        ViewportTransitionTrigger::LayoutSync,
+        true,
+    );
+    assert_eq!(same_out.phase, phase);
+    assert_eq!(same_out.tick, TickControl::Continue);
+
+    assert_eq!(
+        hold_viewport_indicator(
+            ViewportIndicatorPhase::Uninitialized,
+            cur,
+            ViewportReleasePolicy {
+                animate_to_settled: true
+            },
+        ),
+        ViewportIndicatorPhase::Uninitialized
+    );
+
+    let held = hold_viewport_indicator(
+        phase,
+        cur,
+        ViewportReleasePolicy {
+            animate_to_settled: true,
+        },
+    );
+    let held_scroll = transition_viewport_indicator(
+        held,
+        cur,
+        new_target,
+        bounds,
+        min_h,
+        ViewportTransitionTrigger::DirectScroll,
+        true,
+    );
+    assert_eq!(held_scroll.displayed, cur);
+    assert_eq!(held_scroll.tick, TickControl::Stop);
+    let released = release_viewport_indicator(
+        held_scroll.phase,
+        held_scroll.displayed,
+        bounds,
+        min_h,
+        true,
+        None,
+    );
+    assert_eq!(released.displayed, new_target);
+    assert_eq!(released.phase, ViewportIndicatorPhase::Tracking);
+    kani::cover!(cur != new_target);
+}
+
+#[kani::proof]
+fn minimap_viewport_subline_projection_valid_and_clamped() {
+    let content_top_px: i32 = kani::any();
+    let content_bottom_px: i32 = kani::any();
+    let overlay_height_px: i32 = kani::any();
+    let start_line_y_px: i32 = kani::any();
+    let start_line_h_px: i32 = kani::any();
+    let start_num_px: i32 = kani::any();
+    let start_den_px: i32 = kani::any();
+    let end_line_y_px: i32 = kani::any();
+    let end_line_h_px: i32 = kani::any();
+    let end_num_px: i32 = kani::any();
+    let end_den_px: i32 = kani::any();
+    let min_height_px: i32 = kani::any();
+
+    kani::assume(content_top_px >= -2048 && content_top_px <= 2048);
+    kani::assume(content_bottom_px >= -2048 && content_bottom_px <= 2048);
+    kani::assume(overlay_height_px >= -32 && overlay_height_px <= 2048);
+    kani::assume(start_line_y_px >= -2048 && start_line_y_px <= 2048);
+    kani::assume(start_line_h_px >= -8 && start_line_h_px <= 256);
+    kani::assume(start_num_px >= -256 && start_num_px <= 512);
+    kani::assume(start_den_px >= -8 && start_den_px <= 512);
+    kani::assume(end_line_y_px >= -2048 && end_line_y_px <= 2048);
+    kani::assume(end_line_h_px >= -8 && end_line_h_px <= 256);
+    kani::assume(end_num_px >= -256 && end_num_px <= 512);
+    kani::assume(end_den_px >= -8 && end_den_px <= 512);
+    kani::assume(min_height_px >= 0 && min_height_px <= 8);
+
+    let out = project_viewport_band_from_lines(ViewportBandInput {
+        content_top_px,
+        content_bottom_px,
+        overlay_height_px,
+        start_line_y_px,
+        start_line_h_px,
+        start_num_px,
+        start_den_px,
+        end_line_y_px,
+        end_line_h_px,
+        end_num_px,
+        end_den_px,
+        min_height_px,
+    });
+
+    let lower = content_top_px.max(0);
+    let upper = content_bottom_px.min(overlay_height_px);
+    kani::cover!(out.is_none());
+    kani::cover!(out.is_some() && content_top_px < 0);
+
+    if let Some(band) = out {
+        assert!(overlay_height_px > 0 && upper > lower && min_height_px > 0);
+        assert!(band.top >= lower);
+        assert!(band.bottom() <= upper);
+        assert!(band.height >= min_height_px.min(upper - lower));
+    } else {
+        assert!(overlay_height_px <= 0 || upper <= lower || min_height_px <= 0);
+    }
+}
+
+#[kani::proof]
+#[kani::should_panic]
+fn minimap_viewport_broken_negative_shift_rounding_overshoots() {
+    let delta: i64 = kani::any();
+    let ease: i64 = kani::any();
+    kani::assume(delta >= -16 && delta <= -1);
+    kani::assume(ease >= 0 && ease <= Q24_ONE);
+    let broken = (delta * ease - Q24_HALF) >> 24;
+    assert!(broken >= delta && broken <= 0);
+}

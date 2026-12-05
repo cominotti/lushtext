@@ -554,6 +554,10 @@ SHARDS: dict[str, Shard] = {
             GEOMETRY_SPLIT_MEASURED_IN
             + STREAM_REPLACE_RAISED_IN
             + ZOOM_MINIMAP_CORE_GEOMETRY_MEASURED_IN
+            + "; PENDING DISPATCH (owed by smooth-minimap-viewport-zoom)"
+        ),
+        extra_packages=(
+            ("lushtext-model", ("document::minimap_viewport::kani_proofs::",)),
         ),
     ),
     # Split from core-geometry-policies (GEOMETRY_SPLIT_MEASURED_IN): the
@@ -987,6 +991,7 @@ _SHELL = "ui::window::geometry::policy::kani_proofs::"
 _SHELL_LOOP = "ui::window::geometry::kani_proofs::"
 _PRESET = "ui::sidebar::width_preset::kani_proofs::"
 _MINIMAP = "ui::editor_page::minimap::policy::kani_proofs::"
+_MINIMAP_VIEWPORT = "document::minimap_viewport::kani_proofs::"
 _PREVIEW = "ui::markdown_preview::policy::kani_proofs::"
 _FONT_ZOOM = "ui::font_zoom::policy::kani_proofs::"
 _BUDGET = "budgets::responsiveness_budget::kani_proofs::"
@@ -1141,6 +1146,42 @@ ORACLES: dict[str, Oracle] = {
             _h(_PRESET + "clamp_is_monotone_in_window_width", 0.26, "ci"),
             _h(_PRESET + "from_fraction_picks_the_nearest_preset", 9.77, "ci"),
             *_SHELL_POLICY_HARNESSES,
+        ),
+    ),
+    "crates/lushtext-model/src/document/minimap_viewport.rs": Oracle(
+        _MODEL,
+        (
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_broken_negative_shift_rounding_overshoots", 0.11, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_hysteresis_irreflexive_and_symmetric", 0.19, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_ease_q24_bounds_and_monotone", 0.26, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_clamp_preserves_band_order", 0.39, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_direct_scroll_and_reduced_motion_snap", 0.85, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_subline_projection_valid_and_clamped", 1.51, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_uninitialized_and_zoom_arm_transitions", 2.15, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_retarget_and_hold_invariants", 2.35, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_round_half_up_symmetric", 2.91, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_predict_bottom_margin_bounds_and_zero", 4.35, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_tick_lifecycle_paths", 8.81, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_step_contained_and_height_preserved", 9.02, "ci"),
+            _h(_MINIMAP_VIEWPORT + "minimap_viewport_round_half_up_monotone", 19.14, "ci"),
+        ),
+        functions=(
+            "advance_viewport_indicator_tick",
+            "arm_zoom_transition",
+            "clamp_band_to_norm_bounds",
+            "clamp_i64_nonpanicking",
+            "clamp_viewport_band_to_bounds",
+            "ease_out_q24",
+            "hold_viewport_indicator",
+            "interpolate_band_with_factor",
+            "interpolate_clamped_bands",
+            "predict_scaled_source_map_bottom_margin",
+            "project_viewport_band_from_lines",
+            "release_viewport_indicator",
+            "round_half_up_q24",
+            "scale_subline_half_up",
+            "should_apply_bottom_margin_update",
+            "transition_viewport_indicator",
         ),
     ),
     "crates/lushtext-ui/src/ui/editor_page/minimap/policy.rs": Oracle(

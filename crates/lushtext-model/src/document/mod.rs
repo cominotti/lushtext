@@ -9,6 +9,7 @@ pub mod formatting_overrides;
 pub mod held_input;
 pub mod highlight_chunking;
 pub mod language_guess;
+pub mod minimap_viewport;
 pub mod paragraph_boundary;
 pub mod paragraph_profile_watch;
 pub mod paragraph_wrap;
