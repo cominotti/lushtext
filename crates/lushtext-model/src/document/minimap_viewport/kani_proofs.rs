@@ -57,6 +57,45 @@ fn minimap_viewport_predict_bottom_margin_bounds_and_zero() {
         } else if new_zoom > old_zoom {
             assert!(out <= current_margin);
         }
+        // Exact half-up tie-break pins `(101 * 100 + 200/2) / 200 - 5 == 46` against `% 2` drift.
+        assert_eq!(
+            predict_scaled_source_map_bottom_margin(
+                96,
+                5,
+                ZoomScaleTransition {
+                    old_zoom: 100,
+                    new_zoom: 200,
+                },
+            ),
+            Some(46)
+        );
+    }
+}
+
+#[kani::proof]
+fn minimap_viewport_scale_subline_half_up_exact() {
+    let line_h: i32 = kani::any();
+    let num: i32 = kani::any();
+    let den: i32 = kani::any();
+    kani::assume(line_h >= -4 && line_h <= 256);
+    kani::assume(num >= -4 && num <= 512);
+    kani::assume(den >= -4 && den <= 512);
+
+    let out = scale_subline_half_up(line_h, num, den);
+    kani::cover!(line_h <= 0 || den <= 0 || num <= 0);
+    kani::cover!(line_h > 0 && den > 0 && num >= den);
+    kani::cover!(line_h > 0 && den > 0 && num > 0 && num < den);
+
+    if line_h <= 0 || den <= 0 || num <= 0 {
+        assert_eq!(out, 0);
+    } else if num >= den {
+        assert_eq!(out, line_h);
+    } else {
+        let lhs = i64::from(out) * i64::from(den);
+        let target = i64::from(line_h) * i64::from(num);
+        assert!(out >= 0 && out <= line_h);
+        assert!(lhs + i64::from(den) - i64::from(den) / 2 >= target);
+        assert!(lhs - i64::from(den) / 2 <= target);
     }
 }
 
@@ -116,7 +155,9 @@ fn minimap_viewport_round_half_up_symmetric() {
     let pos = round_half_up_q24(d, e);
     assert_eq!(round_half_up_q24(-d, e), -pos);
     assert_eq!(round_half_up_q24(d, 0), 0);
+    assert_eq!(round_half_up_q24(d, -1), 0);
     assert_eq!(round_half_up_q24(d, Q24_ONE), d);
+    assert_eq!(round_half_up_q24(d, Q24_ONE + 1), d);
     kani::cover!(d > 0 && e > 0 && e < Q24_ONE && pos > 0 && pos < d);
     kani::cover!(d < 0 && e > 0 && e < Q24_ONE && pos < 0 && pos > d);
 }
@@ -184,10 +225,10 @@ fn minimap_viewport_step_contained_and_height_preserved() {
     let d0 = interpolate_band_with_factor(start, target, 0, bounds, min_h);
     let d1 = interpolate_band_with_factor(start, target, 5_592_405, bounds, min_h);
     let d_end = interpolate_band_with_factor(start, target, Q24_ONE, bounds, min_h);
-    assert_eq!(d0, start);
-    assert_eq!(d_end, target);
     kani::cover!(start.top < target.top && d1 != start && d1 != target);
     kani::cover!(start.top > target.top && d1 != start && d1 != target);
+    assert_eq!(d0, start);
+    assert_eq!(d_end, target);
 
     assert!(d1.top >= bounds.top);
     assert!(d1.bottom() <= bounds.bottom());
@@ -404,6 +445,94 @@ fn minimap_viewport_retarget_and_hold_invariants() {
     assert_eq!(released.displayed, new_target);
     assert_eq!(released.phase, ViewportIndicatorPhase::Tracking);
     kani::cover!(cur != new_target);
+
+    // Double hold unions `animate_to_settled`, and release respects `override_release`, `!anim`, `start == target`, and `Interpolating`.
+    let hold_false = hold_viewport_indicator(
+        ViewportIndicatorPhase::Tracking,
+        cur,
+        ViewportReleasePolicy {
+            animate_to_settled: false,
+        },
+    );
+    let hold_true = hold_viewport_indicator(
+        hold_false,
+        cur,
+        ViewportReleasePolicy {
+            animate_to_settled: true,
+        },
+    );
+    assert!(matches!(
+        hold_true,
+        ViewportIndicatorPhase::Held {
+            release: ViewportReleasePolicy {
+                animate_to_settled: true
+            },
+            ..
+        }
+    ));
+    let held_same = ViewportIndicatorPhase::Held {
+        frozen: cur,
+        pending_target: Some(cur),
+        release: ViewportReleasePolicy {
+            animate_to_settled: true,
+        },
+    };
+    let rel_same = release_viewport_indicator(held_same, cur, bounds, min_h, true, None);
+    assert_eq!(rel_same.phase, ViewportIndicatorPhase::Tracking);
+    assert_eq!(rel_same.tick, TickControl::Stop);
+
+    let rel_anim_off = release_viewport_indicator(
+        held,
+        cur,
+        bounds,
+        min_h,
+        false,
+        Some(ViewportReleasePolicy {
+            animate_to_settled: true,
+        }),
+    );
+    assert_eq!(rel_anim_off.phase, ViewportIndicatorPhase::Tracking);
+
+    let rel_interp_on = release_viewport_indicator(phase, cur, bounds, min_h, true, None);
+    assert_eq!(rel_interp_on.tick, TickControl::Continue);
+    let rel_interp_off = release_viewport_indicator(phase, cur, bounds, min_h, false, None);
+    assert_eq!(rel_interp_off.displayed, target);
+    assert_eq!(rel_interp_off.tick, TickControl::Stop);
+
+    // Tracking paths: LayoutSync snaps, ZoomOrReflow eases iff target differs.
+    let track_layout = transition_viewport_indicator(
+        ViewportIndicatorPhase::Tracking,
+        cur,
+        target,
+        bounds,
+        min_h,
+        ViewportTransitionTrigger::LayoutSync,
+        true,
+    );
+    assert_eq!(track_layout.displayed, target);
+    assert_eq!(track_layout.phase, ViewportIndicatorPhase::Tracking);
+
+    let track_zoom_same = transition_viewport_indicator(
+        ViewportIndicatorPhase::Tracking,
+        cur,
+        cur,
+        bounds,
+        min_h,
+        ViewportTransitionTrigger::ZoomOrReflow,
+        true,
+    );
+    assert_eq!(track_zoom_same.phase, ViewportIndicatorPhase::Tracking);
+
+    let track_zoom_diff = transition_viewport_indicator(
+        ViewportIndicatorPhase::Tracking,
+        cur,
+        target,
+        bounds,
+        min_h,
+        ViewportTransitionTrigger::ZoomOrReflow,
+        true,
+    );
+    assert_eq!(track_zoom_diff.tick, TickControl::Continue);
 }
 
 #[kani::proof]

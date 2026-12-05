@@ -86,12 +86,6 @@ impl ViewportBandPx {
     pub const fn bottom(self) -> i32 {
         self.top.saturating_add(self.height)
     }
-
-    /// Bottom coordinate in `i64` for overflow-free geometric comparisons.
-    #[must_use]
-    const fn bottom_i64(self) -> i64 {
-        (self.top as i64) + (self.height as i64)
-    }
 }
 
 /// Scalar GTK line/sub-line inputs for whole-pixel viewport band projection.
@@ -227,22 +221,15 @@ pub fn predict_scaled_source_map_bottom_margin(
     if current_bottom_margin == 0 {
         return Some(0);
     }
-    if transition.old_zoom == transition.new_zoom {
-        return Some(current_bottom_margin);
-    }
-    let top_margin_u64 = source_map_top_margin.cast_unsigned();
-    let total_u64 =
-        u64::from(current_bottom_margin.cast_unsigned()).checked_add(u64::from(top_margin_u64))?;
-    let num_u64 = total_u64.checked_mul(u64::from(transition.old_zoom))?;
-    let den_u64 = u64::from(transition.new_zoom);
-    let rounded_u64 = num_u64.checked_add(den_u64 / 2)?;
-    let scaled_u64 =
-        if let (Ok(n32), Ok(d32)) = (u32::try_from(rounded_u64), u32::try_from(den_u64)) {
-            u64::from(n32 / d32)
-        } else {
-            rounded_u64 / den_u64
-        };
-    i32::try_from(scaled_u64.saturating_sub(u64::from(top_margin_u64))).ok()
+    let top_margin = source_map_top_margin.cast_unsigned();
+    let total = current_bottom_margin
+        .cast_unsigned()
+        .checked_add(top_margin)?;
+    let num = total.checked_mul(transition.old_zoom)?;
+    let den = transition.new_zoom;
+    let rounded = num.checked_add(den / 2)?;
+    let scaled = rounded / den;
+    i32::try_from(scaled.saturating_sub(top_margin)).ok()
 }
 
 /// Return whether a `bottom_margin` change should actually be written to `GtkSourceMap`.
@@ -330,15 +317,6 @@ fn clamp_band_to_norm_bounds(
     bounds: ViewportBandPx,
     min_height_px: i32,
 ) -> ViewportBandPx {
-    if bounds.top >= 0 && bounds.height > 0 && min_height_px > 0 {
-        let eff_min = min_height_px.min(bounds.height);
-        if band.height >= eff_min
-            && band.top >= bounds.top
-            && band.bottom_i64() <= bounds.bottom_i64()
-        {
-            return band;
-        }
-    }
     clamp_viewport_band_to_bounds(
         band.top,
         band.bottom(),
@@ -400,7 +378,7 @@ pub fn ease_out_q24(elapsed: Micros) -> i64 {
 /// Eliminates the `-1 px` jump/overshoot floor bias of two's-complement negative right shifts.
 #[must_use]
 pub const fn round_half_up_q24(delta: i32, ease_q24: i64) -> i32 {
-    if ease_q24 <= 0 || delta == 0 {
+    if ease_q24 <= 0 {
         return 0;
     }
     if ease_q24 >= Q24_ONE {
