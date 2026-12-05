@@ -31,7 +31,7 @@ Timing: Verdict class: non-inferiority — `dense/2000/wrap-on`, `restyle-popula
 
 ## 5. Documentation Synchronization
 
-- [ ] 5.1 Update required documentation per `.agents/rules/documentation.md` and `.agents/rules/workflow-convention.md`: `AGENTS.md`, `crates/lushtext-ui/src/ui/editor_page/AGENTS.md`, `crates/lushtext-ui/src/ui/window/AGENTS.md`, `docs/thresholds.md`, `docs/workflow-readability-matrix.md` (re-derived `WFR-MINIMAP` and `WFR-ZOOM` production line counts + facade physical line count), and `docs/next/formal-verification.md` (documenting `minimap_viewport` Kani model and shard/oracle coverage). Verify `invowk cmd check agent-docs` and `scripts/heavy.sh -- invowk cmd check policy` pass.
+- [x] 5.1 Update required documentation per `.agents/rules/documentation.md` and `.agents/rules/workflow-convention.md`: `AGENTS.md`, `crates/lushtext-ui/src/ui/editor_page/AGENTS.md`, `crates/lushtext-ui/src/ui/window/AGENTS.md`, `docs/thresholds.md`, `docs/workflow-readability-matrix.md` (re-derived `WFR-MINIMAP` and `WFR-ZOOM` production line counts + facade physical line count), and `docs/next/formal-verification.md` (documenting `minimap_viewport` Kani model and shard/oracle coverage). Verify `invowk cmd check agent-docs` and `scripts/heavy.sh -- invowk cmd check policy` pass.
 
 ## 6. Review-Before-Smoke, Timing Verdict, Archive-Before-Final-Gate, and Delivery
 
