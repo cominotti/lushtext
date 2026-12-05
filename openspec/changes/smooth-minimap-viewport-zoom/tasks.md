@@ -15,8 +15,8 @@ Timing: Verdict class: non-inferiority — `dense/2000/wrap-on`, `restyle-popula
 
 ## 3. Flatpak `deps` `--install-deps-only` Guard and Policy Coverage
 
-- [ ] 3.1 Add a failing-first static policy assertion + self-test inside `scripts/check-policy.sh`'s `repo` check group verifying `scripts/flatpak-tasks.sh::run_flatpak_deps()` invokes `flatpak-builder` with `--install-deps-only`, confirming `check-policy.sh` fails if `--install-deps-only` is omitted.
-- [ ] 3.2 Verify the `--install-deps-only` fix in `scripts/flatpak-tasks.sh` passes `invowk cmd check invowkfile`, `invowk cmd check policy`, and `invowk cmd flatpak verify-identity`.
+- [x] 3.1 Add a failing-first static policy assertion + self-test inside `scripts/check-policy.sh`'s `repo` check group verifying `scripts/flatpak-tasks.sh::run_flatpak_deps()` invokes `flatpak-builder` with `--install-deps-only`, confirming `check-policy.sh` fails if `--install-deps-only` is omitted.
+- [x] 3.2 Verify the `--install-deps-only` fix in `scripts/flatpak-tasks.sh` passes `invowk cmd check invowkfile`, `invowk cmd check policy`, and `invowk cmd flatpak verify-identity`.
 
 ## 4. Batched Minimap Indicator Wiring, Zoom Phase/Coalescing, and `cargo-gtk-proof` Generalization
 
