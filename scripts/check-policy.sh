@@ -120,6 +120,10 @@ run_one() {
             echo "Testing Flatpak identity verifier..."
             "$TEMP_SCOPE" flatpak-identity-verifier -- ./scripts/test-flatpak-identity-verifier.sh
             ;;
+        flatpak-deps-only)
+            echo "Checking Flatpak deps-only installation flag..."
+            check_flatpak_deps_only
+            ;;
         agent-helpers)
             echo "Checking the shared-machine agent helpers..."
             run_shellcheck scripts/agent-locks.sh scripts/cpu-lists.sh scripts/heavy.sh scripts/measure.sh scripts/wait-for.sh scripts/with-memory-cap.sh scripts/ci-image-widget-test.sh scripts/impl-slots.sh scripts/gate-trees.sh
@@ -378,6 +382,45 @@ run_one() {
     esac
 }
 
+check_flatpak_deps_only() {
+    local target=${1:-scripts/flatpak-tasks.sh}
+    PYTHONDONTWRITEBYTECODE=1 python3 - "$target" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+match = re.search(r"run_flatpak_deps\s*\(\s*\)\s*\{(.*?)\n\}", text, re.S)
+if not match:
+    sys.stderr.write(f"flatpak-deps-only: missing run_flatpak_deps() in {path}\n")
+    sys.exit(1)
+body = match.group(1)
+logical_lines: list[str] = []
+cur = ""
+for raw_line in body.splitlines():
+    stripped = raw_line.split("#", 1)[0].rstrip()
+    if stripped.endswith("\\"):
+        cur += stripped[:-1] + " "
+    else:
+        logical_lines.append((cur + stripped).strip())
+        cur = ""
+if cur.strip():
+    logical_lines.append(cur.strip())
+has_deps_only = any(
+    re.search(r"\bflatpak-builder\b", line)
+    and re.search(r"(?:^|\s)--install-deps-only(?:\s|$)", line)
+    for line in logical_lines
+)
+if not has_deps_only:
+    sys.stderr.write(
+        f"flatpak-deps-only: {path}::run_flatpak_deps() must invoke flatpak-builder with --install-deps-only\n"
+    )
+    sys.exit(1)
+print(f"flatpak-deps-only: ok ({path}::run_flatpak_deps() keeps --install-deps-only)")
+PY
+}
+
 run_suite() {
     local check
     for check in "$@"; do
@@ -481,9 +524,9 @@ run_repo_ci() {
     run_parallel_suite \
         settings-writes font-zoom-registration signal-connections thresholds \
         kill-point-gating terminology accessibility-policy automation-docs \
-        flatpak-permissions end-user-smoke-workflow agent-docs workflow-scripts \
-        precommit-scope build-cache-audit wait-for-audit fast-lane-audit \
-        responsiveness-policy-sync
+        flatpak-permissions flatpak-deps-only end-user-smoke-workflow agent-docs \
+        workflow-scripts precommit-scope build-cache-audit wait-for-audit \
+        fast-lane-audit responsiveness-policy-sync
 }
 
 self_test_runner() {
@@ -589,7 +632,20 @@ self_test_runner() {
         return 1
     fi
 
-    echo "check-policy self-test: ok (J=4 concurrent ordered replay, errexit multi-fail & failure propagation, J=1 serial, invalid jobs refused, SIGTERM temp cleanup)"
+    # 6. flatpak-deps-only accepts the live script and refuses missing --install-deps-only.
+    check_flatpak_deps_only "$repo_root/scripts/flatpak-tasks.sh" >/dev/null
+    local bad_flatpak="$tmp_dir/flatpak-tasks-bad.sh"
+    sed 's/--install-deps-only//g' "$repo_root/scripts/flatpak-tasks.sh" >"$bad_flatpak"
+    local bad_flatpak_rc=0
+    check_flatpak_deps_only "$bad_flatpak" >/dev/null 2>&1 || bad_flatpak_rc=$?
+    [[ "$bad_flatpak_rc" -ne 0 ]] || { echo "check-policy self-test: omitted --install-deps-only was not rejected" >&2; return 1; }
+    local commented_flatpak="$tmp_dir/flatpak-tasks-commented.sh"
+    sed 's/--install-deps-only/# --install-deps-only/g' "$repo_root/scripts/flatpak-tasks.sh" >"$commented_flatpak"
+    local commented_flatpak_rc=0
+    check_flatpak_deps_only "$commented_flatpak" >/dev/null 2>&1 || commented_flatpak_rc=$?
+    [[ "$commented_flatpak_rc" -ne 0 ]] || { echo "check-policy self-test: commented-out --install-deps-only was not rejected" >&2; return 1; }
+
+    echo "check-policy self-test: ok (J=4 concurrent ordered replay, errexit multi-fail & failure propagation, J=1 serial, invalid jobs refused, SIGTERM temp cleanup, flatpak-deps-only guard)"
 }
 
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then
@@ -617,7 +673,7 @@ case "$mode" in
             idiomatic-state arc-safety precommit-scope python-hygiene \
             session-hygiene settings-writes font-zoom-registration \
             signal-connections thresholds json-schemas kani-shards widget-shards \
-            gtk-axioms automation-docs flatpak-permissions \
+            gtk-axioms automation-docs flatpak-permissions flatpak-deps-only \
             end-user-smoke-workflow workflow-timeouts flatpak-ci-builds \
             workflow-boundaries accessibility-policy gtk-lush-policy \
             gtk-lush-adoption-matrix terminology kill-point-gating \
@@ -651,7 +707,7 @@ case "$mode" in
             idiomatic-state arc-safety precommit-scope python-hygiene \
             session-hygiene settings-writes font-zoom-registration \
             signal-connections thresholds json-schemas kani-shards widget-shards \
-            gtk-axioms ui-template-contract automation-docs flatpak-permissions \
+            gtk-axioms ui-template-contract automation-docs flatpak-permissions flatpak-deps-only \
             end-user-smoke-workflow workflow-timeouts flatpak-ci-builds \
             workflow-boundaries accessibility-policy gtk-lush-policy \
             gtk-lush-adoption-matrix terminology kill-point-gating \

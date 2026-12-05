@@ -488,7 +488,7 @@ fn capture_case_steps(
     let prepared_actions = prepare_case_before_primary_action(client, case, case_dir)?;
     wait_for_case_final_geometry(client, case, case_dir, "before")?;
     let before = capture_step(client, case_dir, "before")?;
-    let action =
+    let (action, pending_animation) =
         run_case_action_with_optional_animation(client, case, case_dir, &before, prepared_actions)?;
     let reveal_failure = wait_for_workspace_path_reveal(client, case, case_dir)?;
     if let Some(failure) = reveal_failure {
@@ -513,6 +513,9 @@ fn capture_case_steps(
     }
     wait_for_case_final_geometry(client, case, case_dir, "after")?;
     let after = capture_step(client, case_dir, "after")?;
+    if let Some(captured) = pending_animation {
+        finalize_animation_report(case, &after, &captured)?;
+    }
     capture_after_rest_snapshot(client, case, case_dir)?;
     write_same_session_captures(client, case, case_dir, &before, &action, &after)
 }
@@ -759,20 +762,13 @@ fn run_case_action_with_optional_animation(
     case_dir: &Path,
     before: &StepCapture,
     prepared_actions: Vec<serde_json::Value>,
-) -> Result<serde_json::Value, String> {
+) -> Result<(serde_json::Value, Option<CapturedAnimationStream>), String> {
     let mut actions = prepared_actions;
-    let mut action_error = None;
+    let mut captured_animation = None;
     let animation_report = if let Some(config) = animation_config(case)? {
-        let result = capture_animation_stream(client, case, case_dir, before, &config)?;
-        actions.push(action_row(&result.action));
-        if result.status != "passed" {
-            action_error = Some(format!(
-                "animation-frame proof failed: {}",
-                result
-                    .failure_reason
-                    .unwrap_or_else(|| "animation-report status was not passed".to_string())
-            ));
-        }
+        let stream = capture_animation_stream(client, case, case_dir, before, &config)?;
+        actions.push(action_row(&stream.action));
+        captured_animation = Some(stream);
         Some(artifacts::safe_display_path(
             &case_dir.join("animation/animation-report.json"),
         ))
@@ -790,15 +786,15 @@ fn run_case_action_with_optional_animation(
             "actions": actions,
         }),
     )?;
-    if let Some(error) = action_error {
-        return Err(error);
-    }
-    Ok(serde_json::json!({
-        "action": action_name,
-        "actions": actions,
-        "artifact": artifacts::safe_display_path(&case_dir.join("automation-actions.json")),
-        "animation_report": animation_report,
-    }))
+    Ok((
+        serde_json::json!({
+            "action": action_name,
+            "actions": actions,
+            "artifact": artifacts::safe_display_path(&case_dir.join("automation-actions.json")),
+            "animation_report": animation_report,
+        }),
+        captured_animation,
+    ))
 }
 
 fn prepare_case_before_primary_action(
@@ -852,8 +848,10 @@ fn prepare_case_before_primary_action(
         )?));
         return Ok(actions);
     }
-    if scenario_type(case)? != "minimap-sidebar"
-        || case.get("viewport_position").and_then(Value::as_str) != Some("mid")
+    if !matches!(
+        scenario_type(case)?,
+        "minimap-sidebar" | model::MINIMAP_ZOOM_SCENARIO
+    ) || case.get("viewport_position").and_then(Value::as_str) != Some("mid")
     {
         return Ok(actions);
     }
@@ -896,6 +894,7 @@ fn prepare_case_before_primary_action(
         Duration::from_millis(5_000),
         source_view_scrolled,
     )?;
+    wait_for_mid_scroll_settled(client, case_dir)?;
     Ok(actions)
 }
 
@@ -951,6 +950,63 @@ fn source_view_scrolled(snapshot: &Value) -> bool {
                         .is_some_and(|value| value > 0)
             })
         })
+}
+
+fn mid_scroll_signature(snapshot: &Value) -> Option<(i64, i64, VisualBox)> {
+    let nm = visual_geometry(snapshot)?.get("native_minimap")?;
+    let sv_y = nm
+        .pointer("/source_view_vadjustment/value_milli")
+        .and_then(Value::as_i64)?;
+    let sm_y = nm
+        .pointer("/source_map_vadjustment/value_milli")
+        .and_then(Value::as_i64)?;
+    let vp_rect = surface_box(snapshot, "minimap-native-viewport").ok()?;
+    Some((sv_y, sm_y, vp_rect))
+}
+
+fn wait_for_mid_scroll_settled(
+    client: &automation::AutomationClient,
+    case_dir: &Path,
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_millis(5_000);
+    let mut prev: Option<(i64, i64, VisualBox)> = None;
+    let mut last_state = "not sampled".to_string();
+    while Instant::now() < deadline {
+        let snapshot = client.snapshot()?;
+        if source_view_scrolled(&snapshot)
+            && let Some(sig) = mid_scroll_signature(&snapshot)
+        {
+            if prev == Some(sig) {
+                let wait = client.wait_for_ready("visual-geometry-settled", 5_000)?;
+                append_automation_wait(case_dir, &wait)?;
+                if !wait.ok {
+                    return Err(format!(
+                        "Automation1 visual-geometry-settled after mid-scroll settle failed: {}: {}",
+                        wait.status, wait.detail
+                    ));
+                }
+                append_snapshot_predicate_wait(
+                    case_dir,
+                    "source-view mid-scroll stabilized",
+                    true,
+                    "ready",
+                )?;
+                return Ok(());
+            }
+            prev = Some(sig);
+        }
+        last_state = snapshot_predicate_state(&snapshot);
+        thread::sleep(Duration::from_millis(120));
+    }
+    append_snapshot_predicate_wait(
+        case_dir,
+        "source-view mid-scroll stabilized",
+        false,
+        &last_state,
+    )?;
+    Err(format!(
+        "Automation1 mid-scroll stabilization timed out: {last_state}"
+    ))
 }
 
 fn snapshot_predicate_state(snapshot: &Value) -> String {
@@ -1104,10 +1160,16 @@ fn prepare_workspace_tree_reveal_before_capture(
     Ok(())
 }
 
-struct AnimationActionResult {
+struct CapturedAnimationStream {
     action: automation::AutomationArtifactRow,
-    status: String,
-    failure_reason: Option<String>,
+    animation_dir: PathBuf,
+    crops_dir: PathBuf,
+    config: AnimationConfig,
+    baseline: AnimationBaseline,
+    samples: Vec<GeometrySample>,
+    frame_paths: Vec<PathBuf>,
+    wall_started: SystemTime,
+    action_started_ms: u64,
 }
 
 /// Whether the recorder has written at least one stream frame yet.
@@ -1143,7 +1205,7 @@ fn capture_animation_stream(
     case_dir: &Path,
     before: &StepCapture,
     config: &AnimationConfig,
-) -> Result<AnimationActionResult, String> {
+) -> Result<CapturedAnimationStream, String> {
     let animation_dir = case_dir.join("animation");
     let frames_dir = animation_dir.join("frames");
     let crops_dir = animation_dir.join("crops");
@@ -1200,17 +1262,47 @@ fn capture_animation_stream(
         thread::sleep(config.sample_interval);
     }
     recording.stop(ANIMATION_RECORDING_STOP_TIMEOUT)?;
+    assign_zoom_transition_phases(case, &before.snapshot, action_started_ms, &mut samples);
 
     let frames = frame_paths(&frames_dir)?;
-    let report = build_animation_report(AnimationReportInput {
-        case,
-        config,
-        baseline: &baseline,
-        samples: &samples,
-        frame_paths: &frames,
+    Ok(CapturedAnimationStream {
+        action,
+        animation_dir,
+        crops_dir,
+        config: config.clone(),
+        baseline,
+        samples,
+        frame_paths: frames,
         wall_started,
         action_started_ms,
-        crops_dir: &crops_dir,
+    })
+}
+
+fn finalize_animation_report(
+    case: &Value,
+    after: &StepCapture,
+    captured: &CapturedAnimationStream,
+) -> Result<(), String> {
+    let settled_after = if scenario_type(case)? == model::MINIMAP_ZOOM_SCENARIO {
+        Some(detect_animation_baseline(
+            after,
+            &captured.config.anchor_specs,
+            &captured.crops_dir,
+        )?)
+    } else {
+        None
+    };
+    let settled_rows = settled_after.as_ref().map(|after_data| &after_data.rows);
+    let report = build_animation_report(AnimationReportInput {
+        case,
+        config: &captured.config,
+        baseline: &captured.baseline,
+        settled_after: settled_rows,
+        samples: &captured.samples,
+        frame_paths: &captured.frame_paths,
+        wall_started: captured.wall_started,
+        action_started_ms: captured.action_started_ms,
+        crops_dir: &captured.crops_dir,
     })?;
     let status = report
         .get("status")
@@ -1222,15 +1314,17 @@ fn capture_animation_stream(
         .and_then(Value::as_str)
         .map(ToOwned::to_owned);
     artifacts::write_artifact(
-        &animation_dir.join("animation-report.json"),
+        &captured.animation_dir.join("animation-report.json"),
         artifacts::ProofArtifactKind::AnimationReport,
         &report,
     )?;
-    Ok(AnimationActionResult {
-        action,
-        status,
-        failure_reason,
-    })
+    if status != "passed" {
+        return Err(format!(
+            "animation-frame proof failed: {}",
+            failure_reason.unwrap_or_else(|| "animation-report status was not passed".to_string())
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -1238,6 +1332,7 @@ struct AnimationReportInput<'a> {
     case: &'a Value,
     config: &'a AnimationConfig,
     baseline: &'a AnimationBaseline,
+    settled_after: Option<&'a HashMap<String, BaselineAnchor>>,
     samples: &'a [GeometrySample],
     frame_paths: &'a [PathBuf],
     wall_started: SystemTime,
@@ -1250,6 +1345,7 @@ fn build_animation_report(input: AnimationReportInput<'_>) -> Result<Value, Stri
         case,
         config,
         baseline,
+        settled_after,
         samples,
         frame_paths,
         wall_started,
@@ -1306,6 +1402,7 @@ fn build_animation_report(input: AnimationReportInput<'_>) -> Result<Value, Stri
                 mapped_sample_elapsed_ms: Some(sample.elapsed_ms),
                 sample_skew_ms,
                 sidebar_phase: &sample.sidebar_phase,
+                transition_phase: sample.effective_transition_phase(),
             })?
         } else {
             stale_animation_frame_report(
@@ -1330,23 +1427,58 @@ fn build_animation_report(input: AnimationReportInput<'_>) -> Result<Value, Stri
         frames.push(frame);
     }
 
+    if scenario_type(case)? == model::MINIMAP_ZOOM_SCENARIO
+        && let Some(monotonicity_error) = verify_zoom_animation_monotonicity(
+            case,
+            &mut frames,
+            &baseline.rows,
+            settled_after,
+            &config.anchor_specs,
+            config.max_screen_y_delta,
+        )
+    {
+        status = "failed";
+        if failure_reason.is_none() {
+            failure_reason = Some(monotonicity_error);
+        }
+        failures = frames
+            .iter()
+            .filter(|frame| frame.get("status").and_then(Value::as_str) != Some("passed"))
+            .cloned()
+            .collect();
+    }
+
+    let is_zoom_case = scenario_type(case)? == model::MINIMAP_ZOOM_SCENARIO;
     let intermediate_geometry_sample_count = samples
         .iter()
-        .filter(|sample| sample.sidebar_phase == "intermediate")
+        .filter(|sample| sample.is_intermediate())
         .count();
     let mapped_intermediate_frame_count = frames
         .iter()
-        .filter(|frame| frame.get("sidebar_phase").and_then(Value::as_str) == Some("intermediate"))
+        .filter(|frame| {
+            frame.get("sidebar_phase").and_then(Value::as_str) == Some("intermediate")
+                || frame.get("transition_phase").and_then(Value::as_str) == Some("intermediate")
+        })
         .count();
     if config.require_intermediate_geometry && intermediate_geometry_sample_count == 0 {
         status = "failed";
-        failure_reason =
-            Some("animation sampling did not observe intermediate sidebar geometry".to_string());
+        failure_reason = Some(
+            if is_zoom_case {
+                "animation sampling did not observe intermediate zoom geometry"
+            } else {
+                "animation sampling did not observe intermediate sidebar geometry"
+            }
+            .to_string(),
+        );
     } else if config.require_intermediate_geometry && mapped_intermediate_frame_count == 0 {
         status = "failed";
         failure_reason = Some(
-            "animation stream did not capture a PNG frame mapped to intermediate sidebar geometry"
-                .to_string(),
+            if is_zoom_case {
+                "animation stream did not capture a PNG frame mapped to intermediate zoom geometry"
+            } else {
+                "animation stream did not capture a PNG frame mapped to intermediate sidebar geometry"
+            }
+            .to_string(),
         );
     }
     if failure_reason.is_none() {
@@ -1433,7 +1565,21 @@ struct AnimationAnchorSpec {
 struct GeometrySample {
     elapsed_ms: u64,
     sidebar_phase: String,
+    transition_phase: Option<String>,
     snapshot: Value,
+}
+
+impl GeometrySample {
+    fn effective_transition_phase(&self) -> &str {
+        self.transition_phase
+            .as_deref()
+            .unwrap_or(self.sidebar_phase.as_str())
+    }
+
+    fn is_intermediate(&self) -> bool {
+        self.sidebar_phase == "intermediate"
+            || self.transition_phase.as_deref() == Some("intermediate")
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1661,6 +1807,7 @@ struct AnimationFrameInput<'a> {
     mapped_sample_elapsed_ms: Option<u64>,
     sample_skew_ms: Option<u64>,
     sidebar_phase: &'a str,
+    transition_phase: &'a str,
 }
 
 fn evaluate_animation_frame(input: AnimationFrameInput<'_>) -> Result<Value, String> {
@@ -1679,12 +1826,21 @@ fn evaluate_animation_frame(input: AnimationFrameInput<'_>) -> Result<Value, Str
         mapped_sample_elapsed_ms,
         sample_skew_ms,
         sidebar_phase,
+        transition_phase,
     } = input;
+    let is_zoom_scenario = scenario_type(case)? == model::MINIMAP_ZOOM_SCENARIO;
+    let is_mid_viewport = case.get("viewport_position").and_then(Value::as_str) == Some("mid");
     let mut status = "passed";
     let mut anchors = Vec::new();
     let mut app_vs_rendered_disagreements = Vec::new();
     let mut max_row_drift = 0i64;
     for spec in anchor_specs {
+        let fixed_on_top_only = spec
+            .source
+            .get("fixed_on_top_viewport_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let zoom_moving_anchor = is_zoom_scenario && (!fixed_on_top_only || is_mid_viewport);
         let crop_path = crops_dir.join(format!(
             "{}-frame-{frame_index:03}-anchor.png",
             safe_anchor_name(&spec.name)
@@ -1708,16 +1864,16 @@ fn evaluate_animation_frame(input: AnimationFrameInput<'_>) -> Result<Value, Str
         let app_geometry = app_pixel_anchor_geometry(baseline_snapshot, snapshot, &spec.name);
         let mut row_status = "passed";
         let mut diagnostics = Vec::new();
-        if detection.status != "passed"
-            || row_delta_from_baseline.is_none()
-            || row_delta_from_baseline.is_some_and(|delta| delta > max_screen_y_delta)
-        {
+        let exceeded_fixed_drift = !zoom_moving_anchor
+            && row_delta_from_baseline.is_none_or(|delta| delta > max_screen_y_delta);
+        if detection.status != "passed" || exceeded_fixed_drift {
             row_status = "failed";
             status = "failed";
-            if let Some(app_delta) = app_geometry
-                .as_ref()
-                .and_then(|geometry| geometry.get("screen_y_delta"))
-                .and_then(Value::as_i64)
+            if !zoom_moving_anchor
+                && let Some(app_delta) = app_geometry
+                    .as_ref()
+                    .and_then(|geometry| geometry.get("screen_y_delta"))
+                    .and_then(Value::as_i64)
                 && app_delta <= max_screen_y_delta
                 && row_delta_from_baseline.is_some_and(|delta| delta > max_screen_y_delta)
             {
@@ -1759,6 +1915,7 @@ fn evaluate_animation_frame(input: AnimationFrameInput<'_>) -> Result<Value, Str
         "mapped_sample_elapsed_ms": mapped_sample_elapsed_ms,
         "sample_skew_ms": sample_skew_ms,
         "sidebar_phase": sidebar_phase,
+        "transition_phase": transition_phase,
         "status": status,
         "screenshot": artifacts::safe_display_path(frame_path),
         "snapshot": artifacts::safe_display_path(snapshot_path),
@@ -1834,14 +1991,208 @@ fn animation_geometry_sample(snapshot: &Value, elapsed_ms: u64) -> GeometrySampl
     GeometrySample {
         elapsed_ms,
         sidebar_phase,
+        transition_phase: None,
         snapshot: snapshot.clone(),
     }
+}
+
+fn assign_zoom_transition_phases(
+    case: &Value,
+    before_snapshot: &Value,
+    action_started_ms: u64,
+    samples: &mut [GeometrySample],
+) {
+    if case
+        .pointer("/manifest/scenario_type")
+        .and_then(Value::as_str)
+        != Some(model::MINIMAP_ZOOM_SCENARIO)
+        || samples.is_empty()
+    {
+        return;
+    }
+    let zoom_of = |snapshot: &Value| {
+        snapshot
+            .pointer("/window/surfaces/zoom_level")
+            .and_then(Value::as_u64)
+    };
+    let anchor_rect_of = |snapshot: &Value| {
+        surface_box(snapshot, "minimap-native-viewport")
+            .ok()
+            .map(|r| (r.x, r.y, r.width, r.height))
+    };
+    let before_zoom = zoom_of(before_snapshot);
+    let before_rect = anchor_rect_of(before_snapshot);
+    let final_zoom = samples.last().and_then(|s| zoom_of(&s.snapshot));
+    let final_rect = samples.last().and_then(|s| anchor_rect_of(&s.snapshot));
+    let settled_start_idx = samples
+        .iter()
+        .enumerate()
+        .find(|(idx, _)| {
+            samples[*idx..].iter().all(|later| {
+                zoom_of(&later.snapshot) == final_zoom
+                    && anchor_rect_of(&later.snapshot) == final_rect
+            })
+        })
+        .map_or_else(|| samples.len().saturating_sub(1), |(idx, _)| idx);
+
+    for (idx, sample) in samples.iter_mut().enumerate() {
+        let sample_zoom = zoom_of(&sample.snapshot);
+        let sample_rect = anchor_rect_of(&sample.snapshot);
+        let phase = if sample.elapsed_ms < action_started_ms
+            || (sample_zoom == before_zoom && sample_rect == before_rect)
+        {
+            "before"
+        } else if idx < settled_start_idx || sample_rect != final_rect || sample_zoom != final_zoom
+        {
+            "intermediate"
+        } else {
+            "after"
+        };
+        sample.transition_phase = Some(phase.to_string());
+    }
+}
+
+fn verify_zoom_animation_monotonicity(
+    case: &Value,
+    frames: &mut [Value],
+    baseline: &HashMap<String, BaselineAnchor>,
+    settled_after: Option<&HashMap<String, BaselineAnchor>>,
+    anchor_specs: &[AnimationAnchorSpec],
+    max_screen_y_delta: i64,
+) -> Option<String> {
+    let tol = max_screen_y_delta.max(1);
+    let viewport_position = case
+        .get("viewport_position")
+        .and_then(Value::as_str)
+        .unwrap_or("top");
+    let zoom_out = case
+        .get("direction")
+        .and_then(Value::as_str)
+        .is_some_and(|dir| dir == "out")
+        || case
+            .get("case_id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.contains("zoom-out"));
+    let mut first_error = None;
+    for spec in anchor_specs {
+        let Some(start_row) = baseline.get(&spec.name).and_then(|row| row.row_y) else {
+            return Some(format!(
+                "zoom anchor {} is missing baseline row detection",
+                spec.name
+            ));
+        };
+        let rows: Vec<(usize, i32)> = frames
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, frame)| {
+                let anchor = frame
+                    .get("anchors")
+                    .and_then(Value::as_array)?
+                    .iter()
+                    .find(|a| a.get("name").and_then(Value::as_str) == Some(spec.name.as_str()))?;
+                if anchor.get("status").and_then(Value::as_str) != Some("passed") {
+                    return None;
+                }
+                anchor
+                    .get("frame_row_y")
+                    .and_then(Value::as_i64)
+                    .and_then(|r| i32::try_from(r).ok())
+                    .map(|row| (idx, row))
+            })
+            .collect();
+        if rows.is_empty() {
+            return Some(format!(
+                "zoom anchor {} had no passed stream frame detections",
+                spec.name
+            ));
+        }
+        let end_row = if let Some(after_rows) = settled_after {
+            let Some(settled) = after_rows.get(&spec.name).and_then(|row| row.row_y) else {
+                return Some(format!(
+                    "zoom anchor {} is missing settled after row detection",
+                    spec.name
+                ));
+            };
+            settled
+        } else {
+            rows[rows.len() - 1].1
+        };
+
+        let fixed_on_top = spec
+            .source
+            .get("fixed_on_top_viewport_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && viewport_position == "top";
+        let monotonic_dir = spec
+            .source
+            .get("zoom_direction_monotonic")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if monotonic_dir && viewport_position == "top" {
+            let wrong_direction = if zoom_out {
+                i64::from(end_row) < i64::from(start_row) - tol
+            } else {
+                i64::from(end_row) > i64::from(start_row) + tol
+            };
+            if wrong_direction && first_error.is_none() {
+                first_error = Some(format!(
+                    "zoom anchor {} settled row {} violates {} direction from {}",
+                    spec.name,
+                    end_row,
+                    if zoom_out { "zoom-out" } else { "zoom-in" },
+                    start_row
+                ));
+            }
+        }
+
+        let lo = i64::from(start_row.min(end_row)) - tol;
+        let hi = i64::from(start_row.max(end_row)) + tol;
+        let dir = if fixed_on_top {
+            0
+        } else {
+            (i64::from(end_row) - i64::from(start_row)).signum()
+        };
+        let mut prev_row = i64::from(start_row);
+        for (frame_idx, row_i32) in rows {
+            let row = i64::from(row_i32);
+            let out_of_bounds = if fixed_on_top {
+                (row - i64::from(start_row)).abs() > tol
+            } else {
+                row < lo || row > hi
+            };
+            let reversed = match dir {
+                1 => row < prev_row - tol,
+                -1 => row > prev_row + tol,
+                _ => false,
+            };
+            if out_of_bounds || reversed {
+                if let Some(frame) = frames.get_mut(frame_idx) {
+                    frame["status"] = serde_json::json!("failed");
+                    frame["failure_reason"] = serde_json::json!("zoom-viewport-non-monotonic");
+                }
+                if first_error.is_none() {
+                    first_error = Some(format!(
+                        "zoom anchor {} frame {} at row {} broke monotonic transition {} -> {}",
+                        spec.name, frame_idx, row, start_row, end_row
+                    ));
+                }
+            }
+            prev_row = match dir {
+                1 => prev_row.max(row),
+                -1 => prev_row.min(row),
+                _ => i64::from(start_row),
+            };
+        }
+    }
+    first_error
 }
 
 fn bounded_animation_geometry_sample(sample: &GeometrySample) -> Value {
     serde_json::json!({
         "elapsed_ms": sample.elapsed_ms,
         "sidebar_phase": sample.sidebar_phase,
+        "transition_phase": sample.effective_transition_phase(),
         "surfaces": selected_surface_rows(&sample.snapshot),
         "native_minimap": visual_geometry(&sample.snapshot).and_then(|geometry| geometry.get("native_minimap")).cloned(),
         "scroll_anchors": visual_geometry(&sample.snapshot).and_then(|geometry| geometry.get("scroll_anchors")).cloned().unwrap_or_default(),
@@ -1851,8 +2202,9 @@ fn bounded_animation_geometry_sample(sample: &GeometrySample) -> Value {
 fn animation_phase_sequence(samples: &[GeometrySample]) -> Vec<String> {
     let mut phases = Vec::new();
     for sample in samples {
-        if phases.last() != Some(&sample.sidebar_phase) {
-            phases.push(sample.sidebar_phase.clone());
+        let phase = sample.effective_transition_phase().to_string();
+        if phases.last() != Some(&phase) {
+            phases.push(phase);
         }
     }
     phases
@@ -2046,6 +2398,14 @@ fn rect_for_anchor_search(
     } else {
         rect
     };
+    let rect = crate::geometry::narrow_minimap_viewport_margin_rect(
+        snapshot,
+        rect,
+        spec.crop_surface.as_deref(),
+        spec.crop_insets.is_some(),
+        &spec.detector,
+        spec.min_pixels,
+    );
     png_rect(rect)
 }
 
@@ -2934,6 +3294,7 @@ mod tests {
         let samples = vec![GeometrySample {
             elapsed_ms: 0,
             sidebar_phase: "intermediate".to_string(),
+            transition_phase: None,
             snapshot,
         }];
 
@@ -2941,6 +3302,7 @@ mod tests {
             case: &case,
             config: &config,
             baseline: &baseline,
+            settled_after: None,
             samples: &samples,
             frame_paths: &[frame],
             wall_started: SystemTime::now(),
@@ -2970,6 +3332,7 @@ mod tests {
         let samples = vec![GeometrySample {
             elapsed_ms: 0,
             sidebar_phase: "hidden".to_string(),
+            transition_phase: None,
             snapshot,
         }];
 
@@ -2977,6 +3340,7 @@ mod tests {
             case: &case,
             config: &config,
             baseline: &baseline,
+            settled_after: None,
             samples: &samples,
             frame_paths: &[],
             wall_started: SystemTime::now(),
@@ -3010,6 +3374,7 @@ mod tests {
         let samples = vec![GeometrySample {
             elapsed_ms: 200,
             sidebar_phase: "intermediate".to_string(),
+            transition_phase: None,
             snapshot,
         }];
 
@@ -3017,6 +3382,7 @@ mod tests {
             case: &case,
             config: &config,
             baseline: &baseline,
+            settled_after: None,
             samples: &samples,
             frame_paths: &[frame],
             wall_started: SystemTime::now(),
@@ -3068,11 +3434,13 @@ mod tests {
             GeometrySample {
                 elapsed_ms: 0,
                 sidebar_phase: "hidden".to_string(),
+                transition_phase: None,
                 snapshot: hidden_snapshot,
             },
             GeometrySample {
                 elapsed_ms: 100,
                 sidebar_phase: "intermediate".to_string(),
+                transition_phase: None,
                 snapshot: intermediate_snapshot,
             },
         ];
@@ -3081,6 +3449,7 @@ mod tests {
             case: &case,
             config: &config,
             baseline: &baseline,
+            settled_after: None,
             samples: &samples,
             frame_paths: &[frame],
             wall_started: SystemTime::now(),
@@ -3115,6 +3484,7 @@ mod tests {
         let samples = vec![GeometrySample {
             elapsed_ms: 0,
             sidebar_phase: "intermediate".to_string(),
+            transition_phase: None,
             snapshot: frame_snapshot,
         }];
 
@@ -3122,6 +3492,7 @@ mod tests {
             case: &case,
             config: &config,
             baseline: &baseline,
+            settled_after: None,
             samples: &samples,
             frame_paths: &[frame],
             wall_started: SystemTime::now(),
@@ -3273,5 +3644,331 @@ mod tests {
             *pixel = edge;
         }
         rows
+    }
+
+    #[test]
+    fn zoom_transition_phases_and_monotonic_stream_evaluation() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let case = serde_json::json!({
+            "case_id": "minimap-zoom-invariants--constrained--force-light--zoom-in",
+            "viewport_position": "top",
+            "manifest": {
+                "scenario_type": "minimap-zoom",
+                "animation_sampling": {
+                    "enabled": true,
+                    "capture_mode": "stream",
+                    "invariant_id": "zoom-minimap-viewport-animation",
+                    "stream_frame_count": 3,
+                    "stream_timeout_ms": 400,
+                    "sample_interval_ms": 25,
+                    "max_sample_skew_ms": 120,
+                    "max_screen_y_delta": 1,
+                    "require_intermediate_geometry": true,
+                    "required_anchors": [
+                        "minimap-native-viewport-top-edge",
+                        "minimap-native-viewport-bottom-edge"
+                    ]
+                },
+                "pixel_anchors": [
+                    {
+                        "name": "minimap-native-viewport-top-edge",
+                        "crop_surface": "minimap-shell",
+                        "detector": "native-minimap-viewport-top-edge-row",
+                        "min_pixels": 8,
+                        "max_screen_y_delta": 0,
+                        "fixed_on_top_viewport_only": true
+                    },
+                    {
+                        "name": "minimap-native-viewport-bottom-edge",
+                        "crop_surface": "minimap-shell",
+                        "detector": "native-minimap-viewport-bottom-edge-row",
+                        "min_pixels": 8,
+                        "zoom_direction_monotonic": true
+                    }
+                ],
+                "relative_pixel_anchors": []
+            }
+        });
+        let zoom_snap = |zoom_level: u64, band_y: i64, band_h: i64| {
+            serde_json::json!({
+                "window": {
+                    "surfaces": { "zoom_level": zoom_level },
+                    "visual_geometry": {
+                        "surfaces": [
+                            surface("minimap-shell", 0, 20),
+                            surface("minimap-source-map", 0, 20),
+                            surface("minimap-native-viewport", band_y, band_h),
+                            surface("minimap-marker-strip", 20, 5)
+                        ],
+                        "pixel_anchors": [{
+                            "name": "minimap-viewport-top-edge",
+                            "surface": "minimap-shell",
+                            "visible": true,
+                            "rect": {"x": 0, "y": band_y, "width": 20, "height": 1}
+                        }],
+                        "native_minimap": { "visible": true },
+                        "scroll_anchors": []
+                    }
+                }
+            })
+        };
+        let config = animation_config(&case)
+            .expect("zoom anim config")
+            .expect("enabled");
+        let before_snap = zoom_snap(100, 2, 16);
+        let mut samples = vec![
+            GeometrySample {
+                elapsed_ms: 10,
+                sidebar_phase: "unavailable".to_string(),
+                transition_phase: None,
+                snapshot: zoom_snap(100, 2, 16),
+            },
+            GeometrySample {
+                elapsed_ms: 40,
+                sidebar_phase: "unavailable".to_string(),
+                transition_phase: None,
+                snapshot: zoom_snap(110, 2, 14),
+            },
+            GeometrySample {
+                elapsed_ms: 80,
+                sidebar_phase: "unavailable".to_string(),
+                transition_phase: None,
+                snapshot: zoom_snap(110, 2, 12),
+            },
+        ];
+        assign_zoom_transition_phases(&case, &before_snap, 20, &mut samples);
+        assert_eq!(
+            animation_phase_sequence(&samples),
+            vec!["before", "intermediate", "after"]
+        );
+
+        let box_img = |top: usize, bottom: usize| {
+            let bg = (29, 29, 32, 255);
+            let edge = (150, 150, 151, 255);
+            let mut rows = vec![vec![bg; 20]; 24];
+            for p in rows[top].iter_mut().take(16).skip(4) {
+                *p = edge;
+            }
+            for p in rows[bottom].iter_mut().take(16).skip(4) {
+                *p = edge;
+            }
+            rows
+        };
+        let baseline = AnimationBaseline {
+            report: serde_json::json!({}),
+            snapshot: before_snap,
+            rows: HashMap::from([
+                (
+                    "minimap-native-viewport-top-edge".to_string(),
+                    BaselineAnchor { row_y: Some(2) },
+                ),
+                (
+                    "minimap-native-viewport-bottom-edge".to_string(),
+                    BaselineAnchor { row_y: Some(18) },
+                ),
+            ]),
+        };
+        let settled_after = HashMap::from([
+            (
+                "minimap-native-viewport-top-edge".to_string(),
+                BaselineAnchor { row_y: Some(2) },
+            ),
+            (
+                "minimap-native-viewport-bottom-edge".to_string(),
+                BaselineAnchor { row_y: Some(14) },
+            ),
+        ]);
+        let f0 = tempdir.path().join("zoom-0.png");
+        let f1 = tempdir.path().join("zoom-1.png");
+        let f2 = tempdir.path().join("zoom-2.png");
+        crate::png::write_rgba_fixture(&f0, &box_img(2, 18)).expect("f0");
+        crate::png::write_rgba_fixture(&f1, &box_img(2, 16)).expect("f1");
+        crate::png::write_rgba_fixture(&f2, &box_img(2, 14)).expect("f2");
+        let report = build_animation_report(AnimationReportInput {
+            case: &case,
+            config: &config,
+            baseline: &baseline,
+            settled_after: Some(&settled_after),
+            samples: &samples,
+            frame_paths: &[f0.clone(), f1.clone(), f2.clone()],
+            wall_started: SystemTime::now(),
+            action_started_ms: 20,
+            crops_dir: tempdir.path(),
+        })
+        .expect("smooth zoom report");
+        assert_eq!(report["status"], "passed");
+
+        // Abrupt mid-zoom spike OR last-frame overshoot (`bottom: 18 -> 16 -> 22` vs settled `14`) fails against `settled_after`.
+        let spike = tempdir.path().join("zoom-spike.png");
+        crate::png::write_rgba_fixture(&spike, &box_img(2, 22)).expect("spike");
+        let bad_report = build_animation_report(AnimationReportInput {
+            case: &case,
+            config: &config,
+            baseline: &baseline,
+            settled_after: Some(&settled_after),
+            samples: &samples,
+            frame_paths: &[f0.clone(), spike.clone(), f2],
+            wall_started: SystemTime::now(),
+            action_started_ms: 20,
+            crops_dir: tempdir.path(),
+        })
+        .expect("non-monotonic zoom report");
+        assert_eq!(bad_report["status"], "failed");
+
+        let last_frame_spike = build_animation_report(AnimationReportInput {
+            case: &case,
+            config: &config,
+            baseline: &baseline,
+            settled_after: Some(&settled_after),
+            samples: &samples,
+            frame_paths: &[f0, f1, spike],
+            wall_started: SystemTime::now(),
+            action_started_ms: 20,
+            crops_dir: tempdir.path(),
+        })
+        .expect("last-frame spike vs settled after");
+        assert_eq!(last_frame_spike["status"], "failed");
+
+        // Mid-viewport zoom-out moves both top (`6 -> 10`) and bottom (`12 -> 18`) edges cleanly.
+        let mut mid_out_case = case;
+        mid_out_case["case_id"] =
+            serde_json::json!("minimap-zoom-invariants--constrained--force-light--zoom-out--mid");
+        mid_out_case["direction"] = serde_json::json!("out");
+        mid_out_case["viewport_position"] = serde_json::json!("mid");
+        let mid_before = zoom_snap(100, 6, 6);
+        let mut mid_samples = vec![
+            GeometrySample {
+                elapsed_ms: 10,
+                sidebar_phase: "unavailable".to_string(),
+                transition_phase: None,
+                snapshot: zoom_snap(100, 6, 6),
+            },
+            GeometrySample {
+                elapsed_ms: 40,
+                sidebar_phase: "unavailable".to_string(),
+                transition_phase: None,
+                snapshot: zoom_snap(90, 8, 7),
+            },
+            GeometrySample {
+                elapsed_ms: 80,
+                sidebar_phase: "unavailable".to_string(),
+                transition_phase: None,
+                snapshot: zoom_snap(90, 10, 8),
+            },
+        ];
+        assign_zoom_transition_phases(&mid_out_case, &mid_before, 20, &mut mid_samples);
+        assert_eq!(
+            animation_phase_sequence(&mid_samples),
+            vec!["before", "intermediate", "after"]
+        );
+        let mid_baseline = AnimationBaseline {
+            report: serde_json::json!({}),
+            snapshot: mid_before,
+            rows: HashMap::from([
+                (
+                    "minimap-native-viewport-top-edge".to_string(),
+                    BaselineAnchor { row_y: Some(6) },
+                ),
+                (
+                    "minimap-native-viewport-bottom-edge".to_string(),
+                    BaselineAnchor { row_y: Some(12) },
+                ),
+            ]),
+        };
+        let mid_after = HashMap::from([
+            (
+                "minimap-native-viewport-top-edge".to_string(),
+                BaselineAnchor { row_y: Some(10) },
+            ),
+            (
+                "minimap-native-viewport-bottom-edge".to_string(),
+                BaselineAnchor { row_y: Some(18) },
+            ),
+        ]);
+        let m0 = tempdir.path().join("mid-0.png");
+        let m1 = tempdir.path().join("mid-1.png");
+        let m2 = tempdir.path().join("mid-2.png");
+        crate::png::write_rgba_fixture(&m0, &box_img(6, 12)).expect("m0");
+        crate::png::write_rgba_fixture(&m1, &box_img(8, 15)).expect("m1");
+        crate::png::write_rgba_fixture(&m2, &box_img(10, 18)).expect("m2");
+        let mid_report = build_animation_report(AnimationReportInput {
+            case: &mid_out_case,
+            config: &config,
+            baseline: &mid_baseline,
+            settled_after: Some(&mid_after),
+            samples: &mid_samples,
+            frame_paths: &[m0, m1, m2],
+            wall_started: SystemTime::now(),
+            action_started_ms: 20,
+            crops_dir: tempdir.path(),
+        })
+        .expect("mid zoom-out report");
+        assert_eq!(mid_report["status"], "passed");
+    }
+
+    #[test]
+    fn narrow_minimap_margin_crop_ignores_builder_blocks_glyphs_in_source_map() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let img_path = tempdir.path().join("builder-blocks.png");
+        let mut rows = vec![vec![(29, 29, 32, 255); 120]; 40];
+        let mut paint_row = |y: usize, x0: usize, x1: usize, pixel: (u8, u8, u8, u8)| {
+            for cell in &mut rows[y][x0..x1] {
+                *cell = pixel;
+            }
+        };
+        // Viewport indicator borders across `x = 1..107` at rows 10 and 22.
+        paint_row(10, 1, 107, (150, 150, 151, 255));
+        paint_row(22, 1, 107, (150, 150, 151, 255));
+        // BuilderBlocks text rows inside `minimap-source-map` (`x = 14..94`) at rows 2 and 35.
+        paint_row(2, 14, 94, (192, 191, 188, 255));
+        paint_row(35, 14, 94, (192, 191, 188, 255));
+        crate::png::write_rgba_fixture(&img_path, &rows).expect("write png");
+
+        let snap = serde_json::json!({
+            "window": {
+                "visual_geometry": {
+                    "surfaces": [
+                        {"name": "minimap-shell", "visible": true, "rect": {"x": 0, "y": 0, "width": 107, "height": 40}},
+                        {"name": "minimap-source-map", "visible": true, "rect": {"x": 14, "y": 0, "width": 80, "height": 40}},
+                    ]
+                }
+            }
+        });
+        let top_spec = AnimationAnchorSpec {
+            name: "minimap-native-viewport-top-edge".to_string(),
+            detector: "native-minimap-viewport-top-edge-row".to_string(),
+            min_pixels: 10,
+            crop_surface: Some("minimap-shell".to_string()),
+            crop_insets: None,
+            source: serde_json::json!({}),
+        };
+        let bot_spec = AnimationAnchorSpec {
+            name: "minimap-native-viewport-bottom-edge".to_string(),
+            detector: "native-minimap-viewport-bottom-edge-row".to_string(),
+            min_pixels: 10,
+            crop_surface: Some("minimap-shell".to_string()),
+            crop_insets: None,
+            source: serde_json::json!({}),
+        };
+        let top_det = crate::png::detect_pixel_anchor_in_file(
+            &img_path,
+            &top_spec.name,
+            rect_for_anchor_search(&snap, &top_spec).expect("top rect"),
+            &top_spec.detector,
+            top_spec.min_pixels,
+            None,
+        )
+        .expect("top detection");
+        let bot_det = crate::png::detect_pixel_anchor_in_file(
+            &img_path,
+            &bot_spec.name,
+            rect_for_anchor_search(&snap, &bot_spec).expect("bot rect"),
+            &bot_spec.detector,
+            bot_spec.min_pixels,
+            None,
+        )
+        .expect("bot detection");
+        assert_eq!(top_det.row_y, Some(10));
+        assert_eq!(bot_det.row_y, Some(22));
     }
 }

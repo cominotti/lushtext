@@ -52,6 +52,7 @@ pub(crate) mod a138;
 pub(crate) mod a139;
 pub(crate) mod a14;
 pub(crate) mod a140;
+pub(crate) mod a141;
 pub(crate) mod a15;
 pub(crate) mod a16;
 pub(crate) mod a17;
@@ -278,6 +279,10 @@ pub use a140::{
     EDITOR_SURFACE_CLASS as A140_EDITOR_SURFACE_CLASS,
     EDITOR_ZOOM_200_CLASS as A140_EDITOR_ZOOM_200_CLASS,
     MAP_ISOLATED_CLASS as A140_MAP_ISOLATED_CLASS, probe_a140,
+};
+pub use a141::{
+    LINES as A141_LINES, TransparentSliderOverlayFixture as A141TransparentSliderOverlayFixture,
+    probe_a141,
 };
 
 /// Settle after an adjustment or height change, before reading it back.

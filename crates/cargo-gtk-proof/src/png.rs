@@ -802,10 +802,17 @@ fn detect_pixel_anchor(
     }
     let mut best_row_y = None;
     let mut best_count = 0;
-    for y in y_start..y_end {
+    let bottom_up = detector == "native-minimap-viewport-bottom-edge-row";
+    let row_count = y_end.saturating_sub(y_start);
+    for step in 0..row_count {
+        let y = if bottom_up {
+            y_end - 1 - step
+        } else {
+            y_start + step
+        };
         let count = match detector {
             "horizontal-neutral-edge-row" => horizontal_edge_count(image, rect, y)?,
-            "native-minimap-viewport-top-edge-row" => {
+            "native-minimap-viewport-top-edge-row" | "native-minimap-viewport-bottom-edge-row" => {
                 native_minimap_viewport_edge_count(image, rect, y)?
             }
             "minimap-content-row" => minimap_content_count(image, rect, y, min_pixels)?,
@@ -1806,5 +1813,109 @@ mod tests {
         // Tie-breaking must deterministically pick the first tied pixel in slice order.
         assert_eq!(most_common_pixel(&[red, blue, blue, red]), red);
         assert_eq!(most_common_pixel(&[blue, red, red, blue]), blue);
+    }
+
+    #[test]
+    fn detects_top_and_bottom_edges_and_disjoint_corners_of_viewport_indicator() {
+        let root = tempfile::Builder::new()
+            .prefix("cargo-gtk-proof-png-viewport-edges-")
+            .tempdir()
+            .expect("test dir");
+        let bg = (29u8, 29u8, 32u8, 255u8);
+        let fill = (62u8, 62u8, 66u8, 255u8);
+        let border = (135u8, 135u8, 138u8, 255u8);
+        let mut rows = vec![vec![bg; 30]; 20];
+        let left = 2usize;
+        let width = 26usize;
+        let top = 4usize;
+        let band_h = 8usize;
+        for row in &mut rows[top..(top + band_h)] {
+            for pixel in &mut row[left..(left + width)] {
+                *pixel = fill;
+            }
+        }
+        // Paint the four disjoint 1 px perimeter strips identically to `draw_viewport_indicator`.
+        for p in rows[top].iter_mut().skip(left).take(width) {
+            *p = border;
+        }
+        for p in rows[top + band_h - 1].iter_mut().skip(left).take(width) {
+            *p = border;
+        }
+        for row in &mut rows[(top + 1)..(top + band_h - 1)] {
+            row[left] = border;
+            row[left + width - 1] = border;
+        }
+        assert_eq!(rows[top][left], rows[top][left + 5]);
+        assert_eq!(rows[top][left + width - 1], rows[top][left + 5]);
+        assert_eq!(
+            rows[top + band_h - 1][left],
+            rows[top + band_h - 1][left + 5]
+        );
+        assert_eq!(
+            rows[top + band_h - 1][left + width - 1],
+            rows[top + band_h - 1][left + 5]
+        );
+
+        let path = root.path().join("viewport-box.png");
+        write_rgba(&path, &rows).expect("write viewport box png");
+        let parsed = read_png(&path).expect("read viewport box png");
+        let rect = Rect::new(0, 0, 30, 20);
+        let top_edge = detect_pixel_anchor(
+            &parsed,
+            "minimap-native-viewport-top-edge",
+            rect,
+            "native-minimap-viewport-top-edge-row",
+            20,
+        )
+        .expect("top edge detection");
+        let bottom_edge = detect_pixel_anchor(
+            &parsed,
+            "minimap-native-viewport-bottom-edge",
+            rect,
+            "native-minimap-viewport-bottom-edge-row",
+            20,
+        )
+        .expect("bottom edge detection");
+        assert_eq!(top_edge.status, "passed");
+        assert_eq!(top_edge.row_y, Some(4));
+        assert_eq!(bottom_edge.status, "passed");
+        assert_eq!(bottom_edge.row_y, Some(11));
+
+        // Uniform background fails cleanly without false positives.
+        let empty_path = root.path().join("empty-viewport.png");
+        write_rgba(&empty_path, &vec![vec![bg; 30]; 20]).expect("write empty png");
+        let parsed_empty = read_png(&empty_path).expect("read empty png");
+        let missing_bottom = detect_pixel_anchor(
+            &parsed_empty,
+            "minimap-native-viewport-bottom-edge",
+            rect,
+            "native-minimap-viewport-bottom-edge-row",
+            20,
+        )
+        .expect("missing bottom edge outcome");
+        assert_eq!(missing_bottom.status, "failed");
+        assert_eq!(missing_bottom.row_y, None);
+
+        // Chromatic blue syntax content rows below the viewport band must not mask the grey bottom border.
+        let syntax_blue = (72u8, 128u8, 224u8, 255u8);
+        let mut with_syntax = rows;
+        for row in &mut with_syntax[14..18] {
+            for pixel in &mut row[4..24] {
+                *pixel = syntax_blue;
+            }
+        }
+        let syntax_path = root.path().join("viewport-with-syntax.png");
+        write_rgba(&syntax_path, &with_syntax).expect("write syntax png");
+        let parsed_syntax = read_png(&syntax_path).expect("read syntax png");
+        let bottom_with_syntax = detect_pixel_anchor(
+            &parsed_syntax,
+            "minimap-native-viewport-bottom-edge",
+            rect,
+            "native-minimap-viewport-bottom-edge-row",
+            20,
+        )
+        .expect("bottom edge with syntax rows");
+        assert_eq!(bottom_with_syntax.status, "passed");
+        assert_eq!(bottom_with_syntax.row_y, Some(11));
     }
 }

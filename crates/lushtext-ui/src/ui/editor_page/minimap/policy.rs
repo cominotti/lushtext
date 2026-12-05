@@ -48,6 +48,15 @@ use std::time::Duration;
 #[cfg(kani)]
 mod kani_proofs;
 
+pub(super) use lushtext_model::document::minimap_viewport::{
+    MINIMAP_VIEWPORT_MIN_HEIGHT_PX, MINIMAP_ZOOM_SETTLE_DEBOUNCE_MS, TickControl,
+    ViewportBandInput, ViewportBandPx, ViewportIndicatorPhase, ViewportReleasePolicy,
+    ViewportStepOutcome, ViewportTransitionTrigger, ZoomScaleTransition,
+    advance_viewport_indicator_tick, arm_zoom_transition, hold_viewport_indicator,
+    predict_scaled_source_map_bottom_margin, project_viewport_band_from_lines,
+    release_viewport_indicator, should_apply_bottom_margin_update, transition_viewport_indicator,
+};
+
 /// Width reserved for the semantic marker strip painted over the map edge.
 ///
 /// Eight pixels is enough to show four stacked marker lanes while still

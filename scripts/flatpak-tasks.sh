@@ -57,7 +57,7 @@ run_flatpak_deps() {
     flatpak remote-add --if-not-exists --user "$remote" "$remote_url"
     echo "Installing Flatpak runtime dependencies from $remote..."
     ./scripts/build-cache.sh checkout >/dev/null
-    flatpak-builder "${builder_flags[@]}" --assumeyes "--install-deps-from=$remote" "$app_dir" "$FLATPAK_MANIFEST"
+    flatpak-builder "${builder_flags[@]}" --assumeyes "--install-deps-from=$remote" --install-deps-only "$app_dir" "$FLATPAK_MANIFEST"
 }
 
 case "$mode" in

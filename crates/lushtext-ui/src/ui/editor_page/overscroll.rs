@@ -23,6 +23,9 @@ use super::LushtextEditorPage;
 pub struct OverscrollTracking {
     pub update_generation: OverscrollGeneration,
     pub vertical_value_at_bounds_change: f64,
+    pub vertical_bounds_changed_value: Option<f64>,
+    pub vertical_direct_value_set: Option<f64>,
+    pub vertical_last_value_changed: Option<f64>,
     pub reflow_scrolled: bool,
 }
 
@@ -134,6 +137,19 @@ impl LushtextEditorPage {
                     // During settle this is a no-op; during reveal warmup it
                     // drops the cover before recording the new rest state.
                     editor.reveal_minimap_reflow_freeze_for_user_scroll();
+                    if change.axis() == ViewportAxis::Vertical {
+                        let current_value = change.adjustment().value();
+                        let mut bounds_driven = false;
+                        editor.imp().overscroll.update_tracking(|t| {
+                            t.vertical_direct_value_set = None;
+                            t.vertical_last_value_changed = Some(current_value);
+                            bounds_driven = t
+                                .vertical_bounds_changed_value
+                                .take()
+                                .is_some_and(|recorded| (current_value - recorded).abs() <= 1e-6);
+                        });
+                        editor.snap_minimap_viewport_indicator_for_scroll(bounds_driven);
+                    }
                     editor.note_scroll_during_reflow(change.axis(), change.adjustment());
                     editor.record_viewport_rest_state(change.axis(), change.adjustment());
                 }
@@ -147,15 +163,38 @@ impl LushtextEditorPage {
         let editor_weak = self.downgrade();
         let handler_id = vadjustment.connect_changed(move |adjustment| {
             if let Some(editor) = editor_weak.upgrade() {
-                editor
-                    .imp()
-                    .overscroll
-                    .update_tracking(|t| t.vertical_value_at_bounds_change = adjustment.value());
+                let value = adjustment.value();
+                editor.imp().overscroll.update_tracking(|t| {
+                    t.vertical_value_at_bounds_change = value;
+                    if t.vertical_direct_value_set
+                        .is_none_or(|direct| (value - direct).abs() > 1e-6)
+                    {
+                        t.vertical_bounds_changed_value = Some(value);
+                    }
+                });
             }
         });
         overscroll
             .scroll_source_signals
             .track(&vadjustment, handler_id);
+
+        let notify_weak = self.downgrade();
+        let notify_id = vadjustment.connect_value_notify(move |adjustment| {
+            if let Some(editor) = notify_weak.upgrade() {
+                let value = adjustment.value();
+                editor.imp().overscroll.update_tracking(|t| {
+                    if t.vertical_last_value_changed
+                        .is_none_or(|prev| (value - prev).abs() > 1e-6)
+                    {
+                        t.vertical_direct_value_set = Some(value);
+                        t.vertical_bounds_changed_value = None;
+                    }
+                });
+            }
+        });
+        overscroll
+            .scroll_source_signals
+            .track(&vadjustment, notify_id);
     }
 
     /// Track whether the user-visible scroll position rests at the start edge.

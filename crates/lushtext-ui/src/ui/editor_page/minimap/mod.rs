@@ -37,23 +37,18 @@
 //! | `analysis_execution` | coordination | the bounded cursor, the sliced scan, stale-slice rejection |
 //! | `projection_execution` | coordination | per-row marker bins, strip drawing, native geometry sync, diagnostics |
 //! | `reflow_execution` | coordination | the width-reflow freeze/settle/reveal state machine |
-//! | `watch` | coordination | buffer, adjustment, and search observation. **Not** the
-//!   GSettings bindings: `show-minimap`, `minimap-long-line-markers-visible`, and
-//!   the `minimap-width` → `width-request` mapping are bound in
-//!   `ui/editor_page/imp.rs` beside the page's other preference bindings,
-//!   `minimap_width_cap` (`ClipBin`, `max-width = 160` in `editor-page.blp`)
-//!   prevents font/zoom inflation (`ledger A139`), and `.agents/rules/ui.md`
-//!   requires this for a pure settings-to-widget projection; `watch` keeps
-//!   adjustment redraws and projection margins synchronized |
+//! | `viewport_execution` | coordination | the overlay viewport indicator, 120 ms zoom settle, and Q24 easing |
+//! | `watch` | coordination | buffer, adjustment, and search observation (`minimap-width`/`show-minimap` GSettings live in `editor_page/imp.rs`) |
 //! | `retirement` | coordination | cancellation, cursor and cache release, the modified-tag swap and sliced retirement |
 //! | `policy` | pure policy | every threshold, clamp, lane, colour, and the GTK-free content accumulator |
 //! | `evidence` | evidence | `MinimapEvidence`, the one typed value observers read; `test-utils`-gated, so production reads live state directly |
 //! | `test_policy` | — | the one test policy value and the single kept actuation seam, also `test-utils`-gated |
-//! | `widgets` | *called presentation surface, not a role* | four read-only widget accessors read by `ui/automation.rs`, the app's D-Bus automation surface, from another workflow |
+//! | `widgets` | *called presentation surface, not a role* | five read-only widget accessors read by `ui/automation.rs`, the app's D-Bus automation surface, from another workflow |
 //!
-//! Three `execution` modules are permitted: analysis, projection, and reflow are
-//! three of this workflow's five stage orders (with install and retire), and the
-//! convention lets a workflow qualify a bounded role name by its stage order.
+//! Four `execution` modules are permitted: analysis, projection, reflow, and
+//! viewport are four of this workflow's stage orders (with install and retire),
+//! and the convention lets a workflow qualify a bounded role name by its stage
+//! order.
 //!
 //! `MinimapState` — this workflow's widgets, markers, generations, timers, and
 //! signal bag — deliberately stays in `ui/editor_page/imp.rs` as a **called
@@ -102,73 +97,24 @@
 //! eviction, draft restore — each of which suspends minimap edit tracking around
 //! its own programmatic buffer mutation so a replacement is not an edit.
 //!
-//! ## What happens between the sidebar starting to animate and the live map
-//! coming back
+//! ## Width-reflow and zoom transitions
 //!
-//! `AdwOverlaySplitView` allocates a new editor width on every animation frame
-//! for roughly 250ms, and `GtkTextView` revalidates wrapped line heights
-//! asynchronously while that happens. Any minimap margin or scroll repair
-//! performed mid-burst reads a transient estimate and paints GTK's private
-//! slider a few pixels off — which is exactly the drift the pixel invariants
-//! detect. So:
+//! Shell width actions call [`LushtextEditorPage::schedule_minimap_reflow_settle_with_freeze`]
+//! *before* `AdwOverlaySplitView` animates so `RenderHoldOverlay` freezes painted
+//! pixels while passive observers only call [`LushtextEditorPage::schedule_minimap_reflow_settle`].
+//! Zoom transitions call [`LushtextEditorPage::prepare_minimap_for_zoom_change`]
+//! synchronously to freeze the viewport indicator, apply predictive `bottom_margin`
+//! scaling (`A106`), coalesce the 120 ms layout settle, and ease smoothly via Q24
+//! (`viewport_execution`).
 //!
-//! - the shell action calls
-//!   [`LushtextEditorPage::schedule_minimap_reflow_settle_with_freeze`] *before*
-//!   the transition starts, and the already-rendered native pixels are captured
-//!   into stage 1's render-hold overlay — "the cover" from here on;
-//! - every subsequent frame only re-arms the settle burst;
-//! - 150ms after the width stops moving, the settled repair restores the user's
-//!   scroll anchor, reapplies the fixed map geometry from now-rested document
-//!   heights, and clears any stale source-map scroll;
-//! - the live map then repaints *underneath* the cover for a conservative 800ms
-//!   quiet window, because `GtkSourceMap` can still paint its first visible
-//!   frame from stale private slider state;
-//! - the cover is dropped exactly once, either when that window elapses or
-//!   earlier if the user scrolls, which trades the conservative delay for
-//!   responsiveness now that the map underneath is already correct.
+//! ## Control-flow inversions
 //!
-//! ## Why there are two ways to schedule a reflow settle
-//!
-//! [`LushtextEditorPage::schedule_minimap_reflow_settle_with_freeze`] is the
-//! **user-action** path and captures the freeze;
-//! [`LushtextEditorPage::schedule_minimap_reflow_settle`] is the **passive
-//! observer** path and captures nothing. The difference is a behavior contract,
-//! not an implementation detail: a passive allocation- or adjustment-derived
-//! signal can fire *after* GTK has already invalidated or partially realized the
-//! native map, so capturing from it would freeze an unpainted or half-realized
-//! picture. Only an actor that knows a width transition is about to start can
-//! capture pixels that are still the ones the user last saw.
-//!
-//! ## Where control leaves, and where it comes back
-//!
-//! Nine resumption points across five stage orders. Every one re-validates
-//! freshness before it does anything:
-//!
-//! 1. **`glib::idle_add_local`** — the analysis slice loop yields the main loop
-//!    each turn and resumes in `analysis_execution`'s
-//!    `run_minimap_analysis_slice`, which rejects the turn unless both the
-//!    analysis generation and the editor lifetime still match, and re-checks
-//!    both again after the slice and once more before publishing.
-//! 2. **The marker `Debounce`** (`MINIMAP_REFRESH_DEBOUNCE`, 80ms) — edits,
-//!    search updates, and adjustment notifies arrive in bursts;
-//!    [`LushtextEditorPage::arm_minimap_refresh`] returns immediately and
-//!    control resumes in `projection_execution`'s `run_minimap_refresh`.
-//! 3. **The reflow `SettleBurst`** (`MINIMAP_REFLOW_SETTLE_DEBOUNCE`, 150ms) —
-//!    resumes in `reflow_execution`'s `finish_minimap_reflow_settle`.
-//! 4. **That burst handle's follow-up** (`MINIMAP_REFLOW_REVEAL_DELAY`, 800ms) —
-//!    the quiet-window reveal, resuming in the same module.
-//! 5. **The out-of-band early reveal** — user scrolling re-enters the same
-//!    freeze machine from a *different actor* while the follow-up is still
-//!    armed, through this file's
-//!    [`LushtextEditorPage::reveal_minimap_reflow_freeze_for_user_scroll`].
-//!    `reflow_reveal_pending` exists precisely because the reveal and the burst
-//!    are separately live, and the cover must be dropped exactly once.
-//! 6. **The passive `ViewportObserver`** — `ui/editor_page/overscroll.rs`
-//!    re-enters stage 5 from scroll-adjustment page-size changes, without a
-//!    freeze.
-//! 7. **Scan completion** — `watch`'s `notify::occurrences-count` redraws the strip.
-//! 8. **Map scroll** — the map's `value-changed` redraws the strip (cached bins).
-//! 9. **Retirement slices** — a low-priority idle resumes in `retirement`.
+//! Resumption points: `analysis_execution::run_minimap_analysis_slice` (idle slice),
+//! `projection_execution::run_minimap_refresh` (80 ms debounce),
+//! `reflow_execution::finish_minimap_reflow_settle` (150 ms settle + 800 ms reveal or
+//! early scroll reveal via [`LushtextEditorPage::reveal_minimap_reflow_freeze_for_user_scroll`]),
+//! `viewport_execution::finish_minimap_zoom_settle` (120 ms zoom settle + tick callback),
+//! `watch` search/adjustment notifications, and `retirement` cleanup slices.
 
 mod admission;
 mod analysis_execution;
@@ -180,6 +126,7 @@ mod reflow_execution;
 mod retirement;
 #[cfg(feature = "test-utils")]
 mod test_policy;
+mod viewport_execution;
 mod watch;
 mod widgets;
 
@@ -189,6 +136,7 @@ pub(crate) use admission::MinimapState;
 pub(crate) use analysis_execution::MinimapAnalysisCache;
 #[cfg(feature = "test-utils")]
 pub use evidence::MinimapEvidence;
+pub(crate) use lushtext_model::document::minimap_viewport::ZoomScaleTransition;
 pub(crate) use policy::{
     MinimapAdjustmentDiagnostics, MinimapNativeSliderDiagnostics, MinimapTextViewRect,
 };
@@ -260,6 +208,44 @@ impl LushtextEditorPage {
         target: &gtk4::Widget,
     ) -> Option<MinimapNativeSliderDiagnostics> {
         self.project_native_slider_diagnostics(target)
+    }
+
+    /// Return the overlay viewport indicator bounds relative to `target`.
+    pub(crate) fn minimap_viewport_overlay_bounds_relative_to(
+        &self,
+        target: &gtk4::Widget,
+    ) -> Option<MinimapProjectedBounds> {
+        self.project_viewport_indicator_overlay_bounds(target)
+    }
+
+    /// Snap the viewport indicator 1:1 on direct vertical scroll, or sync gently on A112 bounds updates.
+    pub(crate) fn snap_minimap_viewport_indicator_for_scroll(&self, bounds_driven: bool) {
+        self.snap_viewport_indicator_for_scroll(bounds_driven);
+    }
+
+    /// Synchronously prepare the minimap indicator and `bottom_margin` for a zoom change.
+    pub(crate) fn prepare_minimap_for_zoom_change(&self, transition: ZoomScaleTransition) {
+        self.prepare_viewport_for_zoom_change(transition);
+    }
+
+    /// Re-arm the coalesced 120 ms zoom settle after an async CSS swap completes.
+    pub(crate) fn rearm_minimap_zoom_settle(&self) {
+        self.arm_viewport_zoom_settle();
+    }
+
+    /// Hold the viewport indicator across reflow freezes or dense restyles.
+    pub(crate) fn hold_minimap_viewport_indicator(&self, animate_to_settled: bool) {
+        self.hold_viewport_indicator_band(animate_to_settled);
+    }
+
+    /// Release a held viewport indicator toward settled geometry.
+    pub(crate) fn release_minimap_viewport_indicator(&self) {
+        self.release_viewport_indicator_band();
+    }
+
+    /// Whether the coalesced minimap zoom-settle timer is currently pending.
+    pub(crate) fn minimap_zoom_settle_pending(&self) -> bool {
+        self.zoom_settle_is_pending()
     }
 
     /// Stage 4 — recompute availability, markers, geometry, and visibility.

@@ -852,6 +852,19 @@ marking new ones `UNCLASSIFIED`; review the diff).
 |---|---|---|---|---|
 | `crates/lushtext-ui/src/ui/editor_page/local_history.rs` | `DEFAULT_PERIODIC_CAPTURE_INTERVAL_MS` | 300,000 | out: time | time unit; time budgets follow the rule already (D1 non-goal) |
 
+### `crates/lushtext-model/src/document/minimap_viewport.rs`
+
+| File | Constant | Value | Kind | Rounding or reason |
+|---|---|---|---|---|
+| `crates/lushtext-model/src/document/minimap_viewport.rs` | `MINIMAP_VIEWPORT_MIN_HEIGHT_PX` | 2 | out: geometry | whole overlay pixels matching `MINIMAP_VIEWPORT_MIN_HEIGHT` |
+| `crates/lushtext-model/src/document/minimap_viewport.rs` | `MINIMAP_BOTTOM_MARGIN_HYSTERESIS_PX` | 1 | out: geometry | suppresses 1 px rounding bounce on settled zoom margins |
+| `crates/lushtext-model/src/document/minimap_viewport.rs` | `MINIMAP_VIEWPORT_ANIMATION_US` | 131,072 | out: time | power of two (`1 << 17` µs): exact bit-shift Q8/Q24 ease-out without division |
+| `crates/lushtext-model/src/document/minimap_viewport.rs` | `MINIMAP_ZOOM_SETTLE_DEBOUNCE_MS` | 120 | out: time | zoom-burst settle delay below 150 ms reflow settle |
+| `crates/lushtext-model/src/document/minimap_viewport.rs` | `Q8_ONE` | 256 | out: factor | fixed-point Q8 unit (`1 << 8`) |
+| `crates/lushtext-model/src/document/minimap_viewport.rs` | `Q24_ONE` | 16,777,216 | out: factor | fixed-point Q24 unit (`1 << 24`) |
+| `crates/lushtext-model/src/document/minimap_viewport.rs` | `Q24_HALF` | 8,388,608 | out: factor | fixed-point Q24 half-unit (`1 << 23`) for half-up rounding |
+| `crates/lushtext-model/src/document/minimap_viewport.rs` | `ANIMATION_SHIFT_TO_Q8` | 9 | out: factor | bit shift mapping `1 << 17 µs` into Q8 (`17 - 8`) |
+
 ### `crates/lushtext-ui/src/ui/editor_page/minimap/policy.rs`
 
 | File | Constant | Value | Kind | Rounding or reason |

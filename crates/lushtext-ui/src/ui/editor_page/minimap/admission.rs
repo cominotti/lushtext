@@ -137,6 +137,7 @@ pub struct MinimapState {
     pub(super) refresh: MinimapRefresh,
     /// Reusable render-hold owner for frozen minimap pixels during width reflow.
     pub render_hold: RefCell<Option<RenderHoldOverlay>>,
+    pub(super) viewport: super::viewport_execution::ViewportIndicatorRuntime,
     pub(super) reflow: MinimapReflow,
     /// Prevents programmatic loads and evictions from being recorded as user edits.
     pub tracking_suspended: Cell<bool>,
@@ -154,6 +155,7 @@ impl MinimapState {
         self.source_map.take();
         *self.projection.markers.borrow_mut() = MinimapMarkerSurface::default();
         self.render_hold.take();
+        self.viewport.dispose();
         self.projection.search_signals.clear();
     }
 }
@@ -209,6 +211,7 @@ impl LushtextEditorPage {
             || analysis_active
             || minimap.reflow.settle.pending()
             || minimap.reflow.reveal_pending.get()
+            || minimap.viewport.work_pending()
             || self.modified_tag_retirement_pending()
             || (minimap.source_map.borrow().is_some() && self.search_scan_pending())
     }

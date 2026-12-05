@@ -1428,9 +1428,13 @@ fn visual_geometry_snapshot(window: &LushtextWindow) -> AutomationVisualGeometry
             // projected minimap geometry once so pixel anchors do not repeat
             // the same GTK layout-coordinate queries for one snapshot.
             let native_diagnostics = editor.minimap_native_slider_diagnostics_relative_to(root);
-            let viewport_bounds = native_diagnostics
-                .as_ref()
-                .map(|diagnostics| diagnostics.native_slider_visible_bounds);
+            let viewport_bounds = editor
+                .minimap_viewport_overlay_bounds_relative_to(root)
+                .or_else(|| {
+                    native_diagnostics
+                        .as_ref()
+                        .map(|diagnostics| diagnostics.native_slider_visible_bounds)
+                });
             let first_content_bounds = native_diagnostics
                 .as_ref()
                 .and_then(|diagnostics| diagnostics.first_content_row)

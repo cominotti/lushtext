@@ -2,10 +2,10 @@
 
 //! Called presentation surface — **not a role**.
 //!
-//! Four read-only accessors that project this workflow's widgets for a caller
+//! Five read-only accessors that project this workflow's widgets for a caller
 //! in another workflow: `ui/automation.rs` builds the Automation1 visual surface
 //! and needs the minimap shell, the frozen-pixel cover, the native source map,
-//! and the marker strip. A module that only projects the workflow onto widgets
+//! the viewport indicator overlay, and the marker strip. A module that only projects the workflow onto widgets
 //! is outside the five-name coordination taxonomy, so this file takes none of
 //! the bounded role names, owns no `policy.rs` and no `evidence.rs`, and is
 //! recorded as a called presentation surface here and in the workflow's matrix
@@ -80,5 +80,12 @@ impl LushtextEditorPage {
     #[cfg(not(feature = "test-utils"))]
     pub(crate) fn minimap_marker_strip_widget(&self) -> Option<gtk4::DrawingArea> {
         self.imp().minimap.projection.markers.borrow().strip.clone()
+    }
+
+    /// The overlay viewport indicator, or `None` before installation or after dispose.
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn minimap_viewport_indicator_widget(&self) -> Option<gtk4::DrawingArea> {
+        self.imp().minimap.viewport.area.borrow().as_ref().cloned()
     }
 }

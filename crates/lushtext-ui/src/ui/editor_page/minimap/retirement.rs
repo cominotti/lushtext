@@ -209,6 +209,7 @@ impl LushtextEditorPage {
     pub(super) fn retire_native_source_map(&self) {
         let imp = self.imp();
         imp.minimap_overlay.set_visible(false);
+        self.reset_viewport_indicator_for_retire();
         let projection = &imp.minimap.projection;
         let Some(source_map) = imp.minimap.source_map.borrow_mut().take() else {
             return;
