@@ -2,7 +2,15 @@
 
 //! Kani harnesses for [`super`] (`document::minimap_viewport`).
 
-use super::*;
+use super::{
+    MINIMAP_VIEWPORT_ANIMATION_US, Micros, Q24_HALF, Q24_ONE, TickControl, ViewportBandInput,
+    ViewportBandPx, ViewportIndicatorPhase, ViewportReleasePolicy, ViewportTransitionTrigger,
+    ZoomScaleTransition, advance_viewport_indicator_tick, arm_zoom_transition,
+    clamp_viewport_band_to_bounds, ease_out_q24, hold_viewport_indicator,
+    interpolate_band_with_factor, predict_scaled_source_map_bottom_margin,
+    project_viewport_band_from_lines, release_viewport_indicator, round_half_up_q24,
+    scale_subline_half_up, should_apply_bottom_margin_update, transition_viewport_indicator,
+};
 
 fn bounded_bounds() -> (i32, i32, i32) {
     let lower: i32 = kani::any();
