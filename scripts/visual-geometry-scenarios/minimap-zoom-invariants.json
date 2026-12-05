@@ -55,7 +55,7 @@
       "name": "minimap-native-viewport-top-edge",
       "crop_surface": "minimap-shell",
       "detector": "native-minimap-viewport-top-edge-row",
-      "min_pixels": 12,
+      "min_pixels": 10,
       "max_screen_y_delta": 0,
       "fixed_on_top_viewport_only": true
     },
@@ -63,7 +63,7 @@
       "name": "minimap-native-viewport-bottom-edge",
       "crop_surface": "minimap-shell",
       "detector": "native-minimap-viewport-bottom-edge-row",
-      "min_pixels": 12,
+      "min_pixels": 10,
       "zoom_direction_monotonic": true
     }
   ],

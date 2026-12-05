@@ -137,6 +137,43 @@ pub(crate) fn inset_box(
     })
 }
 
+/// Narrow `minimap-shell` to the left text-free margin outside `minimap-source-map`
+/// when scanning for viewport indicator edges so `BuilderBlocks` glyphs never shadow them.
+#[must_use]
+pub(crate) fn narrow_minimap_viewport_margin_rect(
+    snapshot: &Value,
+    rect: VisualBox,
+    crop_surface: Option<&str>,
+    has_crop_insets: bool,
+    detector: &str,
+    min_pixels: usize,
+) -> VisualBox {
+    if crop_surface != Some("minimap-shell")
+        || has_crop_insets
+        || !matches!(
+            detector,
+            "native-minimap-viewport-top-edge-row" | "native-minimap-viewport-bottom-edge-row"
+        )
+    {
+        return rect;
+    }
+    let Ok(source_map) = surface_box(snapshot, "minimap-source-map") else {
+        return rect;
+    };
+    let left_x = rect.x + 1;
+    let left_width = source_map.x - left_x;
+    if left_width > 0 && left_width >= i64::try_from(min_pixels).unwrap_or(i64::MAX) {
+        VisualBox {
+            x: left_x,
+            y: rect.y,
+            width: left_width,
+            height: rect.height,
+        }
+    } else {
+        rect
+    }
+}
+
 /// Convert one visual rectangle to the PNG helper's crop rectangle.
 pub(crate) fn png_rect(rect: VisualBox) -> Result<png::Rect, String> {
     png_rect_with_message(rect, "PNG crop rectangle is empty")

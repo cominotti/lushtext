@@ -894,6 +894,7 @@ fn prepare_case_before_primary_action(
         Duration::from_millis(5_000),
         source_view_scrolled,
     )?;
+    wait_for_mid_scroll_settled(client, case_dir)?;
     Ok(actions)
 }
 
@@ -949,6 +950,63 @@ fn source_view_scrolled(snapshot: &Value) -> bool {
                         .is_some_and(|value| value > 0)
             })
         })
+}
+
+fn mid_scroll_signature(snapshot: &Value) -> Option<(i64, i64, VisualBox)> {
+    let nm = visual_geometry(snapshot)?.get("native_minimap")?;
+    let sv_y = nm
+        .pointer("/source_view_vadjustment/value_milli")
+        .and_then(Value::as_i64)?;
+    let sm_y = nm
+        .pointer("/source_map_vadjustment/value_milli")
+        .and_then(Value::as_i64)?;
+    let vp_rect = surface_box(snapshot, "minimap-native-viewport").ok()?;
+    Some((sv_y, sm_y, vp_rect))
+}
+
+fn wait_for_mid_scroll_settled(
+    client: &automation::AutomationClient,
+    case_dir: &Path,
+) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_millis(5_000);
+    let mut prev: Option<(i64, i64, VisualBox)> = None;
+    let mut last_state = "not sampled".to_string();
+    while Instant::now() < deadline {
+        let snapshot = client.snapshot()?;
+        if source_view_scrolled(&snapshot)
+            && let Some(sig) = mid_scroll_signature(&snapshot)
+        {
+            if prev == Some(sig) {
+                let wait = client.wait_for_ready("visual-geometry-settled", 5_000)?;
+                append_automation_wait(case_dir, &wait)?;
+                if !wait.ok {
+                    return Err(format!(
+                        "Automation1 visual-geometry-settled after mid-scroll settle failed: {}: {}",
+                        wait.status, wait.detail
+                    ));
+                }
+                append_snapshot_predicate_wait(
+                    case_dir,
+                    "source-view mid-scroll stabilized",
+                    true,
+                    "ready",
+                )?;
+                return Ok(());
+            }
+            prev = Some(sig);
+        }
+        last_state = snapshot_predicate_state(&snapshot);
+        thread::sleep(Duration::from_millis(120));
+    }
+    append_snapshot_predicate_wait(
+        case_dir,
+        "source-view mid-scroll stabilized",
+        false,
+        &last_state,
+    )?;
+    Err(format!(
+        "Automation1 mid-scroll stabilization timed out: {last_state}"
+    ))
 }
 
 fn snapshot_predicate_state(snapshot: &Value) -> String {
@@ -2340,6 +2398,14 @@ fn rect_for_anchor_search(
     } else {
         rect
     };
+    let rect = crate::geometry::narrow_minimap_viewport_margin_rect(
+        snapshot,
+        rect,
+        spec.crop_surface.as_deref(),
+        spec.crop_insets.is_some(),
+        &spec.detector,
+        spec.min_pixels,
+    );
     png_rect(rect)
 }
 
@@ -3838,5 +3904,71 @@ mod tests {
         })
         .expect("mid zoom-out report");
         assert_eq!(mid_report["status"], "passed");
+    }
+
+    #[test]
+    fn narrow_minimap_margin_crop_ignores_builder_blocks_glyphs_in_source_map() {
+        let tempdir = tempfile::tempdir().expect("tempdir");
+        let img_path = tempdir.path().join("builder-blocks.png");
+        let mut rows = vec![vec![(29, 29, 32, 255); 120]; 40];
+        let mut paint_row = |y: usize, x0: usize, x1: usize, pixel: (u8, u8, u8, u8)| {
+            for cell in &mut rows[y][x0..x1] {
+                *cell = pixel;
+            }
+        };
+        // Viewport indicator borders across `x = 1..107` at rows 10 and 22.
+        paint_row(10, 1, 107, (150, 150, 151, 255));
+        paint_row(22, 1, 107, (150, 150, 151, 255));
+        // BuilderBlocks text rows inside `minimap-source-map` (`x = 14..94`) at rows 2 and 35.
+        paint_row(2, 14, 94, (192, 191, 188, 255));
+        paint_row(35, 14, 94, (192, 191, 188, 255));
+        crate::png::write_rgba_fixture(&img_path, &rows).expect("write png");
+
+        let snap = serde_json::json!({
+            "window": {
+                "visual_geometry": {
+                    "surfaces": [
+                        {"name": "minimap-shell", "visible": true, "rect": {"x": 0, "y": 0, "width": 107, "height": 40}},
+                        {"name": "minimap-source-map", "visible": true, "rect": {"x": 14, "y": 0, "width": 80, "height": 40}},
+                    ]
+                }
+            }
+        });
+        let top_spec = AnimationAnchorSpec {
+            name: "minimap-native-viewport-top-edge".to_string(),
+            detector: "native-minimap-viewport-top-edge-row".to_string(),
+            min_pixels: 10,
+            crop_surface: Some("minimap-shell".to_string()),
+            crop_insets: None,
+            source: serde_json::json!({}),
+        };
+        let bot_spec = AnimationAnchorSpec {
+            name: "minimap-native-viewport-bottom-edge".to_string(),
+            detector: "native-minimap-viewport-bottom-edge-row".to_string(),
+            min_pixels: 10,
+            crop_surface: Some("minimap-shell".to_string()),
+            crop_insets: None,
+            source: serde_json::json!({}),
+        };
+        let top_det = crate::png::detect_pixel_anchor_in_file(
+            &img_path,
+            &top_spec.name,
+            rect_for_anchor_search(&snap, &top_spec).expect("top rect"),
+            &top_spec.detector,
+            top_spec.min_pixels,
+            None,
+        )
+        .expect("top detection");
+        let bot_det = crate::png::detect_pixel_anchor_in_file(
+            &img_path,
+            &bot_spec.name,
+            rect_for_anchor_search(&snap, &bot_spec).expect("bot rect"),
+            &bot_spec.detector,
+            bot_spec.min_pixels,
+            None,
+        )
+        .expect("bot detection");
+        assert_eq!(top_det.row_y, Some(10));
+        assert_eq!(bot_det.row_y, Some(22));
     }
 }

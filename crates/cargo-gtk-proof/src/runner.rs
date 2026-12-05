@@ -2200,7 +2200,8 @@ fn selected_surface_rows(snapshot: &Value) -> Vec<Value> {
 
 /// Convert an anchor search declaration into the exact rendered crop rectangle.
 fn rect_for_anchor_search(snapshot: &Value, spec: &Value) -> Result<png::Rect, String> {
-    let rect = if let Some(surface) = spec.get("crop_surface").and_then(Value::as_str) {
+    let crop_surface = spec.get("crop_surface").and_then(Value::as_str);
+    let rect = if let Some(surface) = crop_surface {
         surface_box(snapshot, surface)?
     } else {
         pixel_anchor_box(snapshot, required_str(spec, "name")?)?
@@ -2210,6 +2211,16 @@ fn rect_for_anchor_search(snapshot: &Value, spec: &Value) -> Result<png::Rect, S
     } else {
         rect
     };
+    let detector = spec.get("detector").and_then(Value::as_str).unwrap_or("");
+    let min_pixels = anchor_min_pixels(spec);
+    let rect = crate::geometry::narrow_minimap_viewport_margin_rect(
+        snapshot,
+        rect,
+        crop_surface,
+        spec.get("crop_insets").is_some(),
+        detector,
+        min_pixels,
+    );
     png_rect(rect)
 }
 
