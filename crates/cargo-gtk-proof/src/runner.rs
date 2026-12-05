@@ -971,7 +971,14 @@ fn evaluate_pixel_anchors(
             .row_y
             .zip(after_detection.row_y)
             .map(|(before, after)| (after - before).abs());
-        if let Some(maximum) = spec.get("max_screen_y_delta").and_then(Value::as_i64)
+        let is_mid_viewport = case.get("viewport_position").and_then(Value::as_str) == Some("mid");
+        let fixed_on_top_only = spec
+            .get("fixed_on_top_viewport_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let check_screen_delta = !(fixed_on_top_only && is_mid_viewport);
+        if check_screen_delta
+            && let Some(maximum) = spec.get("max_screen_y_delta").and_then(Value::as_i64)
             && let Some(delta) = screen_y_delta
             && i64::from(delta) > maximum
         {
@@ -992,6 +999,24 @@ fn evaluate_pixel_anchors(
                 });
                 diagnostics.push(diagnostic.clone());
                 app_vs_rendered_disagreements.push(diagnostic);
+            }
+        }
+        if spec
+            .get("zoom_direction_monotonic")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            && !is_mid_viewport
+            && let (Some(before_row), Some(after_row)) =
+                (before_detection.row_y, after_detection.row_y)
+        {
+            let valid_direction = match case.get("direction").and_then(Value::as_str) {
+                Some(dir) if dir.starts_with("out") => after_row >= before_row,
+                Some(_) => after_row <= before_row,
+                None => true,
+            };
+            if !valid_direction {
+                row_status = "failed";
+                status = "failed";
             }
         }
         let before_row_offset = row_offset(before_detection.row_y, before_detection.rect);
@@ -3501,5 +3526,97 @@ mod tests {
             relationship_row(&failed, "minimap-width-bounded-across-zoom")["status"],
             "failed"
         );
+    }
+
+    #[test]
+    fn evaluate_pixel_anchors_respects_mid_zoom_and_bottom_edge_monotonicity() {
+        let root = tempfile::Builder::new()
+            .prefix("cargo-gtk-proof-runner-zoom-anchors-")
+            .tempdir()
+            .expect("test dir");
+        let bg = (29u8, 29u8, 32u8, 255u8);
+        let border = (140u8, 140u8, 142u8, 255u8);
+        let paint_box = |top: usize, bottom: usize| {
+            let mut rows = vec![vec![bg; 30]; 30];
+            for p in rows[top].iter_mut().take(28).skip(2) {
+                *p = border;
+            }
+            for p in rows[bottom].iter_mut().take(28).skip(2) {
+                *p = border;
+            }
+            rows
+        };
+        let before_png = root.path().join("before.png");
+        let after_in_png = root.path().join("after-in.png");
+        let cmp_dir = root.path().join("cmp");
+        std::fs::create_dir_all(&cmp_dir).expect("mkdir cmp");
+        crate::png::write_rgba_fixture(&before_png, &paint_box(3, 18)).expect("save before");
+        // Mid viewport moved both edges (`top` 3 -> 8, `bottom` 18 -> 21):
+        crate::png::write_rgba_fixture(&after_in_png, &paint_box(8, 21)).expect("save after");
+
+        let make_snap = || {
+            serde_json::json!({
+                "window": {
+                    "visual_geometry": {
+                        "surfaces": [surface_row("minimap-shell", 0, 0, 30, 30)],
+                        "pixel_anchors": []
+                    }
+                }
+            })
+        };
+        let snap = make_snap();
+        let mid_case = serde_json::json!({
+            "case_id": "minimap-zoom-invariants--constrained--force-light--zoom-in--mid",
+            "direction": "in",
+            "viewport_position": "mid",
+            "manifest": {
+                "scenario_type": "minimap-zoom",
+                "pixel_anchors": [
+                    {
+                        "name": "minimap-native-viewport-top-edge",
+                        "crop_surface": "minimap-shell",
+                        "detector": "native-minimap-viewport-top-edge-row",
+                        "min_pixels": 12,
+                        "max_screen_y_delta": 0,
+                        "fixed_on_top_viewport_only": true
+                    },
+                    {
+                        "name": "minimap-native-viewport-bottom-edge",
+                        "crop_surface": "minimap-shell",
+                        "detector": "native-minimap-viewport-bottom-edge-row",
+                        "min_pixels": 12,
+                        "zoom_direction_monotonic": true
+                    }
+                ],
+                "relative_pixel_anchors": []
+            }
+        });
+        let mid_result = evaluate_pixel_anchors(
+            &mid_case,
+            &snap,
+            &snap,
+            &before_png,
+            &after_in_png,
+            &cmp_dir,
+        )
+        .expect("mid zoom anchors");
+        assert_eq!(mid_result["status"], "passed");
+
+        // Top viewport with zoom-in where bottom edge moved *downward* (18 -> 21) must fail directionality!
+        let mut top_bad_case = mid_case;
+        top_bad_case["viewport_position"] = json!("top");
+        let after_top_fixed_png = root.path().join("after-top-bad.png");
+        crate::png::write_rgba_fixture(&after_top_fixed_png, &paint_box(3, 21))
+            .expect("save top bad");
+        let top_bad = evaluate_pixel_anchors(
+            &top_bad_case,
+            &snap,
+            &snap,
+            &before_png,
+            &after_top_fixed_png,
+            &cmp_dir,
+        )
+        .expect("top bad bottom direction");
+        assert_eq!(top_bad["status"], "failed");
     }
 }

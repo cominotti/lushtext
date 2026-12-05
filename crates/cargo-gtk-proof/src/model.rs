@@ -849,35 +849,42 @@ impl VisualScenarioManifest {
         Ok(cases)
     }
 
-    /// Expand minimap-zoom scenarios across size, color scheme, and zoom direction.
+    /// Expand minimap-zoom scenarios across size, color scheme, direction, and viewport position.
     fn minimap_zoom_cases(
         &self,
         manifest_value: &Value,
     ) -> Result<Vec<ExpandedCaseOverview>, ProofValidationError> {
+        let viewport_positions = default_when_empty(&self.matrix.viewport_positions, "top");
         let mut cases = Vec::new();
         for size in &self.matrix.sizes {
             for color_scheme in &self.matrix.color_schemes {
                 for direction in &self.matrix.directions {
-                    let case_id = format!(
-                        "{}--{}--{}--zoom-{}",
-                        self.scenario_id, size.id, color_scheme, direction
-                    );
-                    cases.push(ExpandedCaseOverview {
-                        schema_version: SUPPORTED_SCHEMA_VERSION,
-                        case_id: case_id.clone(),
-                        manifest: manifest_value.clone(),
-                        size: serde_json::to_value(size).map_err(|error| {
-                            ProofValidationError::malformed(format!(
-                                "case size serialization failed: {error}"
-                            ))
-                        })?,
-                        color_scheme: color_scheme.clone(),
-                        artifact_dir: case_id,
-                        word_wrap: Some(true),
-                        direction: Some(direction.clone()),
-                        viewport_position: Some("top".to_string()),
-                        fixture_kind: Some("plain-lines".to_string()),
-                    });
+                    for viewport_position in &viewport_positions {
+                        let mut case_id = format!(
+                            "{}--{}--{}--zoom-{}",
+                            self.scenario_id, size.id, color_scheme, direction
+                        );
+                        if viewport_position != "top" {
+                            case_id.push_str("--");
+                            case_id.push_str(viewport_position);
+                        }
+                        cases.push(ExpandedCaseOverview {
+                            schema_version: SUPPORTED_SCHEMA_VERSION,
+                            case_id: case_id.clone(),
+                            manifest: manifest_value.clone(),
+                            size: serde_json::to_value(size).map_err(|error| {
+                                ProofValidationError::malformed(format!(
+                                    "case size serialization failed: {error}"
+                                ))
+                            })?,
+                            color_scheme: color_scheme.clone(),
+                            artifact_dir: case_id,
+                            word_wrap: Some(true),
+                            direction: Some(direction.clone()),
+                            viewport_position: Some(viewport_position.clone()),
+                            fixture_kind: Some("plain-lines".to_string()),
+                        });
+                    }
                 }
             }
         }
@@ -1381,6 +1388,8 @@ struct AnimationFrame {
     sample_elapsed_ms: Option<u64>,
     #[serde(default)]
     sidebar_phase: Option<String>,
+    #[serde(default)]
+    transition_phase: Option<String>,
     #[serde(default)]
     anchors: Vec<Value>,
 }
@@ -1960,7 +1969,17 @@ mod tests {
         let value: Value = serde_json::from_str(&text).expect("parse minimap-zoom-invariants.json");
 
         let expanded = expanded_visual_cases(&value).expect("expand minimap-zoom manifest");
-        assert_eq!(expanded.len(), 6);
+        assert_eq!(expanded.len(), 12);
+        assert!(
+            expanded
+                .iter()
+                .any(|c| c.viewport_position.as_deref() == Some("top"))
+        );
+        assert!(
+            expanded
+                .iter()
+                .any(|c| c.viewport_position.as_deref() == Some("mid"))
+        );
         assert!(
             expanded
                 .iter()

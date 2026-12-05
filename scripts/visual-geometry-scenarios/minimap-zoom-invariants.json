@@ -3,7 +3,22 @@
   "scenario_id": "minimap-zoom-invariants",
   "scenario_type": "minimap-zoom",
   "invariant_id": "zoom-minimap-and-editor-geometry",
-  "description": "Verify that editor zoom changes keep GtkSourceMap width capped and invariant while preserving scroll alignment and surrounding chrome.",
+  "animation_sampling": {
+    "enabled": true,
+    "capture_mode": "stream",
+    "invariant_id": "zoom-minimap-viewport-animation",
+    "stream_frame_count": 18,
+    "stream_timeout_ms": 1200,
+    "sample_interval_ms": 25,
+    "max_sample_skew_ms": 120,
+    "max_screen_y_delta": 1,
+    "require_intermediate_geometry": true,
+    "required_anchors": [
+      "minimap-native-viewport-top-edge",
+      "minimap-native-viewport-bottom-edge"
+    ]
+  },
+  "description": "Verify that editor zoom changes keep GtkSourceMap width capped and invariant while preserving scroll alignment, surrounding chrome, and smooth monotonic viewport indicator motion.",
   "matrix": {
     "sizes": [
       {
@@ -20,6 +35,10 @@
       "in",
       "out-50",
       "in-200"
+    ],
+    "viewport_positions": [
+      "top",
+      "mid"
     ]
   },
   "protected_regions": [
@@ -37,7 +56,15 @@
       "crop_surface": "minimap-shell",
       "detector": "native-minimap-viewport-top-edge-row",
       "min_pixels": 12,
-      "max_screen_y_delta": 0
+      "max_screen_y_delta": 0,
+      "fixed_on_top_viewport_only": true
+    },
+    {
+      "name": "minimap-native-viewport-bottom-edge",
+      "crop_surface": "minimap-shell",
+      "detector": "native-minimap-viewport-bottom-edge-row",
+      "min_pixels": 12,
+      "zoom_direction_monotonic": true
     }
   ],
   "relative_pixel_anchors": [],
@@ -52,7 +79,7 @@
     },
     {
       "surface": "minimap-shell",
-      "relationship": "minimap source-map width stays capped <= 160 px and invariant across zoom"
+      "relationship": "minimap source-map width stays capped <= 160 px and invariant across zoom while viewport indicator scales cleanly"
     }
   ],
   "readiness_predicates": [

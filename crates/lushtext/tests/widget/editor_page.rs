@@ -1314,6 +1314,13 @@ fn test_minimap_evidence_reads_stay_honest_after_dispose() {
     assert!(!disposed.reflow_settle_pending);
     assert!(!disposed.work_pending, "dispose retires the minimap timers");
     assert_eq!(disposed.long_line_warning_count, 0);
+    assert!(!disposed.viewport_indicator_animating);
+    assert!(!disposed.viewport_indicator_held);
+    assert!(!disposed.viewport_indicator_armed);
+    assert!(!disposed.zoom_settle_pending);
+    assert_eq!(disposed.viewport_indicator_band_px, None);
+    assert_eq!(disposed.viewport_indicator_target_px, None);
+    assert_eq!(disposed.viewport_indicator_bounds, None);
     assert_eq!(disposed, page.minimap_evidence(), "repeat reads are stable");
 
     // A teardown observation must survive the debounce and settle windows that
@@ -3250,7 +3257,7 @@ fn test_minimap_slider_css_preserves_native_viewport_effect() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../resources/style/style.css"
     ));
-    let selector = ".minimap-shell textview.GtkSourceMap slider,\n.minimap-view slider";
+    let selector = ".minimap-shell textview.GtkSourceMap slider,\n.minimap-shell textview.GtkSourceMap slider:hover";
     let (_, after_selector) = css
         .split_once(selector)
         .expect("minimap slider rule should exist");
@@ -3259,12 +3266,12 @@ fn test_minimap_slider_css_preserves_native_viewport_effect() {
         .expect("minimap slider rule should be closed");
 
     assert!(
-        rule_body.contains("background-color: alpha(@view_fg_color, 0.14);"),
-        "native GtkSourceMap slider should keep the original viewport fill"
+        rule_body.contains("background-color: transparent;"),
+        "native GtkSourceMap slider should stay transparent under A141 overlay drawing"
     );
     assert!(
-        rule_body.contains("border: 1px solid alpha(@view_fg_color, 0.46);"),
-        "native GtkSourceMap slider should keep the original viewport border"
+        rule_body.contains("border: 1px solid transparent;"),
+        "native GtkSourceMap slider should keep transparent 1px border for A141 height allocation"
     );
     assert!(
         !rule_body.contains("@accent_color") && !rule_body.contains("@accent_bg_color"),
@@ -3273,6 +3280,17 @@ fn test_minimap_slider_css_preserves_native_viewport_effect() {
     assert!(
         rule_body.contains("border-radius: 0;"),
         "native slider should remain a square-cornered geometry shell"
+    );
+
+    let (_, after_indicator) = css
+        .split_once(".minimap-viewport-indicator")
+        .expect("minimap viewport indicator CSS rule should exist");
+    let (indicator_body, _) = after_indicator
+        .split_once('}')
+        .expect("minimap viewport indicator CSS rule should be closed");
+    assert!(
+        indicator_body.contains("color: @view_fg_color;"),
+        "overlay viewport indicator must use @view_fg_color so fill/border match native luminance"
     );
 }
 

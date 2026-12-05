@@ -57,7 +57,7 @@ use gtk4::prelude::*;
 use sourceview5::prelude::*;
 
 use super::LushtextEditorPage;
-use super::policy::MinimapProjectedBounds;
+use super::policy::{MinimapProjectedBounds, ViewportBandPx};
 use lushtext_model::values::AnalysisGeneration;
 
 /// Scalar minimap evidence: analysis lifecycle, pending work, and projection.
@@ -152,6 +152,22 @@ pub struct MinimapEvidence {
     /// already gone. Observers use this instead of reaching through `imp()` for
     /// the overlay, which would shape a production signature from a test.
     pub source_map_bounds_in_shell: Option<MinimapProjectedBounds>,
+    /// Overlay viewport-indicator bounds in source-map coordinates.
+    pub viewport_indicator_bounds: Option<MinimapProjectedBounds>,
+    /// Whole-pixel viewport indicator band currently painted in `minimap_overlay` coordinates.
+    pub viewport_indicator_band_px: Option<ViewportBandPx>,
+    /// Latest whole-pixel target band projected for the viewport indicator.
+    pub viewport_indicator_target_px: Option<ViewportBandPx>,
+    /// Whether the viewport indicator is currently easing via its frame tick callback.
+    pub viewport_indicator_animating: bool,
+    /// Whether the viewport indicator is currently held across reflow freeze or restyle.
+    pub viewport_indicator_held: bool,
+    /// Whether the viewport indicator is synchronously armed for a pending zoom transition.
+    pub viewport_indicator_armed: bool,
+    /// Frame tick callbacks stepped during this editor lifetime.
+    pub viewport_indicator_ticks: u64,
+    /// Whether the coalesced 120 ms zoom-settle timer is currently pending.
+    pub zoom_settle_pending: bool,
 }
 
 #[cfg(feature = "test-utils")]
@@ -251,6 +267,28 @@ impl LushtextEditorPage {
                         overlay.upcast_ref(),
                     )
                 });
+        let viewport_indicator_bounds = source_map.as_ref().and_then(|source_map| {
+            self.minimap_viewport_overlay_bounds_relative_to(source_map.upcast_ref())
+        });
+        let viewport = &minimap.viewport;
+        let viewport_metrics = viewport.metrics();
+        let viewport_phase = viewport_metrics.phase;
+        let viewport_indicator_band_px = viewport_metrics.displayed;
+        let viewport_indicator_target_px = viewport_metrics.last_target;
+        let viewport_indicator_animating = matches!(
+            viewport_phase,
+            super::policy::ViewportIndicatorPhase::Interpolating { .. }
+        );
+        let viewport_indicator_held = matches!(
+            viewport_phase,
+            super::policy::ViewportIndicatorPhase::Held { .. }
+        );
+        let viewport_indicator_armed = matches!(
+            viewport_phase,
+            super::policy::ViewportIndicatorPhase::ZoomTransitionArmed { .. }
+        );
+        let viewport_indicator_ticks = viewport_metrics.tick_frames;
+        let zoom_settle_pending = viewport.zoom_settle.pending();
 
         MinimapEvidence {
             generation,
@@ -292,6 +330,14 @@ impl LushtextEditorPage {
             first_content_row_bounds,
             overlay_width_request,
             source_map_bounds_in_shell,
+            viewport_indicator_bounds,
+            viewport_indicator_band_px,
+            viewport_indicator_target_px,
+            viewport_indicator_animating,
+            viewport_indicator_held,
+            viewport_indicator_armed,
+            viewport_indicator_ticks,
+            zoom_settle_pending,
         }
     }
 }

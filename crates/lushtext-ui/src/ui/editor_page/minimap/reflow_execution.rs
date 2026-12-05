@@ -138,6 +138,7 @@ impl LushtextEditorPage {
             // is no reveal window to protect after the settled repair runs.
             self.imp().minimap.reflow.reveal_pending.set(false);
             self.drop_minimap_reflow_freeze();
+            self.release_viewport_indicator_band();
             return;
         }
         handle.schedule_follow_up(self, MINIMAP_REFLOW_REVEAL_DELAY, move |editor| {
@@ -201,7 +202,9 @@ impl LushtextEditorPage {
             return;
         };
         match render_hold.capture() {
-            RenderHoldCapture::Captured | RenderHoldCapture::AlreadyHolding => {}
+            RenderHoldCapture::Captured | RenderHoldCapture::AlreadyHolding => {
+                self.hold_viewport_indicator_band(false);
+            }
             RenderHoldCapture::NotReady(reason) => {
                 tracing::trace!(?reason, "skipping minimap reflow render hold");
             }
@@ -257,6 +260,8 @@ impl LushtextEditorPage {
             );
             debug_assert!(!render_hold.cover_is_visible());
         }
+        drop(render_hold);
+        self.release_viewport_indicator_band();
     }
 
     /// Restore the bound source map's own vertical adjustment to the top edge.
@@ -266,7 +271,7 @@ impl LushtextEditorPage {
     /// source-map adjustment across width-only reflow, the outer allocation can
     /// be stable while the rendered slider and first map row drift by a few
     /// pixels. Returns whether a stale adjustment was actually cleared.
-    fn clamp_native_minimap_to_top_if_editor_at_top(&self) -> bool {
+    pub(super) fn clamp_native_minimap_to_top_if_editor_at_top(&self) -> bool {
         let Some(source_adjustment) = self.source_view().vadjustment() else {
             return false;
         };

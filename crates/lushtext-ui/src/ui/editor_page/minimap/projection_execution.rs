@@ -287,17 +287,18 @@ impl LushtextEditorPage {
     /// because the minimap shell has its own border/padding and a flush first
     /// line is easy to clip by one pixel after adaptive shell reallocation.
     pub(super) fn sync_projection_geometry(&self) {
-        if self.imp().minimap.reflow.settle.pending() {
-            // A width-reflow burst is still in flight, so wrapped document
+        if self.imp().minimap.reflow.settle.pending() || self.minimap_zoom_settle_pending() {
+            // A width-reflow or zoom burst is still in flight, so wrapped document
             // heights are transient estimates. Any margin derived from them
             // would move the native slider by whole pixels mid-animation. The
-            // settle repair re-runs this sync once the width stops changing.
+            // settle repair re-runs this sync once geometry stops changing.
             return;
         }
         let Some(source_map) = self.imp().minimap.source_map.borrow().as_ref().cloned() else {
             return;
         };
         sync_source_map_geometry(&source_map, self.source_view());
+        self.sync_viewport_indicator(super::policy::ViewportTransitionTrigger::LayoutSync);
     }
 
     /// Refresh minimap visibility, markers, and any one-shot availability feedback.
@@ -554,7 +555,7 @@ fn source_map_editor_document_heights(
 /// Margin and wrap writes only queue invalidation; asking for the start and end
 /// iter locations makes the next margin computation read current values instead
 /// of stale pre-reflow line geometry.
-fn force_source_map_top_layout(source_map: &sourceview5::Map) {
+pub(super) fn force_source_map_top_layout(source_map: &sourceview5::Map) {
     let buffer = source_map.buffer();
     let start_iter = buffer.start_iter();
     let end_iter = buffer.end_iter();
@@ -684,7 +685,7 @@ fn text_view_rect(rect: gtk4::gdk::Rectangle) -> MinimapTextViewRect {
 /// as a closure so they stay GTK-free, and every projection below supplies the
 /// same one. Keeping it named once leaves those functions reading as the geometry
 /// algebra they are.
-fn source_map_widget_y(source_map: &sourceview5::Map, buffer_y: i32) -> i32 {
+pub(super) fn source_map_widget_y(source_map: &sourceview5::Map, buffer_y: i32) -> i32 {
     let (_, widget_y) =
         source_map.buffer_to_window_coords(gtk4::TextWindowType::Widget, 0, buffer_y);
     widget_y
@@ -975,7 +976,7 @@ fn first_tagged_line(buffer: &sourceview5::Buffer, tag: &gtk4::TextTag, line: u3
 }
 
 /// A finite GTK coordinate as a whole `i32` pixel, saturating.
-fn whole_pixel(value: f64) -> i32 {
+pub(super) fn whole_pixel(value: f64) -> i32 {
     if !value.is_finite() {
         return 0;
     }
@@ -1164,7 +1165,7 @@ fn minimap_projection_space(
 }
 
 /// Iter at `line`, clamped to the last line's **start** when `line` is past the end.
-fn text_iter_at_line_or_last(buffer: &gtk4::TextBuffer, line: u32) -> gtk4::TextIter {
+pub(super) fn text_iter_at_line_or_last(buffer: &gtk4::TextBuffer, line: u32) -> gtk4::TextIter {
     let end_iter = buffer.end_iter();
     let end_line = u32::try_from(end_iter.line()).unwrap_or_default();
     let clamped_line = line.min(end_line);

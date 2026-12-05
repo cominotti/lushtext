@@ -81,4 +81,11 @@ impl LushtextEditorPage {
     pub(crate) fn minimap_marker_strip_widget(&self) -> Option<gtk4::DrawingArea> {
         self.imp().minimap.projection.markers.borrow().strip.clone()
     }
+
+    /// The overlay viewport indicator, or `None` before installation or after dispose.
+    #[cfg(feature = "test-utils")]
+    #[must_use]
+    pub fn minimap_viewport_indicator_widget(&self) -> Option<gtk4::DrawingArea> {
+        self.imp().minimap.viewport.area.borrow().as_ref().cloned()
+    }
 }

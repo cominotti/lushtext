@@ -794,3 +794,160 @@ fn test_zoom_narrow_status_bar_accessibility_and_shortcuts_ui() {
         .expect("shortcuts_dialog parses cleanly");
     assert_eq!(dialog.title().as_str(), "Keyboard Shortcuts");
 }
+
+struct MinimapAnimationGuard {
+    show_minimap: bool,
+    zoom_level: u32,
+    previous_enable_animations: Option<bool>,
+}
+
+impl MinimapAnimationGuard {
+    fn capture(enable_animations: bool) -> Self {
+        let settings = settings_writes::shared();
+        let previous_enable_animations = gtk4::gdk::Display::default().map(|display| {
+            let gtk_settings = gtk4::Settings::for_display(&display);
+            let prev = gtk_settings.is_gtk_enable_animations();
+            gtk_settings.set_gtk_enable_animations(enable_animations);
+            prev
+        });
+        Self {
+            show_minimap: settings.boolean(keys::SHOW_MINIMAP),
+            zoom_level: settings.uint(keys::ZOOM_LEVEL),
+            previous_enable_animations,
+        }
+    }
+}
+
+impl Drop for MinimapAnimationGuard {
+    fn drop(&mut self) {
+        if let Some(prev) = self.previous_enable_animations
+            && let Some(display) = gtk4::gdk::Display::default()
+        {
+            gtk4::Settings::for_display(&display).set_gtk_enable_animations(prev);
+        }
+        settings_writes::set_uint(keys::ZOOM_LEVEL, self.zoom_level);
+        settings_writes::set_boolean(keys::SHOW_MINIMAP, self.show_minimap);
+        flush_events();
+    }
+}
+
+#[test]
+fn test_zoom_arms_and_coalesces_minimap_viewport_indicator_animation() {
+    ensure_gtk_init();
+    let _timing_guard = TimingGuard;
+    let _anim_guard = MinimapAnimationGuard::capture(true);
+    settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+
+    let window = test_window();
+    window.set_default_size(1100, 760);
+    present_window(&window);
+    let tempdir = tempfile::tempdir().expect("tempdir");
+
+    // 1. A source map starting at 0 bottom_margin preserves 0 across zoom prediction (`0 -> 0`).
+    let short_path = tempdir.path().join("short.txt");
+    fixture::write_text(&short_path, "one\ntwo\nthree\n");
+    let short_editor = open_loaded(&window, &short_path);
+    wait_for_painted_frame(&window);
+    wait_until(Duration::from_secs(3), || {
+        !short_editor.minimap_evidence().work_pending
+    });
+    let short_map = short_editor
+        .minimap_source_map_widget()
+        .expect("short source map");
+    short_map.set_bottom_margin(0);
+    assert_eq!(short_map.bottom_margin(), 0);
+    activate_action(&window, "zoom-in");
+    flush_events();
+    assert_eq!(
+        short_map.bottom_margin(),
+        0,
+        "0 bottom_margin must stay 0 across zoom prediction"
+    );
+    wait_until(Duration::from_secs(3), || {
+        !short_editor.minimap_evidence().work_pending
+    });
+
+    // 2. Scrolled 400-line wrapped doc arms zoom transition, coalesces burst, and animates smoothly.
+    let long_path = tempdir.path().join("long-wrapped.txt");
+    let body: String = (0..400)
+        .map(|i| format!("line {i:03}: {}", "wrap ".repeat(28)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fixture::write_text(&long_path, &body);
+    let editor = open_loaded(&window, &long_path);
+    wait_for_painted_frame(&window);
+    wait_until(Duration::from_secs(5), || {
+        !editor.minimap_evidence().work_pending
+    });
+    if let Some(vadj) = editor.source_view().vadjustment() {
+        let mid = ((vadj.upper() - vadj.page_size()).max(0.0)) * 0.5;
+        vadj.set_value(mid);
+        wait_for_painted_frame(&window);
+    }
+
+    let before_zoom_ticks = editor.minimap_evidence().viewport_indicator_ticks;
+    // Rapid 3-step zoom burst within one main-loop batch coalesces into one 120 ms settle.
+    activate_action(&window, "zoom-in");
+    activate_action(&window, "zoom-in");
+    activate_action(&window, "zoom-in");
+    let mid_burst = editor.minimap_evidence();
+    assert!(
+        mid_burst.viewport_indicator_armed || mid_burst.zoom_settle_pending,
+        "zoom burst must arm transition and coalesced zoom_settle synchronously"
+    );
+    assert!(
+        editor
+            .minimap_source_map_widget()
+            .expect("source map")
+            .bottom_margin()
+            > 0,
+        "scrolled doc bottom_margin must stay positive under predictive scaling"
+    );
+
+    wait_until(Duration::from_secs(5), || {
+        let ev = editor.minimap_evidence();
+        !font_zoom::swap_pending()
+            && !ev.zoom_settle_pending
+            && !ev.viewport_indicator_animating
+            && !ev.work_pending
+    });
+    let settled_animated = editor.minimap_evidence();
+    assert!(
+        settled_animated.viewport_indicator_ticks > before_zoom_ticks,
+        "Q24 easing must drive at least one animation tick when animations are enabled"
+    );
+    assert_eq!(
+        settled_animated.viewport_indicator_band_px,
+        settled_animated.viewport_indicator_target_px
+    );
+
+    // 3. Reduced motion snaps immediately with zero additional ticks.
+    if let Some(display) = gtk4::gdk::Display::default() {
+        gtk4::Settings::for_display(&display).set_gtk_enable_animations(false);
+    }
+    let ticks_before_reduced = editor.minimap_evidence().viewport_indicator_ticks;
+    activate_action(&window, "zoom-out");
+    wait_until(Duration::from_secs(5), || {
+        let ev = editor.minimap_evidence();
+        !font_zoom::swap_pending()
+            && !ev.zoom_settle_pending
+            && !ev.viewport_indicator_animating
+            && !ev.work_pending
+    });
+    let settled_reduced = editor.minimap_evidence();
+    assert_eq!(
+        settled_reduced.viewport_indicator_ticks, ticks_before_reduced,
+        "reduced motion must snap directly without frame ticks"
+    );
+    assert_eq!(
+        settled_reduced.viewport_indicator_band_px,
+        settled_reduced.viewport_indicator_target_px
+    );
+
+    drop(_anim_guard);
+    drop(_timing_guard);
+    flush_events();
+    window.destroy();
+    flush_events();
+}

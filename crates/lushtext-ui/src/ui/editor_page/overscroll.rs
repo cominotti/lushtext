@@ -134,6 +134,9 @@ impl LushtextEditorPage {
                     // During settle this is a no-op; during reveal warmup it
                     // drops the cover before recording the new rest state.
                     editor.reveal_minimap_reflow_freeze_for_user_scroll();
+                    if change.axis() == ViewportAxis::Vertical {
+                        editor.snap_minimap_viewport_indicator_for_scroll();
+                    }
                     editor.note_scroll_during_reflow(change.axis(), change.adjustment());
                     editor.record_viewport_rest_state(change.axis(), change.adjustment());
                 }

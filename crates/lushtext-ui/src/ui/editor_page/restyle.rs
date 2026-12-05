@@ -204,6 +204,7 @@ impl LushtextEditorPage {
             m.cursor = Some(RestyleCursor::new(visible, count));
             m.restyles = m.restyles.saturating_add(1);
         });
+        self.hold_minimap_viewport_indicator(true);
         true
     }
 
@@ -308,6 +309,7 @@ impl LushtextEditorPage {
     fn finish_restyle_geometry_resync(&self) {
         self.sync_minimap_view_geometry();
         self.schedule_dynamic_overscroll_update();
+        self.release_minimap_viewport_indicator();
         self.schedule_minimap_refresh();
     }
 

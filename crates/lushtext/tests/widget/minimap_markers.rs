@@ -1151,3 +1151,178 @@ fn test_minimap_resyncs_geometry_after_zoom_steps() {
 
     window.destroy();
 }
+
+#[test]
+fn test_minimap_viewport_indicator_overlay_z_order_targetability_and_dispose() {
+    ensure_gtk_init();
+    let window = crate::common::test_window();
+    let _guard = MinimapZoomGuard::capture();
+
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let doc_path = dir.path().join("viewport-z-order.txt");
+    let body: String = (0..300)
+        .map(|i| format!("line {i:03}: {}", "abcd ".repeat(16)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::common::fixture::write_text(&doc_path, &body);
+    window.set_default_size(1100, 760);
+    window.present();
+    window.open_document(&doc_path);
+    let editor = crate::common::active_editor(&window);
+    wait_until(Duration::from_secs(10), || {
+        matches!(
+            editor.load_state(),
+            lushtext_ui::ui::editor_page::EditorLoadState::Loaded
+        )
+    });
+    wait_for_painted_frame(&window);
+    wait_until(Duration::from_secs(5), || {
+        !editor.minimap_evidence().work_pending
+    });
+
+    let indicator = editor
+        .minimap_viewport_indicator_widget()
+        .expect("viewport indicator widget");
+    let strip = editor
+        .minimap_marker_strip_widget()
+        .expect("marker strip widget");
+    let source_map = editor
+        .minimap_source_map_widget()
+        .expect("source map widget");
+    assert!(
+        !indicator.can_target(),
+        "indicator must not intercept pointer events"
+    );
+    assert!(!indicator.can_focus(), "indicator must stay non-focusable");
+
+    let overlay = editor.imp().minimap_overlay.get();
+    let children: Vec<gtk4::Widget> =
+        std::iter::successors(overlay.first_child(), gtk4::Widget::next_sibling).collect();
+    let pos_of = |target: &gtk4::Widget| children.iter().position(|w| w == target);
+    let map_idx = pos_of(source_map.upcast_ref()).expect("source_map child in overlay");
+    let indicator_idx = pos_of(indicator.upcast_ref()).expect("indicator overlay in overlay");
+    let strip_idx = pos_of(strip.upcast_ref()).expect("strip overlay in overlay");
+    assert!(
+        map_idx < indicator_idx && indicator_idx < strip_idx,
+        "z-order must place indicator between source_map/render_hold ({map_idx}) and marker_strip ({strip_idx}), got {indicator_idx}"
+    );
+    if let Some(cover) = editor
+        .imp()
+        .minimap
+        .render_hold
+        .borrow()
+        .as_ref()
+        .map(|hold| hold.cover().clone())
+        && let Some(cover_idx) = pos_of(cover.upcast_ref())
+    {
+        assert!(
+            cover_idx < indicator_idx && indicator_idx < strip_idx,
+            "indicator ({indicator_idx}) must sit above RenderHoldOverlay::cover ({cover_idx}) and below marker_strip ({strip_idx})"
+        );
+    }
+
+    let ticks_before_scroll = editor.minimap_evidence().viewport_indicator_ticks;
+    if let Some(vadj) = editor.source_view().vadjustment() {
+        let mid = ((vadj.upper() - vadj.page_size()).max(0.0)) * 0.5;
+        vadj.set_value(mid);
+        wait_for_painted_frame(&window);
+    }
+    let after_scroll = editor.minimap_evidence();
+    assert!(
+        !after_scroll.viewport_indicator_animating,
+        "direct scroll must snap 1:1 without starting an animation tick"
+    );
+    assert_eq!(
+        after_scroll.viewport_indicator_ticks, ticks_before_scroll,
+        "direct scroll must not run frame ticks"
+    );
+    let band = after_scroll
+        .viewport_indicator_band_px
+        .expect("viewport indicator band px");
+    let target = after_scroll
+        .viewport_indicator_target_px
+        .expect("viewport indicator target px");
+    assert_eq!(band, target);
+    assert!(after_scroll.viewport_indicator_bounds.is_some());
+
+    // Side-effect-free read and clean teardown without warnings.
+    let ev_a = editor.minimap_evidence();
+    let ev_b = editor.minimap_evidence();
+    assert_eq!(ev_a, ev_b);
+    drop(children);
+    drop(indicator);
+    drop(strip);
+    drop(source_map);
+    drop(overlay);
+    window.destroy();
+    flush_events();
+}
+
+#[test]
+fn test_minimap_viewport_indicator_reflow_hold_and_focus_mode_cleanup() {
+    ensure_gtk_init();
+    let window = crate::common::test_window();
+    let _guard = MinimapZoomGuard::capture();
+
+    lushtext_ui::ui::settings_writes::set_boolean(keys::SHOW_MINIMAP, true);
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 100);
+    let dir = tempfile::tempdir().expect("tempdir");
+    let doc_path = dir.path().join("hold-release.txt");
+    let body: String = (0..400)
+        .map(|i| format!("line {i:03}: {}", "xyz ".repeat(30)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    crate::common::fixture::write_text(&doc_path, &body);
+    window.set_default_size(1100, 760);
+    window.present();
+    window.open_document(&doc_path);
+    let editor = crate::common::active_editor(&window);
+    wait_until(Duration::from_secs(10), || {
+        matches!(
+            editor.load_state(),
+            lushtext_ui::ui::editor_page::EditorLoadState::Loaded
+        )
+    });
+    wait_for_painted_frame(&window);
+    wait_until(Duration::from_secs(5), || {
+        !editor.minimap_evidence().work_pending
+    });
+
+    // Sidebar width-reflow freeze holds the indicator while frozen and releases cleanly.
+    crate::common::activate_action(&window, "toggle-sidebar");
+    flush_events();
+    wait_until(Duration::from_secs(5), || {
+        let ev = editor.minimap_evidence();
+        !ev.work_pending && !ev.viewport_indicator_held
+    });
+    assert!(
+        editor
+            .minimap_evidence()
+            .viewport_indicator_bounds
+            .is_some(),
+        "released indicator must keep valid bounds"
+    );
+
+    // Dense restyle hold & release cleanly settles without leaving hold or ticks stuck.
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 130);
+    wait_until(Duration::from_secs(5), || {
+        let ev = editor.minimap_evidence();
+        !ev.work_pending && !ev.viewport_indicator_held && !editor.load_evidence().restyle.pending
+    });
+
+    // Toggling Focus Mode hides the minimap and immediately clears zoom_settle / ticks.
+    lushtext_ui::ui::settings_writes::set_uint(keys::ZOOM_LEVEL, 150);
+    crate::common::activate_action(&window, "toggle-focus-mode");
+    flush_events();
+    let hidden_ev = editor.minimap_evidence();
+    assert!(!hidden_ev.zoom_settle_pending);
+    assert!(!hidden_ev.viewport_indicator_animating);
+    wait_until(Duration::from_secs(3), || {
+        !editor.minimap_evidence().work_pending
+    });
+
+    crate::common::activate_action(&window, "toggle-focus-mode");
+    window.destroy();
+}

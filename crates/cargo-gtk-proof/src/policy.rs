@@ -124,6 +124,8 @@ const FONT_ZOOM_PREFIX: &str = "crates/lushtext-ui/src/ui/font_zoom/";
 const ZOOM_ROLE_HOME_PREFIX: &str = "crates/lushtext-ui/src/ui/window/zoom/";
 /// Animation invariant id shared with existing smoke evidence.
 const NATIVE_MINIMAP_ANIMATION_INVARIANT: &str = "native-minimap-animation-highlight-anchors";
+/// Animation invariant id proving smooth monotonic minimap viewport indicator updates across zoom.
+const MINIMAP_ZOOM_ANIMATION_INVARIANT: &str = "zoom-minimap-viewport-animation";
 /// Required animation cases that prove both compact and intermediate sidebar layouts.
 const WORKSPACE_SIDEBAR_ANIMATION_CASE_IDS: &[&str] = &[
     "minimap-sidebar-workspace-animation--compact-overlay--force-light--wrap-true--hide",
@@ -199,8 +201,18 @@ pub(crate) fn run_self_tests() -> Result<(), String> {
         &required_animation_invariants_for_changes(&[
             "crates/cargo-gtk-proof/src/live.rs".to_string()
         ]),
-        &[NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string()],
+        &[
+            NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string(),
+            MINIMAP_ZOOM_ANIMATION_INVARIANT.to_string(),
+        ],
         "Rust proof engine animation invariant mapping failed",
+    )?;
+    assert_eq_detail(
+        &required_animation_invariants_for_changes(&[
+            "crates/lushtext-ui/src/ui/window/zoom/execution.rs".to_string(),
+        ]),
+        &[MINIMAP_ZOOM_ANIMATION_INVARIANT.to_string()],
+        "zoom workflow animation invariant mapping failed",
     )?;
     for (path, expected_invariants, expected_animations, label) in [
         (
@@ -940,7 +952,8 @@ fn case_has_actionable_animation_evidence(case: &Value) -> bool {
             .get("anchors")
             .and_then(Value::as_array)
             .is_some_and(|anchors| anchors.iter().any(anchor_passed_with_rows));
-        if frame.get("sidebar_phase").and_then(Value::as_str) == Some("intermediate")
+        if (frame.get("sidebar_phase").and_then(Value::as_str) == Some("intermediate")
+            || frame.get("transition_phase").and_then(Value::as_str) == Some("intermediate"))
             && has_passed_anchor
         {
             has_mapped_intermediate_anchor = true;
@@ -1074,6 +1087,19 @@ fn required_animation_invariants_for_changes(paths: &[String]) -> Vec<String> {
                 .any(|item| item == NATIVE_MINIMAP_ANIMATION_INVARIANT)
         {
             required.push(NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string());
+        }
+        if (path.starts_with(NATIVE_MINIMAP_ROLE_HOME_PREFIX)
+            || path.starts_with(ZOOM_ROLE_HOME_PREFIX)
+            || path.starts_with(FONT_ZOOM_PREFIX)
+            || path == "crates/lushtext-ui/src/ui/editor_page/imp.rs"
+            || path == "crates/lushtext-ui/src/ui/editor_page/restyle.rs"
+            || path.starts_with("crates/cargo-gtk-proof/src/")
+            || path == "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json")
+            && !required
+                .iter()
+                .any(|item| item == MINIMAP_ZOOM_ANIMATION_INVARIANT)
+        {
+            required.push(MINIMAP_ZOOM_ANIMATION_INVARIANT.to_string());
         }
     }
     required.sort();
@@ -1382,6 +1408,13 @@ mod tests {
                 "{path} must require {MINIMAP_ZOOM_INVARIANT}"
             );
         }
+        assert!(
+            super::required_animation_invariants_for_changes(&[
+                "crates/lushtext-ui/src/ui/editor_page/minimap/viewport_execution.rs".to_string(),
+                "scripts/visual-geometry-scenarios/minimap-zoom-invariants.json".to_string(),
+            ])
+            .contains(&super::MINIMAP_ZOOM_ANIMATION_INVARIANT.to_string())
+        );
     }
 
     /// Original test preserving exact sibling exclusion list.
@@ -1553,8 +1586,11 @@ mod tests {
             );
             assert_eq!(
                 required_animation_invariants_for_changes(&[path.to_string()]),
-                vec![NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string()],
-                "{path} must require the native minimap animation invariant"
+                vec![
+                    NATIVE_MINIMAP_ANIMATION_INVARIANT.to_string(),
+                    MINIMAP_ZOOM_ANIMATION_INVARIANT.to_string(),
+                ],
+                "{path} must require both the native minimap and zoom animation invariants"
             );
         }
         assert!(
