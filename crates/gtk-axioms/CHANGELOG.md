@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- A141 probe and sample (`smooth-minimap-viewport-zoom`):
+  - A141 (`TransparentSliderOverlayFixture`, `REMOTE_INPUT_AXIOMS`): styling `.minimap-view slider` (including `:hover` and `.dragging:hover`) with `background-color: transparent; border: 1px solid transparent;` and `-13px` outsets keeps `GtkSourceMapSlider` allocated (0 A103 warnings) while a `can-target=false`, `set_measure_overlay(false)` `DrawingArea` sibling preserves `GtkOverlay` width (`124 == 124`) and forwards `RemoteInput` click-drag scrubbing (`0 → 4231 px`).
 - A138, A139, and A140 probes and samples (`harden-zoom-minimap-and-glyph-rendering`):
   - A138 (`GlyphMetricsFixture`): `FontRendering::Automatic` on 1x displays reports unhinted fractional Pango `ink_rect` (`12143` units at `Adwaita Mono 12.1pt`, clipping top rows on Vulkan/GL), whereas `FontRendering::Manual` + `gtk-hint-font-metrics = true` aligns Pango ink bounds to integer pixels (`13312` units, `255` GPU top-row ink) across GNOME 50 (`4.22.2`), GNOME 51 (`4.24.1`), and `master` (`4.25.2`).
   - A139 (`MinimapCssFixture`): `PRIORITY_USER` `.monospace` zoom rules override `GtkSourceMap`'s priority-`599` `BuilderBlocks` sizing (`98 -> 884 px`) and expand `GtkSourceMap` past `width-request`, whereas styling `.minimap-view, .minimap-view text` in `px` outside `font_zoom` stays compact and invariant across `1.5x` `gtk-xft-dpi`.

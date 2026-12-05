@@ -2167,6 +2167,23 @@ const CATALOGUE: &[Axiom] = &[
         version_bound: None,
         probe: Some(probes::probe_a140),
     },
+    Axiom {
+        id: AxiomId::new(141),
+        name: "a141_transparent_slider_keeps_allocation_and_scrubbing_under_overlay_indicator",
+        statement: "styling `.minimap-view slider` (plus `:hover` and `.dragging:hover`) with \
+                    transparent background and `1px solid transparent` border preserving `-13px` \
+                    outsets keeps `GtkSourceMapSlider` allocated (zero A103 warnings) while a \
+                    `can-target=false` `DrawingArea` sibling with `set_measure_overlay(false)` \
+                    leaves `GtkOverlay` width unchanged and forwards pointer scrubbing to `GtkSourceMap`",
+        dependent_designs: &[
+            "smooth-minimap-viewport-zoom D2: resources/style/style.css makes `.minimap-view slider` \
+             transparent while ui/editor_page/minimap/viewport_execution.rs draws over it in a \
+             non-targetable DrawingArea overlay child",
+        ],
+        slow: false,
+        version_bound: None,
+        probe: Some(probes::probe_a141),
+    },
 ];
 
 #[cfg(test)]

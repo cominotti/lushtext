@@ -10,6 +10,7 @@ mod a112_a135;
 mod a12_a22;
 mod a136_a137;
 mod a138_a140;
+mod a141;
 mod a23_a45;
 mod a46_a66;
 mod a67_a86;
@@ -858,6 +859,13 @@ pub const SAMPLES: &[SampleEntry] = &[
         name: "a140_post_zoom_queue_allocate_and_scaled_margin_resync_keep_slider_aligned",
         flags: &SampleFlags::NONE,
         build: a138_a140::a140::build,
+        mode: None,
+    },
+    SampleEntry {
+        id: 141,
+        name: "a141_transparent_slider_keeps_allocation_and_scrubbing_under_overlay_indicator",
+        flags: &SampleFlags::NONE,
+        build: a141::build,
         mode: None,
     },
 ];

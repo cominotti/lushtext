@@ -42,6 +42,7 @@ pub const REMOTE_INPUT_AXIOMS: &[crate::AxiomId] = &[
     crate::AxiomId::new(64),
     crate::AxiomId::new(97),
     crate::AxiomId::new(137),
+    crate::AxiomId::new(141),
 ];
 
 /// Whether [`SANDBOX_ENV`] says this run is inside an SDK sandbox.
