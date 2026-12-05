@@ -176,7 +176,7 @@ impl LushtextEditorPage {
     ///
     /// Passive repairs skip capture; this helper keeps those repairs from
     /// blocking visual-readiness on a reveal delay that has nothing to reveal.
-    pub(super) fn minimap_reflow_freeze_visible(&self) -> bool {
+    pub(in super::super) fn minimap_reflow_freeze_visible(&self) -> bool {
         self.imp()
             .minimap
             .render_hold
